@@ -1058,10 +1058,13 @@ try {
     }
 
     # ------------------------------------------------- the link watch (#465)
+    function LinkRun { param([string]$Name) $d = Join-Path $tmp $Name; New-Item -ItemType Directory -Path $d | Out-Null; Join-Path $d 'lan-selfheal.log' }
+    function LinkLog { param([string]$Log) if (Test-Path -LiteralPath $Log) { Get-Content -LiteralPath $Log -Raw } else { '' } }
+    function Restarts { @($script:Fake.Calls | Where-Object { $_ -eq 'Restart-NetAdapter LAN' }).Count }
     Check 'the link fault: under 1 Gbps or half duplex, nothing when the speed is unread' {
         (Get-LinkFault -SpeedBps 2500000000 -FullDuplex $true) -eq '' -and
         (Get-LinkFault -SpeedBps 1000000000 -FullDuplex $true) -eq '' -and
-        (Get-LinkFault -SpeedBps 999999999 -FullDuplex $true) -eq 'link at 1000 Mbps' -and
+        (Get-LinkFault -SpeedBps 999999999 -FullDuplex $true) -eq 'link at 999 Mbps' -and
         (Get-LinkFault -SpeedBps 100000000 -FullDuplex $true) -eq 'link at 100 Mbps' -and
         (Get-LinkFault -SpeedBps 100000000 -FullDuplex $false) -eq 'link at 100 Mbps, half duplex' -and
         (Get-LinkFault -SpeedBps 2500000000 -FullDuplex $false) -eq 'half duplex' -and
@@ -1070,7 +1073,26 @@ try {
     }
     Check 'the link speed reads as Get-NetAdapter writes it' {
         (Format-LinkSpeed -Bps 2500000000) -eq '2.5 Gbps' -and (Format-LinkSpeed -Bps 1000000000) -eq '1 Gbps' -and
-        (Format-LinkSpeed -Bps 100000000) -eq '100 Mbps' -and (Format-LinkSpeed -Bps 10000000) -eq '10 Mbps'
+        (Format-LinkSpeed -Bps 100000000) -eq '100 Mbps' -and (Format-LinkSpeed -Bps 10000000) -eq '10 Mbps' -and
+        (Format-LinkSpeed -Bps 2599999999) -eq '2.5 Gbps' -and (Format-LinkSpeed -Bps 10000000000) -eq '10 Gbps' -and
+        (Format-LinkSpeed -Bps 999999) -eq '0 Mbps'
+    }
+    Check 'the link speed is written the same under a comma culture' {
+        $was = [System.Threading.Thread]::CurrentThread.CurrentCulture
+        try {
+            [System.Threading.Thread]::CurrentThread.CurrentCulture = [System.Globalization.CultureInfo]::GetCultureInfo('sk-SK')
+            (Format-LinkSpeed -Bps 2500000000) -eq '2.5 Gbps'
+        } finally { [System.Threading.Thread]::CurrentThread.CurrentCulture = $was }
+    }
+    Check 'an up link whose speed reads 0 is not judged and never restarted; one line, then no CIM read a minute' {
+        Reset-Fake; $script:Fake.Speed = 0
+        $log = LinkRun 'link-zero'
+        $st = New-LinkState
+        function Read-QuickSpeed { param([string]$Name) $null }
+        foreach ($i in 1..3) { Invoke-LinkWatch -Config (Read-HealConfig -Json $good) -Log $log -State $st }
+        (Restarts) -eq 0 -and $st.Judged -and
+        @($script:Fake.Calls | Where-Object { $_ -eq 'Get-NetAdapter LAN' }).Count -eq 1 -and
+        (LinkLog $log) -match "link up on 'LAN', its speed not reported: not judged"
     }
     Check 'the link action: restart once where it may, else a WARN at most every 60 minutes' {
         (Get-LinkAction -Fault '' -CanRestart $true -Restarted $false -SinceWarn $null) -eq 'none' -and
@@ -1081,9 +1103,6 @@ try {
         (Get-LinkAction -Fault 'x' -CanRestart $false -Restarted $false -SinceWarn 60) -eq 'warn' -and
         (Get-LinkAction -Fault 'x' -CanRestart $true -Restarted $true -SinceWarn 0) -eq 'none'
     }
-    function LinkRun { param([string]$Name) $d = Join-Path $tmp $Name; New-Item -ItemType Directory -Path $d | Out-Null; Join-Path $d 'lan-selfheal.log' }
-    function LinkLog { param([string]$Log) if (Test-Path -LiteralPath $Log) { Get-Content -LiteralPath $Log -Raw } else { '' } }
-    function Restarts { @($script:Fake.Calls | Where-Object { $_ -eq 'Restart-NetAdapter LAN' }).Count }
     Check 'a good link at the start: one "link ok" line, then only the .NET speed each minute' {
         Reset-Fake
         $log = LinkRun 'link-ok'

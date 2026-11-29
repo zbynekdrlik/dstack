@@ -3,7 +3,7 @@
 ## 0.6.237
 
 - **LAN self-heal watches the NIC's link after every boot (#465, `tools/windows/lan-selfheal.ps1`).** resolume-pp came up at 100 Mbps half duplex after its 28.11.2026 power-on (the switch port at 100 Mbps full: a duplex mismatch). SongPlayer's Dante audio reached dsg late, 13988-31594 `rx_late` a minute, for 17 minutes until a manual adapter restart, and nothing ran the checker's `link:speed`/`link:duplex` rows by itself.
-  - When the loop starts, it reads the LAN adapter's link with `Get-NetAdapter` (`Speed`, `FullDuplex`) and logs `link ok: <speed> <duplex>`. After that, each minute costs one .NET speed read and no CIM (#312).
+  - When the loop starts, it reads the LAN adapter's link with `Get-NetAdapter` (`Speed`, `FullDuplex`) and logs `link ok: <speed> <duplex>`. After that, each minute costs one .NET speed read and no CIM (#312). An adapter that is not up yet gets the CIM read again each minute until it is up. An up link whose speed reads 0 is logged once and not judged.
   - A link under 1 Gbps or at half duplex logs `WARN link: ...`. In layout A (the LAN on the physical adapter) the loop restarts the LAN adapter once per loop process and logs the link after it. The Dante VLAN adapter on top goes down for those seconds.
   - A link still bad after the restart warns at most once an hour, with no CIM read in between. Layout B and a virtual VLAN adapter only warn: they are never restarted (#239), and the Dante adapter never is either.
   - A PC gets this with its next `-Mode install` of the new copy. The config is unchanged.

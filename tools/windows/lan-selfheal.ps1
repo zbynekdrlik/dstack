@@ -819,10 +819,17 @@ $script:LinkWarnEveryMinutes = 60
 $script:LinkUpWaitSeconds = 30
 
 function Format-LinkSpeed {
-    # A link speed in bits/s as Get-NetAdapter's LinkSpeed writes it.
+    # A link speed in bits/s as Get-NetAdapter's LinkSpeed writes it, from
+    # whole numbers only (a double's -f would write the PC's culture, '2,5'),
+    # rounded down: 999999999 is never written as 1000 Mbps.
     param([Parameter(Mandatory)][long]$Bps)
-    if ($Bps -ge 1000000000) { return ('{0} Gbps' -f ($Bps / 1000000000)) }
-    '{0} Mbps' -f [long]($Bps / 1000000)
+    if ($Bps -ge 1000000000) {
+        $tenths = [long][math]::Floor($Bps / 100000000)
+        $whole = [long][math]::Floor($tenths / 10)
+        if ($tenths % 10 -eq 0) { return "$whole Gbps" }
+        return "$whole.$($tenths % 10) Gbps"
+    }
+    "$([long][math]::Floor($Bps / 1000000)) Mbps"
 }
 
 function Get-LinkFault {
@@ -886,7 +893,8 @@ function Read-LinkState {
     [pscustomobject]@{
         Adapter    = $a
         Up         = ([string](Get-AdapterProp -Adapter $a -Name 'Status')) -eq 'Up'
-        SpeedBps   = $(if ($null -ne $speed) { [long]$speed } else { $null })
+        # 0 is a speed the driver did not report: unread, never "0 Mbps".
+        SpeedBps   = $(if ($null -ne $speed -and [long]$speed -gt 0) { [long]$speed } else { $null })
         FullDuplex = $(if ($null -ne $full) { [bool]$full } else { $null })
     }
 }
@@ -915,9 +923,15 @@ function Invoke-LinkWatch {
         if ($null -ne $State.WarnMinute -and ($State.Minute - $State.WarnMinute) -lt $script:LinkWarnEveryMinutes) { return }
     }
     $link = Read-LinkState -Name $Config.LanAdapter
-    if (-not $link.Up -or $null -eq $link.SpeedBps) { return }   # judged once it is up
+    if (-not $link.Up) { return }   # judged once it is up
     $first = -not $State.Judged
     $State.Judged = $true
+    if ($null -eq $link.SpeedBps) {
+        # Up with no speed read: logged once, then the .NET speed watches
+        # (no CIM read a minute, #312).
+        if ($first) { Write-HealLog -Path $Log -Message "link up on '$($Config.LanAdapter)', its speed not reported: not judged" }
+        return
+    }
     $fault = Get-LinkFault -SpeedBps $link.SpeedBps -FullDuplex $link.FullDuplex
     if ($fault -eq '') {
         if ($first) { Write-HealLog -Path $Log -Message "link ok: $(Format-Link -Link $link) on '$($Config.LanAdapter)'" }
