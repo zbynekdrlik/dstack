@@ -81,10 +81,10 @@ pub struct PumpStats {
     pub(super) process_cpu_ns: Peak,
     pub(super) cpu_measured: AtomicBool,
     /// Each pass's wall time, from its clock read to the next sleep's ask
-    /// (every block and drain it ran and the time between them), and its
-    /// thread CPU time in ns plus 1 (0: unmeasured), dstack #408.
-    pub(super) pass_ns: Peak,
-    pub(super) pass_cpu_ns: Peak,
+    /// (every block and drain it ran and the time between them), with its
+    /// own thread CPU time, one word a pass ([`pass_word`], dstack #408):
+    /// the peak is the longest pass and that pass's CPU time.
+    pub(super) pass: Peak,
     /// The pump reads or writes any channel ([`PumpStats::for_map`], dstack
     /// #461): a pump with none (dsend's, whose TX thread fills L and R, on a
     /// device with no RX channel) loses no audio when it re-bootstraps.
@@ -226,8 +226,7 @@ impl PumpStats {
             drain_datagrams: Peak::default(),
             process_cpu_ns: Peak::default(),
             cpu_measured: AtomicBool::new(false),
-            pass_ns: Peak::default(),
-            pass_cpu_ns: Peak::default(),
+            pass: Peak::default(),
             owns_channels: true,
         }
     }
@@ -280,8 +279,7 @@ impl PumpStats {
     /// pump thread (dstack #408): a pass far longer than its CPU time was
     /// not run between its blocks, where no block's peak sees it.
     pub(crate) fn passed(&self, wall_ns: u64, cpu_ns: Option<u64>) {
-        self.pass_ns.record(wall_ns);
-        self.pass_cpu_ns.record(cpu_word(cpu_ns));
+        self.pass.record(pass_word(wall_ns, cpu_ns));
     }
 
     /// A sleep that returned `ns` past its target (the pump thread; dstack
@@ -326,13 +324,14 @@ impl PumpStats {
     /// #354).
     pub(crate) fn take_second_split(&self) -> SecondSplit {
         let cpu = self.process_cpu_ns.take_second() / 1_000;
+        let pass = self.pass.take_second();
         SecondSplit {
             oversleep_us: self.oversleep_ns.take_second() / 1_000,
             drain_us: self.drain_ns.take_second() / 1_000,
             drain_datagrams: self.drain_datagrams.take_second(),
             process_cpu_us: self.cpu_measured.load(Ordering::Relaxed).then_some(cpu),
-            pass_us: self.pass_ns.take_second() / 1_000,
-            pass_cpu_us: cpu_us(self.pass_cpu_ns.take_second()),
+            pass_us: pass_wall_us(pass),
+            pass_cpu_us: pass_cpu_us(pass),
         }
     }
 
@@ -493,20 +492,34 @@ impl PumpStats {
                 .cpu_measured
                 .load(Ordering::Relaxed)
                 .then(|| self.process_cpu_ns.max() / 1_000),
-            pass_max_us: self.pass_ns.max() / 1_000,
-            pass_max_cpu_us: cpu_us(self.pass_cpu_ns.max()),
+            pass_max_us: pass_wall_us(self.pass.max()),
+            pass_max_cpu_us: pass_cpu_us(self.pass.max()),
         }
     }
 }
 
-/// A CPU time's peak word: ns plus 1, 0 for `None` (unmeasured), so
-/// "measured" rides in the peak itself (dstack #408, as the TX thread's).
-fn cpu_word(cpu_ns: Option<u64>) -> u64 {
-    cpu_ns.map_or(0, |ns| ns.saturating_add(1))
+/// The largest whole µs a half of a pass word holds.
+const PASS_HALF_MAX: u64 = 0xffff_fffe;
+
+/// A pass's peak word (dstack #408): its wall time in whole µs in the high
+/// half, its own thread CPU time in whole µs plus 1 in the low half (0:
+/// unmeasured), each capped at [`PASS_HALF_MAX`]. One `fetch_max` on it
+/// keeps the longest pass with that pass's CPU time, never another
+/// pass's; a tie on the wall time keeps the larger CPU time.
+pub(super) fn pass_word(wall_ns: u64, cpu_ns: Option<u64>) -> u64 {
+    let wall = (wall_ns / 1_000).min(PASS_HALF_MAX);
+    let cpu = cpu_ns.map_or(0, |ns| (ns / 1_000).min(PASS_HALF_MAX) + 1);
+    // The halves are disjoint: a sum, not an `|` (whose `^` mutant gives
+    // the same word).
+    (wall << 32) + cpu
 }
 
-/// A peak word back as whole µs, `None` when nothing measured was
-/// recorded.
-fn cpu_us(word: u64) -> Option<u64> {
-    word.checked_sub(1).map(|ns| ns / 1_000)
+/// A pass word's wall time, whole µs.
+pub(super) fn pass_wall_us(word: u64) -> u64 {
+    word >> 32
+}
+
+/// A pass word's CPU time, whole µs; `None` when unmeasured.
+pub(super) fn pass_cpu_us(word: u64) -> Option<u64> {
+    (word & 0xffff_ffff).checked_sub(1)
 }

@@ -35,7 +35,8 @@ fn the_engine_status_names_the_causes_the_wakes_and_the_threads() {
     stats.drained(74_999, 34);
     stats.drained(9_000, 4);
     stats.record_cpu(81_500);
-    // dstack #408: the longest pass and the largest pass's CPU time.
+    // dstack #408: the longest pass with its own CPU time, never the
+    // larger CPU time of a shorter pass.
     stats.passed(2_400_999, Some(150_999));
     stats.passed(900_000, Some(880_000));
     let wakes = stats.wakes();
@@ -72,7 +73,7 @@ fn the_engine_status_names_the_causes_the_wakes_and_the_threads() {
          \"play_at_steps\":1,\"play_at_max_dev_us\":1500,\"writes_after_send\":3,\"wake_behind_max_us\":12345,\
          \"wake_behind_minute_max_us\":12345,\"oversleep_max_us\":8551,\"drain_max_us\":74,\
          \"drain_max_datagrams\":34,\"max_process_cpu_us\":81,\"pass_max_us\":2400,\
-         \"pass_max_cpu_us\":880,\"wake_behind_buckets\":[1,1,0,0,0,1,0,0],\
+         \"pass_max_cpu_us\":150,\"wake_behind_buckets\":[1,1,0,0,0,1,0,0],\
          \"late_wakes\":2,\"late_wakes_recent\":[\
          {\"unix_ms\":1794000000123,\"behind_us\":12345,\"rebootstrap\":1,\"oversleep_us\":12300},\
          {\"unix_ms\":1794000000456,\"behind_us\":700,\"rebootstrap\":0}],\
