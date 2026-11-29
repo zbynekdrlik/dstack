@@ -63,8 +63,10 @@
 #
 # The link watch (#465): the loop also judges the LAN adapter's negotiated
 # link (under 1 Gbps or half duplex is a fault) when it starts and then from
-# a .NET speed read each minute; in layout A it restarts the adapter once
-# per loop process and logs the link before and after (see Invoke-LinkWatch).
+# a .NET speed read each minute; in layout A, within the first 15 minutes
+# after a boot, it restarts the adapter once per boot and logs the link
+# before and after; a fault later, during operation, is only logged (see
+# Invoke-LinkWatch).
 #
 # Modes:
 #   lan-selfheal.ps1                  one full check (a manual run)
@@ -810,13 +812,23 @@ function Get-QuickLegFault {
 # adapter restart 17 min later). The loop reads the LAN adapter's link once
 # when it starts (one Get-NetAdapter, the CIM read) and then only its .NET
 # speed each minute; a link under 1 Gbps or at half duplex is logged, and in
-# layout A (the LAN is the physical adapter) restarted once per loop process,
-# with the link before and after in the log. A virtual VLAN adapter and the
+# layout A (the LAN is the physical adapter) within the first 15 minutes
+# after a boot restarted once per boot, with the link before and after in
+# the log; later only logged. A virtual VLAN adapter and the
 # Dante adapter are never restarted (#239); layout B gets the WARN only.
 
 $script:LinkFloorBps = 1000000000
 $script:LinkWarnEveryMinutes = 60
 $script:LinkUpWaitSeconds = 30
+# The restart is a boot-time repair only (songplayer's review, 29.11): within
+# the first LinkBootWindowSeconds after the boot, once per boot (a marker
+# file keeps the boot's time, so a loop the watchdog starts again cannot
+# repeat it). A link that drops later, during operation, is only logged:
+# a restart then would take the Dante VLAN adapter down mid-event.
+$script:LinkBootWindowSeconds = 900
+# Two reads of the boot's time (now less the uptime) within this many
+# seconds are the same boot.
+$script:LinkBootSlackSeconds = 120
 
 function Format-LinkSpeed {
     # A link speed in bits/s as Get-NetAdapter's LinkSpeed writes it, from
@@ -858,6 +870,35 @@ function Get-LinkAction {
     if ($CanRestart -and -not $Restarted) { return 'restart' }
     if ($null -eq $SinceWarn -or [int]$SinceWarn -ge $script:LinkWarnEveryMinutes) { return 'warn' }
     'none'
+}
+
+function Test-SameBoot {
+    # Whether two boot times (unix s) are the same boot.
+    param([Parameter(Mandatory)][long]$Saved, [Parameter(Mandatory)][long]$Now)
+    [math]::Abs($Now - $Saved) -lt $script:LinkBootSlackSeconds
+}
+
+function Test-LinkRestartAllowed {
+    # The restart's conditions: layout A (the LAN is the physical adapter),
+    # not a virtual VLAN adapter (#239), within the boot window, and not
+    # done yet in this boot.
+    param([bool]$LayoutA, [bool]$Virtual, [long]$UptimeSeconds, [bool]$DoneThisBoot)
+    $LayoutA -and -not $Virtual -and ($UptimeSeconds -le $script:LinkBootWindowSeconds) -and -not $DoneThisBoot
+}
+
+function Get-UptimeSeconds {
+    # Seconds since the boot: the performance counter starts at the boot.
+    [long]([System.Diagnostics.Stopwatch]::GetTimestamp() / [System.Diagnostics.Stopwatch]::Frequency)
+}
+
+function Read-LinkBoot {
+    # The boot (unix s) whose one restart is used, $null when none is kept.
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $t = (Get-Content -LiteralPath $Path -Raw).Trim()
+    $v = 0L
+    if ([long]::TryParse($t, [ref]$v)) { return $v }
+    $null
 }
 
 function New-LinkState {
@@ -938,11 +979,17 @@ function Invoke-LinkWatch {
         return
     }
     $virtual = Test-VirtualVlanAdapter -InterfaceDescription (Get-AdapterDescription -Adapter $link.Adapter)
-    $can = ($Config.LanVlanId -eq 0) -and -not $virtual
+    $uptime = Get-UptimeSeconds
+    $boot = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $uptime
+    $marker = Join-Path (Split-Path -Parent $Log) 'lan-selfheal.link-boot.txt'
+    $saved = Read-LinkBoot -Path $marker
+    $done = $State.Restarted -or ($null -ne $saved -and (Test-SameBoot -Saved $saved -Now $boot))
+    $can = Test-LinkRestartAllowed -LayoutA ($Config.LanVlanId -eq 0) -Virtual $virtual -UptimeSeconds $uptime -DoneThisBoot $done
     $since = if ($null -eq $State.WarnMinute) { $null } else { $State.Minute - $State.WarnMinute }
-    switch (Get-LinkAction -Fault $fault -CanRestart $can -Restarted $State.Restarted -SinceWarn $since) {
+    switch (Get-LinkAction -Fault $fault -CanRestart $can -Restarted $done -SinceWarn $since) {
         'restart' {
             $State.Restarted = $true
+            Set-Content -LiteralPath $marker -Value ([string]$boot) -Encoding ASCII
             Write-HealLog -Path $Log -Message ("WARN link: $fault on '$($Config.LanAdapter)' ($(Format-Link -Link $link)); " +
                 'restarting the adapter once (#465)')
             Assert-NotDanteTarget -Target $Config.LanAdapter -DanteAdapter $Config.DanteAdapter
@@ -964,7 +1011,10 @@ function Invoke-LinkWatch {
         }
         'warn' {
             $State.WarnMinute = $State.Minute
-            $why = if ($State.Restarted) { 'its one restart is used' } elseif ($virtual) { 'a virtual VLAN adapter is never restarted' } else { "layout B (lanVlanId $($Config.LanVlanId)): the physical adapter carries Dante" }
+            $why = if ($done) { 'its one restart after this boot is used' }
+            elseif ($virtual) { 'a virtual VLAN adapter is never restarted' }
+            elseif ($Config.LanVlanId -ne 0) { "layout B (lanVlanId $($Config.LanVlanId)): the physical adapter carries Dante" }
+            else { "$([long]($uptime / 60)) minutes after the boot: a restart is a boot-time repair only (the first $($script:LinkBootWindowSeconds / 60) minutes), never during operation" }
             Write-HealLog -Path $Log -Message "WARN link: $fault on '$($Config.LanAdapter)' ($(Format-Link -Link $link)); not restarted: $why (#465)"
         }
     }

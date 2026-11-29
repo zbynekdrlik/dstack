@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.238
+
+- **lan-selfheal's link restart is a boot-time repair only (#465, songplayer's review of 0.6.237).** In 0.6.237 a link that fell under 1 Gbps at any time could restart the LAN adapter. In layout A that takes the Dante VLAN adapter down for seconds, camera-box measured about 8 s, so it could happen mid-event. A loop that the watchdog started again could also restart a second time. Now the restart comes only within the first 15 minutes after the boot and only once per boot: `lan-selfheal.link-boot.txt` beside the log keeps the boot's time, and a new loop process in the same boot reads it. A link that drops later, during operation, only logs `WARN link: ... not restarted: <N> minutes after the boot: a restart is a boot-time repair only (the first 15 minutes), never during operation`, at most once an hour.
+- **No library or latency change.** Consumers: nothing to move for. Install the 0.6.238 copy, never 0.6.237's.
+
 ## 0.6.237
 
 - **LAN self-heal watches the NIC's link after every boot (#465, `tools/windows/lan-selfheal.ps1`).** resolume-pp came up at 100 Mbps half duplex after its 28.11.2026 power-on (the switch port at 100 Mbps full: a duplex mismatch). SongPlayer's Dante audio reached dsg late, 13988-31594 `rx_late` a minute, for 17 minutes until a manual adapter restart, and nothing ran the checker's `link:speed`/`link:duplex` rows by itself.
