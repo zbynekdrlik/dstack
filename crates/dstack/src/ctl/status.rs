@@ -294,7 +294,10 @@ impl Json {
 ///   `drain_max_us` and `drain_max_datagrams` (the longest socket drain
 ///   before a block, the most datagrams one drain read), `max_process_cpu_us`
 ///   (the largest block's thread CPU time; absent where unmeasured, off
-///   Linux and Windows x86_64); `wake_behind_buckets`
+///   Linux and Windows x86_64), `pass_max_us` and `pass_max_cpu_us` (the
+///   longest pass from its clock read to its sleep's ask and the largest
+///   pass's thread CPU time, the latter absent where unmeasured; dstack
+///   #408); `wake_behind_buckets`
 ///   (8 counts: under 0.5, 1, 2, 5, 10, 20, 50 ms, and 50 ms or more),
 ///   `late_wakes` (wakes one block or more behind), `late_wakes_recent`
 ///   (the last 32 of them, oldest first: `unix_ms` UTC, `behind_us`,
@@ -847,6 +850,10 @@ fn engine_part(j: &mut Json, media: &Media) {
     j.num("drain_max_datagrams", v.drain_max_datagrams);
     if let Some(us) = v.max_process_cpu_us {
         j.num("max_process_cpu_us", us);
+    }
+    j.num("pass_max_us", v.pass_max_us);
+    if let Some(us) = v.pass_max_cpu_us {
+        j.num("pass_max_cpu_us", us);
     }
     wakes_part(j, stats.wakes());
     threads_part(j, &media.tx.scheduling().threads());

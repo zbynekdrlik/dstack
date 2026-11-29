@@ -80,6 +80,11 @@ pub struct PumpStats {
     pub(super) drain_datagrams: Peak,
     pub(super) process_cpu_ns: Peak,
     pub(super) cpu_measured: AtomicBool,
+    /// Each pass's wall time, from its clock read to the next sleep's ask
+    /// (every block and drain it ran and the time between them), and its
+    /// thread CPU time in ns plus 1 (0: unmeasured), dstack #408.
+    pub(super) pass_ns: Peak,
+    pub(super) pass_cpu_ns: Peak,
     /// The pump reads or writes any channel ([`PumpStats::for_map`], dstack
     /// #461): a pump with none (dsend's, whose TX thread fills L and R, on a
     /// device with no RX channel) loses no audio when it re-bootstraps.
@@ -98,6 +103,10 @@ pub struct SecondSplit {
     /// The largest block's thread CPU time, whole µs (`None` where
     /// unmeasured: off Linux and Windows x86_64).
     pub process_cpu_us: Option<u64>,
+    /// The longest pass, whole µs (from its clock read to its sleep's ask,
+    /// dstack #408), and its thread CPU time's peak (`None`: unmeasured).
+    pub pass_us: u64,
+    pub pass_cpu_us: Option<u64>,
 }
 
 /// The pump's numbers for the device's control socket (numbers only).
@@ -165,6 +174,16 @@ pub struct PumpView {
     /// kernels that do not split them, [`super::split`]). `None` where
     /// unmeasured (off Linux and Windows x86_64).
     pub max_process_cpu_us: Option<u64>,
+    /// The longest pass since the start, whole µs: from the pass's clock
+    /// read to its sleep's ask, every block and drain in it and the time
+    /// between them (dstack #408). A late wake whose sleep measured no
+    /// oversleep (asked for a time already past) with this near its
+    /// `wake_behind` lost the time in the pass before it ...
+    pub pass_max_us: u64,
+    /// ... and the largest pass's thread CPU time, whole µs: far under
+    /// `pass_max_us`, the thread was not run in that pass. `None` where
+    /// unmeasured.
+    pub pass_max_cpu_us: Option<u64>,
 }
 
 impl PumpStats {
@@ -207,6 +226,8 @@ impl PumpStats {
             drain_datagrams: Peak::default(),
             process_cpu_ns: Peak::default(),
             cpu_measured: AtomicBool::new(false),
+            pass_ns: Peak::default(),
+            pass_cpu_ns: Peak::default(),
             owns_channels: true,
         }
     }
@@ -252,6 +273,15 @@ impl PumpStats {
     pub(crate) fn record_cpu(&self, cpu_ns: u64) {
         self.process_cpu_ns.record(cpu_ns);
         self.cpu_measured.store(true, Ordering::Relaxed);
+    }
+
+    /// A pass that took `wall_ns` from its clock read to its sleep's ask
+    /// and `cpu_ns` of the thread's CPU time (`None`: unmeasured), the
+    /// pump thread (dstack #408): a pass far longer than its CPU time was
+    /// not run between its blocks, where no block's peak sees it.
+    pub(crate) fn passed(&self, wall_ns: u64, cpu_ns: Option<u64>) {
+        self.pass_ns.record(wall_ns);
+        self.pass_cpu_ns.record(cpu_word(cpu_ns));
     }
 
     /// A sleep that returned `ns` past its target (the pump thread; dstack
@@ -301,6 +331,8 @@ impl PumpStats {
             drain_us: self.drain_ns.take_second() / 1_000,
             drain_datagrams: self.drain_datagrams.take_second(),
             process_cpu_us: self.cpu_measured.load(Ordering::Relaxed).then_some(cpu),
+            pass_us: self.pass_ns.take_second() / 1_000,
+            pass_cpu_us: cpu_us(self.pass_cpu_ns.take_second()),
         }
     }
 
@@ -461,6 +493,20 @@ impl PumpStats {
                 .cpu_measured
                 .load(Ordering::Relaxed)
                 .then(|| self.process_cpu_ns.max() / 1_000),
+            pass_max_us: self.pass_ns.max() / 1_000,
+            pass_max_cpu_us: cpu_us(self.pass_cpu_ns.max()),
         }
     }
+}
+
+/// A CPU time's peak word: ns plus 1, 0 for `None` (unmeasured), so
+/// "measured" rides in the peak itself (dstack #408, as the TX thread's).
+fn cpu_word(cpu_ns: Option<u64>) -> u64 {
+    cpu_ns.map_or(0, |ns| ns.saturating_add(1))
+}
+
+/// A peak word back as whole µs, `None` when nothing measured was
+/// recorded.
+fn cpu_us(word: u64) -> Option<u64> {
+    word.checked_sub(1).map(|ns| ns / 1_000)
 }

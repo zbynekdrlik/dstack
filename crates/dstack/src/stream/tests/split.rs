@@ -50,6 +50,82 @@ fn a_sleep_records_how_late_it_returned() {
     assert_eq!(s.take_second_split().oversleep_us, 0, "afresh");
 }
 
+/// dstack #408: a pass from its clock read to its sleep's ask records
+/// its wall time and its thread CPU time, on one epoch only; an unread
+/// ask, a new epoch and an ask before the read record none, and a CPU
+/// time not read leaves the CPU peak unmeasured.
+#[test]
+fn a_pass_records_its_wall_and_cpu_time() {
+    let r = rig(Map::default(), &[], &[]);
+    let v = r.stats.view();
+    assert_eq!((v.pass_max_us, v.pass_max_cpu_us), (0, None), "none yet");
+    // Its CPU time unread: the wall time alone.
+    r.pump
+        .passed(10_000_000, Some(10_700_999), true, None, Some(5));
+    let v = r.stats.view();
+    assert_eq!((v.pass_max_us, v.pass_max_cpu_us), (700, None));
+    // 20.343 ms from the read to the ask, 153 us of CPU in it.
+    r.pump.passed(
+        10_000_000,
+        Some(30_343_999),
+        true,
+        Some(1_000_000),
+        Some(1_153_999),
+    );
+    // None of these is a pass: no ask, a new epoch, an ask before the
+    // read.
+    r.pump.passed(0, None, true, Some(0), Some(90_000_000));
+    r.pump
+        .passed(0, Some(90_000_000), false, Some(0), Some(90_000_000));
+    r.pump.passed(
+        10_000_001,
+        Some(10_000_000),
+        true,
+        Some(0),
+        Some(90_000_000),
+    );
+    let v = r.stats.view();
+    assert_eq!((v.pass_max_us, v.pass_max_cpu_us), (20_343, Some(153)));
+    let second = r.stats.take_second_split();
+    assert_eq!((second.pass_us, second.pass_cpu_us), (20_343, Some(153)));
+    let second = r.stats.take_second_split();
+    assert_eq!((second.pass_us, second.pass_cpu_us), (0, None), "afresh");
+    // A pass of 0 CPU is measured: 0, not unmeasured.
+    r.pump.passed(5, Some(5), true, Some(7), Some(7));
+    let second = r.stats.take_second_split();
+    assert_eq!((second.pass_us, second.pass_cpu_us), (0, Some(0)));
+}
+
+/// dstack #408, the pump thread's wiring: each pass is recorded, from
+/// its clock read to its sleep's ask, with its CPU time where the OS
+/// gives one (Linux, Windows x86_64).
+#[test]
+fn the_pump_thread_records_its_passes() {
+    use crate::clock::{SkewedClock, TestClockPpm, app_monotonic_ns};
+    use std::sync::atomic::AtomicBool;
+    let r = rig(Map::default(), &[], &[]);
+    let stats = Arc::clone(&r.stats);
+    let clock: Arc<dyn PtpClock> =
+        Arc::new(SkewedClock::new(app_monotonic_ns(), 0, TestClockPpm(0.0)));
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread = spawn(clock, r.pump, Arc::clone(&stop)).unwrap();
+    let began = Instant::now();
+    let mut passed = false;
+    while !passed && began.elapsed() < BOUND {
+        std::thread::sleep(Duration::from_millis(20));
+        let v = stats.view();
+        passed = v.pass_max_us > 0
+            && (v.pass_max_cpu_us.is_some()
+                || !cfg!(any(
+                    target_os = "linux",
+                    all(windows, target_arch = "x86_64")
+                )));
+    }
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    thread.join().unwrap();
+    assert!(passed, "no pass recorded: {:?}", stats.view());
+}
+
 /// The pump thread records its sleeps: a pump on a running clock has
 /// slept within the bound (a wake reads the clock after its target, so
 /// the peak is above 0; its size is the scheduler's, so the test proves
