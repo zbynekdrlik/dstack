@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.240
+
+- **lan-selfheal never restarts a healthy LAN adapter for a router outage (#465, songplayer's review).** Before, a LAN repair after `thresholdMinutes` failed minutes restarted the adapter once per 30 min even when it was up with a usable address and the fault was past the PC (the router or the switch). In layout A that also restarts the Dante VLAN adapter on top: a working Dante leg went down mid-event, for nothing. Now such a minute logs `Restart: skipped, adapter healthy with a usable address: the fault is past the PC, never restarted for it`. A restart still comes when a repair step changed the adapter (enable, VLAN ID, binding, DHCP), and without a usable address (a DHCP outage) at most once per 30 min.
+- **No library or latency change.** Consumers: nothing to move for. Rig PCs install the 0.6.240 copy (`-Mode install`).
+
 ## 0.6.239
 
 - **The RX gap warning dates its loss (#408).** `RX packets missing from a flow: with no socket drops they never reached our socket` is a once-a-second count. It comes about the flow's latency to 1 s after the loss, and it gave no time. On 29.11.2026 camera-box's stream-pp A/B runs therefore could not line its three gaps up with `rx_missed` and the JPEG XS loss to the millisecond. It now ends with `last_lost_unix_ms=<ms|->`: the newest lost packet's own time on the wall clock, from its media position against the media clock's now. It reads `-` when the clock is not read, or when the position is ahead of now or over 60 s behind it (another time base).
