@@ -413,3 +413,43 @@ fn the_rx_minute_watch_gives_each_flow_s_hole_rises() {
     assert_eq!(w.rebootstraps_rose(1), 0, "an engine attached anew");
     assert_eq!(w.rebootstraps_rose(3), 2);
 }
+
+/// dstack #408: a lost packet's wall time from its media position, and no
+/// date for a position ahead of now, past the age bound or unread.
+#[test]
+fn a_lost_packet_is_dated_on_the_wall_clock() {
+    use super::{LOST_AGE_MAX_MS, lost_unix_ms};
+    let wall = 1_800_000_000_000;
+    // 48000 samples behind at 48 kHz: 1 s before the wall read.
+    assert_eq!(
+        lost_unix_ms(Some(1_000), Some(49_000), 48_000, wall),
+        Some(wall - 1_000)
+    );
+    // 47 samples is 0.979 ms: whole ms, rounded down.
+    assert_eq!(
+        lost_unix_ms(Some(1_000), Some(1_047), 48_000, wall),
+        Some(wall)
+    );
+    assert_eq!(
+        lost_unix_ms(Some(1_000), Some(1_048), 48_000, wall),
+        Some(wall - 1)
+    );
+    // The same position as now: 0 ms.
+    assert_eq!(lost_unix_ms(Some(5), Some(5), 96_000, wall), Some(wall));
+    // At the bound and one ms past it.
+    let bound = LOST_AGE_MAX_MS * 48;
+    assert_eq!(
+        lost_unix_ms(Some(0), Some(bound), 48_000, wall),
+        Some(wall - LOST_AGE_MAX_MS)
+    );
+    assert_eq!(lost_unix_ms(Some(0), Some(bound + 48), 48_000, wall), None);
+    // Ahead of now, unread, no clock.
+    assert_eq!(lost_unix_ms(Some(10), Some(9), 48_000, wall), None);
+    assert_eq!(lost_unix_ms(None, Some(9), 48_000, wall), None);
+    assert_eq!(lost_unix_ms(Some(1), None, 48_000, wall), None);
+    // A rate of 0 (never configured) reads as 1, never a division by 0.
+    assert_eq!(
+        lost_unix_ms(Some(0), Some(30), 0, wall),
+        Some(wall - 30_000)
+    );
+}

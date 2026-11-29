@@ -77,4 +77,11 @@ pub(super) struct Keep {
 pub(super) fn count_lost(stats: &RxStats, lost: Lost) {
     stats.gaps.fetch_add(lost.holes, Ordering::Relaxed);
     stats.gap_frames.fetch_add(lost.frames, Ordering::Relaxed);
+    // dstack #408: the newest lost hole's start, plus 1 (0: none yet). A
+    // store, never a max: a new time base must not keep an old one (#379).
+    if let Some(start) = lost.newest {
+        stats
+            .last_lost
+            .store(start.saturating_add(1), Ordering::Relaxed);
+    }
 }

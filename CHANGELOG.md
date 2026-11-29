@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.239
+
+- **The RX gap warning dates its loss (#408).** `RX packets missing from a flow: with no socket drops they never reached our socket` is a once-a-second count. It comes about the flow's latency to 1 s after the loss, and it gave no time. On 29.11.2026 camera-box's stream-pp A/B runs therefore could not line its three gaps up with `rx_missed` and the JPEG XS loss to the millisecond. It now ends with `last_lost_unix_ms=<ms|->`: the newest lost packet's own time on the wall clock, from its media position against the media clock's now. It reads `-` when the clock is not read, or when the position is ahead of now or over 60 s behind it (another time base).
+  - API: `RxCounts::last_lost_at: Option<u64>` (the newest lost run's start, samples; new field: a struct literal adds it), `RxShared::rate()`, `RxWatch::watch_at` (`watch` keeps its signature, with no date), `media::late::lost_unix_ms`, `media::late::LOST_AGE_MAX_MS`, `holes::Lost::newest` (not part of `Lost`'s equality).
+- **No latency change.** Consumers: a log reader that matched the warning's line end now sees one more field after `socket_drops`.
+
 ## 0.6.238
 
 - **lan-selfheal's link restart is a boot-time repair only (#465, songplayer's review of 0.6.237).** In 0.6.237 a link that fell under 1 Gbps at any time could restart the LAN adapter. In layout A that takes the Dante VLAN adapter down for seconds, camera-box measured about 8 s, so it could happen mid-event. A loop that the watchdog started again could also restart a second time. Now the restart comes only within the first 15 minutes after the boot and only once per boot: `lan-selfheal.link-boot.txt` beside the log keeps the boot's time, and a new loop process in the same boot reads it. A link that drops later, during operation, only logs `WARN link: ... not restarted: <N> minutes after the boot: a restart is a boot-time repair only (the first 15 minutes), never during operation`, at most once an hour.

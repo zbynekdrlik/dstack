@@ -401,6 +401,7 @@ impl RxShared {
             reordered: get(&l.reordered),
             gaps: get(&l.gaps),
             gap_frames: get(&l.gap_frames),
+            last_lost_at: get(&l.last_lost).checked_sub(1),
             late: get(&l.late),
             late_at_read: get(&l.late_at_read),
             wire_late: get(&l.wire_late),
@@ -593,6 +594,11 @@ impl RxShared {
 
     /// The control side's clock and the thread's for keepalives: ns since
     /// this state was built.
+    /// The device's sample rate.
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
     pub fn now_ns(&self) -> u64 {
         u64::try_from(self.base.elapsed().as_nanos()).unwrap_or(u64::MAX)
     }

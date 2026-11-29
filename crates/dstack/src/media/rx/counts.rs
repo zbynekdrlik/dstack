@@ -24,6 +24,9 @@ pub(super) struct RxStats {
     pub(super) reordered: AtomicU64,
     pub(super) gaps: AtomicU64,
     pub(super) gap_frames: AtomicU64,
+    /// The newest lost hole's start, samples, plus 1; 0 before any
+    /// (dstack #408).
+    pub(super) last_lost: AtomicU64,
     pub(super) late: AtomicU64,
     pub(super) late_at_read: AtomicU64,
     /// Packets already late when the kernel received them.
@@ -134,6 +137,9 @@ pub struct RxCounts {
     pub gaps: u64,
     /// The frames of those runs.
     pub gap_frames: u64,
+    /// The newest of those runs' start, samples on the flow's media
+    /// timeline (dstack #408); `None` before any.
+    pub last_lost_at: Option<u64>,
     /// Packets whose first frame was later than the flow's playout plus
     /// the pump's block: the most a block's read can wait.
     pub late: u64,

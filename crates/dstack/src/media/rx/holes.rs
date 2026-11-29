@@ -23,16 +23,29 @@ use crate::media::ring::went_back;
 pub const HOLES: usize = 16;
 
 /// Holes given up as lost, and their frames.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Lost {
     pub holes: u64,
     pub frames: u64,
+    /// The start of the newest hole lost here, samples (dstack #408: the
+    /// RX loss warning dates its loss by it); `None` with none lost. Not
+    /// part of the equality: it says when, not how much.
+    pub newest: Option<u64>,
 }
+
+impl PartialEq for Lost {
+    fn eq(&self, other: &Lost) -> bool {
+        (self.holes, self.frames) == (other.holes, other.frames)
+    }
+}
+
+impl Eq for Lost {}
 
 impl Lost {
     fn add(&mut self, (start, end): (u64, u64)) {
         self.holes += 1;
         self.frames += end - start;
+        self.newest = Some(self.newest.map_or(start, |n| n.max(start)));
     }
 }
 
