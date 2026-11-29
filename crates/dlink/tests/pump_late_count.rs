@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use dlink::{Block, Clock, Config, Link, Map, Place, Ports, Process, Stopped, SubStatus};
+use dstack::media::tx::MAX_FLOWS;
 
 /// Loopback (dstack #366): nothing this test sends leaves the box.
 fn test_ipv4() -> std::net::Ipv4Addr {
@@ -162,6 +163,15 @@ fn a_pump_late_within_its_margin_counts_no_packet_late_that_came_in_time() {
         let ring = rx.rings()[0].counters();
         ring.holes - ring.late
     };
+    // The silence the sender's TX thread sent (its lanes' `holes`: engine
+    // ring positions its own pump left unwritten, whole packets the
+    // receiver writes as zeros, no RX hole): the sender's, never ours.
+    let sent_silence = || -> u64 {
+        (0..MAX_FLOWS)
+            .map(|s| sender.media().tx.lane(s).holes)
+            .sum()
+    };
+    let mut silence_at_judge = 0;
     let first = (rx.lane(0), pump(), naps.load(Ordering::Relaxed));
     let mut seconds = String::new();
     let mut last = first.0;
@@ -170,6 +180,7 @@ fn a_pump_late_within_its_margin_counts_no_packet_late_that_came_in_time() {
         std::thread::sleep(Duration::from_secs(1));
         if s == SETTLE_SECONDS {
             unwritten_at_judge = unwritten();
+            silence_at_judge = sent_silence();
             judge.store(1, Ordering::Relaxed);
         }
         let c = rx.lane(0);
@@ -191,6 +202,8 @@ fn a_pump_late_within_its_margin_counts_no_packet_late_that_came_in_time() {
     }
     judge.store(0, Ordering::Relaxed);
     let sender_holes = unwritten() - unwritten_at_judge;
+    let sender_silence = sent_silence() - silence_at_judge;
+    let sender_pump = sender.media().engine();
     let (c, p) = (rx.lane(0), pump());
     let channel = receiver.rx_channels().remove(0);
     assert_eq!((sender.ended(), receiver.ended()), (None, None));
@@ -200,7 +213,7 @@ fn a_pump_late_within_its_margin_counts_no_packet_late_that_came_in_time() {
     let naps = naps.load(Ordering::Relaxed) - first_naps;
     let (on, off) = (on.load(Ordering::Relaxed), off.load(Ordering::Relaxed));
     let window = format!(
-        "P {} ns, W {} samples; per second:\n{seconds}the slot {c:?}, the pump {p:?}, {channel:?}",
+        "P {} ns, W {} samples; per second:\n{seconds}the slot {c:?}, the pump {p:?}, {channel:?}, the sender's silence {sender_silence}, the sender's pump {sender_pump:?}",
         split.latency_ns, split.margin
     );
     // The window held the late wakes the field had, and nothing worse: no
@@ -228,11 +241,13 @@ fn a_pump_late_within_its_margin_counts_no_packet_late_that_came_in_time() {
         (0, 0),
         "late packets, packets written behind the reader: {window}"
     );
-    // The tone whole but for what the sender never sent (its holes, a
-    // block's slack each side of the judged window's edges).
+    // The tone whole but for what the sender never sent (the ring's holes
+    // never written) or sent as silence (its own pump's late blocks, #408:
+    // two CI failures, v0.6.237/238), a block's slack each side of the
+    // judged window's edges.
     let slack = 2 * 128;
     assert!(
-        off <= sender_holes + slack,
-        "{off} samples off the level, the sender's holes {sender_holes}: {window}"
+        off <= sender_holes + sender_silence + slack,
+        "{off} samples off the level, the sender's holes {sender_holes}, its silence {sender_silence}: {window}"
     );
 }
