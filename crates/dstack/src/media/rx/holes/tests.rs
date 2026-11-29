@@ -1,7 +1,11 @@
 use super::*;
 
 fn lost(holes: u64, frames: u64) -> Lost {
-    Lost { holes, frames }
+    Lost {
+        holes,
+        frames,
+        newest: None,
+    }
 }
 
 #[test]
@@ -229,4 +233,42 @@ fn a_flow_starts_over_when_the_clock_goes_a_ring_past_its_end() {
     let mut end = Some(now - ring);
     assert_eq!(follow_clock(&mut end, &mut h, now, 0), lost(1, 32));
     assert_eq!((end, h.open_holes().len()), (None, 0));
+}
+
+/// dstack #408: a loss carries its newest hole's start, from each way a
+/// hole is lost (expired, pushed out of a full set, cleared); none lost,
+/// none.
+#[test]
+fn a_loss_carries_its_newest_hole_s_start() {
+    let mut h = Holes::default();
+    h.open(32, 64);
+    h.open(96, 128);
+    h.open(200, 232);
+    assert_eq!(h.expire(10).newest, None);
+    assert_eq!(h.expire(128).newest, Some(96));
+    assert_eq!(h.clear().newest, Some(200));
+    let mut h = Holes::default();
+    for k in 0..HOLES as u64 {
+        h.open(100 * k, 100 * k + 10);
+    }
+    assert_eq!(
+        h.open(5_000, 5_010).newest,
+        Some(0),
+        "the oldest pushed out"
+    );
+    // The equality is the counts only.
+    assert_eq!(
+        Lost {
+            holes: 1,
+            frames: 2,
+            newest: Some(7)
+        },
+        Lost {
+            holes: 1,
+            frames: 2,
+            newest: None
+        }
+    );
+    assert_ne!(lost(1, 2), lost(1, 3));
+    assert_ne!(lost(1, 2), lost(2, 2));
 }

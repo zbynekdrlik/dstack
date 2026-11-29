@@ -1184,6 +1184,60 @@ fn our_slots_drops_read_zero_on_linux() {
     assert_eq!(s.socket_drops(), Some([0; MAX_FLOWS]));
 }
 
+/// dstack #408: the loss warning dates the newest lost packet on the wall
+/// clock, from its media position against the media clock's now; the
+/// counts keep that position. Without the media clock's now: a dash.
+#[test]
+fn the_loss_watch_dates_the_newest_lost_packet() {
+    use crate::media::late::{EVERY_NS, RxWatch};
+    let s = shared(1);
+    let mut rx = Receiver::new(Arc::clone(&s)).unwrap();
+    publish(
+        &s,
+        &[(0, plan(LOOPBACK, 1, true, 1))],
+        &[(0, RxRoute { flow: 0, slot: 0 })],
+    );
+    let t = transmitter(LOOPBACK);
+    let p0 = 1_000_000_000u64;
+    let now = ns_of(p0 + 1_000, RATE);
+    let mut watch = RxWatch::new();
+    let mut dashed = RxWatch::new();
+    assert_eq!(
+        logged_warnings(|| watch.watch_at(0, None, &s, |_| None)),
+        ""
+    );
+    assert_eq!(logged_warnings(|| dashed.watch(0, &s, |_| None)), "");
+    // Packets 0, 2 and 5: the holes at 32 and 96..160 are lost.
+    for k in [0, 2, 5] {
+        t.send_to(&packet_at(p0 + 32 * k, 1, 32), slot_addr(&s, 0))
+            .unwrap();
+    }
+    pump(&mut rx, 0, 3, Some(now), 0);
+    assert_eq!(
+        s.lane(0).last_lost_at,
+        Some(p0 + 96),
+        "the newest lost hole's start"
+    );
+    // A second of media time after the newest loss's start.
+    let media_now = p0 + 96 + u64::from(RATE);
+    let before = crate::stream::wake::unix_ms_now();
+    let log = logged_warnings(|| watch.watch_at(EVERY_NS, Some(media_now), &s, |_| None));
+    let after = crate::stream::wake::unix_ms_now();
+    let ms: u64 = log
+        .split("last_lost_unix_ms=")
+        .nth(1)
+        .and_then(|r| r.split_whitespace().next())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| panic!("no date: {log}"));
+    assert!(
+        ms >= before - 1_000 && ms <= after - 1_000,
+        "{ms} against {before}..{after} less 1 s: {log}"
+    );
+    assert!(log.contains("gaps=2 frames=96"), "{log}");
+    let log = logged_warnings(|| dashed.watch(EVERY_NS, &s, |_| None));
+    assert!(log.contains("last_lost_unix_ms=-"), "{log}");
+}
+
 /// The loss watch logs a flow's gap with its slot, count and frames.
 #[test]
 fn the_loss_watch_logs_a_gap_on_a_real_flow() {
@@ -1498,4 +1552,46 @@ fn v4(socket: &UdpSocket) -> SocketAddrV4 {
         SocketAddr::V4(a) => a,
         SocketAddr::V6(a) => panic!("not IPv4: {a}"),
     }
+}
+
+/// dstack #408 (review): the kept loss date is the newest loss, across
+/// batches: a hole pushed out of a full set after a newer one was lost is
+/// older and keeps the date; a loss on another time base (a ring or more
+/// apart, either way) replaces it, never a plain max (#379).
+#[test]
+fn the_kept_loss_date_is_the_newest_loss_on_its_time_base() {
+    use super::counts::RxStats;
+    use super::holes::Lost;
+    use super::lane::{count_lost, newer_loss};
+    use crate::media::ring::SLOTS;
+    let ring = SLOTS as u64;
+    assert!(newer_loss(None, 0));
+    assert!(newer_loss(Some(500), 501));
+    assert!(!newer_loss(Some(500), 500));
+    assert!(!newer_loss(Some(500), 0), "an older hole on the same base");
+    assert!(!newer_loss(Some(ring), 1), "less than a ring behind");
+    assert!(newer_loss(Some(ring), 0), "a ring behind: another base");
+    assert!(newer_loss(Some(0), ring), "a ring ahead");
+    let at = |n: Option<u64>| Lost {
+        holes: 1,
+        frames: 32,
+        newest: n,
+    };
+    let s = RxStats::default();
+    count_lost(&s, at(Some(500)));
+    count_lost(&s, at(Some(0)));
+    count_lost(&s, at(None));
+    assert_eq!(
+        s.last_lost.load(std::sync::atomic::Ordering::Relaxed),
+        501,
+        "the newer loss keeps its date"
+    );
+    count_lost(&s, at(Some(500 + 3 * ring)));
+    count_lost(&s, at(Some(7)));
+    assert_eq!(
+        s.last_lost.load(std::sync::atomic::Ordering::Relaxed),
+        8,
+        "a base gone back replaces it"
+    );
+    assert_eq!(s.gaps.load(std::sync::atomic::Ordering::Relaxed), 5);
 }

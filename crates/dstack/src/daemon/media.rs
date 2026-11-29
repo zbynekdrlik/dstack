@@ -697,7 +697,13 @@ impl Driver {
         self.media.step_checks();
         self.late.watch(now, &self.media.tx);
         let manager = &self.media.manager;
-        self.loss.watch(now, &self.media.rx, |slot| {
+        // dstack #408: the media clock's now dates each lost packet.
+        let media_now = self
+            .media
+            .clock
+            .now_ns()
+            .map(|ns| to_samples(ns, self.media.rx.rate()));
+        self.loss.watch_at(now, media_now, &self.media.rx, |slot| {
             lock(manager).flow_device(slot).map(str::to_owned)
         });
         let rebootstraps = self.media.engine().map(|v| v.rebootstraps);

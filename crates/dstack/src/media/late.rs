@@ -462,6 +462,21 @@ impl RxWatch {
     /// `device` (the slot's flow's, read only for a slot that lost packets)
     /// and the address its audio came from; `-` for either unknown.
     pub fn watch(&mut self, now_ns: u64, rx: &RxShared, device: impl Fn(usize) -> Option<String>) {
+        self.watch_at(now_ns, None, rx, device);
+    }
+
+    /// [`RxWatch::watch`] with the media clock's now in samples
+    /// (`media_now`, `None`: not read), so each warning also dates its
+    /// newest lost packet on the wall clock (`last_lost_unix_ms`, dstack
+    /// #408, [`lost_unix_ms`]): the warning itself comes once a second,
+    /// about the flow's latency to 1 s after the loss.
+    pub fn watch_at(
+        &mut self,
+        now_ns: u64,
+        media_now: Option<u64>,
+        rx: &RxShared,
+        device: impl Fn(usize) -> Option<String>,
+    ) {
         if self.next_ns.is_some_and(|next| now_ns < next) {
             return;
         }
@@ -473,6 +488,12 @@ impl RxWatch {
         };
         for loss in self.look(now_ns, counts) {
             let (name, source) = transmitter(rx, loss.slot, &device);
+            let at = lost_unix_ms(
+                rx.lane(loss.slot).last_lost_at,
+                media_now,
+                rx.rate(),
+                crate::stream::wake::unix_ms_now(),
+            );
             warn!(
                 device = %name,
                 source = %source,
@@ -480,11 +501,33 @@ impl RxWatch {
                 gaps = loss.gaps,
                 frames = loss.frames,
                 socket_drops = loss.drops,
+                last_lost_unix_ms = %at.map_or_else(|| "-".to_string(), |ms| ms.to_string()),
                 "RX packets missing from a flow: with no socket drops they never reached our socket"
             );
         }
     }
 }
+
+/// The newest lost packet's wall time, ms since the Unix epoch (dstack
+/// #408): its media position `last_at` (samples) taken back from the media
+/// clock's now (`media_now`, samples at `rate`) onto the wall clock read
+/// with it (`wall_ms`). `None` when either is unread, or when the position
+/// is ahead of now or more than [`LOST_AGE_MAX_MS`] behind it: another
+/// time base's, no date to give.
+pub fn lost_unix_ms(
+    last_at: Option<u64>,
+    media_now: Option<u64>,
+    rate: u32,
+    wall_ms: u64,
+) -> Option<u64> {
+    let behind = media_now?.checked_sub(last_at?)?;
+    let age_ms = behind.saturating_mul(1_000) / u64::from(rate.max(1));
+    (age_ms <= LOST_AGE_MAX_MS).then(|| wall_ms.saturating_sub(age_ms))
+}
+
+/// The oldest loss [`lost_unix_ms`] dates, ms: the watch looks once a
+/// second, so a real loss is at most a few seconds old there.
+pub const LOST_AGE_MAX_MS: u64 = 60_000;
 
 /// How often the RX minute watch looks, ns.
 pub const MINUTE_NS: u64 = 60_000_000_000;

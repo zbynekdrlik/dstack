@@ -401,6 +401,7 @@ impl RxShared {
             reordered: get(&l.reordered),
             gaps: get(&l.gaps),
             gap_frames: get(&l.gap_frames),
+            last_lost_at: get(&l.last_lost).checked_sub(1),
             late: get(&l.late),
             late_at_read: get(&l.late_at_read),
             wire_late: get(&l.wire_late),
@@ -589,6 +590,11 @@ impl RxShared {
     /// The RX channels' rings.
     pub fn rings(&self) -> &Arc<[Ring]> {
         &self.rings
+    }
+
+    /// The device's sample rate.
+    pub fn rate(&self) -> u32 {
+        self.rate
     }
 
     /// The control side's clock and the thread's for keepalives: ns since
