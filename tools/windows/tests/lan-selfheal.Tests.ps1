@@ -1058,6 +1058,11 @@ try {
     }
 
     # ------------------------------------------------- the link watch (#465)
+    # The runner's own uptime is unknown: every link check runs 60 s after
+    # a boot unless it sets $script:FakeUptime.
+    $realUptime = ${function:Get-UptimeSeconds}
+    $script:FakeUptime = 60
+    function Get-UptimeSeconds { $script:FakeUptime }
     function LinkRun { param([string]$Name) $d = Join-Path $tmp $Name; New-Item -ItemType Directory -Path $d | Out-Null; Join-Path $d 'lan-selfheal.log' }
     function LinkLog { param([string]$Log) if (Test-Path -LiteralPath $Log) { Get-Content -LiteralPath $Log -Raw } else { '' } }
     function Restarts { @($script:Fake.Calls | Where-Object { $_ -eq 'Restart-NetAdapter LAN' }).Count }
@@ -1150,7 +1155,7 @@ try {
         $l = LinkLog $log
         (Restarts) -eq 1 -and $quiet -and
         $l -match "WARN link after the restart: 100 Mbps full duplex on 'LAN'; no further restart" -and
-        $l -match "WARN link: link at 100 Mbps on 'LAN' \(100 Mbps full duplex\); not restarted: its one restart is used"
+        $l -match "WARN link: link at 100 Mbps on 'LAN' \(100 Mbps full duplex\); not restarted: its one restart after this boot is used"
     }
     Check 'layout B: a WARN only, the physical adapter carries Dante' {
         Reset-Fake; $script:Fake.Speed = 100000000
@@ -1178,6 +1183,44 @@ try {
         $l = LogOf $d2
         $ok -and @(($l -split "`n") | Where-Object { $_ -match 'ERROR link watch: fake CIM failure' }).Count -eq 2 -and
         @(($l -split "`n") | Where-Object { $_ -match 'gateway ok' }).Count -eq 2
+    }
+
+    Check 'the boot window and the same boot, as numbers' {
+        (Test-SameBoot -Saved 1000 -Now 1119) -and -not (Test-SameBoot -Saved 1000 -Now 1120) -and
+        (Test-SameBoot -Saved 1119 -Now 1000) -and -not (Test-SameBoot -Saved 1120 -Now 1000) -and
+        (Test-LinkRestartAllowed -LayoutA $true -Virtual $false -UptimeSeconds 900 -DoneThisBoot $false) -and
+        -not (Test-LinkRestartAllowed -LayoutA $true -Virtual $false -UptimeSeconds 901 -DoneThisBoot $false) -and
+        -not (Test-LinkRestartAllowed -LayoutA $true -Virtual $false -UptimeSeconds 60 -DoneThisBoot $true) -and
+        -not (Test-LinkRestartAllowed -LayoutA $false -Virtual $false -UptimeSeconds 60 -DoneThisBoot $false) -and
+        -not (Test-LinkRestartAllowed -LayoutA $true -Virtual $true -UptimeSeconds 60 -DoneThisBoot $false)
+    }
+    Check 'the real uptime is a count of seconds since the boot' {
+        $u = & $realUptime
+        $u -is [long] -and $u -gt 0 -and $u -lt (10L * 365 * 86400)
+    }
+    Check 'a link that drops during operation (past the boot window): a WARN only, no restart' {
+        Reset-Fake; $script:Fake.Speed = 100000000; $script:FakeUptime = 901
+        $log = LinkRun 'link-operation'
+        try { Invoke-LinkWatch -Config (Read-HealConfig -Json $good) -Log $log -State (New-LinkState) }
+        finally { $script:FakeUptime = 60 }
+        (Restarts) -eq 0 -and (LinkLog $log) -match 'not restarted: 15 minutes after the boot: a restart is a boot-time repair only'
+    }
+    Check 'a loop the watchdog starts again in the same boot never restarts a second time (the marker file)' {
+        Reset-Fake; $script:Fake.Speed = 100000000
+        $log = LinkRun 'link-again'
+        Invoke-LinkWatch -Config (Read-HealConfig -Json $good) -Log $log -State (New-LinkState)
+        Invoke-LinkWatch -Config (Read-HealConfig -Json $good) -Log $log -State (New-LinkState)
+        $marker = Join-Path (Split-Path -Parent $log) 'lan-selfheal.link-boot.txt'
+        (Restarts) -eq 1 -and (Test-Path -LiteralPath $marker) -and
+        (LinkLog $log) -match 'not restarted: its one restart after this boot is used'
+    }
+    Check 'a marker from an earlier boot allows this boot its one restart' {
+        Reset-Fake; $script:Fake.Speed = 100000000; $script:Fake.SpeedAfter = 2500000000; $script:Fake.DuplexAfter = $true
+        $log = LinkRun 'link-newboot'
+        $marker = Join-Path (Split-Path -Parent $log) 'lan-selfheal.link-boot.txt'
+        Set-Content -LiteralPath $marker -Value '1000'
+        Invoke-LinkWatch -Config (Read-HealConfig -Json $good) -Log $log -State (New-LinkState)
+        (Restarts) -eq 1 -and [long](Get-Content -LiteralPath $marker -Raw).Trim() -gt 1000
     }
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force
