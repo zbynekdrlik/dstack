@@ -107,7 +107,7 @@ fn run<P: Process>(clock: &dyn PtpClock, mut pump: Pump<P>, stop: &AtomicBool) {
             pump.passed(
                 now_ns,
                 asked,
-                crate::clock::Anchor::of(clock).epoch == epoch,
+                clock.epoch() == epoch,
                 cpu_before,
                 super::split::thread_cpu_ns(),
             );
