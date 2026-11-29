@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.237
+
+- **LAN self-heal watches the NIC's link after every boot (#465, `tools/windows/lan-selfheal.ps1`).** resolume-pp came up at 100 Mbps half duplex after its 28.11.2026 power-on (the switch port at 100 Mbps full: a duplex mismatch). SongPlayer's Dante audio reached dsg late, 13988-31594 `rx_late` a minute, for 17 minutes until a manual adapter restart, and nothing ran the checker's `link:speed`/`link:duplex` rows by itself.
+  - When the loop starts, it reads the LAN adapter's link with `Get-NetAdapter` (`Speed`, `FullDuplex`) and logs `link ok: <speed> <duplex>`. After that, each minute costs one .NET speed read and no CIM (#312).
+  - A link under 1 Gbps or at half duplex logs `WARN link: ...`. In layout A (the LAN on the physical adapter) the loop restarts the LAN adapter once per loop process and logs the link after it. The Dante VLAN adapter on top goes down for those seconds.
+  - A link still bad after the restart warns at most once an hour, with no CIM read in between. Layout B and a virtual VLAN adapter only warn: they are never restarted (#239), and the Dante adapter never is either.
+  - A PC gets this with its next `-Mode install` of the new copy. The config is unchanged.
+- **No library or latency change.** Consumers: nothing to move for. The Windows rig PCs' owner projects install the new lan-selfheal copy.
+
 ## 0.6.236
 
 - **The pump's pass time (#408): the pump watch line and the status `engine` carry `pass_max_us` and `pass_max_cpu_us`.** A pass runs from the pump's clock read to its next sleep's ask: every block and drain in it, and the time between them. Until now no peak covered the time between blocks. A late wake whose sleep asked for a time already past measured no oversleep, so its lateness could not be placed. On stream-pp, 29.11.2026 08:56:28: `behind_max_us=20343` with `oversleep_max_us=129`, `drain_max_us=1986` and `max_process_us=513`. Now `engine pump lost or overran blocks this second` (and the no-loss info line, #461) ends with that second's `pass_max_us=<us> pass_max_cpu_us=<us|->`. The status `engine` has the peaks since the start (`pass_max_cpu_us` absent where unmeasured: off Linux and Windows x86_64).

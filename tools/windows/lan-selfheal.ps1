@@ -61,6 +61,11 @@
 # failed quick check runs the full check (the CIM reads, the down-counter, the
 # repair, the legacy cleanup), unchanged.
 #
+# The link watch (#465): the loop also judges the LAN adapter's negotiated
+# link (under 1 Gbps or half duplex is a fault) when it starts and then from
+# a .NET speed read each minute; in layout A it restarts the adapter once
+# per loop process and logs the link before and after (see Invoke-LinkWatch).
+#
 # Modes:
 #   lan-selfheal.ps1                  one full check (a manual run)
 #   lan-selfheal.ps1 -Mode loop       the long-lived checker the task runs
@@ -798,6 +803,159 @@ function Get-QuickLegFault {
     Get-QuickFault -Count $lan.Count -Up $lan.Up -Addresses $lan.Addresses -RouteSource $source -PingOk $ping
 }
 
+# ------------------------------------------------- the link watch (#465)
+# After a boot a USB NIC can come up at 100 Mbps half duplex against a
+# switch port at 100 Mbps full (resolume-pp, 28.11.2026 13:43: SongPlayer's
+# Dante audio reached dsg late, 13988-31594 rx_late a minute, until a manual
+# adapter restart 17 min later). The loop reads the LAN adapter's link once
+# when it starts (one Get-NetAdapter, the CIM read) and then only its .NET
+# speed each minute; a link under 1 Gbps or at half duplex is logged, and in
+# layout A (the LAN is the physical adapter) restarted once per loop process,
+# with the link before and after in the log. A virtual VLAN adapter and the
+# Dante adapter are never restarted (#239); layout B gets the WARN only.
+
+$script:LinkFloorBps = 1000000000
+$script:LinkWarnEveryMinutes = 60
+$script:LinkUpWaitSeconds = 30
+
+function Format-LinkSpeed {
+    # A link speed in bits/s as Get-NetAdapter's LinkSpeed writes it.
+    param([Parameter(Mandatory)][long]$Bps)
+    if ($Bps -ge 1000000000) { return ('{0} Gbps' -f ($Bps / 1000000000)) }
+    '{0} Mbps' -f [long]($Bps / 1000000)
+}
+
+function Get-LinkFault {
+    # Why the negotiated link is not good enough, '' when it is or when it
+    # cannot be judged (no speed read). Speed under LinkFloorBps or a half
+    # duplex link (FullDuplex false; $null = not read, not judged).
+    param([AllowNull()]$SpeedBps, [AllowNull()]$FullDuplex)
+    if ($null -eq $SpeedBps) { return '' }
+    $faults = @()
+    if ([long]$SpeedBps -lt $script:LinkFloorBps) { $faults += "link at $(Format-LinkSpeed -Bps ([long]$SpeedBps))" }
+    if ($FullDuplex -eq $false) { $faults += 'half duplex' }
+    $faults -join ', '
+}
+
+function Get-LinkAction {
+    # What the watch does about a link fault: 'none', 'restart' (once a loop
+    # process, only where it may) or 'warn' (at most every
+    # LinkWarnEveryMinutes; $SinceWarn $null = never warned).
+    param(
+        [AllowEmptyString()][string]$Fault,
+        [bool]$CanRestart,
+        [bool]$Restarted,
+        [AllowNull()]$SinceWarn
+    )
+    if ($Fault -eq '') { return 'none' }
+    if ($CanRestart -and -not $Restarted) { return 'restart' }
+    if ($null -eq $SinceWarn -or [int]$SinceWarn -ge $script:LinkWarnEveryMinutes) { return 'warn' }
+    'none'
+}
+
+function New-LinkState {
+    # Judged: the CIM read judged an up link once since the loop started.
+    # Restarted: the one restart of this loop process is used. Minute: the
+    # watch's minute count; WarnMinute: the minute of the last WARN.
+    [pscustomobject]@{ Judged = $false; Restarted = $false; Minute = 0; WarnMinute = $null }
+}
+
+function Read-QuickSpeed {
+    # The LAN adapter's link speed from .NET (no CIM), bits/s; $null when
+    # the name is not exactly one interface or the interface is not up.
+    param([Parameter(Mandatory)][string]$Name)
+    $nic = @([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object { $_.Name -eq $Name })
+    if ($nic.Count -ne 1 -or $nic[0].OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { return $null }
+    [long]$nic[0].Speed
+}
+
+function Get-AdapterProp {
+    # An adapter object's property, $null when it has none (StrictMode).
+    param($Adapter, [Parameter(Mandatory)][string]$Name)
+    if ($null -ne $Adapter -and $Adapter.PSObject.Properties.Name -contains $Name) { return $Adapter.$Name }
+    $null
+}
+
+function Read-LinkState {
+    # The LAN adapter's link from Get-NetAdapter (the CIM read): its object,
+    # whether it is up, its speed in bits/s and its duplex ($null: not read).
+    param([Parameter(Mandatory)][string]$Name)
+    $a = Get-NetAdapter -Name $Name
+    $speed = Get-AdapterProp -Adapter $a -Name 'Speed'
+    $full = Get-AdapterProp -Adapter $a -Name 'FullDuplex'
+    [pscustomobject]@{
+        Adapter    = $a
+        Up         = ([string](Get-AdapterProp -Adapter $a -Name 'Status')) -eq 'Up'
+        SpeedBps   = $(if ($null -ne $speed) { [long]$speed } else { $null })
+        FullDuplex = $(if ($null -ne $full) { [bool]$full } else { $null })
+    }
+}
+
+function Format-Link {
+    # The link as one log phrase.
+    param([Parameter(Mandatory)]$Link)
+    if (-not $Link.Up) { return 'not up' }
+    $speed = if ($null -ne $Link.SpeedBps) { Format-LinkSpeed -Bps $Link.SpeedBps } else { 'speed unread' }
+    $duplex = if ($null -eq $Link.FullDuplex) { 'duplex unread' } elseif ($Link.FullDuplex) { 'full duplex' } else { 'half duplex' }
+    "$speed $duplex"
+}
+
+function Invoke-LinkWatch {
+    # One minute of the link watch, after the leg's minute. A healthy minute
+    # after the first judgement reads only .NET; the CIM read runs while the
+    # link is not judged yet (the first minutes after a boot) or when the
+    # .NET speed is under the floor.
+    param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$Log, [Parameter(Mandatory)]$State)
+    $State.Minute++
+    if ($State.Judged) {
+        $quick = Read-QuickSpeed -Name $Config.LanAdapter
+        if ($null -eq $quick -or $quick -ge $script:LinkFloorBps) { return }
+        # A fault already warned about: no CIM read until the next WARN is
+        # due (#312's budget holds on a bad link too).
+        if ($null -ne $State.WarnMinute -and ($State.Minute - $State.WarnMinute) -lt $script:LinkWarnEveryMinutes) { return }
+    }
+    $link = Read-LinkState -Name $Config.LanAdapter
+    if (-not $link.Up -or $null -eq $link.SpeedBps) { return }   # judged once it is up
+    $first = -not $State.Judged
+    $State.Judged = $true
+    $fault = Get-LinkFault -SpeedBps $link.SpeedBps -FullDuplex $link.FullDuplex
+    if ($fault -eq '') {
+        if ($first) { Write-HealLog -Path $Log -Message "link ok: $(Format-Link -Link $link) on '$($Config.LanAdapter)'" }
+        return
+    }
+    $virtual = Test-VirtualVlanAdapter -InterfaceDescription (Get-AdapterDescription -Adapter $link.Adapter)
+    $can = ($Config.LanVlanId -eq 0) -and -not $virtual
+    $since = if ($null -eq $State.WarnMinute) { $null } else { $State.Minute - $State.WarnMinute }
+    switch (Get-LinkAction -Fault $fault -CanRestart $can -Restarted $State.Restarted -SinceWarn $since) {
+        'restart' {
+            $State.Restarted = $true
+            Write-HealLog -Path $Log -Message ("WARN link: $fault on '$($Config.LanAdapter)' ($(Format-Link -Link $link)); " +
+                'restarting the adapter once (#465)')
+            Assert-NotDanteTarget -Target $Config.LanAdapter -DanteAdapter $Config.DanteAdapter
+            Assert-NotVirtualTarget -Adapter $link.Adapter -Verb 'restart'
+            Restart-NetAdapter -Name $Config.LanAdapter -Confirm:$false
+            $after = Read-LinkState -Name $Config.LanAdapter
+            for ($i = 0; -not $after.Up -and $i -lt $script:LinkUpWaitSeconds; $i++) {
+                Start-Sleep -Seconds 1
+                $after = Read-LinkState -Name $Config.LanAdapter
+            }
+            $left = Get-LinkFault -SpeedBps $after.SpeedBps -FullDuplex $after.FullDuplex
+            if ($after.Up -and $left -eq '') {
+                Write-HealLog -Path $Log -Message "link after the restart: $(Format-Link -Link $after) on '$($Config.LanAdapter)'"
+            } else {
+                $State.WarnMinute = $State.Minute
+                Write-HealLog -Path $Log -Message ("WARN link after the restart: $(Format-Link -Link $after) on '$($Config.LanAdapter)'; " +
+                    'no further restart: check the cable, the switch port and the port speed (#465)')
+            }
+        }
+        'warn' {
+            $State.WarnMinute = $State.Minute
+            $why = if ($State.Restarted) { 'its one restart is used' } elseif ($virtual) { 'a virtual VLAN adapter is never restarted' } else { "layout B (lanVlanId $($Config.LanVlanId)): the physical adapter carries Dante" }
+            Write-HealLog -Path $Log -Message "WARN link: $fault on '$($Config.LanAdapter)' ($(Format-Link -Link $link)); not restarted: $why (#465)"
+        }
+    }
+}
+
 function New-LoopState {
     # NeedFull: the next minute runs the full check. True at the start (the
     # legacy cleanup, the Dante-adapter warning and Resolve-HealAdapters'
@@ -879,6 +1037,8 @@ function Invoke-Loop {
         Write-HealLog -Path $log -Message "loop started: pid $($Process.Id), priority $($Process.PriorityClass), a check every $IntervalSeconds s"
     }
     $loop = New-LoopState
+    $link = New-LinkState
+    $configPath = Join-Path $Dir 'lan-selfheal.json'
     $n = 0
     while ($MaxIterations -le 0 -or $n -lt $MaxIterations) {
         try {
@@ -887,6 +1047,15 @@ function Invoke-Loop {
             $loop.NeedFull = $true
             try { Write-HealLog -Path $log -Message "ERROR loop: $($_.Exception.Message)" }
             catch { Write-Error -ErrorAction Continue "lan-selfheal: log not writable: $($_.Exception.Message)" }
+        }
+        # The link watch (#465): its own error never stops the leg's loop.
+        if (Test-Path -LiteralPath $configPath) {
+            try {
+                Invoke-LinkWatch -Config (Read-HealConfig -Json (Get-Content -LiteralPath $configPath -Raw)) -Log $log -State $link
+            } catch {
+                try { Write-HealLog -Path $log -Message "ERROR link watch: $($_.Exception.Message)" }
+                catch { Write-Error -ErrorAction Continue "lan-selfheal: log not writable: $($_.Exception.Message)" }
+            }
         }
         $n++
         if ($MaxIterations -le 0 -or $n -lt $MaxIterations) { Start-Sleep -Seconds $IntervalSeconds }

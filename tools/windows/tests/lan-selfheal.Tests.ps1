@@ -71,6 +71,12 @@ function Reset-Fake {
         QuickCount   = 1        # interfaces carrying the LAN adapter's name
         RouteSource  = '10.0.0.20'   # the source address of the route to the gateway
         Task         = $null    # the registered scheduled task
+        # The link watch (#465): Get-NetAdapter's Speed (bits/s) and
+        # FullDuplex of the LAN adapter, and what a restart leaves.
+        Speed        = 2500000000
+        FullDuplex   = $true
+        SpeedAfter   = $null
+        DuplexAfter  = $null
     }
 }
 function Add-FakeRule {
@@ -157,7 +163,7 @@ function Assert-FakeTarget {
 function Get-NetAdapter {
     [CmdletBinding()] param([string]$Name, [switch]$IncludeHidden)
     $all = @(
-        [pscustomobject]@{ Name = $script:Fake.LanName; ifIndex = $script:Fake.LanIndex; Status = $script:Fake.Status; VlanID = $script:Fake.AdapterVlan; InterfaceDescription = $script:Fake.LanDesc },
+        [pscustomobject]@{ Name = $script:Fake.LanName; ifIndex = $script:Fake.LanIndex; Status = $script:Fake.Status; VlanID = $script:Fake.AdapterVlan; InterfaceDescription = $script:Fake.LanDesc; Speed = $script:Fake.Speed; FullDuplex = $script:Fake.FullDuplex },
         [pscustomobject]@{ Name = $script:Fake.DanteName; ifIndex = $script:Fake.DanteIndex; Status = 'Up'; VlanID = ''; InterfaceDescription = 'Realtek Gaming 2.5GbE Family Controller' }
     )
     if ($script:Fake.ExtraLan) { $all += [pscustomobject]@{ Name = $script:Fake.LanName; ifIndex = 7; Status = 'Up'; InterfaceDescription = 'x' } }
@@ -171,6 +177,7 @@ function Enable-NetAdapter {
 function Restart-NetAdapter {
     [CmdletBinding(SupportsShouldProcess)] param([string]$Name)
     Assert-FakeTarget 'Restart-NetAdapter' $Name
+    if ($null -ne $script:Fake.SpeedAfter) { $script:Fake.Speed = $script:Fake.SpeedAfter; $script:Fake.FullDuplex = $script:Fake.DuplexAfter }
 }
 function Disable-NetAdapter {
     [CmdletBinding(SupportsShouldProcess)] param([string]$Name)
@@ -1048,6 +1055,110 @@ try {
         $loop = New-LoopState; $loop.NeedFull = $false
         $rc = Invoke-LoopIteration -Dir $d -Loop $loop 2>$null
         $rc -eq 0 -and -not $loop.NeedFull -and @(CimReads).Count -eq 0
+    }
+
+    # ------------------------------------------------- the link watch (#465)
+    Check 'the link fault: under 1 Gbps or half duplex, nothing when the speed is unread' {
+        (Get-LinkFault -SpeedBps 2500000000 -FullDuplex $true) -eq '' -and
+        (Get-LinkFault -SpeedBps 1000000000 -FullDuplex $true) -eq '' -and
+        (Get-LinkFault -SpeedBps 999999999 -FullDuplex $true) -eq 'link at 1000 Mbps' -and
+        (Get-LinkFault -SpeedBps 100000000 -FullDuplex $true) -eq 'link at 100 Mbps' -and
+        (Get-LinkFault -SpeedBps 100000000 -FullDuplex $false) -eq 'link at 100 Mbps, half duplex' -and
+        (Get-LinkFault -SpeedBps 2500000000 -FullDuplex $false) -eq 'half duplex' -and
+        (Get-LinkFault -SpeedBps 2500000000 -FullDuplex $null) -eq '' -and
+        (Get-LinkFault -SpeedBps $null -FullDuplex $false) -eq ''
+    }
+    Check 'the link speed reads as Get-NetAdapter writes it' {
+        (Format-LinkSpeed -Bps 2500000000) -eq '2.5 Gbps' -and (Format-LinkSpeed -Bps 1000000000) -eq '1 Gbps' -and
+        (Format-LinkSpeed -Bps 100000000) -eq '100 Mbps' -and (Format-LinkSpeed -Bps 10000000) -eq '10 Mbps'
+    }
+    Check 'the link action: restart once where it may, else a WARN at most every 60 minutes' {
+        (Get-LinkAction -Fault '' -CanRestart $true -Restarted $false -SinceWarn $null) -eq 'none' -and
+        (Get-LinkAction -Fault 'x' -CanRestart $true -Restarted $false -SinceWarn $null) -eq 'restart' -and
+        (Get-LinkAction -Fault 'x' -CanRestart $true -Restarted $true -SinceWarn $null) -eq 'warn' -and
+        (Get-LinkAction -Fault 'x' -CanRestart $false -Restarted $false -SinceWarn $null) -eq 'warn' -and
+        (Get-LinkAction -Fault 'x' -CanRestart $false -Restarted $false -SinceWarn 59) -eq 'none' -and
+        (Get-LinkAction -Fault 'x' -CanRestart $false -Restarted $false -SinceWarn 60) -eq 'warn' -and
+        (Get-LinkAction -Fault 'x' -CanRestart $true -Restarted $true -SinceWarn 0) -eq 'none'
+    }
+    function LinkRun { param([string]$Name) $d = Join-Path $tmp $Name; New-Item -ItemType Directory -Path $d | Out-Null; Join-Path $d 'lan-selfheal.log' }
+    function LinkLog { param([string]$Log) if (Test-Path -LiteralPath $Log) { Get-Content -LiteralPath $Log -Raw } else { '' } }
+    function Restarts { @($script:Fake.Calls | Where-Object { $_ -eq 'Restart-NetAdapter LAN' }).Count }
+    Check 'a good link at the start: one "link ok" line, then only the .NET speed each minute' {
+        Reset-Fake
+        $log = LinkRun 'link-ok'
+        $st = New-LinkState
+        function Read-QuickSpeed { param([string]$Name) Note 'Read-QuickSpeed' $Name; 2500000000 }
+        Invoke-LinkWatch -Config (Read-HealConfig -Json $good) -Log $log -State $st
+        Invoke-LinkWatch -Config (Read-HealConfig -Json $good) -Log $log -State $st
+        Invoke-LinkWatch -Config (Read-HealConfig -Json $good) -Log $log -State $st
+        $l = LinkLog $log
+        $l -match "link ok: 2.5 Gbps full duplex on 'LAN'" -and @(($l -split "`n") | Where-Object { $_ -match 'link' }).Count -eq 1 -and
+        @($script:Fake.Calls | Where-Object { $_ -eq 'Get-NetAdapter LAN' }).Count -eq 1 -and (Restarts) -eq 0
+    }
+    Check 'a link not up yet is not judged; the next minute it is' {
+        Reset-Fake; $script:Fake.Status = 'Disconnected'
+        $log = LinkRun 'link-notup'
+        $st = New-LinkState
+        Invoke-LinkWatch -Config (Read-HealConfig -Json $good) -Log $log -State $st
+        $before = $st.Judged
+        $script:Fake.Status = 'Up'
+        Invoke-LinkWatch -Config (Read-HealConfig -Json $good) -Log $log -State $st
+        -not $before -and $st.Judged -and (LinkLog $log) -match 'link ok'
+    }
+    Check 'layout A, 100 Mbps half duplex after a boot: one restart of the LAN adapter, the link before and after logged' {
+        Reset-Fake; $script:Fake.Speed = 100000000; $script:Fake.FullDuplex = $false
+        $script:Fake.SpeedAfter = 2500000000; $script:Fake.DuplexAfter = $true
+        $log = LinkRun 'link-restart'
+        $st = New-LinkState
+        Invoke-LinkWatch -Config (Read-HealConfig -Json $good) -Log $log -State $st
+        $l = LinkLog $log
+        (Restarts) -eq 1 -and $st.Restarted -and
+        $l -match "WARN link: link at 100 Mbps, half duplex on 'LAN' \(100 Mbps half duplex\); restarting the adapter once" -and
+        $l -match "link after the restart: 2.5 Gbps full duplex on 'LAN'" -and
+        -not ($script:Fake.Calls -contains 'Restart-NetAdapter Dante70')
+    }
+    Check 'a link still bad after its restart: a WARN, no second restart, no CIM read until the next WARN is due' {
+        Reset-Fake; $script:Fake.Speed = 100000000; $script:Fake.FullDuplex = $true
+        $log = LinkRun 'link-stuck'
+        $st = New-LinkState
+        function Read-QuickSpeed { param([string]$Name) 100000000 }
+        Invoke-LinkWatch -Config (Read-HealConfig -Json $good) -Log $log -State $st
+        $reads = @($script:Fake.Calls | Where-Object { $_ -eq 'Get-NetAdapter LAN' }).Count
+        foreach ($i in 1..59) { Invoke-LinkWatch -Config (Read-HealConfig -Json $good) -Log $log -State $st }
+        $quiet = @($script:Fake.Calls | Where-Object { $_ -eq 'Get-NetAdapter LAN' }).Count -eq $reads
+        Invoke-LinkWatch -Config (Read-HealConfig -Json $good) -Log $log -State $st   # minute 61: 60 minutes after the WARN
+        $l = LinkLog $log
+        (Restarts) -eq 1 -and $quiet -and
+        $l -match "WARN link after the restart: 100 Mbps full duplex on 'LAN'; no further restart" -and
+        $l -match "WARN link: link at 100 Mbps on 'LAN' \(100 Mbps full duplex\); not restarted: its one restart is used"
+    }
+    Check 'layout B: a WARN only, the physical adapter carries Dante' {
+        Reset-Fake; $script:Fake.Speed = 100000000
+        $log = LinkRun 'link-layoutb'
+        Invoke-LinkWatch -Config (Read-HealConfig -Json $reverse) -Log $log -State (New-LinkState)
+        (Restarts) -eq 0 -and (LinkLog $log) -match 'not restarted: layout B \(lanVlanId 123\)'
+    }
+    Check 'a virtual VLAN LAN adapter is never restarted for its link (#239)' {
+        Reset-Fake; $script:Fake.Speed = 100000000; $script:Fake.LanDesc = 'Realtek Virtual Adapter'
+        $log = LinkRun 'link-virtual'
+        Invoke-LinkWatch -Config (Read-HealConfig -Json $good) -Log $log -State (New-LinkState)
+        (Restarts) -eq 0 -and (LinkLog $log) -match 'not restarted: a virtual VLAN adapter is never restarted'
+    }
+    Check 'the loop runs the link watch each minute and logs its error without stopping' {
+        Reset-Fake; $script:Fake.Speed = 100000000; $script:Fake.FullDuplex = $false
+        $script:Fake.SpeedAfter = 2500000000; $script:Fake.DuplexAfter = $true
+        $d = NewRun 'link-loop' $good
+        $p = [pscustomobject]@{ Id = 42; PriorityClass = 'Normal' }
+        Invoke-Loop -Dir $d -MaxIterations 2 -IntervalSeconds 0 -Process $p
+        $ok = (Restarts) -eq 1 -and (LogOf $d) -match 'link after the restart: 2.5 Gbps full duplex'
+        Reset-Fake
+        $d2 = NewRun 'link-loop-err' $good
+        function Read-LinkState { param([string]$Name) throw 'fake CIM failure' }
+        Invoke-Loop -Dir $d2 -MaxIterations 2 -IntervalSeconds 0 -Process $p
+        $l = LogOf $d2
+        $ok -and @(($l -split "`n") | Where-Object { $_ -match 'ERROR link watch: fake CIM failure' }).Count -eq 2 -and
+        @(($l -split "`n") | Where-Object { $_ -match 'gateway ok' }).Count -eq 2
     }
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force
