@@ -326,6 +326,12 @@ Check 'an ACE writes when it holds a write, delete, owner or generic write bit' 
     $r = foreach ($m in 0x1200A9, 0x120089, 0x80000000) { Test-AceGrantsWrite -Rights $m }
     @($w | Where-Object { -not $_ }).Count -eq 0 -and @($r | Where-Object { $_ }).Count -eq 0
 }
+Check 'a healthy adapter with a lease is never restarted: a router outage is past the PC, and in layout A a restart drops Dante (songplayer review, 29.11)' {
+    $d = Get-RestartDecision -Changed $false -HasLease $true -MinutesSinceRestart -1 -GapMinutes 30
+    -not $d.Restart -and $d.Why -match 'past the PC' -and
+    -not (Get-RestartDecision -Changed $false -HasLease $true -MinutesSinceRestart 30 -GapMinutes 30).Restart -and
+    -not (Get-RestartDecision -Changed $false -HasLease $true -MinutesSinceRestart 500 -GapMinutes 30).Restart
+}
 Check 'a healthy adapter restarts at most once per gap (a router outage)' {
     -not (Get-RestartDecision -Changed $false -HasLease $true -MinutesSinceRestart 3 -GapMinutes 30).Restart -and
     (Get-RestartDecision -Changed $false -HasLease $true -MinutesSinceRestart 30 -GapMinutes 30).Restart -and
