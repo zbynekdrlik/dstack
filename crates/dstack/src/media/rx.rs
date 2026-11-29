@@ -592,13 +592,13 @@ impl RxShared {
         &self.rings
     }
 
-    /// The control side's clock and the thread's for keepalives: ns since
-    /// this state was built.
     /// The device's sample rate.
     pub fn rate(&self) -> u32 {
         self.rate
     }
 
+    /// The control side's clock and the thread's for keepalives: ns since
+    /// this state was built.
     pub fn now_ns(&self) -> u64 {
         u64::try_from(self.base.elapsed().as_nanos()).unwrap_or(u64::MAX)
     }

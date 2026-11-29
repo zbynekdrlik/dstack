@@ -77,11 +77,22 @@ pub(super) struct Keep {
 pub(super) fn count_lost(stats: &RxStats, lost: Lost) {
     stats.gaps.fetch_add(lost.holes, Ordering::Relaxed);
     stats.gap_frames.fetch_add(lost.frames, Ordering::Relaxed);
-    // dstack #408: the newest lost hole's start, plus 1 (0: none yet). A
-    // store, never a max: a new time base must not keep an old one (#379).
+    // dstack #408: the newest lost hole's start, plus 1 (0: none yet).
     if let Some(start) = lost.newest {
-        stats
-            .last_lost
-            .store(start.saturating_add(1), Ordering::Relaxed);
+        let kept = stats.last_lost.load(Ordering::Relaxed).checked_sub(1);
+        if newer_loss(kept, start) {
+            stats
+                .last_lost
+                .store(start.saturating_add(1), Ordering::Relaxed);
+        }
     }
+}
+
+/// Whether a lost hole starting at `start` replaces the kept newest loss
+/// (`kept`, `None`: none yet): one later on the same time base, or any on
+/// another (a ring or more apart, dstack #379: never a plain max, which
+/// would keep an old base's position for good). A hole pushed out of a
+/// full set is older than one lost before it, and keeps that date.
+pub(super) fn newer_loss(kept: Option<u64>, start: u64) -> bool {
+    kept.is_none_or(|k| start > k || super::holes::apart(start, k))
 }

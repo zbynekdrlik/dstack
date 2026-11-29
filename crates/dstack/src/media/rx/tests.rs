@@ -1553,3 +1553,45 @@ fn v4(socket: &UdpSocket) -> SocketAddrV4 {
         SocketAddr::V6(a) => panic!("not IPv4: {a}"),
     }
 }
+
+/// dstack #408 (review): the kept loss date is the newest loss, across
+/// batches: a hole pushed out of a full set after a newer one was lost is
+/// older and keeps the date; a loss on another time base (a ring or more
+/// apart, either way) replaces it, never a plain max (#379).
+#[test]
+fn the_kept_loss_date_is_the_newest_loss_on_its_time_base() {
+    use super::counts::RxStats;
+    use super::holes::Lost;
+    use super::lane::{count_lost, newer_loss};
+    use crate::media::ring::SLOTS;
+    let ring = SLOTS as u64;
+    assert!(newer_loss(None, 0));
+    assert!(newer_loss(Some(500), 501));
+    assert!(!newer_loss(Some(500), 500));
+    assert!(!newer_loss(Some(500), 0), "an older hole on the same base");
+    assert!(!newer_loss(Some(ring), 1), "less than a ring behind");
+    assert!(newer_loss(Some(ring), 0), "a ring behind: another base");
+    assert!(newer_loss(Some(0), ring), "a ring ahead");
+    let at = |n: Option<u64>| Lost {
+        holes: 1,
+        frames: 32,
+        newest: n,
+    };
+    let s = RxStats::default();
+    count_lost(&s, at(Some(500)));
+    count_lost(&s, at(Some(0)));
+    count_lost(&s, at(None));
+    assert_eq!(
+        s.last_lost.load(std::sync::atomic::Ordering::Relaxed),
+        501,
+        "the newer loss keeps its date"
+    );
+    count_lost(&s, at(Some(500 + 3 * ring)));
+    count_lost(&s, at(Some(7)));
+    assert_eq!(
+        s.last_lost.load(std::sync::atomic::Ordering::Relaxed),
+        8,
+        "a base gone back replaces it"
+    );
+    assert_eq!(s.gaps.load(std::sync::atomic::Ordering::Relaxed), 5);
+}
