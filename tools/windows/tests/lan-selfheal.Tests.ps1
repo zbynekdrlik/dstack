@@ -332,11 +332,6 @@ Check 'a healthy adapter with a lease is never restarted: a router outage is pas
     -not (Get-RestartDecision -Changed $false -HasLease $true -MinutesSinceRestart 30 -GapMinutes 30).Restart -and
     -not (Get-RestartDecision -Changed $false -HasLease $true -MinutesSinceRestart 500 -GapMinutes 30).Restart
 }
-Check 'a healthy adapter restarts at most once per gap (a router outage)' {
-    -not (Get-RestartDecision -Changed $false -HasLease $true -MinutesSinceRestart 3 -GapMinutes 30).Restart -and
-    (Get-RestartDecision -Changed $false -HasLease $true -MinutesSinceRestart 30 -GapMinutes 30).Restart -and
-    (Get-RestartDecision -Changed $false -HasLease $true -MinutesSinceRestart -1 -GapMinutes 30).Restart
-}
 
 # --- config
 Check 'a valid config parses, threshold and VLAN display name defaults' {
@@ -913,7 +908,7 @@ try {
         @($script:Fake.Calls | Where-Object { $_ -like 'Test-Gateway*' }).Count -eq 1 -and
         (LogOf $d) -match "quick check: the route to the gateway is not on the LAN adapter \(source address '10.70.0.5'\); full check"
     }
-    Check 'the gateway down 3 minutes in the loop: the full check counts 1/3, 2/3, then repairs, never the Dante adapter' {
+    Check 'the gateway down 3 minutes in the loop: the full check counts 1/3, 2/3, then repairs without a restart of a healthy adapter, never the Dante adapter' {
         Reset-Fake; $script:Fake.PingOk = $false
         $d = NewRun 'loopdown' $good '{"failures":0}'
         $loop = New-LoopState; $loop.NeedFull = $false
@@ -921,7 +916,7 @@ try {
         $l = LogOf $d
         (@($rcs) -join ',') -eq '0,0,0' -and $l -match 'quick check: the gateway does not answer; full check' -and
         $l -match 'LAN down 1/3 min' -and $l -match 'LAN down 2/3 min' -and $l -match "repairing LAN adapter 'LAN'" -and
-        (@(Changes) -join ';') -eq 'Restart-NetAdapter LAN' -and @(DanteCalls).Count -eq 0 -and
+        @(Changes).Count -eq 0 -and $l -match 'Restart: skipped, adapter healthy' -and @(DanteCalls).Count -eq 0 -and
         (StateOf $d).failures -eq 0 -and $loop.NeedFull -eq $false
     }
     Check 'a disabled LAN adapter in the loop: 3 failed minutes, then enabled by the repair' {
