@@ -24,9 +24,10 @@
 # nothing is guessed), IPv4 bound, DHCP on, and a restart of the adapter.
 #
 # In layout A the restart also restarts the Dante VLAN adapter on top of it (a
-# few seconds of Dante, a new MAC). So it runs when a step changed something
-# or the LAN adapter holds no lease, and otherwise (a router outage with a
-# healthy adapter) at most once per RestartGapMinutes.
+# few seconds of Dante, a new MAC). So it runs when a step changed something,
+# or when the LAN adapter holds no lease (at most once per RestartGapMinutes);
+# an adapter with a usable address is never restarted for a fault past the
+# PC (a router outage), since 0.6.240 (#465).
 #
 # A virtual VLAN adapter (a "Realtek Virtual Adapter", the LAN in layout B) is
 # NEVER disabled, enabled or restarted: Disable-NetAdapter on one (driver
@@ -217,9 +218,12 @@ function Get-LegFault {
 
 function Get-RestartDecision {
     # The restart drops Dante for a few seconds (the VLAN adapter restarts
-    # with its parent): do it when a step changed something; otherwise (a
-    # router or DHCP server outage, with or without a lease) at most once
-    # per gap.
+    # with its parent): do it when a step changed something. An adapter
+    # that holds a usable address is never restarted otherwise (songplayer's
+    # review, 29.11.2026, #465): the fault is past the PC (a router outage),
+    # a restart cannot fix it, and in layout A it would take a working Dante
+    # leg down mid-event. Without a lease (a DHCP server outage), at most
+    # once per gap.
     param(
         [Parameter(Mandatory)][bool]$Changed,
         [Parameter(Mandatory)][bool]$HasLease,   # only for the log line
@@ -227,6 +231,9 @@ function Get-RestartDecision {
         [Parameter(Mandatory)][int]$GapMinutes
     )
     if ($Changed) { return [pscustomobject]@{ Restart = $true; Why = 'a step changed the adapter' } }
+    if ($HasLease) {
+        return [pscustomobject]@{ Restart = $false; Why = 'adapter healthy with a usable address: the fault is past the PC, never restarted for it (in layout A a restart drops Dante)' }
+    }
     $state = if ($HasLease) { 'adapter healthy' } else { 'adapter without a usable IPv4 address' }
     if ($MinutesSinceRestart -lt 0 -or $MinutesSinceRestart -ge $GapMinutes) {
         return [pscustomobject]@{ Restart = $true; Why = "$state, no restart in the last $GapMinutes min" }
