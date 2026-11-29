@@ -97,11 +97,20 @@ fn run<P: Process>(clock: &dyn PtpClock, mut pump: Pump<P>, stop: &AtomicBool) {
         if let Some(now_ns) = now {
             deadline = None;
             let epoch = anchor.epoch;
+            let cpu_before = super::split::thread_cpu_ns();
             let wake = pump.media(to_samples(now_ns, rate), anchor);
             let target = ns_of(wake, rate);
             // How late the sleep returns, read right around it (dstack
             // #354), on one epoch (a re-anchor moved the clock).
             let asked = clock.now_ns();
+            // The pass from its read to this ask (dstack #408).
+            pump.passed(
+                now_ns,
+                asked,
+                clock.epoch() == epoch,
+                cpu_before,
+                super::split::thread_cpu_ns(),
+            );
             // At most the wake's distance from this pass's read (dstack
             // #440): a re-anchor since it is the next pass's, never a sleep
             // stretched by its step.

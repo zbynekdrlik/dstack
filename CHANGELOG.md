@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.236
+
+- **The pump's pass time (#408): the pump watch line and the status `engine` carry `pass_max_us` and `pass_max_cpu_us`.** A pass runs from the pump's clock read to its next sleep's ask: every block and drain in it, and the time between them. Until now no peak covered the time between blocks. A late wake whose sleep asked for a time already past measured no oversleep, so its lateness could not be placed. On stream-pp, 29.11.2026 08:56:28: `behind_max_us=20343` with `oversleep_max_us=129`, `drain_max_us=1986` and `max_process_us=513`. Now `engine pump lost or overran blocks this second` (and the no-loss info line, #461) ends with that second's `pass_max_us=<us> pass_max_cpu_us=<us|->`. The status `engine` has the peaks since the start (`pass_max_cpu_us` absent where unmeasured: off Linux and Windows x86_64).
+  - Reading: a late wake with a small oversleep and `pass_max_us` near its lateness lost the time in the pass before it; `pass_max_us` far over `pass_max_cpu_us` means the thread was not run there.
+  - Cost: two thread-CPU reads and one epoch read a pass (one system call each on Linux).
+  - API: `Pump::passed` (new, the pump thread's record); `PumpView::{pass_max_us, pass_max_cpu_us}` and `SecondSplit::{pass_us, pass_cpu_us}` (new fields: code that builds either struct literal adds them).
+- **No latency change:** no term, default, block or converter moves. Consumers: a log reader that matched the warning's line end (`max_process_cpu_us=...` last) now sees two more fields after it; nothing else to port.
+
 ## 0.6.235
 
 - **NIC standard v6-v8 (#465), `docs/nic-standard.json` and the Windows checker (`tools/windows/nic-standard-check.ps1`; the Linux checker is unchanged and reads the new rows of the Windows entries the same way):**

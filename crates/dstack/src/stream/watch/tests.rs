@@ -401,11 +401,14 @@ fn the_warning_splits_that_second_s_lost_time_by_cause() {
     s.overslept(8_551_999);
     s.drained(74_999, 34);
     s.drained(9_000, 4);
+    // dstack #408: a pass whose CPU time was not read.
+    s.passed(20_343_999, None);
     s.rebootstrapped(7, Cause::Late);
     let log = line(&mut w, S);
     assert!(
         log.trim_end().ends_with(
-            "oversleep_max_us=8551 drain_max_us=74 drain_max_datagrams=34 max_process_cpu_us=-"
+            "oversleep_max_us=8551 drain_max_us=74 drain_max_datagrams=34 max_process_cpu_us=- \
+             pass_max_us=20343 pass_max_cpu_us=-"
         ),
         "{log}"
     );
@@ -413,13 +416,16 @@ fn the_warning_splits_that_second_s_lost_time_by_cause() {
     s.overslept(3_000_000);
     s.drained(50_000, 20);
     s.record_cpu(900_000);
+    s.passed(30_000_000, Some(29_000_000));
     assert_eq!(line(&mut w, 2 * S), "");
     s.record_cpu(81_000);
+    s.passed(513_000, Some(153_999));
     s.rebootstrapped(1, Cause::Late);
     let log = line(&mut w, 3 * S);
     assert!(
         log.trim_end().ends_with(
-            "oversleep_max_us=0 drain_max_us=0 drain_max_datagrams=0 max_process_cpu_us=81"
+            "oversleep_max_us=0 drain_max_us=0 drain_max_datagrams=0 max_process_cpu_us=81 \
+             pass_max_us=513 pass_max_cpu_us=153"
         ),
         "{log}"
     );
@@ -430,9 +436,11 @@ fn the_warning_splits_that_second_s_lost_time_by_cause() {
             v.oversleep_max_us,
             v.drain_max_us,
             v.drain_max_datagrams,
-            v.max_process_cpu_us
+            v.max_process_cpu_us,
+            v.pass_max_us,
+            v.pass_max_cpu_us
         ),
-        (8_551, 74, 34, Some(900))
+        (8_551, 74, 34, Some(900), 30_000, Some(29_000))
     );
 }
 
@@ -476,6 +484,7 @@ fn a_pump_without_channels_logs_its_growth_as_no_loss() {
     assert_eq!(capture_warnings(|| w.watch(0, "d1", Some(&s))), "");
     s.rebootstrapped(6, Cause::Late);
     s.record(u64::MAX);
+    s.passed(7_000_999, Some(6_500_999));
     let log = capture_at(tracing::Level::TRACE, || w.watch(S, "d1", Some(&s)));
     assert_eq!(log.lines().count(), 1, "{log}");
     assert!(!log.contains(PUMP_WARNING), "{log}");
@@ -490,6 +499,8 @@ fn a_pump_without_channels_logs_its_growth_as_no_loss() {
         "cause=late",
         "block=64",
         "margin=303",
+        "pass_max_us=7000",
+        "pass_max_cpu_us=6500",
     ] {
         assert!(log.contains(part), "{part} in {log}");
     }

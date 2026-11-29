@@ -576,6 +576,29 @@ impl<P: Process> Pump<P> {
         self.overslept_ns = self.stats.slept(target_ns, asked_ns, woke_ns, same_epoch);
     }
 
+    /// The pass that read media time `began_ns` ended at the sleep's ask
+    /// `asked_ns` on one epoch (`same_epoch`), its thread CPU time read at
+    /// both ends (`cpu_before`, `cpu_after`): recorded
+    /// (the pump stats' pass peaks, dstack #408). An unread clock, a new epoch
+    /// (the clock moved) or an ask before the read records nothing.
+    pub fn passed(
+        &self,
+        began_ns: u64,
+        asked_ns: Option<u64>,
+        same_epoch: bool,
+        cpu_before: Option<u64>,
+        cpu_after: Option<u64>,
+    ) {
+        let Some(wall) = asked_ns
+            .filter(|_| same_epoch)
+            .and_then(|asked| asked.checked_sub(began_ns))
+        else {
+            return;
+        };
+        self.stats
+            .passed(wall, split::cpu_between(cpu_before, cpu_after));
+    }
+
     /// Reads the app's clock (`app_ns`, [`crate::clock::app_monotonic_ns`]
     /// on the pump thread), media now on `clock` and the app's clock again,
     /// back to back, and keeps the pair ([`app_offset::pair_offset`]: media

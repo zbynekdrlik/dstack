@@ -188,6 +188,12 @@
 //! and `drain_max_datagrams` (its socket drain before a block) and
 //! `max_process_cpu_us` (a block's thread CPU time on Linux, `-` elsewhere:
 //! far under `max_process_us`, the block was preempted, not slow).
+//! Since 0.6.236 it also carries `pass_max_us` and `pass_max_cpu_us`
+//! (dstack #408): that second's longest pass from its clock read to its
+//! sleep's ask, and the largest pass's thread CPU time (`-` where
+//! unmeasured). A late wake with a small `oversleep_max_us` and a
+//! `pass_max_us` near its lateness lost the time in the pass before it;
+//! far over `pass_max_cpu_us`, the thread was not run there.
 //! A pump that owns no channels (every TX channel pulled by the TX thread,
 //! no RX channel: dsend's) loses no audio when it re-bootstraps or
 //! overruns, so since dstack #461 its second is an info line, `engine pump

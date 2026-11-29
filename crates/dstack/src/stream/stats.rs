@@ -80,6 +80,11 @@ pub struct PumpStats {
     pub(super) drain_datagrams: Peak,
     pub(super) process_cpu_ns: Peak,
     pub(super) cpu_measured: AtomicBool,
+    /// Each pass's wall time, from its clock read to the next sleep's ask
+    /// (every block and drain it ran and the time between them), with its
+    /// own thread CPU time, one word a pass ([`pass_word`], dstack #408):
+    /// the peak is the longest pass and that pass's CPU time.
+    pub(super) pass: Peak,
     /// The pump reads or writes any channel ([`PumpStats::for_map`], dstack
     /// #461): a pump with none (dsend's, whose TX thread fills L and R, on a
     /// device with no RX channel) loses no audio when it re-bootstraps.
@@ -98,6 +103,10 @@ pub struct SecondSplit {
     /// The largest block's thread CPU time, whole µs (`None` where
     /// unmeasured: off Linux and Windows x86_64).
     pub process_cpu_us: Option<u64>,
+    /// The longest pass, whole µs (from its clock read to its sleep's ask,
+    /// dstack #408), and its thread CPU time's peak (`None`: unmeasured).
+    pub pass_us: u64,
+    pub pass_cpu_us: Option<u64>,
 }
 
 /// The pump's numbers for the device's control socket (numbers only).
@@ -165,6 +174,16 @@ pub struct PumpView {
     /// kernels that do not split them, [`super::split`]). `None` where
     /// unmeasured (off Linux and Windows x86_64).
     pub max_process_cpu_us: Option<u64>,
+    /// The longest pass since the start, whole µs: from the pass's clock
+    /// read to its sleep's ask, every block and drain in it and the time
+    /// between them (dstack #408). A late wake whose sleep measured no
+    /// oversleep (asked for a time already past) with this near its
+    /// `wake_behind` lost the time in the pass before it ...
+    pub pass_max_us: u64,
+    /// ... and the largest pass's thread CPU time, whole µs: far under
+    /// `pass_max_us`, the thread was not run in that pass. `None` where
+    /// unmeasured.
+    pub pass_max_cpu_us: Option<u64>,
 }
 
 impl PumpStats {
@@ -207,6 +226,7 @@ impl PumpStats {
             drain_datagrams: Peak::default(),
             process_cpu_ns: Peak::default(),
             cpu_measured: AtomicBool::new(false),
+            pass: Peak::default(),
             owns_channels: true,
         }
     }
@@ -254,6 +274,14 @@ impl PumpStats {
         self.cpu_measured.store(true, Ordering::Relaxed);
     }
 
+    /// A pass that took `wall_ns` from its clock read to its sleep's ask
+    /// and `cpu_ns` of the thread's CPU time (`None`: unmeasured), the
+    /// pump thread (dstack #408): a pass far longer than its CPU time was
+    /// not run between its blocks, where no block's peak sees it.
+    pub(crate) fn passed(&self, wall_ns: u64, cpu_ns: Option<u64>) {
+        self.pass.record(pass_word(wall_ns, cpu_ns));
+    }
+
     /// A sleep that returned `ns` past its target (the pump thread; dstack
     /// #354).
     pub(crate) fn overslept(&self, ns: u64) {
@@ -296,11 +324,14 @@ impl PumpStats {
     /// #354).
     pub(crate) fn take_second_split(&self) -> SecondSplit {
         let cpu = self.process_cpu_ns.take_second() / 1_000;
+        let pass = self.pass.take_second();
         SecondSplit {
             oversleep_us: self.oversleep_ns.take_second() / 1_000,
             drain_us: self.drain_ns.take_second() / 1_000,
             drain_datagrams: self.drain_datagrams.take_second(),
             process_cpu_us: self.cpu_measured.load(Ordering::Relaxed).then_some(cpu),
+            pass_us: pass_wall_us(pass),
+            pass_cpu_us: pass_cpu_us(pass),
         }
     }
 
@@ -461,6 +492,34 @@ impl PumpStats {
                 .cpu_measured
                 .load(Ordering::Relaxed)
                 .then(|| self.process_cpu_ns.max() / 1_000),
+            pass_max_us: pass_wall_us(self.pass.max()),
+            pass_max_cpu_us: pass_cpu_us(self.pass.max()),
         }
     }
+}
+
+/// The largest whole µs a half of a pass word holds.
+const PASS_HALF_MAX: u64 = 0xffff_fffe;
+
+/// A pass's peak word (dstack #408): its wall time in whole µs in the high
+/// half, its own thread CPU time in whole µs plus 1 in the low half (0:
+/// unmeasured), each capped at [`PASS_HALF_MAX`]. One `fetch_max` on it
+/// keeps the longest pass with that pass's CPU time, never another
+/// pass's; a tie on the wall time keeps the larger CPU time.
+pub(super) fn pass_word(wall_ns: u64, cpu_ns: Option<u64>) -> u64 {
+    let wall = (wall_ns / 1_000).min(PASS_HALF_MAX);
+    let cpu = cpu_ns.map_or(0, |ns| (ns / 1_000).min(PASS_HALF_MAX) + 1);
+    // The halves are disjoint: a sum, not an `|` (whose `^` mutant gives
+    // the same word).
+    (wall << 32) + cpu
+}
+
+/// A pass word's wall time, whole µs.
+pub(super) fn pass_wall_us(word: u64) -> u64 {
+    word >> 32
+}
+
+/// A pass word's CPU time, whole µs; `None` when unmeasured.
+pub(super) fn pass_cpu_us(word: u64) -> Option<u64> {
+    (word & 0xffff_ffff).checked_sub(1)
 }

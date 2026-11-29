@@ -33,7 +33,11 @@
 //! the thread late), longest socket drain and most datagrams one drain read
 //! (`drain_max_us`, `drain_max_datagrams`) and largest block's thread CPU
 //! time (`max_process_cpu_us`, `-` where unmeasured: far under
-//! `max_process_us`, the block was not run in its middle). Every
+//! `max_process_us`, the block was not run in its middle) and longest
+//! pass with its thread CPU time (`pass_max_us`, `pass_max_cpu_us`,
+//! dstack #408: from a pass's clock read to its sleep's ask, so a late
+//! wake whose sleep measured no oversleep shows where it lost the time).
+//! Every
 //! [`MINUTE_NS`] the watch also ends the pump's wake minute
 //! ([`super::wake::WakeLateness::take_minute`]), which the status shows,
 //! and logs one info line ([`REJECTED_LINE`]) when the play-time filter
@@ -264,6 +268,8 @@ impl PumpWatch {
                 drain_max_us = split.drain_us,
                 drain_max_datagrams = split.drain_datagrams,
                 max_process_cpu_us = %cpu_word(split.process_cpu_us),
+                pass_max_us = split.pass_us,
+                pass_max_cpu_us = %cpu_word(split.pass_cpu_us),
                 "{PUMP_NO_LOSS}"
             );
             return;
@@ -286,6 +292,8 @@ impl PumpWatch {
             drain_max_us = split.drain_us,
             drain_max_datagrams = split.drain_datagrams,
             max_process_cpu_us = %cpu_word(split.process_cpu_us),
+            pass_max_us = split.pass_us,
+            pass_max_cpu_us = %cpu_word(split.pass_cpu_us),
             "{PUMP_WARNING}"
         );
     }
