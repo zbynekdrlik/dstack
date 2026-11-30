@@ -89,6 +89,9 @@ use crate::media::ring::Ring;
 use crate::media::tx::{MAX_CHANNELS, ns_of};
 use crate::wire::MAX_DATAGRAM;
 
+mod shape;
+pub use shape::{DrainShape, SLOW_READ_NS};
+
 /// The most datagrams the pump's drain reads from one slot before a block:
 /// twice the largest block's frames even at one frame a packet, so a drain
 /// always keeps up with its flow (the RX thread's [`DRAIN`] a pass is
@@ -127,6 +130,8 @@ pub struct Intake {
     /// The datagrams the last drain read, every one (placed or not; dstack
     /// #354, [`Intake::datagrams`]).
     datagrams: usize,
+    /// The last pump drain's shape (dstack #526, [`Intake::shape`]).
+    shape: DrainShape,
 }
 
 /// A packet placed by a read: its first frame and its wake delay (the
@@ -154,6 +159,7 @@ impl Intake {
             gap: None,
             seen: Box::new([Seen::default(); PUMP_DRAIN]),
             datagrams: 0,
+            shape: DrainShape::default(),
         }
     }
 
@@ -219,6 +225,8 @@ impl Intake {
         let fresh = self.refresh();
         self.expire(now_ns);
         let mut emptied = true;
+        // dstack #526: each read timed, each slot's count and cap noted.
+        let mut shape = DrainShape::default();
         for (slot, fresh) in fresh.into_iter().enumerate() {
             let Some(lane) = self.lanes.get(slot).filter(|l| l.plan.src.is_some()) else {
                 continue;
@@ -232,12 +240,19 @@ impl Intake {
             else {
                 continue;
             };
-            let read = |buf: &mut [u8]| recv_handle(handle, buf);
+            let before = self.datagrams;
             if fresh && let Some(stats) = self.shared.lanes.get(slot) {
+                let read = |buf: &mut [u8]| shape.time(|| recv_handle(handle, buf));
                 self.datagrams += discard(stats, &mut self.buf[..], PUMP_DRAIN, read);
             }
-            emptied &= self.receive(slot, (now_ns, mono, wall), handle, PUMP_DRAIN, read);
+            let read = |buf: &mut [u8]| shape.time(|| recv_handle(handle, buf));
+            let left = !self.receive(slot, (now_ns, mono, wall), handle, PUMP_DRAIN, read);
+            emptied &= !left;
+            let read = u64::try_from(self.datagrams - before).unwrap_or(u64::MAX);
+            shape.slot(read, left);
         }
+        shape.datagrams = u64::try_from(self.datagrams).unwrap_or(u64::MAX);
+        self.shape = shape;
         self.expire(now_ns);
         self.shared.handles.ack(moves);
         emptied
@@ -249,6 +264,13 @@ impl Intake {
     /// (dstack #354).
     pub fn datagrams(&self) -> usize {
         self.datagrams
+    }
+
+    /// The last pump or app drain's shape ([`DrainShape`], dstack #526):
+    /// its datagrams, slots, largest slot and its cap, its reads' longest
+    /// time and slow ones. The RX thread's pass leaves it.
+    pub fn shape(&self) -> DrainShape {
+        self.shape
     }
 
     /// The RX thread's part of its pass, for the slots in `ready` (one bit

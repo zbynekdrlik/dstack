@@ -3,7 +3,7 @@
 ## 0.6.241
 
 - **The pump watch line names its worst drain (#526).** `drain_max_us` and `drain_max_datagrams` are two separate peaks and can come from two different drains. Both pump watch lines (`engine pump lost or overran blocks this second` and the no-loss info line, #461) now end with the fields of ONE drain, the one with the longest wall time that second: `worst_drain_us`, `worst_drain_datagrams`, `worst_drain_slots` (the slots it read), `worst_drain_slot_max` (the most datagrams from one slot), `worst_drain_capped` (whether that slot stopped at `PUMP_DRAIN`, 512, with more left), `worst_drain_gap_us` (from the drain before it to its start, `-` for the first), `worst_drain_read_max_us` (its longest single `recv`) and `worst_drain_slow_reads` (its reads over 100 us). All `-` in a second with no drain (a pump that writes no RX ring). The pump thread writes the record through a seqlock, so its fields never mix two drains. Each read is timed with two `Instant` reads; no allocation, lock, log or thread CPU read was added to the pump's path.
-  - API: `stream::SecondSplit::worst_drain: Option<WorstDrain>` (new field: a struct literal adds it), `stream::WorstDrain`, `media::rx::DrainShape`, `Intake::shape()`, `stream::split::SLOW_READ_NS`.
+  - API: `stream::SecondSplit::worst_drain: Option<stream::split::worst::WorstDrain>` (new field: a struct literal adds it), the new module `stream::split::worst` (`Drain`, `WorstDrain`, `WorstDrains`, `WorstWriter`), `stream::watch::WorstWords`, `media::rx::DrainShape`, `media::rx::SLOW_READ_NS` (100 us), `Intake::shape()`.
 - **No latency change.** Consumers: a log reader that matched the pump watch line's end now sees eight more fields after `pass_max_cpu_us`.
 
 ## 0.6.240

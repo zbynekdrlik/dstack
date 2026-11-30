@@ -493,3 +493,72 @@ fn an_app_drain_without_a_ready_clock_forgets_its_step() {
     let c = s.lane(0);
     assert_eq!((c.packets, c.late), (1, 1), "{c:?}");
 }
+
+/// dstack #526: each drain's shape, from a real drain of loopback sockets:
+/// a new flow's emptied backlog counts in its slot, a slot filled past
+/// [`PUMP_DRAIN`] stops there (capped, its count the largest), and every
+/// read is timed within the drain's own time.
+#[test]
+fn a_drain_s_shape_counts_its_slots_the_largest_and_its_cap() {
+    let s = shared(2);
+    let mut intake = s.pump_intake().unwrap();
+    let t = transmitter(LOOPBACK);
+    // Five datagrams wait in slot 1 before its flow: emptied at its first
+    // drain, read all the same.
+    for k in 0..5 {
+        t.send_to(&packet_at(P0 + k, 1, 1), slot_addr(&s, 1))
+            .unwrap();
+    }
+    settle();
+    publish(
+        &s,
+        &[
+            (0, plan(LOOPBACK, 1, false, 1)),
+            (1, plan(LOOPBACK, 1, false, 1)),
+        ],
+        &[
+            (0, RxRoute { flow: 0, slot: 0 }),
+            (1, RxRoute { flow: 1, slot: 0 }),
+        ],
+    );
+    assert!(intake.drain_into_rings(None));
+    let first = intake.shape();
+    assert_eq!(
+        (first.datagrams, first.slots, first.slot_max, first.capped),
+        (5, 2, 5, false),
+        "{first:?}"
+    );
+    assert_eq!(s.lane(1).stray, 5);
+    // Slot 0 past the cap, slot 1 two.
+    let n = PUMP_DRAIN as u64 + 3;
+    for k in 0..n {
+        t.send_to(&packet_at(P0 + k, 1, 1), slot_addr(&s, 0))
+            .unwrap();
+    }
+    for k in 0..2 {
+        t.send_to(&packet_at(P0 + k, 1, 1), slot_addr(&s, 1))
+            .unwrap();
+    }
+    settle();
+    let began = std::time::Instant::now();
+    assert!(!intake.drain_into_rings(None), "the cap was hit");
+    let took = u64::try_from(began.elapsed().as_nanos()).unwrap();
+    let full = intake.shape();
+    assert_eq!(
+        (full.datagrams, full.slots, full.slot_max, full.capped),
+        (PUMP_DRAIN as u64 + 2, 2, PUMP_DRAIN as u64, true),
+        "{full:?}"
+    );
+    assert!(full.read_max_ns > 0, "{full:?}");
+    assert!(full.read_max_ns <= took, "{full:?} within {took}");
+    // 512 + 3 reads (slot 1's last found it empty); 514 datagrams.
+    assert!(full.slow_reads <= PUMP_DRAIN as u64 + 3, "{full:?}");
+    // The rest of slot 0, then empty: not capped.
+    assert!(intake.drain_into_rings(None));
+    let rest = intake.shape();
+    assert_eq!(
+        (rest.datagrams, rest.slots, rest.slot_max, rest.capped),
+        (3, 2, 3, false),
+        "{rest:?}"
+    );
+}

@@ -490,6 +490,11 @@ pub struct Pump<P: Process> {
     /// next media step bootstraps, a wake that is never late, so nothing
     /// records it.
     overslept_ns: Option<u64>,
+    /// The last drain's start (dstack #526: the worst drain's gap).
+    drain_began: Option<Instant>,
+    /// The second's worst drain so far, written to the stats' record
+    /// ([`split::worst`], dstack #526).
+    worst_drain: split::worst::WorstWriter,
 }
 
 impl<P: Process> Pump<P> {
@@ -536,6 +541,8 @@ impl<P: Process> Pump<P> {
             intake,
             read_ns: None,
             overslept_ns: None,
+            drain_began: None,
+            worst_drain: split::worst::WorstWriter::default(),
         }
     }
 
@@ -548,16 +555,31 @@ impl<P: Process> Pump<P> {
     /// Drains the RX flow sockets into the rings while the pump writes
     /// them, at PTP time `now_ns` before the block whose start is `step`
     /// samples behind the playout point (`None`: the clock is not ready);
-    /// the drain's own time and datagrams recorded (dstack #354).
+    /// the drain's own time and datagrams recorded (dstack #354), and the
+    /// whole drain for the second's worst (dstack #526: its shape and the
+    /// time since the drain before it started).
     fn drain(&mut self, at: Option<(u64, u64)>) {
         if let Some(intake) = &mut self.intake {
             let began = Instant::now();
+            let gap_ns = self
+                .drain_began
+                .replace(began)
+                .map(|before| nanos(began.saturating_duration_since(before)));
             match at {
                 Some((now_ns, step)) => intake.drain_before_block(now_ns, step),
                 None => intake.drain_into_rings(None),
             };
-            let datagrams = u64::try_from(intake.datagrams()).unwrap_or(u64::MAX);
-            self.stats.drained(nanos(began.elapsed()), datagrams);
+            let wall_ns = nanos(began.elapsed());
+            let shape = intake.shape();
+            self.stats.drained(wall_ns, shape.datagrams);
+            self.worst_drain.record(
+                &self.stats.worst_drain,
+                split::worst::Drain {
+                    wall_ns,
+                    gap_ns,
+                    shape,
+                },
+            );
         }
     }
 

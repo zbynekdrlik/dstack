@@ -408,7 +408,10 @@ fn the_warning_splits_that_second_s_lost_time_by_cause() {
     assert!(
         log.trim_end().ends_with(
             "oversleep_max_us=8551 drain_max_us=74 drain_max_datagrams=34 max_process_cpu_us=- \
-             pass_max_us=20343 pass_max_cpu_us=-"
+             pass_max_us=20343 pass_max_cpu_us=- \
+             worst_drain_us=- worst_drain_datagrams=- worst_drain_slots=- \
+             worst_drain_slot_max=- worst_drain_capped=- worst_drain_gap_us=- \
+             worst_drain_read_max_us=- worst_drain_slow_reads=-"
         ),
         "{log}"
     );
@@ -425,7 +428,10 @@ fn the_warning_splits_that_second_s_lost_time_by_cause() {
     assert!(
         log.trim_end().ends_with(
             "oversleep_max_us=0 drain_max_us=0 drain_max_datagrams=0 max_process_cpu_us=81 \
-             pass_max_us=513 pass_max_cpu_us=153"
+             pass_max_us=513 pass_max_cpu_us=153 \
+             worst_drain_us=- worst_drain_datagrams=- worst_drain_slots=- \
+             worst_drain_slot_max=- worst_drain_capped=- worst_drain_gap_us=- \
+             worst_drain_read_max_us=- worst_drain_slow_reads=-"
         ),
         "{log}"
     );
@@ -527,4 +533,143 @@ fn a_pump_without_channels_logs_its_growth_as_no_loss() {
     assert!(log.contains(PUMP_WARNING), "{log}");
     assert!(log.contains("missed=6"), "{log}");
     assert!(!log.contains(PUMP_NO_LOSS), "{log}");
+}
+
+/// dstack #526: both lines end with that second's worst drain, every field
+/// from the one drain with the longest wall time (not the two separate
+/// peaks, which here come from two different drains), and `-` in a second
+/// with no drain.
+#[test]
+fn the_line_carries_that_second_s_worst_drain_whole() {
+    use crate::media::rx::DrainShape;
+    use crate::stream::split::worst::{Drain, WorstWriter};
+    undecided();
+    let s = stats();
+    let mut w = PumpWatch::new();
+    w.watch(0, "d1", Some(&s));
+    let mut writer = WorstWriter::default();
+    let mut drained = |s: &PumpStats, d: Drain| {
+        s.drained(d.wall_ns, d.shape.datagrams);
+        writer.record(&s.worst_drain, d);
+    };
+    // The most datagrams, but short.
+    drained(
+        &s,
+        Drain {
+            wall_ns: 900_000,
+            gap_ns: Some(1_000_000),
+            shape: DrainShape {
+                datagrams: 600,
+                slots: 2,
+                slot_max: 512,
+                capped: true,
+                read_max_ns: 5_000,
+                slow_reads: 0,
+            },
+        },
+    );
+    // The longest: its own fields.
+    drained(
+        &s,
+        Drain {
+            wall_ns: 10_250_999,
+            gap_ns: Some(41_000_999),
+            shape: DrainShape {
+                datagrams: 17,
+                slots: 3,
+                slot_max: 9,
+                capped: false,
+                read_max_ns: 9_800_999,
+                slow_reads: 2,
+            },
+        },
+    );
+    s.rebootstrapped(1, Cause::Late);
+    let log = capture_warnings(|| w.watch(S, "d1", Some(&s)));
+    assert!(
+        log.trim_end().ends_with(
+            "drain_max_us=10250 drain_max_datagrams=600 max_process_cpu_us=- \
+             pass_max_us=0 pass_max_cpu_us=- worst_drain_us=10250 \
+             worst_drain_datagrams=17 worst_drain_slots=3 worst_drain_slot_max=9 \
+             worst_drain_capped=false worst_drain_gap_us=41000 \
+             worst_drain_read_max_us=9800 worst_drain_slow_reads=2"
+        ),
+        "{log}"
+    );
+    assert!(log.contains(PUMP_WARNING), "{log}");
+    // The pump's first drain: no gap; a capped slot.
+    drained(
+        &s,
+        Drain {
+            wall_ns: 3_000,
+            gap_ns: None,
+            shape: DrainShape {
+                datagrams: 512,
+                slots: 1,
+                slot_max: 512,
+                capped: true,
+                read_max_ns: 150_000,
+                slow_reads: 1,
+            },
+        },
+    );
+    s.rebootstrapped(1, Cause::Late);
+    let log = capture_warnings(|| w.watch(2 * S, "d1", Some(&s)));
+    assert!(
+        log.trim_end().ends_with(
+            "worst_drain_us=3 worst_drain_datagrams=512 worst_drain_slots=1 \
+             worst_drain_slot_max=512 worst_drain_capped=true worst_drain_gap_us=- \
+             worst_drain_read_max_us=150 worst_drain_slow_reads=1"
+        ),
+        "{log}"
+    );
+    // The no-loss line of a pump without channels carries them too.
+    let s = PumpStats::new(TIMING, 96_000).for_map(&crate::stream::Map::default(), 0);
+    let mut w = PumpWatch::new();
+    w.watch(0, "d1", Some(&s));
+    let mut writer = WorstWriter::default();
+    s.drained(2_000_000, 4);
+    writer.record(
+        &s.worst_drain,
+        Drain {
+            wall_ns: 2_000_000,
+            gap_ns: Some(500_000),
+            shape: DrainShape {
+                datagrams: 4,
+                slots: 1,
+                slot_max: 4,
+                capped: false,
+                read_max_ns: 1_000,
+                slow_reads: 0,
+            },
+        },
+    );
+    s.rebootstrapped(1, Cause::Late);
+    let log = capture_at(tracing::Level::TRACE, || w.watch(S, "d1", Some(&s)));
+    assert!(log.contains(PUMP_NO_LOSS), "{log}");
+    assert!(
+        log.trim_end().ends_with(
+            "worst_drain_us=2000 worst_drain_datagrams=4 worst_drain_slots=1 \
+             worst_drain_slot_max=4 worst_drain_capped=false worst_drain_gap_us=500 \
+             worst_drain_read_max_us=1 worst_drain_slow_reads=0"
+        ),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_second_without_a_drain_shows_every_worst_field_as_a_dash() {
+    let none = WorstWords::of(None);
+    for word in [
+        &none.us,
+        &none.datagrams,
+        &none.slots,
+        &none.slot_max,
+        &none.capped,
+        &none.gap_us,
+        &none.read_max_us,
+        &none.slow_reads,
+    ] {
+        assert_eq!(word, "-");
+    }
 }
