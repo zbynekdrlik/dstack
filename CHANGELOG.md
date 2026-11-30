@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.242
+
+- **The Linux NIC checker prints the pause the NIC advertises (#465, standard version 9).** With auto-negotiation on, r8152's `ethtool -a` gives the result negotiated with the link partner, so `pause:rx` and `pause:tx` pass while the NIC still offers pause (camera-box's setup asks for it, camera-box#1234). The checker now reads `Advertised pause frame use` from `ethtool <iface>` as `pause:advertised` and prints it as an INFO row on the RTL8156B Linux entry. It never fails until dstack and camera-box agree a value for the stream boxes. An ethtool without that line reads `(absent)`, also INFO.
+- docs/nic-standard.md: FOH's driver is `rt640x64.sys` 10.79.50.1003 (read 1.12.2026), the PP presenter PC's EEE reads disabled, and the EEE re-scan of 30.11 and 1.12.2026 is recorded.
+- **No library or latency change.** Consumers: nothing to move for. dstack's embedded copy of the standard is at version 9.
+
 ## 0.6.240
 
 - **lan-selfheal never restarts a healthy LAN adapter for a router outage (#465, songplayer's review).** Before, a LAN repair after `thresholdMinutes` failed minutes restarted the adapter once per 30 min even when it was up with a usable address and the fault was past the PC (the router or the switch). In layout A that also restarts the Dante VLAN adapter on top: a working Dante leg went down mid-event, for nothing. Now such a minute logs `Restart: skipped, adapter healthy with a usable address: the fault is past the PC, never restarted for it`. A restart still comes when a repair step changed the adapter (enable, VLAN ID, binding, DHCP), and without a usable address (a DHCP outage) at most once per 30 min.
