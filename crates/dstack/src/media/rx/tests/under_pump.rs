@@ -561,4 +561,29 @@ fn a_drain_s_shape_counts_its_slots_the_largest_and_its_cap() {
         (3, 2, 3, false),
         "{rest:?}"
     );
+    // A new flow in slot 1 with more than the cap waiting: its emptying
+    // reaches the cap (capped), the receive reads the rest.
+    for k in 0..n {
+        t.send_to(&packet_at(P0 + k, 1, 1), slot_addr(&s, 1))
+            .unwrap();
+    }
+    settle();
+    publish(
+        &s,
+        &[
+            (0, plan(LOOPBACK, 1, false, 1)),
+            (1, plan(LOOPBACK, 1, false, 2)),
+        ],
+        &[
+            (0, RxRoute { flow: 0, slot: 0 }),
+            (1, RxRoute { flow: 1, slot: 0 }),
+        ],
+    );
+    assert!(intake.drain_into_rings(None), "its receive emptied it");
+    let new = intake.shape();
+    assert_eq!(
+        (new.datagrams, new.slots, new.slot_max, new.capped),
+        (n, 2, n, true),
+        "{new:?}"
+    );
 }

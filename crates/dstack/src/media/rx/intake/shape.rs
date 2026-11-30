@@ -15,20 +15,21 @@ use std::time::Instant;
 pub const SLOW_READ_NS: u64 = 100_000;
 
 /// What one drain read (dstack #526): its datagrams, the slots it read,
-/// the most datagrams from one slot and whether that slot stopped at
-/// [`super::PUMP_DRAIN`] with more left, and its reads' longest time and
-/// how many were slow ([`SLOW_READ_NS`]).
+/// the most datagrams from one slot and whether that slot's read reached
+/// [`super::PUMP_DRAIN`] datagrams, and its reads' longest time and how
+/// many were slow ([`SLOW_READ_NS`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DrainShape {
     /// The datagrams it read, every one ([`super::Intake::datagrams`]).
     pub datagrams: u64,
     /// The slots it read (every slot with a flow and a socket to read).
     pub slots: u64,
-    /// The most datagrams it read from one slot (a new flow's emptied
-    /// backlog included).
+    /// The most datagrams it read from one slot. A new flow's slot is
+    /// emptied first (up to [`super::PUMP_DRAIN`]) and then read (up to
+    /// as many again), so its count can reach twice the cap.
     pub slot_max: u64,
-    /// That slot's read stopped at [`super::PUMP_DRAIN`] (it has more; the
-    /// first such slot of the largest count).
+    /// That slot's emptying or read reached [`super::PUMP_DRAIN`]
+    /// datagrams, so more may wait (the first slot of the largest count).
     pub capped: bool,
     /// Its longest single `recv` call, ns (the last one, that found the
     /// socket empty, included).

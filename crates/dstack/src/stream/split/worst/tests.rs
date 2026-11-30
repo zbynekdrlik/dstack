@@ -50,31 +50,41 @@ fn the_worst_drain_is_the_longest_by_wall_time_and_a_tie_keeps_the_first() {
 }
 
 #[test]
-fn a_drain_written_after_the_take_goes_to_the_next_second() {
+fn a_drain_after_the_take_s_epoch_move_is_the_next_second_s() {
     let s = WorstDrains::default();
     let mut w = WorstWriter::default();
     w.record(&s, drain(5_000, 1));
-    assert_eq!(s.take(), Some(drain(5_000, 1)));
-    // A drain that read the epoch before the take and wrote after it.
-    w.record_in(0, &s, drain(8_000, 2));
-    // The next drain (the new second) is shorter: the unread one is
-    // carried, never lost.
+    // The watch moves the epoch; the pump's next drain (longer) comes
+    // before the watch reads: it is the new second's, the closed one
+    // keeps its own.
+    let closed = s.close();
+    w.record(&s, drain(9_000, 2));
+    assert_eq!(s.read(closed), Some(drain(5_000, 1)));
+    // Shorter drains of the new second leave its first worst.
     w.record(&s, drain(3_000, 3));
-    assert_eq!(s.take(), Some(drain(8_000, 2)));
-    // Read now: the second after starts afresh.
+    assert_eq!(s.take(), Some(drain(9_000, 2)));
+    // A second after it: afresh, never the last one's again.
     w.record(&s, drain(2_000, 4));
     assert_eq!(s.take(), Some(drain(2_000, 4)));
+    assert_eq!(s.take(), None);
 }
 
 #[test]
-fn a_carried_drain_is_beaten_by_a_longer_one() {
+fn the_two_seconds_records_alternate() {
+    assert_eq!(parity(0), 0);
+    assert_eq!(parity(1), 1);
+    assert_eq!(parity(2), 0);
+    assert_eq!(parity(7), 1);
     let s = WorstDrains::default();
     let mut w = WorstWriter::default();
-    w.record(&s, drain(5_000, 1));
-    assert_eq!(s.take(), Some(drain(5_000, 1)));
-    w.record_in(0, &s, drain(6_000, 2));
-    w.record(&s, drain(9_000, 3));
-    assert_eq!(s.take(), Some(drain(9_000, 3)));
+    // Three seconds, each read only after the next one's drain.
+    for k in 1..4 {
+        w.record(&s, drain(100 * k, k));
+        let closed = s.close();
+        w.record(&s, drain(1, 10 + k));
+        assert_eq!(s.read(closed), Some(drain(100 * k, k)), "second {k}");
+        assert_eq!(s.take(), Some(drain(1, 10 + k)));
+    }
 }
 
 #[test]
@@ -150,7 +160,7 @@ fn a_take_never_mixes_two_drains_under_a_concurrent_writer() {
         if let Some(d) = s.take() {
             let k = d.wall_ns;
             assert_eq!(d, drain(k, k), "torn: {d:?}");
-            assert!(k >= last, "{k} after {last}");
+            assert!(k > last, "{k} after {last}: a drain reported twice");
             last = k;
             seen += 1;
         }

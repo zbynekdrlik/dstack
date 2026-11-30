@@ -241,15 +241,20 @@ impl Intake {
                 continue;
             };
             let before = self.datagrams;
+            // A slot's read reached the cap: its emptying (a new flow's)
+            // or its receive.
+            let mut capped = false;
             if fresh && let Some(stats) = self.shared.lanes.get(slot) {
                 let read = |buf: &mut [u8]| shape.time(|| recv_handle(handle, buf));
-                self.datagrams += discard(stats, &mut self.buf[..], PUMP_DRAIN, read);
+                let dropped = discard(stats, &mut self.buf[..], PUMP_DRAIN, read);
+                capped = dropped == PUMP_DRAIN;
+                self.datagrams += dropped;
             }
             let read = |buf: &mut [u8]| shape.time(|| recv_handle(handle, buf));
             let left = !self.receive(slot, (now_ns, mono, wall), handle, PUMP_DRAIN, read);
             emptied &= !left;
             let read = u64::try_from(self.datagrams - before).unwrap_or(u64::MAX);
-            shape.slot(read, left);
+            shape.slot(read, capped || left);
         }
         shape.datagrams = u64::try_from(self.datagrams).unwrap_or(u64::MAX);
         self.shape = shape;
