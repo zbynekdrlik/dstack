@@ -322,6 +322,50 @@ class Parsing(unittest.TestCase):
         self.assertEqual(nsc.parse_no_lpm("", "0bda:8156"), off)
 
 
+class AdvertisedPause(unittest.TestCase):
+    """The pause the NIC ADVERTISES (dstack #465, 30.11.2026): on r8152 with
+    auto-negotiation on, `ethtool -a` reports the result negotiated with the
+    partner, so `pause:rx`/`pause:tx` pass while the NIC offers pause. The
+    advertisement comes from `ethtool <iface>` and is INFO only (a `report`
+    value) until a value is agreed for the stream boxes."""
+
+    # stream-snv's rig0, 1.12.2026 00:0x CET (ethtool 6.x, r8152 v2.21.4).
+    ADVERTISES_NONE = """Settings for rig0:
+\tAdvertised pause frame use: No
+\tLink partner advertised pause frame use: No
+\tSpeed: 2500Mb/s
+\tDuplex: Full
+\tAuto-negotiation: on
+\tLink detected: yes
+"""
+    ADVERTISES_SYMMETRIC = """Settings for rig0:
+\tAdvertised pause frame use: Symmetric Receive-only
+\tLink partner advertised pause frame use: Symmetric
+\tSpeed: 2500Mb/s
+\tDuplex: Full
+\tAuto-negotiation: on
+\tLink detected: yes
+"""
+
+    def test_the_advertisement_is_parsed_not_the_partners(self):
+        self.assertEqual(nsc.parse_link(self.ADVERTISES_NONE)["pause:advertised"], "No")
+        self.assertEqual(
+            nsc.parse_link(self.ADVERTISES_SYMMETRIC)["pause:advertised"], "Symmetric Receive-only"
+        )
+        self.assertNotIn("pause:advertised", nsc.parse_link(STREAM_LINK))
+
+    def test_the_rtl8156b_linux_entry_reports_it_as_info_and_never_fails(self):
+        for text, shown in ((self.ADVERTISES_SYMMETRIC, "Symmetric Receive-only"), (self.ADVERTISES_NONE, "No")):
+            facts = stream_facts()
+            facts.update(nsc.parse_link(text))
+            rows = rows_by_key(nsc.check(entry(load(), "rtl8156b-linux"), facts, "normal"))
+            self.assertEqual(rows["pause:advertised"][:4], ("INFO", "pause:advertised", "(no standard yet)", shown))
+            self.assertEqual([k for k, r in rows.items() if r[0] == "FAIL"], [])
+        # Not read (an older ethtool without the line): INFO "(absent)", never a FAIL.
+        rows = rows_by_key(nsc.check(entry(load(), "rtl8156b-linux"), stream_facts(), "normal"))
+        self.assertEqual(rows["pause:advertised"][:4], ("INFO", "pause:advertised", "(no standard yet)", "(absent)"))
+
+
 class Judging(unittest.TestCase):
     def test_holds(self):
         self.assertTrue(nsc.holds({"expected": "8"}, " 8 "))
