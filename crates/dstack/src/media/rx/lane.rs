@@ -77,6 +77,10 @@ pub(super) struct Keep {
 pub(super) fn count_lost(stats: &RxStats, lost: Lost) {
     stats.gaps.fetch_add(lost.holes, Ordering::Relaxed);
     stats.gap_frames.fetch_add(lost.frames, Ordering::Relaxed);
+    // dstack #524: each run, for the loss warning.
+    for &(start, end) in lost.runs() {
+        stats.runs.record(start, end - start);
+    }
     // dstack #408: the newest lost hole's start, plus 1 (0: none yet).
     if let Some(start) = lost.newest {
         let kept = stats.last_lost.load(Ordering::Relaxed).checked_sub(1);

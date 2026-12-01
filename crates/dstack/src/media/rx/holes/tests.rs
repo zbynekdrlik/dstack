@@ -5,6 +5,7 @@ fn lost(holes: u64, frames: u64) -> Lost {
         holes,
         frames,
         newest: None,
+        ..Lost::default()
     }
 }
 
@@ -261,14 +262,56 @@ fn a_loss_carries_its_newest_hole_s_start() {
         Lost {
             holes: 1,
             frames: 2,
-            newest: Some(7)
+            newest: Some(7),
+            ..Lost::default()
         },
         Lost {
             holes: 1,
             frames: 2,
-            newest: None
+            newest: None,
+            ..Lost::default()
         }
     );
     assert_ne!(lost(1, 2), lost(1, 3));
     assert_ne!(lost(1, 2), lost(2, 2));
+}
+
+/// dstack #524: each hole given up is listed, start..end in the order
+/// given up: by the playout point, a flow's end, a split and a full set.
+#[test]
+fn each_lost_hole_is_listed_in_the_order_given_up() {
+    let mut h = Holes::default();
+    h.open(10, 20);
+    h.open(30, 45);
+    h.open(60, 70);
+    let lost = h.expire(50);
+    assert_eq!(lost.runs(), [(10, 20), (30, 45)]);
+    assert_eq!((lost.holes, lost.frames), (2, 25));
+    assert_eq!(h.clear().runs(), [(60, 70)]);
+    assert!(h.clear().runs().is_empty());
+    assert!(Lost::default().runs().is_empty());
+    // A full set: the oldest is pushed out by a new hole and by a split.
+    let mut h = Holes::default();
+    for k in 0..HOLES as u64 {
+        h.open(100 * k, 100 * k + 10);
+    }
+    assert_eq!(h.open(5_000, 5_010).runs(), [(0, 10)]);
+    let (filled, lost) = h.fill(5_002, 5_004);
+    assert!(filled);
+    assert_eq!(lost.runs(), [(100, 110)]);
+    // Every open hole at once: all HOLES listed.
+    let lost = h.clear();
+    assert_eq!(lost.runs().len(), HOLES);
+    assert_eq!(lost.holes, HOLES as u64);
+    assert_eq!(lost.runs()[0], (200, 210));
+    assert_eq!(lost.runs()[HOLES - 1], (5_004, 5_010));
+    // The runs are not part of the equality.
+    assert_eq!(
+        lost,
+        Lost {
+            holes: HOLES as u64,
+            frames: lost.frames,
+            ..Lost::default()
+        }
+    );
 }

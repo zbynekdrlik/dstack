@@ -13,6 +13,7 @@
 use tracing::{info, warn};
 
 use super::ring::Counters;
+use super::rx::runs::{LostRuns, RunsSeen};
 use super::rx::{MAX_FLOWS as RX_FLOWS, RxShared};
 use super::tx::split::Us;
 use super::tx::{MAX_FLOWS, TxShared};
@@ -420,6 +421,8 @@ pub struct Loss {
 #[derive(Debug, Default)]
 pub struct RxWatch {
     seen: [(u64, u64, u64); MAX_FLOWS],
+    /// This watch's own place in each slot's lost runs (dstack #524).
+    runs: [RunsSeen; RX_FLOWS],
     next_ns: Option<u64>,
 }
 
@@ -427,6 +430,7 @@ impl RxWatch {
     pub const fn new() -> Self {
         RxWatch {
             seen: [(0, 0, 0); MAX_FLOWS],
+            runs: [RunsSeen::NONE; RX_FLOWS],
             next_ns: None,
         }
     }
@@ -469,7 +473,10 @@ impl RxWatch {
     /// (`media_now`, `None`: not read), so each warning also dates its
     /// newest lost packet on the wall clock (`last_lost_unix_ms`, dstack
     /// #408, [`lost_unix_ms`]): the warning itself comes once a second,
-    /// about the flow's latency to 1 s after the loss.
+    /// about the flow's latency to 1 s after the loss. Each warning also
+    /// lists the second's lost runs one by one (dstack #524,
+    /// [`run_words`]): `lost_runs`, `lost_runs_dropped` and the first
+    /// listed run's date, `lost_runs_first_unix_ms`.
     pub fn watch_at(
         &mut self,
         now_ns: u64,
@@ -480,6 +487,10 @@ impl RxWatch {
         if self.next_ns.is_some_and(|next| now_ns < next) {
             return;
         }
+        // The runs before the counts: a run listed here is in this look's
+        // gaps (the writer counts a gap before it records its run).
+        let runs: [LostRuns; RX_FLOWS] =
+            std::array::from_fn(|s| rx.lost_runs(s, &mut self.runs[s]));
         let drops = rx.socket_drops();
         let counts = |s: usize| {
             let lane = rx.lane(s);
@@ -494,6 +505,15 @@ impl RxWatch {
                 rx.rate(),
                 crate::stream::wake::unix_ms_now(),
             );
+            let lost = runs.get(loss.slot).copied().unwrap_or_default();
+            let first_at = lost.runs().first().and_then(|r| {
+                lost_unix_ms(
+                    Some(r.start),
+                    media_now,
+                    rx.rate(),
+                    crate::stream::wake::unix_ms_now(),
+                )
+            });
             warn!(
                 device = %name,
                 source = %source,
@@ -502,10 +522,29 @@ impl RxWatch {
                 frames = loss.frames,
                 socket_drops = loss.drops,
                 last_lost_unix_ms = %at.map_or_else(|| "-".to_string(), |ms| ms.to_string()),
+                lost_runs = %run_words(&lost),
+                lost_runs_dropped = lost.dropped,
+                lost_runs_first_unix_ms = %first_at.map_or_else(|| "-".to_string(), |ms| ms.to_string()),
                 "RX packets missing from a flow: with no socket drops they never reached our socket"
             );
         }
     }
+}
+
+/// A look's lost runs as the loss warning prints them (dstack #524):
+/// `<start>+<frames>` each (the start in samples on the flow's media
+/// timeline, the sender's stamps'), comma-separated in the order given up;
+/// `-` for none.
+pub fn run_words(lost: &LostRuns) -> String {
+    if lost.runs().is_empty() {
+        return "-".to_string();
+    }
+    let words: Vec<String> = lost
+        .runs()
+        .iter()
+        .map(|r| format!("{}+{}", r.start, r.frames))
+        .collect();
+    words.join(",")
 }
 
 /// The newest lost packet's wall time, ms since the Unix epoch (dstack

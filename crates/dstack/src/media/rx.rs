@@ -121,6 +121,7 @@ mod netlat;
 mod plan;
 mod publish;
 mod rejoin;
+pub mod runs;
 mod wake;
 pub use counts::RxCounts;
 use counts::{NO_LATENESS, RxStats, source_of, source_word};
@@ -595,6 +596,16 @@ impl RxShared {
     /// The device's sample rate.
     pub fn rate(&self) -> u32 {
         self.rate
+    }
+
+    /// Flow slot `slot`'s lost runs since a reader's last look at `seen`
+    /// (dstack #524: each run's start and frames; none at the reader's
+    /// first look, which only learns), `seen` moved on. Each reader keeps
+    /// its own `seen`, so two readers each get every run.
+    pub fn lost_runs(&self, slot: usize, seen: &mut runs::RunsSeen) -> runs::LostRuns {
+        self.lanes
+            .get(slot)
+            .map_or_else(runs::LostRuns::default, |l| l.runs.read(seen))
     }
 
     /// The control side's clock and the thread's for keepalives: ns since
