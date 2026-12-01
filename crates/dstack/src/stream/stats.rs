@@ -15,6 +15,7 @@ use dstack_audio_io::hist::{HistSnapshot, StreamHists};
 use dstack_audio_io::telemetry::period_ns;
 
 use super::split::Peak;
+use super::split::worst::{WorstDrain, WorstDrains};
 use super::wake::{self, WakeLateness};
 use super::{Cause, Due, Map, Timing};
 use crate::media::tx::ns_of;
@@ -78,6 +79,9 @@ pub struct PumpStats {
     pub(super) oversleep_ns: Peak,
     pub(super) drain_ns: Peak,
     pub(super) drain_datagrams: Peak,
+    /// Each second's worst drain, all its fields from that one drain
+    /// (dstack #526, [`super::split::worst`]).
+    pub(super) worst_drain: WorstDrains,
     pub(super) process_cpu_ns: Peak,
     pub(super) cpu_measured: AtomicBool,
     /// Each pass's wall time, from its clock read to the next sleep's ask
@@ -107,6 +111,9 @@ pub struct SecondSplit {
     /// dstack #408), and its thread CPU time's peak (`None`: unmeasured).
     pub pass_us: u64,
     pub pass_cpu_us: Option<u64>,
+    /// The second's drain with the longest wall time, every field from
+    /// that drain (dstack #526; `None`: no drain that second).
+    pub worst_drain: Option<WorstDrain>,
 }
 
 /// The pump's numbers for the device's control socket (numbers only).
@@ -224,6 +231,7 @@ impl PumpStats {
             oversleep_ns: Peak::default(),
             drain_ns: Peak::default(),
             drain_datagrams: Peak::default(),
+            worst_drain: WorstDrains::default(),
             process_cpu_ns: Peak::default(),
             cpu_measured: AtomicBool::new(false),
             pass: Peak::default(),
@@ -332,6 +340,7 @@ impl PumpStats {
             process_cpu_us: self.cpu_measured.load(Ordering::Relaxed).then_some(cpu),
             pass_us: pass_wall_us(pass),
             pass_cpu_us: pass_cpu_us(pass),
+            worst_drain: self.worst_drain.take().map(WorstDrain::from),
         }
     }
 

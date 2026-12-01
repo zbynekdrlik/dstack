@@ -126,7 +126,7 @@ pub use counts::RxCounts;
 use counts::{NO_LATENESS, RxStats, source_of, source_word};
 pub use destinations::RxDestinations;
 use handles::Handles;
-pub use intake::{Intake, PUMP_DRAIN};
+pub use intake::{DrainShape, Intake, PUMP_DRAIN, SLOW_READ_NS};
 use lane::Keep;
 mod socket;
 use intake::discard;

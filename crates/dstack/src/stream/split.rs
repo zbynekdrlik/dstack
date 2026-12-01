@@ -176,6 +176,7 @@ pub fn unmeasured_thread_cpu() -> Option<u64> {
 }
 
 pub mod tsc;
+pub mod worst;
 
 /// Whether this build reads a thread's CPU time ([`thread_cpu_ns`]: Linux,
 /// Windows x86_64); tests that expect a measured time wait [`calibrated`]

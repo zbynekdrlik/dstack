@@ -352,6 +352,63 @@ fn each_drain_records_its_time_and_its_datagrams() {
     assert_eq!(low.stats.take_second_split().drain_datagrams, 0);
 }
 
+/// dstack #526: the second's worst drain through the pump: the pump's
+/// first drain has no gap, a later one the time since the drain before it
+/// started (bounded by the reads around both), and its shape is the
+/// drain's own (the datagrams and the one slot it read).
+#[test]
+fn the_pump_records_each_second_s_worst_drain_with_its_gap() {
+    let mut r = flow_rig(TimingProfile::Normal);
+    let rig = r
+        .stats
+        .take_second_split()
+        .worst_drain
+        .expect("the rig's drain");
+    assert_eq!(rig.gap_us, None, "the pump's first drain: {rig:?}");
+    assert_eq!((rig.datagrams, rig.slots), (0, 1), "{rig:?}");
+    assert_eq!(r.stats.take_second_split().worst_drain, None, "no drain");
+    let t = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let us = |x: Duration| u64::try_from(x.as_micros()).unwrap();
+    // One drain a second, each the second's worst: a drain with nothing
+    // waiting...
+    let a = Instant::now();
+    r.pump.drain(None);
+    let b = Instant::now();
+    let empty = r.stats.take_second_split().worst_drain.expect("a drain");
+    assert!(
+        empty.gap_us.is_some(),
+        "the rig's drain before it: {empty:?}"
+    );
+    assert_eq!(
+        (empty.datagrams, empty.slots, empty.slot_max, empty.capped),
+        (0, 1, 0, false),
+        "{empty:?}"
+    );
+    assert!(empty.us <= us(b - a), "{empty:?}");
+    // ... then one that reads three, its gap since the one before started.
+    std::thread::sleep(Duration::from_millis(5));
+    send(&r, &t, T);
+    send(&r, &t, T + B);
+    send(&r, &t, T + 2 * B);
+    let c = Instant::now();
+    r.pump.drain(None);
+    let d = Instant::now();
+    let w = r.stats.take_second_split().worst_drain.expect("a drain");
+    let gap = w.gap_us.expect("a drain before it");
+    assert!(gap >= us(c - b), "{gap} >= {} ({w:?})", us(c - b));
+    assert!(gap <= us(d - a), "{gap} <= {} ({w:?})", us(d - a));
+    assert!(w.us <= us(d - c), "{w:?}");
+    assert_eq!(
+        (w.datagrams, w.slots, w.slot_max, w.capped),
+        (3, 1, 3, false),
+        "{w:?}"
+    );
+    // The low-latency pump drains nothing: no worst drain.
+    let mut low = flow_rig(TimingProfile::LowLatency);
+    low.pump.drain(None);
+    assert_eq!(low.stats.take_second_split().worst_drain, None);
+}
+
 /// A processor that spins or sleeps `ms` in every block.
 struct Busy {
     spin: bool,

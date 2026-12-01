@@ -37,6 +37,12 @@
 //! pass with its thread CPU time (`pass_max_us`, `pass_max_cpu_us`,
 //! dstack #408: from a pass's clock read to its sleep's ask, so a late
 //! wake whose sleep measured no oversleep shows where it lost the time).
+//! Both lines end with that second's worst drain (dstack #526,
+//! [`super::split::worst`]): every field from the ONE drain with the
+//! longest wall time, never two drains' maxima (`worst_drain_us`,
+//! `worst_drain_datagrams`, `worst_drain_slots`, `worst_drain_slot_max`,
+//! `worst_drain_capped`, `worst_drain_gap_us`, `worst_drain_read_max_us`,
+//! `worst_drain_slow_reads`; [`WorstWords`]).
 //! Every
 //! [`MINUTE_NS`] the watch also ends the pump's wake minute
 //! ([`super::wake::WakeLateness::take_minute`]), which the status shows,
@@ -48,6 +54,7 @@
 use tracing::{info, warn};
 
 use super::app_offset::REJECTED_LINE;
+use super::split::worst::WorstDrain;
 use super::{PumpStats, PumpView, SecondSplit};
 use crate::media::late::{EVERY_NS, MINUTE_NS};
 
@@ -108,6 +115,38 @@ pub fn cause_word(grew: &Grew) -> String {
 /// unmeasured (dstack #354).
 pub fn cpu_word(us: Option<u64>) -> String {
     us.map_or_else(|| "-".to_string(), |us| us.to_string())
+}
+
+/// A second's worst drain ([`SecondSplit::worst_drain`], dstack #526) as
+/// the line's fields show it: numbers in whole µs, `capped` as `true` or
+/// `false`, every field `-` in a second with no drain and the gap `-` for
+/// the pump's first drain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorstWords {
+    pub us: String,
+    pub datagrams: String,
+    pub slots: String,
+    pub slot_max: String,
+    pub capped: String,
+    pub gap_us: String,
+    pub read_max_us: String,
+    pub slow_reads: String,
+}
+
+impl WorstWords {
+    pub fn of(worst: Option<WorstDrain>) -> Self {
+        let word = |f: fn(&WorstDrain) -> String| worst.as_ref().map_or_else(|| "-".to_string(), f);
+        WorstWords {
+            us: word(|w| w.us.to_string()),
+            datagrams: word(|w| w.datagrams.to_string()),
+            slots: word(|w| w.slots.to_string()),
+            slot_max: word(|w| w.slot_max.to_string()),
+            capped: word(|w| w.capped.to_string()),
+            gap_us: word(|w| cpu_word(w.gap_us)),
+            read_max_us: word(|w| w.read_max_us.to_string()),
+            slow_reads: word(|w| w.slow_reads.to_string()),
+        }
+    }
 }
 
 /// The watch's memory: the counts at the last look.
@@ -248,6 +287,7 @@ impl PumpWatch {
             return;
         };
         let timing = stats.timing();
+        let worst = WorstWords::of(split.worst_drain);
         // A pump that owns no channels (dstack #461) loses no audio: its
         // line says what was lost, 0 samples, never `missed` blocks.
         if !stats.owns_channels() {
@@ -270,6 +310,14 @@ impl PumpWatch {
                 max_process_cpu_us = %cpu_word(split.process_cpu_us),
                 pass_max_us = split.pass_us,
                 pass_max_cpu_us = %cpu_word(split.pass_cpu_us),
+                worst_drain_us = %worst.us,
+                worst_drain_datagrams = %worst.datagrams,
+                worst_drain_slots = %worst.slots,
+                worst_drain_slot_max = %worst.slot_max,
+                worst_drain_capped = %worst.capped,
+                worst_drain_gap_us = %worst.gap_us,
+                worst_drain_read_max_us = %worst.read_max_us,
+                worst_drain_slow_reads = %worst.slow_reads,
                 "{PUMP_NO_LOSS}"
             );
             return;
@@ -294,6 +342,14 @@ impl PumpWatch {
             max_process_cpu_us = %cpu_word(split.process_cpu_us),
             pass_max_us = split.pass_us,
             pass_max_cpu_us = %cpu_word(split.pass_cpu_us),
+            worst_drain_us = %worst.us,
+            worst_drain_datagrams = %worst.datagrams,
+            worst_drain_slots = %worst.slots,
+            worst_drain_slot_max = %worst.slot_max,
+            worst_drain_capped = %worst.capped,
+            worst_drain_gap_us = %worst.gap_us,
+            worst_drain_read_max_us = %worst.read_max_us,
+            worst_drain_slow_reads = %worst.slow_reads,
             "{PUMP_WARNING}"
         );
     }
