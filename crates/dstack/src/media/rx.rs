@@ -174,9 +174,8 @@ pub const DRAIN: usize = 64;
 /// ones, so an unsubscribed transmitter still sending (about 100 a wake)
 /// leaves no backlog for the slot's next flow.
 pub const UNPLANNED_DRAIN: usize = 4096;
-/// The RX thread's `SCHED_FIFO` priority when `RLIMIT_RTPRIO` allows it:
-/// below the TX thread's (a send preempts a receive) and above the engine
-/// pump's.
+/// The RX thread's `SCHED_FIFO` priority when `RLIMIT_RTPRIO` allows it: below
+/// the TX thread's (a send preempts a receive) and above the engine pump's.
 pub const RX_PRIORITY: i32 = 44;
 /// The most frames one channel slot of a packet holds (16-bit, one slot).
 const FRAMES_MAX: usize = (MAX_DATAGRAM - MEDIA_HEADER) / 2;
@@ -596,16 +595,6 @@ impl RxShared {
     /// The device's sample rate.
     pub fn rate(&self) -> u32 {
         self.rate
-    }
-
-    /// Flow slot `slot`'s lost runs since a reader's last look at `seen`
-    /// (dstack #524: each run's start and frames; none at the reader's
-    /// first look, which only learns), `seen` moved on. Each reader keeps
-    /// its own `seen`, so two readers each get every run.
-    pub fn lost_runs(&self, slot: usize, seen: &mut runs::RunsSeen) -> runs::LostRuns {
-        self.lanes
-            .get(slot)
-            .map_or_else(runs::LostRuns::default, |l| l.runs.read(seen))
     }
 
     /// The control side's clock and the thread's for keepalives: ns since

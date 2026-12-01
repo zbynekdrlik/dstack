@@ -10,10 +10,14 @@ fn starts(l: &LostRuns) -> Vec<u64> {
 fn a_reader_s_first_look_only_learns() {
     let r = Runs::default();
     r.record(10, 32);
+    // Between records the writer's two counts agree.
+    assert_eq!(r.begun.load(Ordering::Relaxed), 1);
+    assert_eq!(r.written.load(Ordering::Relaxed), 1);
     let mut seen = RunsSeen::default();
     assert_eq!(r.read(&mut seen), LostRuns::default());
     r.record(100, 64);
     r.record(200, 96);
+    assert_eq!(r.begun.load(Ordering::Relaxed), 3);
     let l = r.read(&mut seen);
     assert_eq!(
         l.runs(),
@@ -116,13 +120,16 @@ fn runs_the_writer_began_over_while_read_are_dropped_never_listed() {
 }
 
 #[test]
-fn a_count_below_the_last_look_lists_nothing() {
+fn a_count_below_the_last_look_is_a_new_count_from_0() {
     let r = Runs::default();
     let mut seen = RunsSeen(Some(50));
     r.record(7, 1);
-    assert_eq!(r.read(&mut seen), LostRuns::default());
+    let l = r.read(&mut seen);
+    assert_eq!((starts(&l), l.dropped), (vec![7], 0));
     r.record(8, 1);
     assert_eq!(starts(&r.read(&mut seen)), [8]);
+    // At the last look's count exactly: nothing new.
+    assert_eq!(r.read(&mut seen), LostRuns::default());
 }
 
 #[test]

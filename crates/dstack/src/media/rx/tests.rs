@@ -1308,6 +1308,38 @@ fn the_loss_watch_lists_each_lost_run() {
     );
 }
 
+/// dstack #524 (review): a run recorded while its gap is not counted yet
+/// (the writer records a run, then adds its gap) waits in the ring and is
+/// listed by the line that counts its gap, never thrown away; a run
+/// recorded before the watch's first look is not listed.
+#[test]
+fn a_run_waits_for_the_line_that_counts_its_gap() {
+    use crate::media::late::{EVERY_NS, RxWatch};
+    use std::sync::atomic::Ordering::Relaxed;
+    let s = shared(1);
+    let stats = &s.lanes[0];
+    stats.runs.record(5, 1);
+    stats.gaps.fetch_add(1, Relaxed);
+    let mut watch = RxWatch::new();
+    assert_eq!(
+        logged_warnings(|| watch.watch_at(0, None, &s, |_| None)),
+        ""
+    );
+    // A run recorded, its gap not yet added: no line, the run stays.
+    stats.runs.record(1_000, 32);
+    assert_eq!(
+        logged_warnings(|| watch.watch_at(EVERY_NS, None, &s, |_| None)),
+        ""
+    );
+    stats.gaps.fetch_add(1, Relaxed);
+    stats.gap_frames.fetch_add(32, Relaxed);
+    let log = logged_warnings(|| watch.watch_at(2 * EVERY_NS, None, &s, |_| None));
+    assert!(
+        log.contains("gaps=1 frames=32 socket_drops=0 last_lost_unix_ms=- lost_runs=1000+32 lost_runs_dropped=0"),
+        "{log}"
+    );
+}
+
 /// The loss watch logs a flow's gap with its slot, count and frames.
 #[test]
 fn the_loss_watch_logs_a_gap_on_a_real_flow() {

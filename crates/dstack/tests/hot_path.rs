@@ -953,8 +953,9 @@ fn the_late_watch_s_look_into_the_age_window_does_not_allocate() {
 }
 
 /// dstack #524: losing packets records each lost run for the loss warning
-/// inside the writer's pass, with no allocation: 300 packets with every
-/// tenth missing give 30 runs, each listed with its start and frames.
+/// inside the writer's pass, with no allocation: packets 1..=309 with every
+/// tenth left out (279 sent) give 30 runs, each listed with its start and
+/// frames.
 #[test]
 fn the_rx_thread_s_record_of_lost_runs_does_not_allocate() {
     use dstack::media::rx::runs::{Run, RunsSeen};
@@ -980,8 +981,8 @@ fn the_rx_thread_s_record_of_lost_runs_does_not_allocate() {
     assert!(shared.lost_runs(0, &mut seen).runs().is_empty());
     let (transmitter, _) = receiver();
     let dest = shared.local_addr(0).unwrap();
-    // Packets 1..=310 but every tenth (10, 20, .., 300) left out.
-    let packets: Vec<Vec<u8>> = (1..=310u64)
+    // Packets 1..=309 but every tenth (10, 20, .., 300) left out.
+    let packets: Vec<Vec<u8>> = (1..=309u64)
         .filter(|k| k % 10 != 0)
         .map(|k| {
             let mut out = vec![0u8; 1500];

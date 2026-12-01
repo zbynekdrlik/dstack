@@ -17,8 +17,21 @@
 //! would steal), reads what came since, and counts as dropped every run it
 //! could not read (more than [`RUNS`] since its last look, or written over
 //! while it read).
+//!
+//! Unlike `stream::wake`'s recent wakes (a sequence word per entry, a reader
+//! taking the newest few), the counts here are global: a reader that knows
+//! where it stopped knows exactly how many runs it missed, which the
+//! warning's `lost_runs_dropped` needs.
+//!
+//! The writer records a lost hole's run BEFORE it adds the hole to the
+//! slot's `gaps` (release, `lane::count_lost`); the watch reads `gaps`, then
+//! the runs after an acquire fence, so every run whose gap a warning counts
+//! is listed in that warning (or counted dropped). A run recorded just after
+//! the counts were read waits in the ring for the line that counts its gap.
 
 use std::sync::atomic::{AtomicU64, Ordering, fence};
+
+use super::RxShared;
 
 /// The runs a slot keeps for its readers: at most this many per look (once
 /// a second for the warning); older ones are counted as dropped.
@@ -42,7 +55,7 @@ pub(super) struct Runs {
     frames: [AtomicU64; RUNS],
 }
 
-/// What a reader read since its last look ([`crate::media::rx::RxShared::lost_runs`]).
+/// What a reader read since its last look ([`RxShared::lost_runs`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LostRuns {
     runs: [Run; RUNS],
@@ -101,9 +114,13 @@ impl Runs {
         let Some(last) = seen.0.replace(written) else {
             return out;
         };
-        // A count below the last look: another writer's (a rebuilt device);
-        // nothing of it is ours.
-        let since = written.saturating_sub(last);
+        // A count below the last look (defensive: a watch lives with its
+        // device's `RxShared`): a new count from 0, every run of it new.
+        let since = if written >= last {
+            written - last
+        } else {
+            written
+        };
         let from = written - since.min(RUNS as u64);
         let mut runs = [Run::default(); RUNS];
         for (k, run) in (from..written).zip(runs.iter_mut()) {
@@ -125,6 +142,18 @@ impl Runs {
         out.runs[..out.len].copy_from_slice(&runs[skip..skip + out.len]);
         out.dropped = since - kept;
         out
+    }
+}
+
+impl RxShared {
+    /// Flow slot `slot`'s lost runs since a reader's last look at `seen`
+    /// (dstack #524: each run's start and frames; none at the reader's
+    /// first look, which only learns), `seen` moved on. Each reader keeps
+    /// its own `seen`, so two readers each get every run.
+    pub fn lost_runs(&self, slot: usize, seen: &mut RunsSeen) -> LostRuns {
+        self.lanes
+            .get(slot)
+            .map_or_else(LostRuns::default, |l| l.runs.read(seen))
     }
 }
 

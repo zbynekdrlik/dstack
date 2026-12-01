@@ -34,8 +34,8 @@ pub struct Lost {
     /// Each hole lost here, `start..end` in the order given up (dstack
     /// #524: the loss warning lists each run); see [`Lost::runs`]. One
     /// call gives up at most [`HOLES`]. Not part of the equality either.
-    pub listed: [(u64, u64); HOLES],
-    pub len: usize,
+    pub(super) listed: [(u64, u64); HOLES],
+    pub(super) len: usize,
 }
 
 impl PartialEq for Lost {

@@ -487,33 +487,43 @@ impl RxWatch {
         if self.next_ns.is_some_and(|next| now_ns < next) {
             return;
         }
-        // The runs before the counts: a run listed here is in this look's
-        // gaps (the writer counts a gap before it records its run).
-        let runs: [LostRuns; RX_FLOWS] =
-            std::array::from_fn(|s| rx.lost_runs(s, &mut self.runs[s]));
+        // dstack #524: a watch's first look learns where each slot's runs
+        // are, before the counts learn: a run recorded between the two is
+        // listed later, never skipped.
+        if self.next_ns.is_none() {
+            for (slot, seen) in self.runs.iter_mut().enumerate() {
+                rx.lost_runs(slot, seen);
+            }
+        }
         let drops = rx.socket_drops();
         let counts = |s: usize| {
             let lane = rx.lane(s);
             let d = drops.map_or(0, |d| d[s]);
             (lane.gaps, lane.gap_frames, d)
         };
-        for loss in self.look(now_ns, counts) {
+        let losses = self.look(now_ns, counts);
+        // The writer adds a gap after its run (release): every run whose
+        // gap these counts hold is visible past this fence.
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        for loss in losses {
             let (name, source) = transmitter(rx, loss.slot, &device);
+            let wall_ms = crate::stream::wake::unix_ms_now();
             let at = lost_unix_ms(
                 rx.lane(loss.slot).last_lost_at,
                 media_now,
                 rx.rate(),
-                crate::stream::wake::unix_ms_now(),
+                wall_ms,
             );
-            let lost = runs.get(loss.slot).copied().unwrap_or_default();
-            let first_at = lost.runs().first().and_then(|r| {
-                lost_unix_ms(
-                    Some(r.start),
-                    media_now,
-                    rx.rate(),
-                    crate::stream::wake::unix_ms_now(),
-                )
-            });
+            // The slot's runs only with a line: runs not taken wait in its
+            // ring for the line that counts their gaps.
+            let lost = self
+                .runs
+                .get_mut(loss.slot)
+                .map_or_else(LostRuns::default, |seen| rx.lost_runs(loss.slot, seen));
+            let first_at = lost
+                .runs()
+                .first()
+                .and_then(|r| lost_unix_ms(Some(r.start), media_now, rx.rate(), wall_ms));
             warn!(
                 device = %name,
                 source = %source,
@@ -536,15 +546,17 @@ impl RxWatch {
 /// timeline, the sender's stamps'), comma-separated in the order given up;
 /// `-` for none.
 pub fn run_words(lost: &LostRuns) -> String {
+    use std::fmt::Write as _;
     if lost.runs().is_empty() {
         return "-".to_string();
     }
-    let words: Vec<String> = lost
-        .runs()
-        .iter()
-        .map(|r| format!("{}+{}", r.start, r.frames))
-        .collect();
-    words.join(",")
+    let mut out = String::new();
+    for (k, r) in lost.runs().iter().enumerate() {
+        let comma = if k == 0 { "" } else { "," };
+        // Writing into a String cannot fail.
+        let _ = write!(out, "{comma}{}+{}", r.start, r.frames);
+    }
+    out
 }
 
 /// The newest lost packet's wall time, ms since the Unix epoch (dstack
