@@ -141,38 +141,36 @@ fn a_device_s_answer_carries_its_source_records_id_and_times() {
 fn mixed_records_from_two_devices_stay_apart_and_name_both() {
     let mut t = Answers::default();
     let mut list = super::super::Devices::default();
+    // Each device's record alone, as the records' queries' answers come:
+    // A's ARC, B's CMC, B's ARC, A's CMC, twice.
+    let order = [
+        (a(), IP_A, 0),
+        (b(), IP_B, 2),
+        (b(), IP_B, 0),
+        (a(), IP_A, 2),
+    ];
     let mut at = 0;
-    for round in 0..4 {
-        for (recs, ip) in [(a(), IP_A), (b(), IP_B)] {
-            // One device's ARC, then the other's CMC: as the instance
-            // queries' answers come in.
-            let service = if round % 2 == 0 {
-                ARC_SERVICE
-            } else {
-                CMC_SERVICE
-            };
-            let d = asked(&recs, service);
-            t.take(&d, ip, at);
+    for _ in 0..2 {
+        for (recs, ip, i) in &order {
+            let rec = &recs[*i];
+            t.take(&asked(recs, rec.service), *ip, at);
+            let txt = rec.txt.iter().filter_map(|kv| kv.split_once('='));
             let srv = crate::subscribe::instance::Srv {
-                port: recs[if service == ARC_SERVICE { 0 } else { 2 }].port,
-                ips: vec![ip],
-                txt: recs[2]
-                    .txt
-                    .iter()
-                    .map(|kv| {
-                        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-                        (k.to_string(), v.to_string())
-                    })
-                    .collect(),
+                port: rec.port,
+                ips: vec![*ip],
+                txt: txt.map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             };
-            let svc = Service::of(service).unwrap();
-            list.set(svc, "Stage", Some(&srv));
+            list.set(Service::of(rec.service).unwrap(), "Stage", Some(&srv));
             at += 20 * S;
         }
     }
-    // The list has one entry, mixed: the last ARC was A's... whichever came
-    // last; the answers have two, each whole.
-    assert_eq!(list.list().len(), 1);
+    // The list has one entry, mixed: B's ARC with A's CMC and id.
+    let listed = list.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].arc, SocketAddrV4::new(IP_B, 4440));
+    assert_eq!(listed[0].cmc, Some(SocketAddrV4::new(IP_A, 8800)));
+    assert_eq!(listed[0].device_id, Some(ID_A));
+    // The answers have two, each whole.
     let got = t.answers(at, wall);
     assert_eq!(got.len(), 2, "{got:?}");
     for (answer, ip, id) in [(&got[0], IP_A, ID_A), (&got[1], IP_B, ID_B)] {
@@ -472,7 +470,7 @@ fn a_host_s_address_answered_later_completes_the_record() {
         ));
         t.take(&p.build_bytes_vec().unwrap(), IP_A, 6 * S);
     }
-    let kept = &t.seen[&("stage".to_string(), IP_A)].hosts;
+    let kept = &t.seen[&key(IP_A, "Stage")].hosts;
     assert_eq!(kept.len(), MAX_HOSTS);
     assert_eq!(
         kept.last().map(|h| h.1),
@@ -497,7 +495,7 @@ fn the_records_are_bounded() {
     // A known one still updates.
     let recs = device("Dev0", "h.local.", IP_A, 8800, ID_A);
     t.take(&asked(&recs, CMC_SERVICE), IP_A, S);
-    assert_eq!(t.seen[&("dev0".to_string(), IP_A)].device_id, Some(ID_A));
+    assert!(t.seen[&key(IP_A, "Dev0")].ids.contains_key(&ID_A));
 }
 
 /// The name case aside: `STAGE` and `Stage` are one name.
@@ -517,9 +515,175 @@ fn a_name_is_one_whatever_its_case() {
 #[test]
 fn the_watch_counts_the_names_and_says_how_the_count_moved() {
     let mut t = Answers::default();
-    assert_eq!(t.watch(0, 0), (0, Moved::Same));
+    assert_eq!(t.watch(0, 0), (0, None));
     both_sweep(&mut t, 0, 90 * S);
-    assert_eq!(t.watch(0, 91 * S), (1, Moved::Up));
-    assert_eq!(t.watch(1, 91 * S), (1, Moved::Same));
-    assert_eq!(t.watch(2, 91 * S), (1, Moved::Down));
+    assert_eq!(t.watch(0, 91 * S), (1, Some(true)));
+    assert_eq!(t.watch(1, 91 * S), (1, None));
+    assert_eq!(t.watch(2, 91 * S), (1, Some(false)));
+}
+
+/// Two processes on one PC with the same name: one source, one instance,
+/// two ids in turn. Two answers, named.
+#[test]
+fn two_devices_of_one_name_on_one_host_are_two_answers_and_named() {
+    let one = device("Stage", "pc.local.", IP_A, 8800, ID_A);
+    let two = device("Stage", "pc.local.", IP_A, 8801, ID_B);
+    let mut t = Answers::default();
+    let mut at = 0;
+    while at <= 90 * S {
+        feed(&mut t, &swept(&one), IP_A, at);
+        feed(&mut t, &swept(&two), IP_A, at + S);
+        at += 30 * S;
+    }
+    let got = t.answers(at, wall);
+    let ids: Vec<_> = got
+        .iter()
+        .map(|a| (a.device_id, a.sources.clone()))
+        .collect();
+    assert_eq!(ids, [(Some(ID_A), vec![IP_A]), (Some(ID_B), vec![IP_A])]);
+    // Each id's own times: A's last at 90 s, B's at 91 s.
+    assert_eq!(got[0].last_seen, wall(90 * S));
+    assert_eq!(got[1].last_seen, wall(91 * S));
+    assert_eq!(got[1].first_seen, wall(S));
+    let same = t.same_names(at, wall);
+    assert_eq!(same.len(), 1, "{same:?}");
+    assert_eq!(same[0].answers.len(), 2);
+}
+
+/// One host with `Stage` and `Stage (2)`: two records, never one mixed.
+#[test]
+fn a_name_and_its_rename_from_one_host_stay_apart() {
+    let one = device("Stage", "pc.local.", IP_A, 8800, ID_A);
+    let two = device("Stage (2)", "pc.local.", IP_A, 8801, ID_B);
+    let mut t = Answers::default();
+    let mut at = 0;
+    while at <= 90 * S {
+        feed(&mut t, &swept(&one), IP_A, at);
+        feed(&mut t, &swept(&two), IP_A, at + S);
+        at += 30 * S;
+    }
+    let got = t.answers(at, wall);
+    let seen: Vec<_> = got
+        .iter()
+        .map(|a| (a.instance.as_str(), a.cmc.map(|c| c.port()), a.device_id))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("Stage", Some(8800), Some(ID_A)),
+            ("Stage (2)", Some(8801), Some(ID_B))
+        ]
+    );
+    assert_eq!(t.same_names(at, wall).len(), 1);
+}
+
+/// A device that restarts on its address under another id: no warning, and
+/// the old id leaves once it is old.
+#[test]
+fn a_new_id_from_one_source_is_no_warning_and_the_old_one_ages_out() {
+    let old = device("Stage", "pc.local.", IP_A, 8800, ID_A);
+    let new = device("Stage", "pc.local.", IP_A, 8800, ID_B);
+    let mut t = Answers::default();
+    for at in [0, 30, 60] {
+        feed(&mut t, &swept(&old), IP_A, at * S);
+    }
+    let mut at = 61 * S;
+    while at <= 151 * S {
+        feed(&mut t, &swept(&new), IP_A, at);
+        assert!(t.same_names(at, wall).is_empty(), "at {at}");
+        at += 30 * S;
+    }
+    assert_eq!(t.answers(60 * S + MAX_AGE_NS - 1, wall).len(), 2);
+    feed(&mut t, &swept(&new), IP_A, 60 * S + MAX_AGE_NS);
+    let got = t.answers(60 * S + MAX_AGE_NS, wall);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].device_id, Some(ID_B));
+    // One id left: the record's own times again (first heard at 0).
+    assert_eq!(got[0].first_seen, wall(0));
+}
+
+#[test]
+fn a_record_keeps_its_latest_ids_only() {
+    let mut t = Answers::default();
+    for i in 0..=MAX_IDS as u8 {
+        let recs = device("Stage", "pc.local.", IP_A, 8800, [0, 0, 0, 0, 0, 0, 0, i]);
+        t.take(&asked(&recs, CMC_SERVICE), IP_A, u64::from(i) * S);
+    }
+    let ids = &t.seen[&key(IP_A, "Stage")].ids;
+    assert_eq!(ids.len(), MAX_IDS);
+    assert!(!ids.contains_key(&[0; 8]), "the oldest left");
+    assert!(ids.contains_key(&[0, 0, 0, 0, 0, 0, 0, MAX_IDS as u8]));
+}
+
+/// A record with one id keeps its own times: an id heard once, its ARC
+/// later, is last seen at the ARC.
+#[test]
+fn one_id_s_answer_is_last_seen_at_its_latest_record() {
+    let mut t = Answers::default();
+    t.take(&asked(&a(), CMC_SERVICE), IP_A, 0);
+    t.take(&asked(&a(), ARC_SERVICE), IP_A, 50 * S);
+    let got = t.answers(51 * S, wall);
+    assert_eq!(got[0].last_seen, wall(50 * S));
+    assert_eq!(got[0].device_id, Some(ID_A));
+}
+
+/// The old address's A withdrawn (TTL 0) is no address of the record, and
+/// no sign of life.
+#[test]
+fn a_withdrawn_address_is_dropped_and_is_not_heard() {
+    let mut t = Answers::default();
+    feed(&mut t, &swept(&a()), IP_A, 0);
+    use simple_dns::rdata::A;
+    use simple_dns::{CLASS, Name, ResourceRecord};
+    let mut p = Packet::new_reply(0);
+    p.answers.push(ResourceRecord::new(
+        Name::new_unchecked("stage-a.local"),
+        CLASS::IN,
+        0,
+        RData::A(A {
+            address: u32::from(IP_A),
+        }),
+    ));
+    let bye = p.build_bytes_vec().unwrap();
+    assert_eq!(said(&bye).hosts_gone, [("stage-a.local".to_string(), IP_A)]);
+    assert!(said(&bye).hosts.is_empty());
+    t.take(&bye, IP_A, 10 * S);
+    let got = t.answers(11 * S, wall);
+    assert_eq!(got[0].arc, None, "its only address withdrawn");
+    assert_eq!(got[0].last_seen, wall(0));
+}
+
+/// A CMC goodbye while the ARC stays: the id goes, no warning from it.
+#[test]
+fn a_cmc_goodbye_drops_the_id_and_its_warning() {
+    let mut t = Answers::default();
+    both_sweep(&mut t, 0, 90 * S);
+    assert_eq!(t.same_names(91 * S, wall).len(), 1);
+    t.take(
+        &response_gone("Stage._netaudio-cmc._udp.local"),
+        IP_B,
+        92 * S,
+    );
+    let got = t.answers(92 * S, wall);
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[1].device_id, None);
+    assert_eq!(got[1].arc, Some(SocketAddrV4::new(IP_B, 4440)));
+    assert!(t.same_names(92 * S, wall).is_empty());
+}
+
+/// The answer's instance is the ARC record's, even when another record of
+/// the name came first in another case.
+#[test]
+fn the_instance_is_the_arc_record_s() {
+    let lower = device("stage", "stage-a.local.", IP_A, 8800, ID_A);
+    let mut t = Answers::default();
+    t.take(&asked(&lower, CMC_SERVICE), IP_A, 0);
+    assert_eq!(t.answers(S, wall)[0].instance, "stage");
+    t.take(&asked(&a(), ARC_SERVICE), IP_A, S);
+    // A later CMC record in the other case does not take it back.
+    t.take(&asked(&lower, CMC_SERVICE), IP_A, 2 * S);
+    let got = t.answers(3 * S, wall);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].instance, "Stage");
+    assert_eq!(got[0].name, "Stage");
 }

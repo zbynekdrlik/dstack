@@ -8,10 +8,10 @@
 //! [`super::Devices`] keeps ONE entry per name (case aside), filled from
 //! whichever record of that name came last: two devices called `X` are one
 //! entry there, its ARC from one and its CMC id from the other. This table
-//! keeps every answer apart by its datagram's SOURCE address instead. Each
-//! record holds what that source said of the name: the instance name as
-//! mDNS has it, the ARC, flow control and CMC addresses (an SRV's port and
-//! the address of its target, from the same source), the CMC record's `id`,
+//! keeps every answer apart by its datagram's SOURCE address and its mDNS
+//! instance name instead. Each record holds what that source said of that
+//! instance: the ARC, flow control and CMC addresses (an SRV's port and the
+//! address of its target, from the same source), every CMC `id` it gave,
 //! and when it was first and last heard.
 //!
 //! - **The name** is the mDNS instance's with an mDNS conflict's ` (N)` taken
@@ -25,7 +25,11 @@
 //!   name with the same device id are one device (several addresses of one
 //!   device, an address change while both are fresh), listed with all its
 //!   source addresses. A record without an id yet (its CMC record not heard
-//!   from that source) is an answer of its own until the id comes.
+//!   from that source) is an answer of its own until the id comes. One
+//!   source that gives one instance under two ids (two processes on one PC
+//!   with the same name) is two answers, one per id; their addresses are
+//!   that instance's as last answered, since its SRV records cannot be told
+//!   apart.
 //! - **The same-name warning** ([`Answers::same_names`]): two answers of one
 //!   name count as two devices only when both ids are known and differ,
 //!   both are fresh (heard within [`MAX_AGE_NS`]) and they answered side
@@ -34,15 +38,21 @@
 //!   (one id), an address change (a dstack device's id carries its address,
 //!   [`crate::cmc::device_id`], but the old address stops answering when
 //!   the new one starts) and several devices in one process (several names
-//!   from one source) give no warning.
+//!   from one source) give no warning. The address change assumes the old
+//!   address stops answering: a device that keeps answering on both for
+//!   [`SIDE_BY_SIDE_NS`] with two ids is named, as two devices would be.
 //!
 //! **What it cannot see:** a device that is off, unreachable from this
 //! interface (another subnet or VLAN, port 5353 blocked) or that answers no
 //! mDNS is never an answer; a device whose records come only from another
-//! host is not seen as itself. A second device with the name shows in the
-//! warning only once both answered side by side for [`SIDE_BY_SIDE_NS`]
-//! (the sweeps come every 30 to 60 s, so 1 to 2 minutes after it appears),
-//! and it leaves [`MAX_AGE_NS`] after one of them stops answering.
+//! host is not seen as itself; two devices with the same instance name AND
+//! the same id on one host (the same address and process id) are one. A
+//! second device with the name shows in the warning only once both answered
+//! side by side for [`SIDE_BY_SIDE_NS`] (the sweeps come every 30 to 60 s:
+//! from 30 s to about 2 minutes after it appears), and it leaves
+//! [`MAX_AGE_NS`] after one of them stops answering. The table holds at most
+//! [`MAX_ANSWERS`] records: past that, a new name or source is not kept
+//! until an old one ages out.
 //!
 //! Only answers (the DNS header's QR bit set) are read: a query's known
 //! answers may be another host's cache. Nothing is asked for this table:
@@ -57,13 +67,15 @@ use simple_dns::Packet;
 use simple_dns::rdata::RData;
 
 use super::{MAX_DEVICES, Service, parse_device_id, record_of};
-pub use crate::subscribe::instance::MAX_AGE_NS;
+use crate::subscribe::instance::MAX_AGE_NS;
 
-/// Records kept at most (a name from a source): four for each of
-/// [`MAX_DEVICES`]; a record of a further name or source is ignored.
+/// Records kept at most (an instance from a source): four for each of
+/// [`MAX_DEVICES`]; a record of a further instance or source is ignored.
 pub const MAX_ANSWERS: usize = 4 * MAX_DEVICES;
 /// The addresses kept of one record at most (the latest).
 pub const MAX_HOSTS: usize = 8;
+/// The device ids kept of one record at most (the latest).
+pub const MAX_IDS: usize = 4;
 /// How long two devices of one name must have answered side by side before
 /// they are named in the warning: one sweep's least wait ([`super::SWEEP`]).
 pub const SIDE_BY_SIDE_NS: u64 = 30_000_000_000;
@@ -118,20 +130,22 @@ pub struct SameName {
 }
 
 /// An SRV's port and target (lower case, no dot at the end).
-pub type Target = (u16, String);
+type Target = (u16, String);
 
 /// What one datagram says of the three services' instances.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Said {
+struct Said {
     /// An instance named or answered: its service, instance name, and its
-    /// SRV's port and target (lower case, no dot at the end) when given.
-    pub records: Vec<(Service, String, Option<Target>)>,
+    /// SRV's port and target when given.
+    records: Vec<(Service, String, Option<Target>)>,
     /// A CMC instance's `id` (its TXT).
-    pub ids: Vec<(String, [u8; 8])>,
+    ids: Vec<(String, [u8; 8])>,
     /// An instance withdrawn (a PTR or SRV of TTL 0).
-    pub gone: Vec<(Service, String)>,
+    gone: Vec<(Service, String)>,
     /// Each A record: host (lower case, no dot at the end) and address.
-    pub hosts: Vec<(String, Ipv4Addr)>,
+    hosts: Vec<(String, Ipv4Addr)>,
+    /// Each A record of TTL 0 (an address withdrawn).
+    hosts_gone: Vec<(String, Ipv4Addr)>,
 }
 
 /// A host or target name as compared.
@@ -140,7 +154,7 @@ fn host_key(name: &str) -> String {
 }
 
 /// What datagram `bytes` says (empty for a query or what does not read).
-pub fn said(bytes: &[u8]) -> Said {
+fn said(bytes: &[u8]) -> Said {
     let mut out = Said::default();
     let Ok(packet) = Packet::parse(bytes) else {
         return out;
@@ -151,9 +165,14 @@ pub fn said(bytes: &[u8]) -> Said {
     for rr in packet.answers.iter().chain(&packet.additional_records) {
         let owner = rr.name.to_string();
         match &rr.rdata {
-            RData::A(a) => out
-                .hosts
-                .push((host_key(&owner), Ipv4Addr::from(a.address))),
+            RData::A(a) => {
+                let host = (host_key(&owner), Ipv4Addr::from(a.address));
+                if rr.ttl == 0 {
+                    out.hosts_gone.push(host);
+                } else {
+                    out.hosts.push(host);
+                }
+            }
             RData::PTR(ptr) if Service::of(&owner).is_some() => {
                 let Some((service, instance)) = record_of(&ptr.0.to_string()) else {
                     continue;
@@ -191,10 +210,38 @@ pub fn said(bytes: &[u8]) -> Said {
     out
 }
 
-/// What one source said of one name.
-#[derive(Debug, Clone, Default)]
+/// A time span: first and last heard (ns).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Span {
+    first: u64,
+    last: u64,
+}
+
+impl Span {
+    fn at(now: u64) -> Self {
+        Span {
+            first: now,
+            last: now,
+        }
+    }
+
+    /// Whether it and `other` ran side by side for [`SIDE_BY_SIDE_NS`].
+    fn met(self, other: Span) -> bool {
+        let both_from = self.first.max(other.first);
+        let both_until = self.last.min(other.last);
+        both_until.saturating_sub(both_from) >= SIDE_BY_SIDE_NS
+    }
+
+    fn join(&mut self, other: Span) {
+        self.first = self.first.min(other.first);
+        self.last = self.last.max(other.last);
+    }
+}
+
+/// What one source said of one instance.
+#[derive(Debug, Clone)]
 struct Seen {
-    /// The instance name, its ARC record's once heard.
+    /// The instance name as last answered: its ARC record's once heard.
     instance: String,
     /// Whether `instance` is the ARC record's.
     arc_named: bool,
@@ -202,12 +249,23 @@ struct Seen {
     srv: [Option<Target>; 3],
     /// The A records this source gave its targets, latest last.
     hosts: Vec<(String, Ipv4Addr)>,
-    device_id: Option<[u8; 8]>,
-    first: u64,
-    last: u64,
+    /// Each device id its CMC record gave, and when; at most [`MAX_IDS`].
+    ids: BTreeMap<[u8; 8], Span>,
+    span: Span,
 }
 
 impl Seen {
+    fn new(instance: &str, now: u64) -> Self {
+        Seen {
+            instance: instance.to_string(),
+            arc_named: false,
+            srv: Default::default(),
+            hosts: Vec::new(),
+            ids: BTreeMap::new(),
+            span: Span::at(now),
+        }
+    }
+
     /// `service`'s address: its SRV's port at its target's lowest address.
     fn at(&self, service: Service) -> Option<SocketAddrV4> {
         let (port, target) = self.srv[service as usize].as_ref()?;
@@ -224,33 +282,50 @@ impl Seen {
     fn targets(&self, host: &str) -> bool {
         self.srv.iter().flatten().any(|(_, t)| t == host)
     }
+
+    /// `id` given at `now`.
+    fn id(&mut self, id: [u8; 8], now: u64) {
+        self.ids
+            .entry(id)
+            .and_modify(|s| s.last = now)
+            .or_insert(Span::at(now));
+        while self.ids.len() > MAX_IDS {
+            let Some(oldest) = self
+                .ids
+                .iter()
+                .min_by_key(|(_, s)| s.last)
+                .map(|(id, _)| *id)
+            else {
+                break;
+            };
+            self.ids.remove(&oldest);
+        }
+    }
+
+    /// Its devices: one per id (its own span when it gave one id only,
+    /// else the id's), or itself without an id.
+    fn devices(&self) -> Vec<(Option<[u8; 8]>, Span)> {
+        match self.ids.len() {
+            0 => vec![(None, self.span)],
+            1 => self.ids.keys().map(|id| (Some(*id), self.span)).collect(),
+            _ => self.ids.iter().map(|(id, s)| (Some(*id), *s)).collect(),
+        }
+    }
 }
 
 /// One device's records of one name, merged ([`Answers::answers`]).
 #[derive(Debug, Clone)]
 struct Merged<'a> {
-    /// Its records, the latest last.
+    id: Option<[u8; 8]>,
+    /// Its records and their sources, the latest last.
     seen: Vec<(Ipv4Addr, &'a Seen)>,
-    first: u64,
-    last: u64,
+    span: Span,
 }
 
 impl Merged<'_> {
-    fn id(&self) -> Option<[u8; 8]> {
-        self.seen.iter().find_map(|(_, s)| s.device_id)
-    }
-
     /// The latest record's address of `service`.
     fn at(&self, service: Service) -> Option<SocketAddrV4> {
         self.seen.iter().rev().find_map(|(_, s)| s.at(service))
-    }
-
-    /// Whether it and `other` answered side by side for
-    /// [`SIDE_BY_SIDE_NS`].
-    fn met(&self, other: &Merged<'_>) -> bool {
-        let both_from = self.first.max(other.first);
-        let both_until = self.last.min(other.last);
-        both_until.saturating_sub(both_from) >= SIDE_BY_SIDE_NS
     }
 
     fn answer(&self, wall: &impl Fn(u64) -> SystemTime) -> Answer {
@@ -272,17 +347,30 @@ impl Merged<'_> {
             arc: self.at(Service::Arc),
             dbc: self.at(Service::Dbc),
             cmc: self.at(Service::Cmc),
-            device_id: self.id(),
-            first_seen: wall(self.first),
-            last_seen: wall(self.last),
+            device_id: self.id,
+            first_seen: wall(self.span.first),
+            last_seen: wall(self.span.last),
         }
     }
 }
 
-/// The answers heard, by name (case aside) and source (see the module).
+/// A record's key: its source, its device name (lower case) and its
+/// instance (lower case).
+type Key = (Ipv4Addr, String, String);
+
+/// `instance` from `source` as a [`Key`].
+fn key(source: Ipv4Addr, instance: &str) -> Key {
+    (
+        source,
+        device_name(instance).to_ascii_lowercase(),
+        instance.to_ascii_lowercase(),
+    )
+}
+
+/// The answers heard, by source, name and instance (see the module).
 #[derive(Debug, Default)]
 pub struct Answers {
-    seen: BTreeMap<(String, Ipv4Addr), Seen>,
+    seen: BTreeMap<Key, Seen>,
 }
 
 impl Answers {
@@ -297,15 +385,15 @@ impl Answers {
     }
 
     /// [`Answers::take`] of what a datagram said.
-    pub fn take_said(&mut self, said: &Said, source: Ipv4Addr, now: u64) {
+    fn take_said(&mut self, said: &Said, source: Ipv4Addr, now: u64) {
         for (service, instance) in &said.gone {
-            let key = (device_name(instance).to_ascii_lowercase(), source);
+            let key = key(source, instance);
             let Some(seen) = self.seen.get_mut(&key) else {
                 continue;
             };
             seen.srv[*service as usize] = None;
             if *service == Service::Cmc {
-                seen.device_id = None;
+                seen.ids.clear();
             }
             if seen.srv.iter().all(Option::is_none) {
                 self.seen.remove(&key);
@@ -315,10 +403,10 @@ impl Answers {
             let Some(seen) = self.seen_mut(instance, source, now) else {
                 continue;
             };
-            seen.last = now;
-            if *service == Service::Arc || seen.instance.is_empty() {
+            seen.span.last = now;
+            if *service == Service::Arc {
                 instance.clone_into(&mut seen.instance);
-                seen.arc_named |= *service == Service::Arc;
+                seen.arc_named = true;
             }
             if let Some(srv) = srv {
                 seen.srv[*service as usize] = Some(srv.clone());
@@ -326,16 +414,25 @@ impl Answers {
         }
         for (instance, id) in &said.ids {
             if let Some(seen) = self.seen_mut(instance, source, now) {
-                seen.last = now;
-                seen.device_id = Some(*id);
+                seen.span.last = now;
+                seen.id(*id, now);
             }
         }
-        if said.hosts.is_empty() {
+        if said.hosts.is_empty() && said.hosts_gone.is_empty() {
             return;
         }
-        for ((_, from), seen) in &mut self.seen {
-            if *from != source {
+        let from_source = self
+            .seen
+            .range((source, String::new(), String::new())..)
+            .take_while(|((from, _, _), _)| *from == source)
+            .map(|(k, _)| k.clone())
+            .collect::<Vec<_>>();
+        for k in from_source {
+            let Some(seen) = self.seen.get_mut(&k) else {
                 continue;
+            };
+            for gone in &said.hosts_gone {
+                seen.hosts.retain(|h| h != gone);
             }
             let mut took = false;
             for (host, ip) in &said.hosts {
@@ -346,7 +443,7 @@ impl Answers {
                 }
             }
             if took {
-                seen.last = now;
+                seen.span.last = now;
                 let extra = seen.hosts.len().saturating_sub(MAX_HOSTS);
                 seen.hosts.drain(..extra);
             }
@@ -355,53 +452,54 @@ impl Answers {
 
     /// `instance`'s record from `source`, made at `now` if there is room.
     fn seen_mut(&mut self, instance: &str, source: Ipv4Addr, now: u64) -> Option<&mut Seen> {
-        let key = (device_name(instance).to_ascii_lowercase(), source);
+        let key = key(source, instance);
         if self.seen.len() >= MAX_ANSWERS && !self.seen.contains_key(&key) {
             return None;
         }
-        Some(self.seen.entry(key).or_insert_with(|| Seen {
-            instance: instance.to_string(),
-            first: now,
-            last: now,
-            ..Seen::default()
-        }))
+        Some(
+            self.seen
+                .entry(key)
+                .or_insert_with(|| Seen::new(instance, now)),
+        )
     }
 
-    /// The records heard at most [`MAX_AGE_NS`] before `now`; older ones are
-    /// forgotten.
+    /// The records and ids heard at most [`MAX_AGE_NS`] before `now`; older
+    /// ones are forgotten.
     fn fresh(&mut self, now: u64) {
-        self.seen
-            .retain(|_, s| now.saturating_sub(s.last) < MAX_AGE_NS);
+        let fresh = |s: &Span| now.saturating_sub(s.last) < MAX_AGE_NS;
+        self.seen.retain(|_, s| fresh(&s.span));
+        for seen in self.seen.values_mut() {
+            seen.ids.retain(|_, s| fresh(s));
+        }
     }
 
-    /// Each name's devices at `now`: the fresh records grouped by name, those
-    /// with the same device id merged into one.
+    /// Each name's devices at `now`: the fresh records grouped by name, the
+    /// records of one id merged into one device.
     fn merged(&mut self, now: u64) -> Vec<Vec<Merged<'_>>> {
         self.fresh(now);
         let mut by_name: BTreeMap<&str, Vec<Merged<'_>>> = BTreeMap::new();
-        for ((name, source), seen) in &self.seen {
+        for ((source, name, _), seen) in &self.seen {
             let devices = by_name.entry(name.as_str()).or_default();
-            let same = seen
-                .device_id
-                .and_then(|id| devices.iter_mut().find(|m| m.id() == Some(id)));
-            match same {
-                Some(m) => {
-                    m.seen.push((*source, seen));
-                    m.first = m.first.min(seen.first);
-                    m.last = m.last.max(seen.last);
+            for (id, span) in seen.devices() {
+                let same = id.and_then(|id| devices.iter_mut().find(|m| m.id == Some(id)));
+                match same {
+                    Some(m) => {
+                        m.seen.push((*source, seen));
+                        m.span.join(span);
+                    }
+                    None => devices.push(Merged {
+                        id,
+                        seen: vec![(*source, seen)],
+                        span,
+                    }),
                 }
-                None => devices.push(Merged {
-                    seen: vec![(*source, seen)],
-                    first: seen.first,
-                    last: seen.last,
-                }),
             }
         }
         by_name
             .into_values()
             .map(|mut devices| {
                 for m in &mut devices {
-                    m.seen.sort_by_key(|(_, s)| s.last);
+                    m.seen.sort_by_key(|(_, s)| s.span.last);
                 }
                 devices
             })
@@ -424,10 +522,10 @@ impl Answers {
     pub fn same_names(&mut self, now: u64, wall: impl Fn(u64) -> SystemTime) -> Vec<SameName> {
         let mut out = Vec::new();
         for devices in self.merged(now) {
-            let known: Vec<&Merged<'_>> = devices.iter().filter(|m| m.id().is_some()).collect();
+            let known: Vec<&Merged<'_>> = devices.iter().filter(|m| m.id.is_some()).collect();
             let met: Vec<Answer> = known
                 .iter()
-                .filter(|m| known.iter().any(|o| o.id() != m.id() && m.met(o)))
+                .filter(|m| known.iter().any(|o| o.id != m.id && m.span.met(o.span)))
                 .map(|m| m.answer(&wall))
                 .collect();
             if let Some(first) = met.first() {
@@ -439,33 +537,24 @@ impl Answers {
         }
         out
     }
-}
 
-/// How the same-name count moved ([`Answers::watch`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Moved {
-    Up,
-    Down,
-    Same,
-}
-
-impl Answers {
     /// The number of names two or more devices answer under at `now`
-    /// ([`Answers::same_names`]), and how it moved from `before`.
-    pub fn watch(&mut self, before: usize, now: u64) -> (usize, Moved) {
+    /// ([`Answers::same_names`]), and whether it rose (`Some(true)`) or fell
+    /// (`Some(false)`) from `before`.
+    pub(crate) fn watch(&mut self, before: usize, now: u64) -> (usize, Option<bool>) {
         let count = self.same_names(now, |_| SystemTime::UNIX_EPOCH).len();
         let moved = match count.cmp(&before) {
-            std::cmp::Ordering::Greater => Moved::Up,
-            std::cmp::Ordering::Less => Moved::Down,
-            std::cmp::Ordering::Equal => Moved::Same,
+            std::cmp::Ordering::Greater => Some(true),
+            std::cmp::Ordering::Less => Some(false),
+            std::cmp::Ordering::Equal => None,
         };
         (count, moved)
     }
 }
 
-/// The wall clock of a time `ns` after `origin`, an instant whose wall
-/// clock was `wall`.
-pub fn wall_at(wall: SystemTime, ns: u64) -> SystemTime {
+/// The wall clock of a time `ns` after an instant whose wall clock was
+/// `wall`.
+pub(crate) fn wall_at(wall: SystemTime, ns: u64) -> SystemTime {
     wall + Duration::from_nanos(ns)
 }
 

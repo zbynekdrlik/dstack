@@ -77,7 +77,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use simple_dns::rdata::RData;
 use simple_dns::{CLASS, Name, Packet, QCLASS, QTYPE, Question, TYPE};
@@ -90,6 +90,7 @@ use crate::subscribe::directory::DBC_SERVICE;
 use crate::subscribe::instance::{Instances, MDNS, Srv};
 
 pub use answers::{Answer, Answers, SameName};
+use reads::{Clock, drain, drain_tap, now_ns};
 
 /// Devices kept at most; a record of a further device is ignored.
 pub const MAX_DEVICES: usize = 256;
@@ -485,31 +486,6 @@ impl Group {
     }
 }
 
-/// The discovery thread's time: ns since `origin`, whose wall clock was
-/// `wall`.
-#[derive(Debug, Clone, Copy)]
-struct Clock {
-    origin: Instant,
-    wall: SystemTime,
-}
-
-impl Clock {
-    fn now() -> Self {
-        Clock {
-            origin: Instant::now(),
-            wall: SystemTime::now(),
-        }
-    }
-
-    fn ns(&self) -> u64 {
-        now_ns(self.origin)
-    }
-
-    fn wall(&self, ns: u64) -> SystemTime {
-        answers::wall_at(self.wall, ns)
-    }
-}
-
 /// Discovery running on one interface (see the module).
 pub struct Discovery {
     devices: Arc<Mutex<Devices>>,
@@ -725,58 +701,23 @@ impl Drop for Discovery {
     }
 }
 
-/// ns since `origin`.
-fn now_ns(origin: Instant) -> u64 {
-    u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX)
-}
-
-/// Reads `sock` while it has datagrams and `until` has not passed, handing
-/// each to `take`. A read that waits [`READ_WAIT`] with nothing (dstack
-/// #454: [`crate::recv`], no read timeout on Windows) or fails ends it. A busy group is read as fast
-/// as it comes (dstack #206: one datagram a pass read about 20 a second
-/// against dev1's 30, and the kernel dropped the rest, goodbyes among
-/// them).
-fn drain(
-    sock: &UdpSocket,
-    buf: &mut [u8],
-    until: Instant,
-    mut take: impl FnMut(&[u8], Option<Ipv4Addr>),
-) {
-    while !until.saturating_duration_since(Instant::now()).is_zero() {
-        let Ok(Some((n, from))) = crate::recv::recv_from_within(sock, buf, READ_WAIT) else {
-            break;
-        };
-        take(&buf[..n], v4(from));
-    }
-}
-
-/// The IPv4 address of a datagram's source.
-fn v4(from: std::net::SocketAddr) -> Option<Ipv4Addr> {
-    match from {
-        std::net::SocketAddr::V4(at) => Some(*at.ip()),
-        std::net::SocketAddr::V6(_) => None,
-    }
-}
-
-/// Reads the daemon's tap `heard` while it hands datagrams on and `until`
-/// has not passed, each to `take`, as [`drain`] reads a socket: a wait of
-/// at most `wait` ([`READ_WAIT`] in a round; never past `until`) with
-/// nothing ends it.
-fn drain_tap(
-    heard: &Listener,
-    until: Instant,
-    wait: Duration,
-    mut take: impl FnMut(&[u8], Option<Ipv4Addr>),
-) {
-    loop {
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break;
+/// The count of names two or more devices answer under, logged when it
+/// `moved` (rose: `Some(true)`); a count, never a name or an address.
+fn said_same_names(count: usize, moved: Option<bool>) {
+    match moved {
+        Some(true) => {
+            warn!(
+                names = count,
+                "discovery: two or more devices answer under one name"
+            );
         }
-        let Ok(d) = heard.recv_timeout(left.min(wait)) else {
-            break;
-        };
-        take(&d.bytes, Some(*d.from.ip()));
+        Some(false) => {
+            info!(
+                names = count,
+                "discovery: fewer names with two or more devices"
+            );
+        }
+        None => {}
     }
 }
 
@@ -857,7 +798,9 @@ impl Run {
                 }
             }
             self.update(&mut names, now_ns(origin));
-            same = self.same_names_said(same, now_ns(origin));
+            let (count, moved) = lock(&self.answers).watch(same, now_ns(origin));
+            said_same_names(count, moved);
+            same = count;
         }
     }
 
@@ -880,29 +823,6 @@ impl Run {
             Ok(())
         };
         joined.and(named)
-    }
-
-    /// The names two or more devices answer under at `now`, logged when
-    /// their count moved from `before` (a count, never a name or an
-    /// address); the count now.
-    fn same_names_said(&self, before: usize, now: u64) -> usize {
-        let (count, moved) = lock(&self.answers).watch(before, now);
-        match moved {
-            answers::Moved::Up => {
-                warn!(
-                    names = count,
-                    "discovery: two or more devices answer under one name"
-                );
-            }
-            answers::Moved::Down => {
-                info!(
-                    names = count,
-                    "discovery: fewer names with two or more devices"
-                );
-            }
-            answers::Moved::Same => {}
-        }
-        count
     }
 
     /// One datagram from `from` at `now`: its goodbyes, its names (each
@@ -967,6 +887,7 @@ impl Run {
 }
 
 pub mod answers;
+mod reads;
 pub mod senders;
 
 #[cfg(test)]

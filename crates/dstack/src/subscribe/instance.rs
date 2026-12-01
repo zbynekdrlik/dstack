@@ -586,7 +586,7 @@ impl Instances {
             std::thread::Builder::new()
                 .name("dstack-mdns-instance".to_string())
                 .spawn(move || {
-                    let answers = Answers {
+                    let answers = Sink {
                         table: &table,
                         clock: &clock,
                         heard: heard.as_deref(),
@@ -699,13 +699,13 @@ impl std::fmt::Debug for Reader {
 
 /// Where the thread's answers go: the table, and [`Instances::set_heard`]'s
 /// reader when there is one.
-struct Answers<'a> {
+struct Sink<'a> {
     table: &'a Mutex<Table>,
     clock: &'a Clock,
     heard: Option<&'a Heard>,
 }
 
-impl Answers<'_> {
+impl Sink<'_> {
     /// One answer from `from`: the table's first, then the reader's.
     fn take(&self, bytes: &[u8], from: SocketAddr) {
         lock(self.table).answer(bytes, self.clock.now());
@@ -791,7 +791,7 @@ fn report(r: &Report) {
 
 /// The thread: the due queries every [`ROUND`], the answers in between;
 /// the way out kept first ([`Out`]).
-fn run(sock: &UdpSocket, stop: &AtomicBool, mut out: Out, answers: &Answers<'_>) {
+fn run(sock: &UdpSocket, stop: &AtomicBool, mut out: Out, answers: &Sink<'_>) {
     let mut id: u16 = 0;
     let mut buf = vec![0u8; 9000];
     while !stop.load(Ordering::Relaxed) {
@@ -815,7 +815,7 @@ fn run(sock: &UdpSocket, stop: &AtomicBool, mut out: Out, answers: &Answers<'_>)
 
 /// Answers read into `answers` for `wait` (each read waits at most the
 /// rest, [`crate::recv`]: no read timeout on Windows, dstack #454).
-fn read_answers(sock: &UdpSocket, buf: &mut [u8], answers: &Answers<'_>, wait: Duration) {
+fn read_answers(sock: &UdpSocket, buf: &mut [u8], answers: &Sink<'_>, wait: Duration) {
     let until = Instant::now() + wait;
     loop {
         let left = until.saturating_duration_since(Instant::now());

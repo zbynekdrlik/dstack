@@ -1,6 +1,7 @@
 use super::*;
 
 use std::collections::HashMap;
+use std::time::SystemTime;
 
 use simple_dns::ResourceRecord;
 use simple_dns::rdata::{PTR, SRV};
@@ -846,4 +847,27 @@ fn live_discovery_keeps_two_devices_of_one_name_apart_by_source() {
     );
     eventually("the list's one entry", || discovery.devices().len() == 1);
     discovery.stop().unwrap();
+}
+
+/// dstack #527: the same-name count is logged when it moves, never a name.
+#[test]
+fn the_same_name_count_is_logged_when_it_moves() {
+    crate::test_log::undecided();
+    let up = crate::test_log::capture_at(tracing::Level::INFO, || said_same_names(2, Some(true)));
+    assert!(up.contains("WARN"), "{up}");
+    assert!(
+        up.contains("two or more devices answer under one name"),
+        "{up}"
+    );
+    assert!(up.contains("names=2"), "{up}");
+    let down =
+        crate::test_log::capture_at(tracing::Level::INFO, || said_same_names(0, Some(false)));
+    assert!(down.contains("INFO"), "{down}");
+    assert!(
+        down.contains("fewer names with two or more devices"),
+        "{down}"
+    );
+    assert!(down.contains("names=0"), "{down}");
+    let still = crate::test_log::capture_at(tracing::Level::INFO, || said_same_names(1, None));
+    assert!(still.is_empty(), "{still}");
 }
