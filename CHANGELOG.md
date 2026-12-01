@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.242
+
+- **The Linux NIC checker prints the pause the NIC advertises (#465, standard version 9).** With auto-negotiation on, r8152's `ethtool -a` gives the result negotiated with the link partner, so `pause:rx` and `pause:tx` pass while the NIC still offers pause (camera-box's setup asks for it, camera-box#1234). The checker now reads `Advertised pause frame use` from `ethtool <iface>` as `pause:advertised` and prints it as an INFO row on the RTL8156B Linux entry. It never fails until dstack and camera-box agree a value for the stream boxes. An ethtool without that line reads `(absent)`, also INFO.
+- docs/nic-standard.md: FOH's driver is `rt640x64.sys` 10.79.50.1003 (read 1.12.2026), the PP presenter PC's EEE reads disabled, and the EEE re-scan of 30.11 and 1.12.2026 is recorded.
+- **No library or latency change.** Consumers: nothing to move for. dstack's embedded copy of the standard is at version 9.
+
 ## 0.6.241
 
 - **The pump watch line names its worst drain (#526).** `drain_max_us` and `drain_max_datagrams` are two separate peaks and can come from two different drains. Both pump watch lines (`engine pump lost or overran blocks this second` and the no-loss info line, #461) now end with the fields of ONE drain, the one with the longest wall time that second: `worst_drain_us`, `worst_drain_datagrams`, `worst_drain_slots` (the slots it read), `worst_drain_slot_max` (the most datagrams from one slot; a new flow's slot is emptied, then read, so up to twice `PUMP_DRAIN`), `worst_drain_capped` (whether that slot's emptying or read reached `PUMP_DRAIN`, 512 datagrams, so more may wait), `worst_drain_gap_us` (from the drain before it to its start, `-` for the first), `worst_drain_read_max_us` (its longest single `recv`) and `worst_drain_slow_reads` (its reads over 100 us). All `-` in a second with no drain (a pump that writes no RX ring), or in the rare second whose look found the pump preempted inside its record write. The pump thread writes the record through a seqlock of atomics (two records alternating by second), so its fields never mix two drains, and each drain counts in exactly one second (its own, or the next when it came just at the watch's look). Each read is timed with two `Instant` reads; no allocation, lock, log or thread CPU read was added to the pump's path.

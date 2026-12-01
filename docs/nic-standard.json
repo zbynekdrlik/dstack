@@ -1,6 +1,6 @@
 {
   "schema": "dstack-nic-standard/2",
-  "version": 8,
+  "version": 9,
   "updated": "2026-11-28",
   "issue": "https://github.com/zbynekdrlik/dstack/issues/465",
   "doc": "docs/nic-standard.md",
@@ -99,6 +99,7 @@
         {"key": "coalesce:rx-usecs", "name": "RX interrupt coalescing", "expected": ["15", "15000"], "evidence": "the driver's default, 15 us (the in-tree driver reads it in ns: 15000; v2.21.4 in us: 15). Any ethtool -C on a running r8152 link restarts the MAC (~2 s without Dante, docs/two-networks.md #290)"},
         {"key": "pause:rx", "name": "Pause frames RX", "expected": "off", "evidence": "a PAUSE stops the whole send queue (dstack #425)"},
         {"key": "pause:tx", "name": "Pause frames TX", "expected": "off", "evidence": "dstack #425"},
+        {"key": "pause:advertised", "name": "Pause frames the NIC advertises", "status": "report", "evidence": "dstack #465 (30.11.2026): r8152 2.21.4 reports the negotiated pause in `ethtool -a` with auto-negotiation on, so pause:rx/tx pass while the NIC advertises pause; camera-box sets `ethtool -A rig0 rx on tx on` (camera-box#1234). Printed only until dstack and camera-box agree a value for the stream boxes"},
         {"key": "eee:status", "name": "EEE", "expected": ["disabled", "not supported"], "evidence": "power saving off on every wired NIC (owner 7.11.2026, songplayer#285)"},
         {"key": "feature:tcp-segmentation-offload", "name": "TSO", "expected": "off", "profile": "low_latency", "evidence": "measured on the RTL8168 under r8169 (one TX ring: a 64 kB TSO segment held our packet ~525 us; off gave peaks 198-260 us, dstack #1, docs/linux-box.md); the RTL8156B has one TX ring too, the same mechanism, not measured on it"},
         {"key": "feature:generic-segmentation-offload", "name": "GSO", "expected": "off", "profile": "low_latency", "evidence": "measured on the RTL8168 under r8169 (dstack #1, docs/linux-box.md); the same mechanism here, not measured on it"},

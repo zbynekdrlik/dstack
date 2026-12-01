@@ -48,22 +48,24 @@ Every reachable rig PC, every wired NIC, read through the fleet MCP (Windows `Ge
 | mbc | Ethernet 3, RTL8156B USB | `rtu56cx22x64.sys` 1156.22.113.2026 | off: `*EEE`, `AdvancedEEE`, `EnableGreenEthernet`, `EnableExtraPowerSaving`, `GigaLite` 0 (dasio peer 25.11 pc-profile; on at the 20.11 read: `*EEE` 1, `EnableGreenEthernet` 1) | dasio |
 | dsg | Ethernet (Dante), RTL8168H PCIe | `rt640x64.sys` 10.79.50.1003 | off (`*EEE`, `AdvancedEEE`, green 0) | dasio |
 | dsg | soundgrid, RTL8168H PCIe | `rt640x64.sys` 10.79.50.1003 | off | dasio |
-| FOH | Ethernet, RTL8125BG PCIe | `rt640x64.sys` 10.79.20.1003 | off (`*EEE`, `AdvancedEEE`, green 0) | dasio (fohmixer: its Dante side) |
+| FOH | Ethernet, RTL8125BG PCIe | `rt640x64.sys` 10.79.50.1003 (read 1.12.2026; 10.79.20.1003 until dasio's update of 28.11) | off (`*EEE`, `AdvancedEEE`, green 0) | dasio (fohmixer: its Dante side) |
 | stream-snv | rig0, RTL8156B USB | `r8152` | disabled | camera-box |
-| **stream-snv** | enp56s0, RTL8168 PCIe (down) | `r8169` | **ON**: enabled - inactive | camera-box |
+| stream-snv | enp56s0, RTL8168 PCIe (down) | `r8169` | disabled (1.12.2026; ON, enabled - inactive, at the 20.11 read) | camera-box |
 | the PP stream PC | rig0, RTL8156B USB | `r8152` | disabled | camera-box |
 | the iemmixer box | enp2s0, RTL8168H PCIe (Dante) | `r8169` | disabled | iemmixer |
-| **the iemmixer box** | enp1s0, RTL8168H PCIe (down) | `r8169` | **ON**: enabled - inactive | iemmixer |
+| **the iemmixer box** | enp1s0, RTL8168H PCIe (down) | `r8169` | **ON**: enabled - inactive (20.11; not re-read: unreachable on 30.11 and 1.12.2026) | iemmixer |
 | companion-snv | enp2s0, RTL8168H PCIe | `r8169` | not supported | presenter |
 | the PP presenter PC | enp2s0, RTL8168H PCIe | `r8169` | disabled (on until presenter#988 turned it off, 20.11.2026) | presenter |
 | the PP presenter PC | enp1s0, RTL8168 PCIe (down) | `r8169` | disabled | presenter |
 | the SNV editing PC | enp7s0, Aquantia (`1d6a:04c0`, Dante) | `atlantic` | disabled | camera-box |
-| **the SNV editing PC** | enp2s0, RTL8168 PCIe (down) | `r8169` | **ON**: enabled - inactive | camera-box |
+| the SNV editing PC | enp2s0, RTL8168 PCIe (down) | `r8169` | disabled (1.12.2026; ON, enabled - inactive, at the 20.11 read) | camera-box |
 | the PP editing PC | enp5s0f0, enp5s0f1, Intel 82599 (`8086:10fb`) | `ixgbe` | not supported | camera-box |
-| **the PP editing PC** | enp6s0, RTL8125 PCIe (down) | `r8169` | **ON**: enabled - inactive | camera-box |
-| **the PP editing PC** | enp7s0, RTL8168 PCIe (down) | `r8169` | **ON**: enabled - inactive | camera-box |
+| the PP editing PC | enp6s0, RTL8125 PCIe (down) | `r8169` | disabled (30.11.2026; ON, enabled - inactive, at the 20.11 read) | camera-box |
+| the PP editing PC | enp7s0, RTL8168 PCIe (down) | `r8169` | disabled (30.11.2026; ON, enabled - inactive, at the 20.11 read) | camera-box |
 
 EEE on, by owner project, to turn off persistently and prove with the checker: **dasio** (mbc's RTL8156B, one of its FAILs since version 1; off since, dasio peer 25.11 pc-profile), **camera-box** (stream-snv's onboard RTL8168, the SNV editing PC's RTL8168, the PP editing PC's RTL8125 and RTL8168: all four down onboard NICs), **iemmixer** (the iemmixer box's second RTL8168H, down). songplayer and presenter pass. The checkers at version 3, run read-only: resolume-snv exit 0 (1 wired NIC, 0 FAIL; the Intel one is Not Present), mbc exit 1 (`*EEE` and `EnableGreenEthernet` FAIL, `EEEMaxSupportSpeed` INFO), the iemmixer box exit 1 (enp1s0), the PP editing PC exit 1 (enp6s0, enp7s0; the ixgbe pair not supported, a PASS).
+
+**The re-scan of 30.11 and 1.12.2026** (read only, every reachable rig PC, #465): no reachable NIC has EEE on. The onboard NICs of stream-snv, the SNV editing PC and the PP editing PC read disabled now; FOH, dsg, mbc, resolume-snv, companion-snv, the PP presenter PC and the PP stream PC read off as before. The PP editing PC's ixgbe pair answers `Operation not supported` (not a proof of off). Not re-read: the iemmixer box and resolume-pp (unreachable through the fleet gateway).
 
 ## The file's shape
 
@@ -104,7 +106,7 @@ The file holds every value; this is the summary.
 | Chip | OS | Driver | Key values |
 |---|---|---|---|
 | RTL8156B (USB 2.5GbE; covers the RTL8156) | Windows | Realtek's NetAdapterCx `rtucx22x64.sys` ≥ 11.19.602.2025. Bad: Microsoft's inbox `rtucx21x64.sys` (3-URB queue), Realtek's NDIS `rtump64x64.sys` (19 ms DPCs) | Transmit URBs 8 (settled against 32, version 6), Transmit Buffers 64, Receive URBs 6, Receive Buffers 16; flow control, EEE, Green Ethernet, Advanced EEE, Idle Power Saving, Gigabit Lite, selective suspend all 0; PnPCapabilities with 0x08; LSO 0 where present; speed auto; negotiated link 2.5 Gbps full duplex; Priority & VLAN 3; checksum offloads 3 |
-| RTL8156B | Linux | `r8152`, in-tree or Realtek's v2.21.4 (**open**, #408) | RX ring 4096; rx-usecs the default 15 µs (never changed on a running link); pause off; EEE off; USB autosuspend off; usbcore NO_LPM quirk (`usbcore.quirks=0bda:8156:k`); TSO/GSO off in the low-latency profile |
+| RTL8156B | Linux | `r8152`, in-tree or Realtek's v2.21.4 (**open**, #408) | RX ring 4096; rx-usecs the default 15 µs (never changed on a running link); pause off (the negotiated result: with auto-negotiation on r8152's `ethtool -a` shows what was agreed with the partner, so the pause the NIC advertises, `ethtool <if>`'s `Advertised pause frame use`, is printed as `pause:advertised`, `report`, since version 9, until a value is agreed for the stream boxes); EEE off; USB autosuspend off; usbcore NO_LPM quirk (`usbcore.quirks=0bda:8156:k`); TSO/GSO off in the low-latency profile |
 | RTL8125 / RTL8168 (PCIe) | Windows | `rt640x64.sys` ≥ 10.79.20.1003, never 10.72.524.2024 (**open**: one version for the family; 10.79 measured clean only with dasio's deferred receive) | interrupt moderation 0; flow control, EEE, green, power saving 0; LSO 0; jumbo 1514; speed auto; negotiated link 2.5 or 1 Gbps full duplex; wake-on-LAN 0; ASPM 0; PnPCapabilities with 0x08. Low-latency profile (dasio's tuning): Receive and Transmit Buffers 4096 (**open** on the RTL8168), RSS 1 with 4 queues |
 | RTL8168 (PCIe) | Linux | the kernel's `r8169`, firmware `rtl8168h-2_0.0.2 02/26/15` | rings 256/256; coalescing 0; pause off; EEE off; runtime PM off; TSO/GSO off in the low-latency profile |
 | RTL8125 (PCIe), version 4 | Linux | the kernel's `r8169`, firmware `rtl8125b-2_0.0.2 07/13/20` (fleet value) | rings 256/256; pause off; EEE off; offloads on; runtime PM off; TSO/GSO off in the low-latency profile (the RTL8168's measurement, same driver); speed and duplex `report` (no link ever read); no coalescing (r8169 has none for this chip). From the fleet's one Linux RTL8125, the PP editing PC's unused onboard NIC (read 20.11.2026), nothing measured |
@@ -138,12 +140,12 @@ Every reachable production PC, read through the fleet MCP (`Get-NetAdapter`, `Ge
 | resolume-pp | Windows 11 | the same RTL8156B, the same driver and values | `rtucx22x64.sys` 11.19.602.2025 | LAN untagged + Dante VLAN | as resolume-snv. A PCIe RTL8168 (`rt640x64` 10.79.50.1003) is disabled |
 | mbc | Windows 11 | RTL8156B USB (REV_31F4) | `rtu56cx22x64.sys` 1156.22.113.2026 (oem69.inf; the standard's second allowed file since version 5) | one leg (Dante untagged) | Transmit URBs 8, Transmit Buffers 64 since 21.11.2026 12:46 CET (dasio#24; 3 / 37 at the 20.11 read); Receive URBs 10, Receive Buffers 32 (20.11 read); EEE, Advanced EEE, Green Ethernet, Idle Power Saving, Gigabit Lite 0 (dasio peer 25.11 pc-profile; on at the 20.11 read); no `EEE` or `*SelectiveSuspend` keyword; LSO 0; RSC on; wake on magic packet on |
 | dsg | Windows 11 | RTL8168H PCIe | `rt640x64.sys` 10.79.50.1003 | Dante untagged + LAN VLAN (virtual adapter) | Receive and Transmit Buffers 4096 (the INF's ranges are 32-512 and 32-128); interrupt moderation, flow control, EEE, green, power saving 0; LSO 0; RSS 1, 4 queues; Priority & VLAN 0; CLKREQ 1. A second RTL8168H (`soundgrid`, SoundGrid's leg, disconnected at the read) holds 512 / 128 and Priority & VLAN 3 |
-| FOH | Windows 10 | RTL8125BG PCIe | `rt640x64.sys` 10.79.20.1003 | one leg | Receive and Transmit Buffers 4096 (ranges 32-4096, 64-4096); interrupt moderation, flow control, EEE, green, power saving 0; LSO 0; RSS 1, 4 queues; Priority & VLAN 3; CLKREQ 0 |
+| FOH | Windows 10 | RTL8125BG PCIe | `rt640x64.sys` 10.79.50.1003 (read 1.12.2026; 10.79.20.1003 at this read) | one leg | Receive and Transmit Buffers 4096 (ranges 32-4096, 64-4096); interrupt moderation, flow control, EEE, green, power saving 0; LSO 0; RSS 1, 4 queues; Priority & VLAN 3; CLKREQ 0 |
 | stream-snv | Linux | RTL8156B USB (bcdDevice 31.00) | Realtek's out-of-tree `r8152` v2.21.4 | LAN untagged + Dante VLAN | RX ring 4096; rx-usecs 15 (µs); pause off; EEE off; TSO/GSO on; USB autosuspend off; NO_LPM quirk. Its onboard RTL8168 is down |
 | the PP stream PC | Linux | RTL8156B USB (bcdDevice 31f4, firmware rtl8156b-2 v3 10/20/23) | the kernel's `r8152` | LAN untagged + Dante VLAN | RX ring 4096; rx-usecs 15000 (ns, the same 15 µs); pause off; EEE off; TSO/GSO on; USB autosuspend off; NO_LPM quirk |
 | the iemmixer box (gen3) | Linux, RT kernel | RTL8168H PCIe | `r8169`, firmware rtl8168h-2_0.0.2 | one leg (Dante) | rings 256/256; coalescing 0; pause off; EEE off; **TSO/GSO off**; qdisc prio. A second RTL8168H is down |
 | companion-snv | Linux | RTL8168H PCIe | `r8169`, the same firmware | LAN untagged + Dante VLAN | rings 256/256; coalescing 0; pause off; EEE not supported; TSO/GSO on |
-| the PP presenter PC | Linux | RTL8168H PCIe | `r8169`, the same firmware | LAN untagged + Dante VLAN | rings 256/256; coalescing 0; pause off; **EEE enabled** (inactive); TSO/GSO on. A second RTL8168 is down |
+| the PP presenter PC | Linux | RTL8168H PCIe | `r8169`, the same firmware | LAN untagged + Dante VLAN | rings 256/256; coalescing 0; pause off; EEE disabled (enabled, inactive, at this read; presenter#988 turned it off on 20.11.2026); TSO/GSO on. A second RTL8168 is down |
 | the editing PCs | Linux | none in use | | Dante on Aquantia (`atlantic`) and Intel (`ixgbe`) NICs | their onboard RTL8168H and RTL8125B are down, judged with `--all` (the RTL8125B by entry `rtl8125-linux` since version 4); the SNV one also has a Realtek WiFi RTL8852BE, out of the scan |
 
 Every USB NIC in the fleet but one is an RTL8156B: the 1156.22 driver's INF matches REV_31F4 to its `RTL8156Bx64` section, and Linux's in-tree driver loads `rtl8156b-2` firmware on bcdDevice 31f4. No RTL8156 (non-B) is in use. The exception is alex-nb's RTL8153 (a notebook, read 25.11.2026: entry `rtl8153-windows`, version 8).

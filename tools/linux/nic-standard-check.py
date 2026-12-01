@@ -377,14 +377,23 @@ def parse_eee(text):
 
 def parse_link(text):
     """`ethtool <iface>`: auto-negotiation, speed, duplex and whether a link
-    is detected (`link:detected` yes/no: no carrier reads no)."""
+    is detected (`link:detected` yes/no: no carrier reads no), and the pause
+    the NIC itself advertises (`pause:advertised`: `No`, `Symmetric`,
+    `Transmit-only`, `Symmetric Receive-only`; dstack #465: on r8152 with
+    auto-negotiation on, `ethtool -a` reports the negotiated result, so
+    `pause:rx`/`pause:tx` read off while the NIC offers pause). The link
+    partner's own line is not this."""
     p = _colon_pairs(text)
     out = {}
     for name, key in (
-        ("Auto-negotiation", "autoneg"), ("Speed", "speed"), ("Duplex", "duplex"), ("Link detected", "detected")
+        ("Auto-negotiation", "link:autoneg"),
+        ("Speed", "link:speed"),
+        ("Duplex", "link:duplex"),
+        ("Link detected", "link:detected"),
+        ("Advertised pause frame use", "pause:advertised"),
     ):
         if name in p:
-            out["link:" + key] = p[name]
+            out[key] = p[name]
     return out
 
 
