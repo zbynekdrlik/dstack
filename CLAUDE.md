@@ -35,6 +35,7 @@ Start from `docs/HANDOVER.md`, then `docs/design/2026-10-30-shared-dstack.md`.
 - the app-clock bridge (FIFO target, priming, drift) → `.claude/rules/bridge.md` (auto-loads on its `paths:`)
 - dlisten's `--output` pin, its log, reading a Windows PC's audio endpoints → `.claude/rules/dlisten-output.md` (auto-loads on its `paths:`)
 - the converter (table vs rubato engine, its cost, benching) → `.claude/rules/resample.md` (auto-loads on its `paths:`)
+- device discovery, the per-device answers, same-name devices → `.claude/rules/discovery.md` (auto-loads on its `paths:`)
 - RX subscriptions, multicast vs our own unicast flow → `.claude/rules/subscribe.md` (auto-loads on its `paths:`)
 - RX counters, the ring, the minute lines, status keys → `.claude/rules/rx-counters.md` (auto-loads on its `paths:`)
 - multicast sockets, keeping a group joined across an interface change → `.claude/rules/multicast.md` (auto-loads on its `paths:`)
