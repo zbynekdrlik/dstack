@@ -482,8 +482,6 @@ pub struct Instances {
     clock: Clock,
     /// The thread's failed sends ([`Instances::send_errors`]).
     send_errors: Arc<AtomicU64>,
-    /// Who else reads each answer the thread receives ([`Instances::set_heard`]).
-    heard: Option<Reader>,
     /// The thread's socket, for a test to read its options.
     #[cfg(test)]
     sock: Option<UdpSocket>,
@@ -505,7 +503,6 @@ impl Instances {
             thread: None,
             clock: Clock::Real(Instant::now()),
             send_errors: Arc::default(),
-            heard: None,
             #[cfg(test)]
             sock: None,
         }
@@ -557,6 +554,30 @@ impl Instances {
         to: SocketAddrV4,
         lister: Lister,
     ) -> io::Result<bool> {
+        self.start_with(ip, to, lister, None)
+    }
+
+    /// [`Instances::start_to`] that also hands each answer the thread
+    /// receives to `heard`, with its source, after the table took it
+    /// (dstack #527: discovery keeps each device's answers apart by
+    /// source).
+    pub fn start_heard(
+        &mut self,
+        ip: Ipv4Addr,
+        to: SocketAddrV4,
+        heard: HeardFn,
+    ) -> io::Result<bool> {
+        self.start_with(ip, to, Lister::default(), Some(heard))
+    }
+
+    /// The start: [`Instances::start_watched`] with the reader `heard`.
+    fn start_with(
+        &mut self,
+        ip: Ipv4Addr,
+        to: SocketAddrV4,
+        lister: Lister,
+        heard: Option<HeardFn>,
+    ) -> io::Result<bool> {
         if self.started() {
             return Ok(false);
         }
@@ -581,7 +602,6 @@ impl Instances {
         };
         let (table, stop) = (Arc::clone(&self.table), Arc::clone(&self.stop));
         let clock = self.clock.clone();
-        let heard = self.heard.as_ref().map(|r| Arc::clone(&r.0));
         self.thread = Some(
             std::thread::Builder::new()
                 .name("dstack-mdns-instance".to_string())
@@ -595,14 +615,6 @@ impl Instances {
                 })?,
         );
         Ok(true)
-    }
-
-    /// Hands each answer the thread receives to `heard` too, with its
-    /// source (dstack #527: discovery keeps each device's answers apart by
-    /// source). Set before the start; a later call changes nothing for a
-    /// running thread.
-    pub fn set_heard(&mut self, heard: HeardFn) {
-        self.heard = Some(Reader(heard));
     }
 
     /// The queries whose send failed so far (dstack #409: they were logged
@@ -681,23 +693,13 @@ impl Resolver for Instances {
 }
 
 /// A reader of each answer the instance thread receives: its bytes and
-/// source ([`Instances::set_heard`]).
+/// source ([`Instances::start_heard`]).
 pub type HeardFn = Arc<Heard>;
 
 /// The reader itself ([`HeardFn`]).
 pub type Heard = dyn Fn(&[u8], SocketAddrV4) + Send + Sync;
 
-/// [`HeardFn`] in [`Instances`] (a closure has no `Debug`).
-#[derive(Clone)]
-struct Reader(HeardFn);
-
-impl std::fmt::Debug for Reader {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Reader")
-    }
-}
-
-/// Where the thread's answers go: the table, and [`Instances::set_heard`]'s
+/// Where the thread's answers go: the table, and [`Instances::start_heard`]'s
 /// reader when there is one.
 struct Sink<'a> {
     table: &'a Mutex<Table>,

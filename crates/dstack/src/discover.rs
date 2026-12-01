@@ -597,10 +597,13 @@ impl Discovery {
         let answers = Arc::new(Mutex::new(Answers::default()));
         let mut records = Instances::with_max(MAX_NAMES);
         let heard = Arc::clone(&answers);
-        records.set_heard(Arc::new(move |bytes, from| {
-            lock(&heard).take(bytes, *from.ip(), clock.ns());
-        }));
-        records.start_to(ip, mdns)?;
+        records.start_heard(
+            ip,
+            mdns,
+            Arc::new(move |bytes, from| {
+                lock(&heard).take(bytes, *from.ip(), clock.ns());
+            }),
+        )?;
         let records = Arc::new(records);
         let devices = Arc::new(Mutex::new(Devices::default()));
         let stop = Arc::new(AtomicBool::new(false));

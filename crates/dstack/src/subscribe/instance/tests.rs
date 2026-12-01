@@ -718,7 +718,7 @@ fn a_refresh_without_the_host_s_address_asks_for_the_address() {
 }
 
 /// dstack #527: each answer the thread receives also goes to the reader
-/// set with `set_heard`, with its source, after the table took it.
+/// set with `start_heard`, with its source, after the table took it.
 #[test]
 fn the_thread_hands_each_answer_and_its_source_to_its_reader() {
     let responder = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -734,13 +734,13 @@ fn the_thread_hands_each_answer_and_its_source_to_its_reader() {
     let mut i = Instances::new();
     let log = Arc::clone(&heard);
     let table = Arc::clone(&i.table);
-    i.set_heard(Arc::new(move |bytes, from| {
+    let reader: HeardFn = Arc::new(move |bytes, from| {
         // The table has the record already when the reader is called.
         let had = lock(&table).entries.values().any(|e| e.srv.is_some());
         log.lock().unwrap().push((bytes.to_vec(), from, had));
-    }));
+    });
     assert_eq!(i.record("card", "_netaudio-arc._udp.local."), None);
-    i.start_to(Ipv4Addr::LOCALHOST, to).unwrap();
+    assert!(i.start_heard(Ipv4Addr::LOCALHOST, to, reader).unwrap());
     let mut buf = [0u8; 1500];
     let (_, from) = responder.recv_from(&mut buf).expect("a query");
     let answer = arc_answer(&[Ipv4Addr::LOCALHOST]);
