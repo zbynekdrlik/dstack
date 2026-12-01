@@ -951,3 +951,71 @@ fn the_late_watch_s_look_into_the_age_window_does_not_allocate() {
         view[0]
     );
 }
+
+/// dstack #524: losing packets records each lost run for the loss warning
+/// inside the writer's pass, with no allocation: packets 1..=309 with every
+/// tenth left out (279 sent) give 30 runs, each listed with its start and
+/// frames.
+#[test]
+fn the_rx_thread_s_record_of_lost_runs_does_not_allocate() {
+    use dstack::media::rx::runs::{Run, RunsSeen};
+    let rings: Arc<[Ring]> = (0..1).map(|_| Ring::new()).collect::<Vec<_>>().into();
+    let shared = Arc::new(RxShared::new(RATE, Ipv4Addr::LOCALHOST, rings).unwrap());
+    let plan = RxPlan {
+        src: Some(Ipv4Addr::LOCALHOST),
+        bps: 3,
+        nslots: 1,
+        latency: 192,
+        delay: 0,
+        block: 0,
+        live: true,
+        generation: 1,
+        group: None,
+    };
+    shared.publish(
+        |slot| if slot == 0 { plan } else { RxPlan::default() },
+        |rx| (rx == 0).then_some(RxRoute { flow: 0, slot: 0 }),
+    );
+    let mut rx = Receiver::new(Arc::clone(&shared)).unwrap();
+    let mut seen = RunsSeen::default();
+    assert!(shared.lost_runs(0, &mut seen).runs().is_empty());
+    let (transmitter, _) = receiver();
+    let dest = shared.local_addr(0).unwrap();
+    // Packets 1..=309 but every tenth (10, 20, .., 300) left out.
+    let packets: Vec<Vec<u8>> = (1..=309u64)
+        .filter(|k| k % 10 != 0)
+        .map(|k| {
+            let mut out = vec![0u8; 1500];
+            let (secs, sub) = clock::stamp(T + 32 * k, RATE);
+            let n = packet::write(&mut out, secs, sub, 1, 3, FPP, |f, _| (f as i32 + 1) << 8);
+            out.truncate(n);
+            out
+        })
+        .collect();
+    // Far past the playout point: every hole is lost at the next pass.
+    let now = ns_of(T + 32 * 320 + 1_000, RATE);
+    reset_violation_count();
+    assert_no_alloc(|| {
+        for (k, p) in packets.iter().enumerate() {
+            transmitter.send_to(p, dest).unwrap();
+            rx.wait(Duration::ZERO).unwrap();
+            rx.pass(Some(now), k as u64 * 1_000_000);
+        }
+    });
+    assert_eq!(
+        violation_count(),
+        0,
+        "the RX passes with lost runs allocated"
+    );
+    let c = shared.lane(0);
+    assert_eq!((c.gaps, c.gap_frames), (30, 30 * 32), "{c:?}");
+    let lost = shared.lost_runs(0, &mut seen);
+    assert_eq!(lost.dropped, 0);
+    let want: Vec<Run> = (1..=30u64)
+        .map(|j| Run {
+            start: T + 32 * 10 * j,
+            frames: 32,
+        })
+        .collect();
+    assert_eq!(lost.runs(), want.as_slice());
+}

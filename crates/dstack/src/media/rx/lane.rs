@@ -75,7 +75,12 @@ pub(super) struct Keep {
 
 /// Holes given up as lost, counted as gaps of their frames.
 pub(super) fn count_lost(stats: &RxStats, lost: Lost) {
-    stats.gaps.fetch_add(lost.holes, Ordering::Relaxed);
+    // dstack #524: each run for the loss warning, BEFORE its gap: the
+    // watch that reads a gap (then an acquire fence) sees its run.
+    for &(start, end) in lost.runs() {
+        stats.runs.record(start, end - start);
+    }
+    stats.gaps.fetch_add(lost.holes, Ordering::Release);
     stats.gap_frames.fetch_add(lost.frames, Ordering::Relaxed);
     // dstack #408: the newest lost hole's start, plus 1 (0: none yet).
     if let Some(start) = lost.newest {

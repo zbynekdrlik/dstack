@@ -1238,6 +1238,108 @@ fn the_loss_watch_dates_the_newest_lost_packet() {
     assert!(log.contains("last_lost_unix_ms=-"), "{log}");
 }
 
+/// dstack #524: the loss warning lists each lost run, its start on the
+/// flow's media timeline and its frames, and dates the first listed run;
+/// a watch's first look only learns, and the next second lists only the
+/// runs lost since.
+#[test]
+fn the_loss_watch_lists_each_lost_run() {
+    use crate::media::late::{EVERY_NS, RxWatch};
+    let s = shared(1);
+    let mut rx = Receiver::new(Arc::clone(&s)).unwrap();
+    publish(
+        &s,
+        &[(0, plan(LOOPBACK, 1, true, 1))],
+        &[(0, RxRoute { flow: 0, slot: 0 })],
+    );
+    let t = transmitter(LOOPBACK);
+    let p0 = 1_000_000_000u64;
+    let mut watch = RxWatch::new();
+    // A loss before the first look: never listed.
+    for k in [0, 2] {
+        t.send_to(&packet_at(p0 + 32 * k, 1, 32), slot_addr(&s, 0))
+            .unwrap();
+    }
+    pump(&mut rx, 0, 2, Some(ns_of(p0 + 1_000, RATE)), 0);
+    assert_eq!(
+        logged_warnings(|| watch.watch_at(0, None, &s, |_| None)),
+        ""
+    );
+    // Packets 3, 5 and 9 after it: the runs 128..160 and 192..288.
+    for k in [3, 5, 9] {
+        t.send_to(&packet_at(p0 + 32 * k, 1, 32), slot_addr(&s, 0))
+            .unwrap();
+    }
+    pump(&mut rx, 0, 3, Some(ns_of(p0 + 2_000, RATE)), 0);
+    let media_now = p0 + 128 + u64::from(RATE);
+    let before = crate::stream::wake::unix_ms_now();
+    let log = logged_warnings(|| watch.watch_at(EVERY_NS, Some(media_now), &s, |_| None));
+    let after = crate::stream::wake::unix_ms_now();
+    assert!(log.contains("gaps=2 frames=128"), "{log}");
+    assert!(
+        log.contains(&format!(
+            "lost_runs={}+32,{}+96 lost_runs_dropped=0 lost_runs_first_unix_ms=",
+            p0 + 128,
+            p0 + 192
+        )),
+        "{log}"
+    );
+    let ms: u64 = log
+        .split("lost_runs_first_unix_ms=")
+        .nth(1)
+        .and_then(|r| r.split_whitespace().next())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| panic!("no date: {log}"));
+    assert!(
+        ms >= before - 1_000 && ms <= after - 1_000,
+        "{ms} against {before}..{after} less 1 s: {log}"
+    );
+    // One more run: the next second lists it alone; no media clock, no date.
+    t.send_to(&packet_at(p0 + 32 * 11, 1, 32), slot_addr(&s, 0))
+        .unwrap();
+    pump(&mut rx, 0, 1, Some(ns_of(p0 + 3_000, RATE)), 0);
+    let log = logged_warnings(|| watch.watch_at(2 * EVERY_NS, None, &s, |_| None));
+    assert!(
+        log.contains(&format!(
+            "gaps=1 frames=32 socket_drops=0 last_lost_unix_ms=- lost_runs={}+32 lost_runs_dropped=0 lost_runs_first_unix_ms=-",
+            p0 + 320
+        )),
+        "{log}"
+    );
+}
+
+/// dstack #524 (review): a run recorded while its gap is not counted yet
+/// (the writer records a run, then adds its gap) waits in the ring and is
+/// listed by the line that counts its gap, never thrown away; a run
+/// recorded before the watch's first look is not listed.
+#[test]
+fn a_run_waits_for_the_line_that_counts_its_gap() {
+    use crate::media::late::{EVERY_NS, RxWatch};
+    use std::sync::atomic::Ordering::Relaxed;
+    let s = shared(1);
+    let stats = &s.lanes[0];
+    stats.runs.record(5, 1);
+    stats.gaps.fetch_add(1, Relaxed);
+    let mut watch = RxWatch::new();
+    assert_eq!(
+        logged_warnings(|| watch.watch_at(0, None, &s, |_| None)),
+        ""
+    );
+    // A run recorded, its gap not yet added: no line, the run stays.
+    stats.runs.record(1_000, 32);
+    assert_eq!(
+        logged_warnings(|| watch.watch_at(EVERY_NS, None, &s, |_| None)),
+        ""
+    );
+    stats.gaps.fetch_add(1, Relaxed);
+    stats.gap_frames.fetch_add(32, Relaxed);
+    let log = logged_warnings(|| watch.watch_at(2 * EVERY_NS, None, &s, |_| None));
+    assert!(
+        log.contains("gaps=1 frames=32 socket_drops=0 last_lost_unix_ms=- lost_runs=1000+32 lost_runs_dropped=0"),
+        "{log}"
+    );
+}
+
 /// The loss watch logs a flow's gap with its slot, count and frames.
 #[test]
 fn the_loss_watch_logs_a_gap_on_a_real_flow() {
@@ -1576,6 +1678,7 @@ fn the_kept_loss_date_is_the_newest_loss_on_its_time_base() {
         holes: 1,
         frames: 32,
         newest: n,
+        ..Lost::default()
     };
     let s = RxStats::default();
     count_lost(&s, at(Some(500)));

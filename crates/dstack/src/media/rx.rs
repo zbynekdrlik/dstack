@@ -121,6 +121,7 @@ mod netlat;
 mod plan;
 mod publish;
 mod rejoin;
+pub mod runs;
 mod wake;
 pub use counts::RxCounts;
 use counts::{NO_LATENESS, RxStats, source_of, source_word};
@@ -173,9 +174,8 @@ pub const DRAIN: usize = 64;
 /// ones, so an unsubscribed transmitter still sending (about 100 a wake)
 /// leaves no backlog for the slot's next flow.
 pub const UNPLANNED_DRAIN: usize = 4096;
-/// The RX thread's `SCHED_FIFO` priority when `RLIMIT_RTPRIO` allows it:
-/// below the TX thread's (a send preempts a receive) and above the engine
-/// pump's.
+/// The RX thread's `SCHED_FIFO` priority when `RLIMIT_RTPRIO` allows it: below
+/// the TX thread's (a send preempts a receive) and above the engine pump's.
 pub const RX_PRIORITY: i32 = 44;
 /// The most frames one channel slot of a packet holds (16-bit, one slot).
 const FRAMES_MAX: usize = (MAX_DATAGRAM - MEDIA_HEADER) / 2;

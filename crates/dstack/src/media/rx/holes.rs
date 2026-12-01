@@ -31,6 +31,11 @@ pub struct Lost {
     /// RX loss warning dates its loss by it); `None` with none lost. Not
     /// part of the equality: it says when, not how much.
     pub newest: Option<u64>,
+    /// Each hole lost here, `start..end` in the order given up (dstack
+    /// #524: the loss warning lists each run); see [`Lost::runs`]. One
+    /// call gives up at most [`HOLES`]. Not part of the equality either.
+    pub(super) listed: [(u64, u64); HOLES],
+    pub(super) len: usize,
 }
 
 impl PartialEq for Lost {
@@ -46,6 +51,15 @@ impl Lost {
         self.holes += 1;
         self.frames += end - start;
         self.newest = Some(self.newest.map_or(start, |n| n.max(start)));
+        if let Some(slot) = self.listed.get_mut(self.len) {
+            *slot = (start, end);
+            self.len += 1;
+        }
+    }
+
+    /// The holes lost here, `start..end` each, in the order given up.
+    pub fn runs(&self) -> &[(u64, u64)] {
+        &self.listed[..self.len]
     }
 }
 

@@ -7,7 +7,7 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::AtomicU64;
 
-use super::{age, netlat, wake};
+use super::{age, netlat, runs, wake};
 
 /// A least lateness that holds none: no packet placed since it was last
 /// taken. A lateness of `u64::MAX` ns (585 years) reads as none too.
@@ -27,6 +27,8 @@ pub(super) struct RxStats {
     /// The newest lost hole's start, samples, plus 1; 0 before any
     /// (dstack #408).
     pub(super) last_lost: AtomicU64,
+    /// Each lost run, one by one (dstack #524), for the loss warning.
+    pub(super) runs: runs::Runs,
     pub(super) late: AtomicU64,
     pub(super) late_at_read: AtomicU64,
     /// Packets already late when the kernel received them.
