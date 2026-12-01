@@ -55,6 +55,14 @@
 //! floor's warning names the stale binary: that is its purpose) ([`senders`] names
 //! the mDNS senders' addresses: that is its purpose).
 //!
+//! The list keeps ONE entry per name, filled from whichever record of the
+//! name came last: two devices with one name are one [`Device`] there,
+//! possibly mixed. [`Discovery::answers`] keeps each device's own answers
+//! apart by the address they came from, and [`Discovery::same_names`] is
+//! the warning that two devices answer under one name (dstack #527,
+//! [`answers`], which also says what it cannot see: a device that is off
+//! or unreachable from this interface is never an answer).
+//!
 //! [`senders`]: who sends how much mDNS on the leg (dstack #289), each
 //! device's status and a minute line; one per process and address, it
 //! reads what the address's mDNS daemon socket receives (dstack #442,
@@ -69,7 +77,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use simple_dns::rdata::RData;
 use simple_dns::{CLASS, Name, Packet, QCLASS, QTYPE, Question, TYPE};
@@ -80,6 +88,8 @@ use crate::announce::{ARC_SERVICE, CMC_SERVICE};
 use crate::membership::{Lister, REJOINED, SEND_IF, Says, rejoin, send_on};
 use crate::subscribe::directory::DBC_SERVICE;
 use crate::subscribe::instance::{Instances, MDNS, Srv};
+
+pub use answers::{Answer, Answers, SameName};
 
 /// Devices kept at most; a record of a further device is ignored.
 pub const MAX_DEVICES: usize = 256;
@@ -467,7 +477,7 @@ impl Group {
 
     /// Reads it until `until` while datagrams come ([`drain`],
     /// [`drain_tap`]).
-    fn drain(&self, buf: &mut [u8], until: Instant, take: impl FnMut(&[u8])) {
+    fn drain(&self, buf: &mut [u8], until: Instant, take: impl FnMut(&[u8], Option<Ipv4Addr>)) {
         match self {
             Group::Socket(sock) => drain(sock, buf, until, take),
             Group::Tap(heard) => drain_tap(heard, until, READ_WAIT, take),
@@ -475,9 +485,37 @@ impl Group {
     }
 }
 
+/// The discovery thread's time: ns since `origin`, whose wall clock was
+/// `wall`.
+#[derive(Debug, Clone, Copy)]
+struct Clock {
+    origin: Instant,
+    wall: SystemTime,
+}
+
+impl Clock {
+    fn now() -> Self {
+        Clock {
+            origin: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+
+    fn ns(&self) -> u64 {
+        now_ns(self.origin)
+    }
+
+    fn wall(&self, ns: u64) -> SystemTime {
+        answers::wall_at(self.wall, ns)
+    }
+}
+
 /// Discovery running on one interface (see the module).
 pub struct Discovery {
     devices: Arc<Mutex<Devices>>,
+    /// Each device's own answers (dstack #527).
+    answers: Arc<Mutex<Answers>>,
+    clock: Clock,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     /// The records' queries; its thread ends when the last holder drops.
@@ -579,7 +617,13 @@ impl Discovery {
         }
         #[cfg(test)]
         let probe = sweeper.try_clone()?;
+        let clock = Clock::now();
+        let answers = Arc::new(Mutex::new(Answers::default()));
         let mut records = Instances::with_max(MAX_NAMES);
+        let heard = Arc::clone(&answers);
+        records.set_heard(Arc::new(move |bytes, from| {
+            lock(&heard).take(bytes, *from.ip(), clock.ns());
+        }));
         records.start_to(ip, mdns)?;
         let records = Arc::new(records);
         let devices = Arc::new(Mutex::new(Devices::default()));
@@ -592,6 +636,8 @@ impl Discovery {
             mdns,
             records: Arc::clone(&records),
             devices: Arc::clone(&devices),
+            answers: Arc::clone(&answers),
+            clock,
             stop: Arc::clone(&stop),
             tx,
         };
@@ -602,6 +648,8 @@ impl Discovery {
         Ok((
             Discovery {
                 devices,
+                answers,
+                clock,
                 stop,
                 thread: Some(thread),
                 _records: records,
@@ -621,6 +669,26 @@ impl Discovery {
     /// The devices listed now.
     pub fn devices(&self) -> Vec<Device> {
         lock(&self.devices).list()
+    }
+
+    /// Every device's own answers now (dstack #527, [`answers`]): one per
+    /// device under each name, kept apart by the address they came from,
+    /// with its ARC, flow control and CMC addresses, device id and when it
+    /// was first and last heard. Two answers of one name are not by
+    /// themselves two devices (an id not heard yet, an old address still
+    /// fresh): warn only from [`Discovery::same_names`].
+    pub fn answers(&self) -> Vec<Answer> {
+        let now = self.clock.ns();
+        lock(&self.answers).answers(now, |ns| self.clock.wall(ns))
+    }
+
+    /// The names two or more devices answer under now (dstack #527,
+    /// [`answers`]): the duplicate warning. Never from one device with
+    /// several addresses, an address change, or several devices in one
+    /// process; a device that is off or unreachable is never seen.
+    pub fn same_names(&self) -> Vec<SameName> {
+        let now = self.clock.ns();
+        lock(&self.answers).same_names(now, |ns| self.clock.wall(ns))
     }
 
     /// The devices listed now that state a dstack version below the
@@ -668,12 +736,25 @@ fn now_ns(origin: Instant) -> u64 {
 /// as it comes (dstack #206: one datagram a pass read about 20 a second
 /// against dev1's 30, and the kernel dropped the rest, goodbyes among
 /// them).
-fn drain(sock: &UdpSocket, buf: &mut [u8], until: Instant, mut take: impl FnMut(&[u8])) {
+fn drain(
+    sock: &UdpSocket,
+    buf: &mut [u8],
+    until: Instant,
+    mut take: impl FnMut(&[u8], Option<Ipv4Addr>),
+) {
     while !until.saturating_duration_since(Instant::now()).is_zero() {
-        let Ok(Some((n, _))) = crate::recv::recv_from_within(sock, buf, READ_WAIT) else {
+        let Ok(Some((n, from))) = crate::recv::recv_from_within(sock, buf, READ_WAIT) else {
             break;
         };
-        take(&buf[..n]);
+        take(&buf[..n], v4(from));
+    }
+}
+
+/// The IPv4 address of a datagram's source.
+fn v4(from: std::net::SocketAddr) -> Option<Ipv4Addr> {
+    match from {
+        std::net::SocketAddr::V4(at) => Some(*at.ip()),
+        std::net::SocketAddr::V6(_) => None,
     }
 }
 
@@ -681,7 +762,12 @@ fn drain(sock: &UdpSocket, buf: &mut [u8], until: Instant, mut take: impl FnMut(
 /// has not passed, each to `take`, as [`drain`] reads a socket: a wait of
 /// at most `wait` ([`READ_WAIT`] in a round; never past `until`) with
 /// nothing ends it.
-fn drain_tap(heard: &Listener, until: Instant, wait: Duration, mut take: impl FnMut(&[u8])) {
+fn drain_tap(
+    heard: &Listener,
+    until: Instant,
+    wait: Duration,
+    mut take: impl FnMut(&[u8], Option<Ipv4Addr>),
+) {
     loop {
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -690,7 +776,7 @@ fn drain_tap(heard: &Listener, until: Instant, wait: Duration, mut take: impl Fn
         let Ok(d) = heard.recv_timeout(left.min(wait)) else {
             break;
         };
-        take(&d.bytes);
+        take(&d.bytes, Some(*d.from.ip()));
     }
 }
 
@@ -703,6 +789,8 @@ struct Run {
     mdns: SocketAddrV4,
     records: Arc<Instances>,
     devices: Arc<Mutex<Devices>>,
+    answers: Arc<Mutex<Answers>>,
+    clock: Clock,
     stop: Arc<AtomicBool>,
     tx: Sender<Change>,
 }
@@ -727,7 +815,8 @@ impl Run {
     /// the list up to date every [`ROUND`], until the stop; after an
     /// interface change in `lister`'s list, follows it ([`Run::follow`]).
     fn run(self, mut lister: Lister) {
-        let origin = Instant::now();
+        let origin = self.clock.origin;
+        let mut same = 0;
         let mut names = Names::default();
         let mut next_sweep = Duration::ZERO;
         let mut id: u16 = 0;
@@ -758,16 +847,17 @@ impl Run {
             }
             let round = Instant::now() + ROUND;
             while !round.saturating_duration_since(Instant::now()).is_zero() {
-                drain(&self.sweeper, &mut buf, round, |bytes| {
-                    self.take(bytes, &mut names, now_ns(origin));
+                drain(&self.sweeper, &mut buf, round, |bytes, from| {
+                    self.take(bytes, from, &mut names, now_ns(origin));
                 });
                 if let Some(group) = &self.group {
-                    group.drain(&mut buf, round, |bytes| {
-                        self.take(bytes, &mut names, now_ns(origin));
+                    group.drain(&mut buf, round, |bytes, from| {
+                        self.take(bytes, from, &mut names, now_ns(origin));
                     });
                 }
             }
             self.update(&mut names, now_ns(origin));
+            same = self.same_names_said(same, now_ns(origin));
         }
     }
 
@@ -792,9 +882,36 @@ impl Run {
         joined.and(named)
     }
 
-    /// One datagram at `now`: its goodbyes, its names (each wanted at once,
-    /// so the records it carries are kept), its records.
-    fn take(&self, bytes: &[u8], names: &mut Names, now: u64) {
+    /// The names two or more devices answer under at `now`, logged when
+    /// their count moved from `before` (a count, never a name or an
+    /// address); the count now.
+    fn same_names_said(&self, before: usize, now: u64) -> usize {
+        let (count, moved) = lock(&self.answers).watch(before, now);
+        match moved {
+            answers::Moved::Up => {
+                warn!(
+                    names = count,
+                    "discovery: two or more devices answer under one name"
+                );
+            }
+            answers::Moved::Down => {
+                info!(
+                    names = count,
+                    "discovery: fewer names with two or more devices"
+                );
+            }
+            answers::Moved::Same => {}
+        }
+        count
+    }
+
+    /// One datagram from `from` at `now`: its goodbyes, its names (each
+    /// wanted at once, so the records it carries are kept), its records,
+    /// and each device's own answers (dstack #527).
+    fn take(&self, bytes: &[u8], from: Option<Ipv4Addr>, names: &mut Names, now: u64) {
+        if let Some(from) = from {
+            lock(&self.answers).take(bytes, from, now);
+        }
         let heard = heard(bytes);
         for (service, name) in &heard.gone {
             self.records.forget(name, service.ty());
@@ -849,6 +966,7 @@ impl Run {
     }
 }
 
+pub mod answers;
 pub mod senders;
 
 #[cfg(test)]
