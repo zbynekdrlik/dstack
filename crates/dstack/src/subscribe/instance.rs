@@ -41,7 +41,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;
-use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -554,6 +554,30 @@ impl Instances {
         to: SocketAddrV4,
         lister: Lister,
     ) -> io::Result<bool> {
+        self.start_with(ip, to, lister, None)
+    }
+
+    /// [`Instances::start_to`] that also hands each answer the thread
+    /// receives to `heard`, with its source, after the table took it
+    /// (dstack #527: discovery keeps each device's answers apart by
+    /// source).
+    pub fn start_heard(
+        &mut self,
+        ip: Ipv4Addr,
+        to: SocketAddrV4,
+        heard: HeardFn,
+    ) -> io::Result<bool> {
+        self.start_with(ip, to, Lister::default(), Some(heard))
+    }
+
+    /// The start: [`Instances::start_watched`] with the reader `heard`.
+    fn start_with(
+        &mut self,
+        ip: Ipv4Addr,
+        to: SocketAddrV4,
+        lister: Lister,
+        heard: Option<HeardFn>,
+    ) -> io::Result<bool> {
         if self.started() {
             return Ok(false);
         }
@@ -581,7 +605,14 @@ impl Instances {
         self.thread = Some(
             std::thread::Builder::new()
                 .name("dstack-mdns-instance".to_string())
-                .spawn(move || run(&sock, &table, &stop, &clock, out))?,
+                .spawn(move || {
+                    let answers = Sink {
+                        table: &table,
+                        clock: &clock,
+                        heard: heard.as_deref(),
+                    };
+                    run(&sock, &stop, out, &answers);
+                })?,
         );
         Ok(true)
     }
@@ -661,6 +692,31 @@ impl Resolver for Instances {
     }
 }
 
+/// A reader of each answer the instance thread receives: its bytes and
+/// source ([`Instances::start_heard`]).
+pub type HeardFn = Arc<Heard>;
+
+/// The reader itself ([`HeardFn`]).
+pub type Heard = dyn Fn(&[u8], SocketAddrV4) + Send + Sync;
+
+/// Where the thread's answers go: the table, and [`Instances::start_heard`]'s
+/// reader when there is one.
+struct Sink<'a> {
+    table: &'a Mutex<Table>,
+    clock: &'a Clock,
+    heard: Option<&'a Heard>,
+}
+
+impl Sink<'_> {
+    /// One answer from `from`: the table's first, then the reader's.
+    fn take(&self, bytes: &[u8], from: SocketAddr) {
+        lock(self.table).answer(bytes, self.clock.now());
+        if let (Some(heard), SocketAddr::V4(from)) = (self.heard, from) {
+            heard(bytes, from);
+        }
+    }
+}
+
 /// What the INFO line after an interface change names.
 const QUERIES: &str = "the directory's mDNS queries";
 
@@ -737,12 +793,12 @@ fn report(r: &Report) {
 
 /// The thread: the due queries every [`ROUND`], the answers in between;
 /// the way out kept first ([`Out`]).
-fn run(sock: &UdpSocket, table: &Mutex<Table>, stop: &AtomicBool, clock: &Clock, mut out: Out) {
+fn run(sock: &UdpSocket, stop: &AtomicBool, mut out: Out, answers: &Sink<'_>) {
     let mut id: u16 = 0;
     let mut buf = vec![0u8; 9000];
     while !stop.load(Ordering::Relaxed) {
         out.keep(sock);
-        let asks = lock(table).due(clock.now());
+        let asks = lock(answers.table).due(answers.clock.now());
         for ask in asks {
             id = id.wrapping_add(1);
             let bytes = match &ask {
@@ -753,28 +809,20 @@ fn run(sock: &UdpSocket, table: &Mutex<Table>, stop: &AtomicBool, clock: &Clock,
                 out.send(sock, &b);
             }
             // Spaced, never a burst; answers to earlier ones are read on.
-            read_answers(sock, &mut buf, table, clock, PACE);
+            read_answers(sock, &mut buf, answers, PACE);
         }
-        read_answers(sock, &mut buf, table, clock, ROUND);
+        read_answers(sock, &mut buf, answers, ROUND);
     }
 }
 
-/// Answers read into `table` for `wait` (each read waits at most the rest,
-/// [`crate::recv`]: no read timeout on Windows, dstack #454).
-fn read_answers(
-    sock: &UdpSocket,
-    buf: &mut [u8],
-    table: &Mutex<Table>,
-    clock: &Clock,
-    wait: Duration,
-) {
+/// Answers read into `answers` for `wait` (each read waits at most the
+/// rest, [`crate::recv`]: no read timeout on Windows, dstack #454).
+fn read_answers(sock: &UdpSocket, buf: &mut [u8], answers: &Sink<'_>, wait: Duration) {
     let until = Instant::now() + wait;
     loop {
         let left = until.saturating_duration_since(Instant::now());
         match crate::recv::recv_from_within(sock, buf, left) {
-            Ok(Some((n, _))) => {
-                lock(table).answer(&buf[..n], clock.now());
-            }
+            Ok(Some((n, from))) => answers.take(&buf[..n], from),
             // The wait's end (a zero wait reads nothing).
             Ok(None) => return,
             Err(e) => {

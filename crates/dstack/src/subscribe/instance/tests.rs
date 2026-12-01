@@ -716,3 +716,44 @@ fn a_refresh_without_the_host_s_address_asks_for_the_address() {
         [Ask::Host(key(ARC_NAME), "card.local".to_string())]
     );
 }
+
+/// dstack #527: each answer the thread receives also goes to the reader
+/// set with `start_heard`, with its source, after the table took it.
+#[test]
+fn the_thread_hands_each_answer_and_its_source_to_its_reader() {
+    let responder = UdpSocket::bind("127.0.0.1:0").unwrap();
+    responder
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let to = match responder.local_addr().unwrap() {
+        std::net::SocketAddr::V4(a) => a,
+        other => panic!("{other}"),
+    };
+    type Log = Vec<(Vec<u8>, SocketAddrV4, bool)>;
+    let heard: Arc<Mutex<Log>> = Arc::default();
+    let mut i = Instances::new();
+    let log = Arc::clone(&heard);
+    let table = Arc::clone(&i.table);
+    let reader: HeardFn = Arc::new(move |bytes, from| {
+        // The table has the record already when the reader is called.
+        let had = lock(&table).entries.values().any(|e| e.srv.is_some());
+        log.lock().unwrap().push((bytes.to_vec(), from, had));
+    });
+    assert_eq!(i.record("card", "_netaudio-arc._udp.local."), None);
+    assert!(i.start_heard(Ipv4Addr::LOCALHOST, to, reader).unwrap());
+    let mut buf = [0u8; 1500];
+    let (_, from) = responder.recv_from(&mut buf).expect("a query");
+    let answer = arc_answer(&[Ipv4Addr::LOCALHOST]);
+    responder.send_to(&answer, from).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while heard.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "never handed on");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let got = heard.lock().unwrap().clone();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, answer);
+    assert_eq!(got[0].1, to, "its source");
+    assert!(got[0].2, "after the table took it");
+    assert!(i.record("card", "_netaudio-arc._udp.local.").is_some());
+}

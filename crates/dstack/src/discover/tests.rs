@@ -1,6 +1,7 @@
 use super::*;
 
 use std::collections::HashMap;
+use std::time::SystemTime;
 
 use simple_dns::ResourceRecord;
 use simple_dns::rdata::{PTR, SRV};
@@ -605,14 +606,14 @@ fn draining_reads_every_queued_datagram_in_order_then_ends_at_the_empty_socket()
     let sock = queued(5);
     let mut buf = [0u8; 64];
     let mut seen = Vec::new();
-    drain(&sock, &mut buf, Instant::now() + BOUND, |b| {
+    drain(&sock, &mut buf, Instant::now() + BOUND, |b, _| {
         seen.push(b.to_vec());
     });
     let want: Vec<Vec<u8>> = (1..=5).map(|i| vec![i, i]).collect();
     assert_eq!(seen, want);
     // Nothing queued: one read's wait, nothing taken.
     let started = Instant::now();
-    drain(&sock, &mut buf, Instant::now() + BOUND, |_| panic!());
+    drain(&sock, &mut buf, Instant::now() + BOUND, |_, _| panic!());
     assert!(started.elapsed() < BOUND);
 }
 
@@ -620,10 +621,10 @@ fn draining_reads_every_queued_datagram_in_order_then_ends_at_the_empty_socket()
 fn draining_reads_nothing_once_its_time_is_up() {
     let sock = queued(3);
     let mut buf = [0u8; 64];
-    drain(&sock, &mut buf, Instant::now(), |_| panic!());
+    drain(&sock, &mut buf, Instant::now(), |_, _| panic!());
     // The datagrams are still queued for the next round.
     let mut read = 0;
-    drain(&sock, &mut buf, Instant::now() + BOUND, |_| read += 1);
+    drain(&sock, &mut buf, Instant::now() + BOUND, |_, _| read += 1);
     assert_eq!(read, 3);
 }
 
@@ -783,4 +784,90 @@ fn discovery_names_a_device_s_announced_old_local_client() {
     assert_eq!(below[0].address, Some(LOOPBACK));
     assert_eq!(below[0].version.to_string(), "0.6.20");
     discovery.stop().unwrap();
+}
+
+/// dstack #527: a second device of the same name answering on the group
+/// from another address is a second answer, kept apart from the first
+/// (which the sweeps and the records' queries found), while the list has
+/// one entry. They have not answered side by side for 30 s yet, so no
+/// same-name warning.
+#[test]
+fn live_discovery_keeps_two_devices_of_one_name_apart_by_source() {
+    let (mdns, _) = responder(vec![card()]);
+    let group = UdpSocket::bind((LOOPBACK, 0)).unwrap();
+    let group_at = group.local_addr().unwrap();
+    let listener = group.try_clone().unwrap();
+    listener.set_read_timeout(Some(READ_WAIT)).unwrap();
+    let (discovery, _changes) = Discovery::start_to(LOOPBACK, mdns, Some(listener)).unwrap();
+    let second = Ipv4Addr::new(127, 0, 0, 2);
+    let other = vec![
+        ServiceRecord {
+            host: "card-2.local.".to_string(),
+            ip: second,
+            ..rec(ARC_SERVICE, "Card", 4440, &[])
+        },
+        ServiceRecord {
+            host: "card-2.local.".to_string(),
+            ip: second,
+            ..rec(CMC_SERVICE, "Card", 8800, &["id=00000a4d070c0000"])
+        },
+    ];
+    let sender = UdpSocket::bind((second, 0)).unwrap();
+    let answer = crate::announce::responder::answers(&sweep_query(1), &other);
+    let deadline = Instant::now() + BOUND;
+    let both = loop {
+        for d in &answer {
+            sender.send_to(d, group_at).unwrap();
+        }
+        let got = discovery.answers();
+        let ids: Vec<_> = got
+            .iter()
+            .map(|a| (a.sources.clone(), a.device_id))
+            .collect();
+        if got.len() == 2 && got.iter().all(|a| a.device_id.is_some()) {
+            break got;
+        }
+        assert!(Instant::now() < deadline, "two answers never came: {ids:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(both[0].sources, [LOOPBACK]);
+    assert_eq!(both[0].device_id, Some([0, 0, 10, 77, 7, 11, 0, 0]));
+    assert_eq!(both[0].arc, Some(SocketAddrV4::new(LOOPBACK, 4440)));
+    assert_eq!(both[1].sources, [second]);
+    assert_eq!(both[1].device_id, Some([0, 0, 10, 77, 7, 12, 0, 0]));
+    assert_eq!(both[1].arc, Some(SocketAddrV4::new(second, 4440)));
+    assert!(both.iter().all(|a| a.name == "Card"));
+    let since = SystemTime::now()
+        .duration_since(both[0].first_seen)
+        .expect("seen in the past");
+    assert!(since < BOUND + BOUND, "{since:?}");
+    assert!(
+        discovery.same_names().is_empty(),
+        "not side by side for 30 s yet"
+    );
+    eventually("the list's one entry", || discovery.devices().len() == 1);
+    discovery.stop().unwrap();
+}
+
+/// dstack #527: the same-name count is logged when it moves, never a name.
+#[test]
+fn the_same_name_count_is_logged_when_it_moves() {
+    crate::test_log::undecided();
+    let up = crate::test_log::capture_at(tracing::Level::INFO, || said_same_names(2, Some(true)));
+    assert!(up.contains("WARN"), "{up}");
+    assert!(
+        up.contains("two or more devices answer under one name"),
+        "{up}"
+    );
+    assert!(up.contains("names=2"), "{up}");
+    let down =
+        crate::test_log::capture_at(tracing::Level::INFO, || said_same_names(0, Some(false)));
+    assert!(down.contains("INFO"), "{down}");
+    assert!(
+        down.contains("fewer names with two or more devices"),
+        "{down}"
+    );
+    assert!(down.contains("names=0"), "{down}");
+    let still = crate::test_log::capture_at(tracing::Level::INFO, || said_same_names(1, None));
+    assert!(still.is_empty(), "{still}");
 }

@@ -97,7 +97,7 @@ fn queued(queued: u8) -> (Arc<Taps>, crate::announce::mdns::Listener) {
 fn draining_a_tap_reads_every_queued_datagram_in_order_then_ends_at_the_empty_one() {
     let (_taps, heard) = queued(5);
     let mut seen = Vec::new();
-    drain_tap(&heard, Instant::now() + BOUND, READ_WAIT, |b| {
+    drain_tap(&heard, Instant::now() + BOUND, READ_WAIT, |b, _| {
         seen.push(b.to_vec());
     });
     let want: Vec<Vec<u8>> = (1..=5).map(|i| vec![i, i]).collect();
@@ -105,7 +105,7 @@ fn draining_a_tap_reads_every_queued_datagram_in_order_then_ends_at_the_empty_on
     // Nothing queued: one wait of `READ_WAIT`, nothing taken, never a
     // second (that would wait out the whole `BOUND`).
     let started = Instant::now();
-    drain_tap(&heard, Instant::now() + BOUND, READ_WAIT, |_| panic!());
+    drain_tap(&heard, Instant::now() + BOUND, READ_WAIT, |_, _| panic!());
     let waited = started.elapsed();
     assert!(waited >= READ_WAIT, "{waited:?}");
     assert!(waited < BOUND / 2, "{waited:?}");
@@ -114,15 +114,15 @@ fn draining_a_tap_reads_every_queued_datagram_in_order_then_ends_at_the_empty_on
 #[test]
 fn draining_a_tap_reads_nothing_once_its_time_is_up_and_never_waits_past_it() {
     let (_taps, heard) = queued(3);
-    drain_tap(&heard, Instant::now(), BOUND, |_| panic!());
+    drain_tap(&heard, Instant::now(), BOUND, |_, _| panic!());
     // The datagrams are still queued for the next round.
     let mut read = 0;
-    drain_tap(&heard, Instant::now() + BOUND, READ_WAIT, |_| read += 1);
+    drain_tap(&heard, Instant::now() + BOUND, READ_WAIT, |_, _| read += 1);
     assert_eq!(read, 3);
     // An empty tap is waited for until the round's end only, however long
     // a read may wait.
     let started = Instant::now();
-    drain_tap(&heard, Instant::now() + READ_WAIT, BOUND, |_| panic!());
+    drain_tap(&heard, Instant::now() + READ_WAIT, BOUND, |_, _| panic!());
     assert!(started.elapsed() < BOUND / 2, "{:?}", started.elapsed());
 }
 
