@@ -77,12 +77,25 @@ Check 'IPv4 numbers convert both ways at the ends' {
     ((ConvertFrom-IPv4Number 4294967295) -eq '255.255.255.255') -and
     ((ConvertFrom-IPv4Number (ConvertTo-IPv4Number '224.0.1.129')) -eq '224.0.1.129')
 }
-Check 'the group is ten Block rules: TCP in and out, UDP in twice, the mDNS hosts both ways' {
+Check 'the group is twelve Block rules: TCP in and out, UDP in twice, the mDNS hosts and the non-Dante program both ways' {
     $rules = Get-DanteLegRules
     $names = @($rules | ForEach-Object { $_.DisplayName })
-    $rules.Count -eq 10 -and @($names | Select-Object -Unique).Count -eq 10 -and
-    @($rules | Where-Object { $_.Contains('Program') }).Count -eq 6 -and
+    $rules.Count -eq 12 -and @($names | Select-Object -Unique).Count -eq 12 -and
+    @($rules | Where-Object { $_.Contains('Program') }).Count -eq 8 -and
     @($rules | Where-Object { $_.Protocol -eq 'UDP' -and $_.Direction -eq 'Inbound' -and $_.Contains('LocalAddress') }).Count -eq 2
+}
+Check 'a non-Dante program (SongPlayer''s NDI host, songplayer#357) is blocked on the leg both ways, every protocol and port' {
+    $exe = '%ProgramFiles%\SongPlayer\sp-ndi-host.exe'
+    $mine = @(Get-DanteLegRules | Where-Object { $_.Contains('Program') -and $_.Program -eq $exe })
+    $dirs = @($mine | ForEach-Object { $_.Direction } | Sort-Object)
+    $mine.Count -eq 2 -and (Same $dirs @('Inbound', 'Outbound')) -and
+    @($mine | Where-Object { $_.Protocol -ne 'Any' }).Count -eq 0 -and
+    @($mine | Where-Object { $_.Contains('LocalPort') -or $_.Contains('RemotePort') -or $_.Contains('LocalAddress') }).Count -eq 0 -and
+    (Same $script:NonDantePrograms @($exe))
+}
+Check 'no Dante device''s program is in the non-Dante list (the group never names a Dante device)' {
+    @($script:NonDantePrograms | Where-Object { (Split-Path -Leaf $_) -in @('SongPlayer.exe', 'obs64.exe', 'dasio.exe') }).Count -eq 0 -and
+    @($script:NonDantePrograms | Where-Object { $script:MdnsPrograms -contains $_ }).Count -eq 0
 }
 Check 'UDP in: every port but Dante''s and the ephemeral ones, from anywhere' {
     $r = @(Get-DanteLegRules | Where-Object { $_.DisplayName -like '*: UDP in' })[0]
@@ -205,14 +218,14 @@ function Old-Rule {
 function Last { param([object[]]$Out) [int](@($Out) | Select-Object -Last 1) }
 
 Reset-Fake
-Check 'install creates the ten rules on the Dante adapter and reads them back' {
+Check 'install creates the twelve rules on the Dante adapter and reads them back' {
     $out = Install-DanteLeg -Interface 'Dante70'
-    (Last $out) -eq 0 -and $script:Store.Count -eq 10 -and
+    (Last $out) -eq 0 -and $script:Store.Count -eq 12 -and
     @($script:Store | Where-Object { (@($_.InterfaceAlias) -join ',') -ne 'Dante70' -or $_.Action -ne 'Block' }).Count -eq 0
 }
-Check 'a second install replaces the group: still ten rules, check passes' {
+Check 'a second install replaces the group: still twelve rules, check passes' {
     $out = Install-DanteLeg -Interface 'Dante70'
-    (Last $out) -eq 0 -and $script:Store.Count -eq 10 -and (Last (Test-DanteLeg -Interface 'Dante70')) -eq 0
+    (Last $out) -eq 0 -and $script:Store.Count -eq 12 -and (Last (Test-DanteLeg -Interface 'Dante70')) -eq 0
 }
 Check '-RemoveGroup removes the per-box group and leaves other groups' {
     Old-Rule -Group 'dstack155' -Name 'old tcp in'
@@ -293,7 +306,7 @@ Check 'a firewall profile that is off fails the install and the check, the rules
     $out = Install-DanteLeg -Interface 'Dante70'
     $check = Test-DanteLeg -Interface 'Dante70'
     $script:ProfilesOff = @()
-    (Last $out) -eq 1 -and (Last $check) -eq 1 -and @(Get-NetFirewallRule -Group $script:Group).Count -eq 10 -and
+    (Last $out) -eq 1 -and (Last $check) -eq 1 -and @(Get-NetFirewallRule -Group $script:Group).Count -eq 12 -and
     (@($out) -join "`n") -match "profile 'Public' is off"
 }
 Check 'no adapter, one not there, or a wildcard name is refused before anything changes' {
@@ -371,7 +384,7 @@ Check 'mdns-cap-remove removes the cap only, twice is fine, no firewall cmdlet c
     $out = Uninstall-MdnsCapOnly
     $again = Uninstall-MdnsCapOnly
     $script:NoFirewall = $false
-    (Last $out) -eq 0 -and (Last $again) -eq 0 -and $rules -eq 10 -and $script:Store.Count -eq 10 -and
+    (Last $out) -eq 0 -and (Last $again) -eq 0 -and $rules -eq 12 -and $script:Store.Count -eq 12 -and
     ((@($script:Qos | ForEach-Object { $_.Name }) -join ',') -eq 'someone else''s policy') -and
     (@($out) -join "`n") -match "removed the mDNS cap.*\(1 policies\)" -and
     (@($again) -join "`n") -match '\(0 policies\)'
@@ -421,7 +434,7 @@ try {
         $out = Install-DanteLeg -Interface $alias -Enabled 'False'
         $problems = @(Get-GroupProblems -Interface $alias -Enabled 'False') + @(Get-MdnsCapProblems)
         foreach ($line in @($out) + $problems) { Write-Host "     $line" }
-        $problems.Count -eq 0 -and @(Get-NetFirewallRule -Group $script:Group).Count -eq 10 -and
+        $problems.Count -eq 0 -and @(Get-NetFirewallRule -Group $script:Group).Count -eq 12 -and
         @(Get-NetQosPolicy -Name $script:MdnsCap).Count -eq 1 -and
         @(Get-NetFirewallRule -Group $script:Group | Where-Object { "$($_.Enabled)" -ne 'False' }).Count -eq 0
     }
