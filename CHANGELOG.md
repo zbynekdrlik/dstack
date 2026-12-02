@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.246
+
+- **The Windows Dante-leg group is ten rules again (songplayer#357).** The owner rejected SongPlayer's separate NDI process on 2.12.2026, so `sp-ndi-host.exe` never ships. `dante-leg.ps1` drops `$script:NonDantePrograms` and its two Block rules. The group is the ten rules of 0.6.244 again, which SongPlayer's environment gate (songplayer#322) checks.
+  - A PC that never installed the 0.6.245 copy needs nothing: its check reads ten rules. A PC that installed it runs `-Mode install` with this copy.
+  - docs/two-networks.md section 4 keeps the 0.6.245 finding: NDI 6.3 names the Dante-leg URL in its answers, and a receiver with a Dante leg of its own dials it. It no longer prescribes a separate NDI process; the fix is open in songplayer#357.
+- **No library or latency change.** Consumers: nothing to move for.
+
 ## 0.6.245
 
 - **The Windows Dante-leg group blocks SongPlayer's NDI host on the leg (songplayer#357).** NDI 6.3 announces a sender's Dante-leg URL on every adapter, even in answer to a unicast discovery on the LAN address. Its `adapters.allowed` picks media NICs only, and it has no per-sender limit. On 2.12.2026 resolume-pp, a receiver with a Dante leg of its own, dialled SongPlayer's Dante URL and could not open SP-program. The firewall cannot split the NDI runtime's mDNS from the in-process Dante device's mDNS in one exe, so SongPlayer moves its NDI sender into its own process, `%ProgramFiles%\SongPlayer\sp-ndi-host.exe`.

@@ -22,11 +22,6 @@
 #     (svchost.exe: mDNS, LLMNR, SSDP, WS-Discovery, the DHCP client;
 #     mDNSResponder.exe), so no non-Dante service announces or answers on the
 #     Dante leg. The Dante leg's address is static (docs/two-networks.md).
-#   - Everything in and out of a named non-Dante program that cannot keep
-#     itself off the Dante leg (any protocol, any port): SongPlayer's NDI host
-#     (songplayer#357; NDI 6.3 announces its sender on every adapter and has
-#     no per-sender adapter limit). A program here is never a Dante device:
-#     the group never names one.
 # IGMP and ICMP are not filtered (no rule names them).
 #
 # The host's own mDNS out is capped (dstack #288): Windows Firewall cannot
@@ -112,13 +107,6 @@ $script:MdnsPrograms = @(
     '%SystemRoot%\System32\svchost.exe',
     '%ProgramFiles%\Bonjour\mDNSResponder.exe',
     '%ProgramFiles(x86)%\Bonjour\mDNSResponder.exe'
-)
-# Non-Dante programs blocked on the Dante leg altogether (every protocol, in
-# and out): each is a separate process an app moved its non-Dante service
-# into, because the service cannot be kept off the leg in process. Never a
-# Dante device's program (its mDNS and flows need the leg).
-$script:NonDantePrograms = @(
-    '%ProgramFiles%\SongPlayer\sp-ndi-host.exe'
 )
 
 # ---------------------------------------------------------------- pure layer
@@ -222,16 +210,6 @@ function Get-DanteLegRules {
             [void]$rules.Add([ordered]@{
                     DisplayName = "$($script:Group): $leaf$where UDP $($dir.ToLower())"
                     Direction   = $dir; Protocol = 'UDP'
-                    Program     = $program
-                })
-        }
-    }
-    foreach ($program in $script:NonDantePrograms) {
-        $leaf = Split-Path -Leaf $program
-        foreach ($dir in 'Inbound', 'Outbound') {
-            [void]$rules.Add([ordered]@{
-                    DisplayName = "$($script:Group): $leaf all $($dir.ToLower())"
-                    Direction   = $dir; Protocol = 'Any'
                     Program     = $program
                 })
         }
