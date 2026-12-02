@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.245
+
+- **The Windows Dante-leg group blocks SongPlayer's NDI host on the leg (songplayer#357).** NDI 6.3 announces a sender's Dante-leg URL on every adapter, even in answer to a unicast discovery on the LAN address. Its `adapters.allowed` picks media NICs only, and it has no per-sender limit. On 2.12.2026 resolume-pp, a receiver with a Dante leg of its own, dialled SongPlayer's Dante URL and could not open SP-program. The firewall cannot split the NDI runtime's mDNS from the in-process Dante device's mDNS in one exe, so SongPlayer moves its NDI sender into its own process, `%ProgramFiles%\SongPlayer\sp-ndi-host.exe`.
+  - `dante-leg.ps1`: a new list, `$script:NonDantePrograms`, with two Block rules per program on the Dante adapter (all protocols, in and out): `dstack Dante leg: sp-ndi-host.exe all inbound` and `... all outbound`. The group grows from 10 to 12 rules, so a PC's `-Mode check` fails until it runs `-Mode install` with this copy. A PC without the program loses nothing: its two rules match nothing there.
+  - docs/two-networks.md section 4: the NDI announcement from the Dante address is no longer a harmless exception. An app that is a Dante device and sends NDI runs its NDI sender in a separate process.
+- **No library or latency change.** Consumers: nothing to move for. songplayer installs the 0.6.245 `dante-leg.ps1` (`-Mode install`) on its PCs with a Dante leg. Every other Windows PC with the group installs it at its next tool update, or its check reads 10 rules, not 12.
+
 ## 0.6.244
 
 - **The RX gap warning lists each lost run (#524).** `RX packets missing from a flow: with no socket drops they never reached our socket` gave only the second's totals (`gaps=7 frames=272` on strih-snv, 1.12.2026), so one 7-packet run and seven 1-packet runs read the same, and a burst's shape could not be lined up with the NIC's counters or the sender. The message text and every existing field stay; the line now ends with three more fields:
