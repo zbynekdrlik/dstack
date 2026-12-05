@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.247
+
+- **A dlink device comes up by itself when its interface gets its address late (#537, camera-box#1569).** `Link::start` fails at once on an interface with no IPv4 address yet (#230's contract, kept), and nothing started a device again. On 5.12.2026 OBS started before the Dante VLAN's DHCP lease at a venue power-up; strih-obs and stream-obs stayed down until OBS was restarted by hand.
+  - New `dlink::Kept` (with `KeptState`, `Phase`): `Kept::spawn(place, start)` returns at once. Its own thread (`dlink-kept`) looks the place up every second and calls the app's `start` closure (any `Link::start*` form, the processor built anew each call) once it is there. A failed start is tried again every 5 s, never given up.
+  - While the device runs, the thread looks every 2 s. A device that ended by itself (`Link::ended`), or an interface that now holds another IPv4 address (a new DHCP lease), is stopped and started again. An address that is only gone (a cable out, a NIC reset) is left to the running device's own watches, which follow the same address back (#282, #409, #411, #414, #451).
+  - `Kept::with(|link| ..)` reads the running device (`None` while there is none; never call the `Kept`'s methods from inside it), `Kept::state()` gives the phase (`Waiting`, `Running`, `Retrying`), the start count, the last error and the keeper's look count for a status line, and `Kept::stop()` ends any wait at once and stops the device (a device whose start was running at the stop is stopped as soon as the start returns). A dropped `Kept` stops its device too. A start closure that panics counts as a failed start and is tried again.
+  - Every step is logged (`dlink kept: ...`): the wait at its start and once a minute, the place there, each failed start (once a minute), each start with its count, an address gone or back, another address, an end by itself, the stop. No line names an address or an interface. The keeper logs to the subscriber of the thread that spawned it (an app's scoped subscriber too).
+  - `dstack::daemon::find_interface` is public (the keeper's look).
+- **No latency change.** Consumers: obs (dante-input) moves to 0.6.247 and starts its device through `Kept` instead of `Link::start` / `Link::start_tx_pulling`, so OBS's source registers at once and the device follows the network. The intercom, presenter and songplayer can do the same; their own retries keep working.
+
 ## 0.6.246
 
 - **The Windows Dante-leg group is ten rules again (songplayer#357).** The owner rejected SongPlayer's separate NDI process on 2.12.2026, so `sp-ndi-host.exe` never ships. `dante-leg.ps1` drops `$script:NonDantePrograms` and its two Block rules. The group is the ten rules of 0.6.244 again, which SongPlayer's environment gate (songplayer#322) checks.
