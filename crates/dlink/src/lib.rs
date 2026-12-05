@@ -244,10 +244,12 @@ pub mod bridge;
 pub mod rated;
 pub mod slots;
 
+mod kept;
 mod latency;
 mod pulling;
 mod tx_pulling;
 
+pub use kept::{Kept, KeptState, Phase};
 pub use latency::{
     Directions, MIN_LATENCY_NS, NETWORK_LATENCY_NS, REFERENCE_PATH_NS, RX_WORK_MARGIN_NS, Split,
     TX_LATE_NS, Terms, WORK_MARGIN_NS, default_work_margin, least_work_margin, ms, split,

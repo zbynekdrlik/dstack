@@ -59,7 +59,7 @@ impl Process for Quiet {
 
 /// A config whose state file is in a folder of its own: the start writes
 /// it (a probe of the folder), and starts sharing a path race each other.
-pub(super) fn own_state() -> (tempfile::TempDir, Config) {
+pub(crate) fn own_state() -> (tempfile::TempDir, Config) {
     let dir = tempfile::tempdir().unwrap();
     let cfg = Config::new("app-link", dir.path().join("dlink.toml"))
         .rx(["In 1", "In 2"])
@@ -75,7 +75,7 @@ pub(super) const ABSENT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(192, 0, 2,
 const ANSWERS: Duration = Duration::from_secs(5);
 
 /// One RX channel, no TX.
-pub(super) fn rx_only() -> Map {
+pub(crate) fn rx_only() -> Map {
     Map {
         rx: vec![0],
         tx: vec![],
