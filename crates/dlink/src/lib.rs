@@ -773,7 +773,10 @@ impl Link {
     /// address" or "no such interface, or it has no IPv4 address"; dstack
     /// #230, as up to v0.6.97): an app that retries on its own calls it
     /// again later. To wait for the place instead (the network still
-    /// coming up at boot or logon), call [`Link::start_until`].
+    /// coming up at boot or logon), call [`Link::start_until`]; to have
+    /// dlink wait, start and start the device again on its own thread
+    /// (a late DHCP lease, a new address, a device that ended; #537), keep
+    /// it with [`Kept`].
     pub fn start<P: Process + 'static>(
         config: &Config,
         place: &Place,
