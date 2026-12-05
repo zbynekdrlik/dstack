@@ -2,65 +2,113 @@
 // Copyright (C) 2026 dstack contributors.
 
 //! A device kept running by dlink (dstack #537): [`Kept`].
+//!
+//! [`crate::Link::start`] fails at once on a place not there yet (#230),
+//! and nothing starts a device again once it runs. An app started before
+//! its Dante VLAN's DHCP lease (OBS at a venue's power-up, 5.12.2026) then
+//! had no device until someone restarted it. A [`Kept`] device is the
+//! stack's answer, one for every app:
+//!
+//! - [`Kept::spawn`] returns at once (never blocks the app's thread, an
+//!   OBS source's creation); a thread of its own (`dlink-kept`) looks the
+//!   place up every [`Periods::wait`] and calls the app's start closure
+//!   once it is there. A failed start is logged and tried again after
+//!   [`Periods::retry`], never given up.
+//! - While the device runs the thread looks every [`Periods::watch`]: a
+//!   device that ended by itself ([`crate::Link::ended`]), or an interface
+//!   that now holds ANOTHER IPv4 address (a new DHCP lease: the device is
+//!   bound to the old one), stops the device and starts it again. An
+//!   address that is only gone (a cable out, a NIC reset) is left to the
+//!   running device's own watches, which follow the same address back
+//!   (#282, #409, #411, #414, #451; CI's `recreate` job).
+//! - [`Kept::stop`] ends a wait or a pause at once and stops the device.
+//!
+//! The lines name the kind of place, never the address or the interface
+//! (P6), as the start's own waits (`dstack::daemon::place`).
 
 use std::io;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use dstack::daemon::IfAddr;
+use tracing::{info, warn};
 
 use crate::{HostError, Link, Place, Stopped};
 
-/// A device the app keeps.
+/// A device the app keeps (see the module): started by the app's closure
+/// once its place is there, and again when it ended by itself or its
+/// interface holds another address.
 pub struct Kept(Keeper<Link>);
 
 /// Where a kept device is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
-    /// Its place is not there yet.
+    /// Its place is not there yet (an interface with no IPv4 address, an
+    /// address no interface holds), or it is about to start.
     Waiting,
     /// Running.
     Running,
-    /// Its last start failed; tried again.
+    /// Its last start failed; it is tried again after a pause.
     Retrying,
 }
 
-/// A kept device's state.
+/// A kept device's state, for the app's status line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptState {
     pub phase: Phase,
+    /// The device's successful starts so far (1 after the first).
     pub starts: u64,
+    /// The last failed start (`setup: ...` or `run: ...`) or the last end
+    /// by itself (`the device ended: ...`), kept after a later success.
     pub last_error: Option<String>,
 }
 
 impl Kept {
-    /// Keeps the device `start` starts on `place`.
+    /// Keeps the device `start` starts on `place` (the app's own form:
+    /// [`Link::start`], [`Link::start_tx_pulling`], ...): returns at once,
+    /// and a thread of its own waits for the place, starts the device and
+    /// starts it again when needed (see the module). `start` is called on
+    /// that thread, never two at once; it builds the processor anew for each
+    /// start. Only a thread that cannot be spawned is an error.
     pub fn spawn(
         place: Place,
         start: impl FnMut(&Place) -> Result<Link, HostError> + Send + 'static,
     ) -> Result<Kept, HostError> {
-        let look: Look = Box::new(|_place: &Place| Ok(None));
-        Keeper::spawn(place, look, start, PERIODS)
+        Keeper::spawn(place, Box::new(look_up), start, PERIODS)
             .map(Kept)
-            .map_err(|e| HostError::Run(e.to_string()))
+            .map_err(|e| HostError::Run(format!("the kept device's thread: {e}")))
     }
 
+    /// `f` on the running device (its status, its RX channels), `None`
+    /// while there is none. The keeper waits while `f` runs: answer at once.
     pub fn with<R>(&self, f: impl FnOnce(&Link) -> R) -> Option<R> {
         self.0.with(f)
     }
 
+    /// The device's phase, its starts and its last error.
     pub fn state(&self) -> KeptState {
         self.0.state()
     }
 
+    /// Ends a wait at once, stops the running device and its keeper:
+    /// the device's stop, `None` when none was running.
     pub fn stop(self) -> Option<Stopped> {
         self.0.stop()
     }
 }
 
-/// A device a [`Keeper`] keeps.
+/// The place looked up once: a test run's loopback place as it serves it
+/// (#366), else [`dstack::daemon::find_interface`] on the box's interfaces.
+fn look_up(place: &Place) -> Result<Option<IfAddr>, String> {
+    if let Some(lo) = dstack::host::test_run::TestRun::from_env().loopback(place) {
+        return Ok(Some(lo));
+    }
+    let addrs = dstack::host::interfaces().map_err(|e| format!("the box's interfaces: {e}"))?;
+    dstack::daemon::find_interface(place, &addrs)
+}
+
+/// A device a [`Keeper`] keeps ([`Link`]; a fake in the tests).
 pub(crate) trait Device: Send + 'static {
     fn ended(&self) -> Option<String>;
     fn stop(self) -> Stopped;
@@ -78,26 +126,63 @@ impl Device for Link {
 /// A keeper's periods.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Periods {
+    /// Between two looks while the place is not there.
     pub wait: Duration,
+    /// Between two looks while the device runs.
     pub watch: Duration,
+    /// After a failed start.
     pub retry: Duration,
 }
 
+/// The production periods: the start waits' 1 s look (`PLACE_RETRY`), the
+/// interface watches' 2 s (`membership::EVERY`).
 pub(crate) const PERIODS: Periods = Periods {
     wait: Duration::from_secs(1),
     watch: Duration::from_secs(2),
     retry: Duration::from_secs(5),
 };
 
-/// One look at the place.
+/// How often a repeating line is logged again.
+const LOG_EVERY: Duration = Duration::from_secs(60);
+
+/// One look at the place: `None` while it is not there.
 pub(crate) type Look = Box<dyn FnMut(&Place) -> Result<Option<IfAddr>, String> + Send>;
 
+/// What the keeper and the app share.
 struct Shared<D> {
     device: Mutex<Option<D>>,
+    state: Mutex<KeptState>,
     stop: Mutex<bool>,
     woken: Condvar,
 }
 
+impl<D> Shared<D> {
+    fn state(&self) -> MutexGuard<'_, KeptState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    fn device(&self) -> MutexGuard<'_, Option<D>> {
+        self.device
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    /// Sleeps `d` or until the stop: true when stopped.
+    fn nap(&self, d: Duration) -> bool {
+        let stop = self
+            .stop
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (stop, _) = self
+            .woken
+            .wait_timeout_while(stop, d, |stopped| !*stopped)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *stop
+    }
+}
+
+/// The keeper of a [`Device`] (see the module; [`Kept`] is its [`Link`]
+/// form).
 pub(crate) struct Keeper<D: Device> {
     shared: Arc<Shared<D>>,
     thread: Option<JoinHandle<Option<Stopped>>>,
@@ -105,26 +190,31 @@ pub(crate) struct Keeper<D: Device> {
 
 impl<D: Device> Keeper<D> {
     pub(crate) fn spawn(
-        _place: Place,
-        _look: Look,
-        _start: impl FnMut(&Place) -> Result<D, HostError> + Send + 'static,
-        _periods: Periods,
+        place: Place,
+        look: Look,
+        start: impl FnMut(&Place) -> Result<D, HostError> + Send + 'static,
+        periods: Periods,
     ) -> io::Result<Keeper<D>> {
         let shared = Arc::new(Shared {
             device: Mutex::new(None),
+            state: Mutex::new(KeptState {
+                phase: Phase::Waiting,
+                starts: 0,
+                last_error: None,
+            }),
             stop: Mutex::new(false),
             woken: Condvar::new(),
         });
-        let theirs = Arc::clone(&shared);
+        let run = Run {
+            place,
+            look,
+            start,
+            periods,
+            shared: Arc::clone(&shared),
+        };
         let thread = std::thread::Builder::new()
             .name("dlink-kept".into())
-            .spawn(move || {
-                let mut stop = theirs.stop.lock().unwrap();
-                while !*stop {
-                    stop = theirs.woken.wait(stop).unwrap();
-                }
-                None
-            })?;
+            .spawn(move || run.run())?;
         Ok(Keeper {
             shared,
             thread: Some(thread),
@@ -132,25 +222,223 @@ impl<D: Device> Keeper<D> {
     }
 
     pub(crate) fn with<R>(&self, f: impl FnOnce(&D) -> R) -> Option<R> {
-        self.shared.device.lock().unwrap().as_ref().map(f)
+        self.shared.device().as_ref().map(f)
     }
 
     pub(crate) fn state(&self) -> KeptState {
-        KeptState {
-            phase: Phase::Waiting,
-            starts: 0,
-            last_error: None,
-        }
+        self.shared.state().clone()
     }
 
     pub(crate) fn stop(mut self) -> Option<Stopped> {
-        *self.shared.stop.lock().unwrap() = true;
-        self.shared.woken.notify_all();
-        self.thread.take().and_then(|t| t.join().ok().flatten())
+        self.end()
     }
+
+    /// Asks the stop and joins the keeper: the device's stop.
+    fn end(&mut self) -> Option<Stopped> {
+        *self
+            .shared
+            .stop
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        self.shared.woken.notify_all();
+        let thread = self.thread.take()?;
+        match thread.join() {
+            Ok(stopped) => stopped,
+            Err(_) => {
+                warn!("dlink kept: the keeper's thread panicked");
+                None
+            }
+        }
+    }
+}
+
+impl<D: Device> Drop for Keeper<D> {
+    /// A keeper dropped without its stop still stops its device.
+    fn drop(&mut self) {
+        drop(self.end());
+    }
+}
+
+/// Why a running device's watch ended.
+enum Watched {
+    /// The app's stop.
+    Stop,
+    /// The device must start again; the error to keep, if any.
+    Again(Option<String>),
+}
+
+/// The keeper's thread.
+struct Run<D, S> {
+    place: Place,
+    look: Look,
+    start: S,
+    periods: Periods,
+    shared: Arc<Shared<D>>,
+}
+
+impl<D: Device, S: FnMut(&Place) -> Result<D, HostError>> Run<D, S> {
+    fn run(mut self) -> Option<Stopped> {
+        let mut failures: u32 = 0;
+        loop {
+            let Some(at) = self.wait_for_place() else {
+                info!("dlink kept: stopped while waiting for the device's place");
+                return None;
+            };
+            let device = match (self.start)(&self.place) {
+                Ok(device) => device,
+                Err(e) => {
+                    let why = match e {
+                        HostError::Setup(m) => format!("setup: {m}"),
+                        HostError::Run(m) => format!("run: {m}"),
+                    };
+                    if failures.is_multiple_of(per_minute(self.periods.retry)) {
+                        warn!(
+                            failures = failures + 1,
+                            error = %why,
+                            retry_s = self.periods.retry.as_secs_f64(),
+                            "dlink kept: the device did not start; it is tried again"
+                        );
+                    }
+                    failures = failures.saturating_add(1);
+                    self.set(Phase::Retrying, |s| s.last_error = Some(why));
+                    if self.shared.nap(self.periods.retry) {
+                        info!("dlink kept: stopped while a failed start waited to be tried again");
+                        return None;
+                    }
+                    continue;
+                }
+            };
+            // The device and its state change under the state's lock (the
+            // lock order is state, then device): an app that sees the
+            // device sees it running, and one that sees it running sees it.
+            let starts = {
+                let mut s = self.shared.state();
+                *self.shared.device() = Some(device);
+                s.phase = Phase::Running;
+                s.starts += 1;
+                s.starts
+            };
+            info!(
+                starts,
+                failed_tries = failures,
+                "dlink kept: the device runs"
+            );
+            failures = 0;
+            let watched = self.watch(at);
+            let device = self.shared.device().take();
+            let stopped = device.map(Device::stop);
+            match watched {
+                Watched::Stop => {
+                    info!(?stopped, "dlink kept: the device stopped (the app's stop)");
+                    return stopped;
+                }
+                Watched::Again(error) => {
+                    info!(
+                        ?stopped,
+                        "dlink kept: the old device stopped; the device starts again"
+                    );
+                    self.set(Phase::Waiting, |s| {
+                        if error.is_some() {
+                            s.last_error = error;
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    /// The place once it is there, `None` on the app's stop. Logged at
+    /// the wait's start, once a minute and when the place is there.
+    fn wait_for_place(&mut self) -> Option<IfAddr> {
+        let every = per_minute(self.periods.wait);
+        let mut looks: u32 = 0;
+        loop {
+            match (self.look)(&self.place) {
+                Ok(Some(at)) => {
+                    if looks > 0 {
+                        info!(looks, "dlink kept: the device's place is there now");
+                    }
+                    return Some(at);
+                }
+                Ok(None) if looks.is_multiple_of(every) => {
+                    info!(
+                        looks,
+                        "dlink kept: waiting for the device's place (an interface with its \
+                         IPv4 address, or the address on an interface)"
+                    );
+                }
+                Err(e) if looks.is_multiple_of(every) => {
+                    warn!(looks, error = %e, "dlink kept: the device's place cannot be looked up");
+                }
+                _ => {}
+            }
+            looks = looks.saturating_add(1);
+            if self.shared.nap(self.periods.wait) {
+                return None;
+            }
+        }
+    }
+
+    /// Watches the running device on `at`: [`Watched::Stop`] on the app's
+    /// stop, [`Watched::Again`] when it ended by itself or its interface
+    /// holds another address.
+    fn watch(&mut self, at: IfAddr) -> Watched {
+        let (mut gone, mut unread) = (false, false);
+        loop {
+            if self.shared.nap(self.periods.watch) {
+                return Watched::Stop;
+            }
+            let ended = self.shared.device().as_ref().and_then(Device::ended);
+            if let Some(why) = ended {
+                warn!(why = %why, "dlink kept: the device ended by itself; it starts again");
+                return Watched::Again(Some(format!("the device ended: {why}")));
+            }
+            let looked = (self.look)(&self.place);
+            match &looked {
+                Err(e) if !unread => {
+                    warn!(error = %e, "dlink kept: the device's place cannot be looked up");
+                }
+                Ok(_) if unread => info!("dlink kept: the device's place is read again"),
+                _ => {}
+            }
+            unread = looked.is_err();
+            match looked {
+                Ok(Some(now)) if now.ip != at.ip => {
+                    info!(
+                        "dlink kept: the device's interface holds another IPv4 address now; \
+                         the device starts again on it"
+                    );
+                    return Watched::Again(None);
+                }
+                Ok(Some(_)) if gone => {
+                    gone = false;
+                    info!("dlink kept: the device's address is back; the device kept running");
+                }
+                Ok(None) if !gone => {
+                    gone = true;
+                    info!(
+                        "dlink kept: the device's address is gone; the device keeps running \
+                         and follows it when it comes back"
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn set(&self, phase: Phase, f: impl FnOnce(&mut KeptState)) {
+        let mut s = self.shared.state();
+        s.phase = phase;
+        f(&mut s);
+    }
+}
+
+/// Every how many repeats of `period` a line is logged again: once a
+/// minute, at least every repeat.
+fn per_minute(period: Duration) -> u32 {
+    let n = LOG_EVERY.as_nanos() / period.as_nanos().max(1);
+    u32::try_from(n).unwrap_or(u32::MAX).max(1)
 }
 
 #[cfg(test)]
 mod tests;
-
-const _: Ordering = Ordering::SeqCst;

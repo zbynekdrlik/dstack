@@ -10,7 +10,7 @@ use super::*;
 use std::net::Ipv4Addr;
 
 use crate::{Block, Process};
-use std::sync::atomic::{AtomicU32, AtomicUsize};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Instant;
 
 /// How long a test waits for the supervisor to have done a thing.

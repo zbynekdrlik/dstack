@@ -451,7 +451,7 @@ pub fn pick_interface(place: &Place, addrs: &[IfAddr]) -> Result<IfAddr, String>
 /// [`pick_interface`]'s choice, `None` for a place not there (yet): an
 /// interface with no IPv4 address, an address no interface holds. An
 /// unreachable address is refused before it is looked for.
-fn find_interface(place: &Place, addrs: &[IfAddr]) -> Result<Option<IfAddr>, String> {
+pub fn find_interface(place: &Place, addrs: &[IfAddr]) -> Result<Option<IfAddr>, String> {
     match place {
         Place::Iface(name) => {
             let mine: Vec<&IfAddr> = addrs.iter().filter(|a| &a.name == name).collect();
