@@ -89,6 +89,14 @@ exclude_globs = [
 # process-wide profile's wrappers (its logic is `clock::ProfileCell`,
 # tested); setting the profile in a test would change every other test.
 exclude_re = [
+  # dlink::Kept's Device impl for Link is glue over Link::ended/stop
+  # (dstack #537); its wiring is crates/dlink/tests/kept.rs (a whole
+  # device on loopback, not run per mutant). The keeper's decisions are
+  # unit tested on a fake device.
+  "kept.rs.*<impl Device for Link>::",
+  # Kept's public methods only call its Keeper's (unit tested); the same
+  # whole-device test runs them.
+  "kept.rs.*replace Kept::",
   # Host glue only the whole-host tests run (they cannot run per mutant).
   "replace serve_device -> Result",
   # The device thread and its goodbye (dstack #442): glue over

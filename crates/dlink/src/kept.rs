@@ -212,9 +212,12 @@ impl<D: Device> Keeper<D> {
             periods,
             shared: Arc::clone(&shared),
         };
+        // The keeper logs to the subscriber of the thread that spawned it
+        // (an app's scoped one too), as a call on that thread would.
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let thread = std::thread::Builder::new()
             .name("dlink-kept".into())
-            .spawn(move || run.run())?;
+            .spawn(move || tracing::dispatcher::with_default(&dispatch, || run.run()))?;
         Ok(Keeper {
             shared,
             thread: Some(thread),
@@ -348,29 +351,29 @@ impl<D: Device, S: FnMut(&Place) -> Result<D, HostError>> Run<D, S> {
     }
 
     /// The place once it is there, `None` on the app's stop. Logged at
-    /// the wait's start, once a minute and when the place is there.
+    /// the wait's start, once a minute and when the place is there
+    /// ([`wait_note`]).
     fn wait_for_place(&mut self) -> Option<IfAddr> {
         let every = per_minute(self.periods.wait);
         let mut looks: u32 = 0;
         loop {
-            match (self.look)(&self.place) {
-                Ok(Some(at)) => {
-                    if looks > 0 {
-                        info!(looks, "dlink kept: the device's place is there now");
-                    }
-                    return Some(at);
+            let looked = (self.look)(&self.place);
+            match (wait_note(looks, every, &looked), &looked) {
+                (WaitNote::There, _) => {
+                    info!(looks, "dlink kept: the device's place is there now");
                 }
-                Ok(None) if looks.is_multiple_of(every) => {
-                    info!(
-                        looks,
-                        "dlink kept: waiting for the device's place (an interface with its \
-                         IPv4 address, or the address on an interface)"
-                    );
-                }
-                Err(e) if looks.is_multiple_of(every) => {
+                (WaitNote::Waiting, _) => info!(
+                    looks,
+                    "dlink kept: waiting for the device's place (an interface with its \
+                     IPv4 address, or the address on an interface)"
+                ),
+                (WaitNote::Unread, Err(e)) => {
                     warn!(looks, error = %e, "dlink kept: the device's place cannot be looked up");
                 }
                 _ => {}
+            }
+            if let Ok(Some(at)) = looked {
+                return Some(at);
             }
             looks = looks.saturating_add(1);
             if self.shared.nap(self.periods.wait) {
@@ -381,9 +384,9 @@ impl<D: Device, S: FnMut(&Place) -> Result<D, HostError>> Run<D, S> {
 
     /// Watches the running device on `at`: [`Watched::Stop`] on the app's
     /// stop, [`Watched::Again`] when it ended by itself or its interface
-    /// holds another address.
+    /// holds another address ([`Seen::look`]).
     fn watch(&mut self, at: IfAddr) -> Watched {
-        let (mut gone, mut unread) = (false, false);
+        let mut seen = Seen::default();
         loop {
             if self.shared.nap(self.periods.watch) {
                 return Watched::Stop;
@@ -394,34 +397,32 @@ impl<D: Device, S: FnMut(&Place) -> Result<D, HostError>> Run<D, S> {
                 return Watched::Again(Some(format!("the device ended: {why}")));
             }
             let looked = (self.look)(&self.place);
-            match &looked {
-                Err(e) if !unread => {
+            let (read, place) = seen.look(&looked, at.ip);
+            match (read, &looked) {
+                (Some(ReadNote::Unread), Err(e)) => {
                     warn!(error = %e, "dlink kept: the device's place cannot be looked up");
                 }
-                Ok(_) if unread => info!("dlink kept: the device's place is read again"),
+                (Some(ReadNote::ReadAgain), _) => {
+                    info!("dlink kept: the device's place is read again");
+                }
                 _ => {}
             }
-            unread = looked.is_err();
-            match looked {
-                Ok(Some(now)) if now.ip != at.ip => {
+            match place {
+                PlaceNote::Moved => {
                     info!(
                         "dlink kept: the device's interface holds another IPv4 address now; \
                          the device starts again on it"
                     );
                     return Watched::Again(None);
                 }
-                Ok(Some(_)) if gone => {
-                    gone = false;
+                PlaceNote::Back => {
                     info!("dlink kept: the device's address is back; the device kept running");
                 }
-                Ok(None) if !gone => {
-                    gone = true;
-                    info!(
-                        "dlink kept: the device's address is gone; the device keeps running \
-                         and follows it when it comes back"
-                    );
-                }
-                _ => {}
+                PlaceNote::Gone => info!(
+                    "dlink kept: the device's address is gone; the device keeps running \
+                     and follows it when it comes back"
+                ),
+                PlaceNote::Same => {}
             }
         }
     }
@@ -430,6 +431,92 @@ impl<D: Device, S: FnMut(&Place) -> Result<D, HostError>> Run<D, S> {
         let mut s = self.shared.state();
         s.phase = phase;
         f(&mut s);
+    }
+}
+
+/// What one look of the wait logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitNote {
+    /// The place is there after at least one look that missed it.
+    There,
+    /// Not there: the wait's first look, and once every `every` looks.
+    Waiting,
+    /// The list could not be read: as often as [`WaitNote::Waiting`].
+    Unread,
+    /// Nothing to log.
+    Quiet,
+}
+
+/// The note of the wait's look number `looks` (from 0) that found
+/// `looked`, a line repeated once every `every` looks.
+fn wait_note<T, E>(looks: u32, every: u32, looked: &Result<Option<T>, E>) -> WaitNote {
+    let due = looks.is_multiple_of(every);
+    match looked {
+        Ok(Some(_)) if looks > 0 => WaitNote::There,
+        Ok(None) if due => WaitNote::Waiting,
+        Err(_) if due => WaitNote::Unread,
+        _ => WaitNote::Quiet,
+    }
+}
+
+/// What a running device's watch has seen of its place.
+#[derive(Debug, Default)]
+struct Seen {
+    /// The last look found no address.
+    gone: bool,
+    /// The last look could not read the list.
+    unread: bool,
+}
+
+/// A watch look's note on reading the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadNote {
+    /// The first look that could not read it.
+    Unread,
+    /// The first look that read it after one that could not.
+    ReadAgain,
+}
+
+/// A watch look's note on the place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlaceNote {
+    /// Another address: the device starts again.
+    Moved,
+    /// The address is gone (first look without it).
+    Gone,
+    /// The same address after looks without it.
+    Back,
+    /// Nothing new (also a list not read).
+    Same,
+}
+
+impl Seen {
+    /// One look's notes, `at` the address the device runs on; each note
+    /// once per change, never every look.
+    fn look<E>(
+        &mut self,
+        looked: &Result<Option<IfAddr>, E>,
+        at: std::net::Ipv4Addr,
+    ) -> (Option<ReadNote>, PlaceNote) {
+        let read = match (looked.is_err(), self.unread) {
+            (true, false) => Some(ReadNote::Unread),
+            (false, true) => Some(ReadNote::ReadAgain),
+            _ => None,
+        };
+        self.unread = looked.is_err();
+        let place = match looked {
+            Ok(Some(now)) if now.ip != at => PlaceNote::Moved,
+            Ok(Some(_)) if self.gone => {
+                self.gone = false;
+                PlaceNote::Back
+            }
+            Ok(None) if !self.gone => {
+                self.gone = true;
+                PlaceNote::Gone
+            }
+            _ => PlaceNote::Same,
+        };
+        (read, place)
     }
 }
 

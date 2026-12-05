@@ -3,7 +3,7 @@ use super::*;
 use dstack::clock::latency_samples;
 
 mod app_buffer;
-pub(crate) mod start;
+mod start;
 mod terms;
 mod test_clock;
 

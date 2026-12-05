@@ -9,7 +9,6 @@ use super::*;
 
 use std::net::Ipv4Addr;
 
-use crate::{Block, Process};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Instant;
 
@@ -51,6 +50,8 @@ fn on(ip: Ipv4Addr) -> IfAddr {
 struct List {
     now: Arc<Mutex<Option<IfAddr>>>,
     looks: Arc<AtomicU32>,
+    /// The list cannot be read while set.
+    unread: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl List {
@@ -69,6 +70,9 @@ impl List {
         let list = self.clone();
         Box::new(move |_place: &Place| {
             list.looks.fetch_add(1, Ordering::SeqCst);
+            if list.unread.load(Ordering::SeqCst) {
+                return Err("the box's interfaces: refused".into());
+            }
             Ok(list.now.lock().unwrap().clone())
         })
     }
@@ -157,7 +161,7 @@ fn a_device_whose_interface_has_no_address_yet_starts_once_it_has_one() {
     until("the device started", || k.with(|_| ()).is_some());
     let state = k.state();
     assert_eq!((state.phase, state.starts), (Phase::Running, 1));
-    assert_eq!(k.stop(), Some(Stopped::Done));
+    assert_eq!(stop_within(k), Some(Stopped::Done));
     assert_eq!(starts.stops(), 1);
 }
 
@@ -177,7 +181,7 @@ fn a_failed_start_is_tried_again_until_it_succeeds() {
         state.last_error.as_deref(),
         Some("run: the device's ports are taken")
     );
-    drop(k.stop());
+    drop(stop_within(k));
 }
 
 /// A new DHCP lease: the interface holds another address. The device bound
@@ -197,7 +201,7 @@ fn another_address_on_the_interface_starts_the_device_again() {
         "the old device stopped before the new start"
     );
     assert_eq!(k.state().phase, Phase::Running);
-    drop(k.stop());
+    drop(stop_within(k));
 }
 
 /// An address only gone (a cable out, a NIC reset) is the running device's
@@ -216,7 +220,7 @@ fn an_address_gone_and_back_leaves_the_device_running() {
     list.read_more(3);
     assert_eq!((starts.count(), starts.stops()), (1, 0));
     assert_eq!(k.state().phase, Phase::Running);
-    drop(k.stop());
+    drop(stop_within(k));
 }
 
 /// A device that ended by itself (its serving failed) is started again.
@@ -234,7 +238,7 @@ fn a_device_that_ended_by_itself_starts_again() {
         k.state().last_error.as_deref(),
         Some("the device ended: the ARC socket failed")
     );
-    drop(k.stop());
+    drop(stop_within(k));
 }
 
 /// The app's stop ends a wait at once (the app's shutdown never hangs on
@@ -254,7 +258,7 @@ fn a_stop_ends_the_wait_and_starts_nothing() {
     .unwrap();
     list.read_more(1);
     let asked = Instant::now();
-    assert_eq!(k.stop(), None);
+    assert_eq!(stop_within(k), None);
     assert!(
         asked.elapsed() < WITHIN,
         "the stop waited for the next look"
@@ -262,39 +266,284 @@ fn a_stop_ends_the_wait_and_starts_nothing() {
     assert_eq!(starts.count(), 0);
 }
 
-/// The wiring with a real device: a [`Link`] on the test run's loopback
-/// place (#366), kept, comes up once the list shows its place and answers
-/// its status through [`Kept::with`].
-#[test]
-fn a_kept_link_comes_up_when_its_place_appears() {
-    let (dir, cfg) = crate::tests::start::own_state();
-    let list = List::default();
-    let place = Place::Ip(Ipv4Addr::LOCALHOST);
-    let k = Kept(
-        Keeper::spawn(
-            place,
-            list.look(),
-            move |place: &Place| Link::start(&cfg, place, crate::tests::start::rx_only(), Quiet),
-            FAST,
-        )
-        .unwrap(),
-    );
-    list.read_more(2);
-    assert_eq!(k.state().phase, Phase::Waiting);
-    list.set(Some(IfAddr {
-        name: "lo".into(),
-        ip: Ipv4Addr::LOCALHOST,
-        netmask: Ipv4Addr::new(255, 0, 0, 0),
-    }));
-    until("the link started", || k.state().phase == Phase::Running);
-    let status = k.with(Link::status).unwrap();
-    assert!(status.starts_with('{'), "{status}");
-    assert_eq!(k.stop(), Some(Stopped::Done));
-    drop(dir);
+/// `k`'s stop, failing the test when it has not returned within
+/// [`WITHIN`] (a keeper that never sees its stop hangs the stop: the test
+/// fails instead of timing out).
+fn stop_within(k: Keeper<Fake>) -> Option<Stopped> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(k.stop());
+    });
+    rx.recv_timeout(WITHIN)
+        .unwrap_or_else(|_| panic!("the keeper's stop not back within {WITHIN:?}"))
 }
 
-/// An app's processor that writes nothing.
-struct Quiet;
-impl Process for Quiet {
-    fn process(&mut self, _block: &mut Block<'_>) {}
+/// The stop of a running device returns with the device's stop, at once:
+/// the watch's pause ends on the stop, never at its next look.
+#[test]
+fn a_stop_of_a_running_device_returns_at_once_with_its_stop() {
+    let (list, starts) = (List::default(), Starts::default());
+    list.set(Some(on(FIRST)));
+    let k = Keeper::spawn(
+        Place::Iface(IFACE.into()),
+        list.look(),
+        starts.start(),
+        Periods {
+            watch: Duration::from_secs(3600),
+            ..FAST
+        },
+    )
+    .unwrap();
+    until("the device started", || k.state().starts == 1);
+    assert_eq!(stop_within(k), Some(Stopped::Done));
+    assert_eq!(starts.stops(), 1);
+}
+
+/// A keeper dropped without its stop still stops its device (an app that
+/// drops its `Kept` leaves no device running).
+#[test]
+fn a_dropped_keeper_stops_its_device() {
+    let (list, starts) = (List::default(), Starts::default());
+    list.set(Some(on(FIRST)));
+    let k = kept(&list, &starts);
+    until("the device started", || k.state().starts == 1);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(k);
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(WITHIN)
+        .expect("the dropped keeper not stopped");
+    assert_eq!(starts.stops(), 1);
+}
+
+/// The production look: a test run's loopback place is served as it is
+/// (#366), an address no interface holds is not there yet.
+#[test]
+fn the_look_takes_the_test_run_s_loopback_and_misses_an_absent_address() {
+    let lo = look_up(&Place::Ip(Ipv4Addr::LOCALHOST)).unwrap().unwrap();
+    assert_eq!(lo.ip, Ipv4Addr::LOCALHOST);
+    assert_eq!(look_up(&Place::Ip(Ipv4Addr::new(192, 0, 2, 77))), Ok(None));
+}
+
+/// Once a minute at the production periods, at least every repeat.
+#[test]
+fn a_repeated_line_is_logged_once_a_minute() {
+    assert_eq!(per_minute(Duration::from_secs(1)), 60);
+    assert_eq!(per_minute(Duration::from_secs(2)), 30);
+    assert_eq!(per_minute(Duration::from_secs(7)), 8);
+    assert_eq!(per_minute(Duration::from_secs(120)), 1);
+    assert_eq!(per_minute(Duration::ZERO), u32::MAX);
+}
+
+/// The wait logs its first look, then once every `every` looks, and the
+/// place found after a miss; a place there at the first look logs nothing
+/// of the wait.
+#[test]
+fn the_wait_logs_its_start_once_a_minute_and_the_place_there() {
+    let none: Result<Option<()>, ()> = Ok(None);
+    let there: Result<Option<()>, ()> = Ok(Some(()));
+    let unread: Result<Option<()>, ()> = Err(());
+    assert_eq!(wait_note(0, 60, &none), WaitNote::Waiting);
+    assert_eq!(wait_note(1, 60, &none), WaitNote::Quiet);
+    assert_eq!(wait_note(59, 60, &none), WaitNote::Quiet);
+    assert_eq!(wait_note(60, 60, &none), WaitNote::Waiting);
+    assert_eq!(wait_note(0, 60, &unread), WaitNote::Unread);
+    assert_eq!(wait_note(1, 60, &unread), WaitNote::Quiet);
+    assert_eq!(wait_note(120, 60, &unread), WaitNote::Unread);
+    assert_eq!(wait_note(0, 60, &there), WaitNote::Quiet);
+    assert_eq!(wait_note(1, 60, &there), WaitNote::There);
+}
+
+/// The watch notes each change once: the list unread and read again, the
+/// address gone and back, another address.
+#[test]
+fn the_watch_notes_each_change_once() {
+    let mut seen = Seen::default();
+    let first: Result<Option<IfAddr>, ()> = Ok(Some(on(FIRST)));
+    let none: Result<Option<IfAddr>, ()> = Ok(None);
+    let unread: Result<Option<IfAddr>, ()> = Err(());
+    let second: Result<Option<IfAddr>, ()> = Ok(Some(on(SECOND)));
+    assert_eq!(seen.look(&first, FIRST), (None, PlaceNote::Same));
+    assert_eq!(seen.look(&none, FIRST), (None, PlaceNote::Gone));
+    assert_eq!(seen.look(&none, FIRST), (None, PlaceNote::Same));
+    assert_eq!(seen.look(&first, FIRST), (None, PlaceNote::Back));
+    assert_eq!(seen.look(&first, FIRST), (None, PlaceNote::Same));
+    assert_eq!(
+        seen.look(&unread, FIRST),
+        (Some(ReadNote::Unread), PlaceNote::Same)
+    );
+    assert_eq!(seen.look(&unread, FIRST), (None, PlaceNote::Same));
+    assert_eq!(
+        seen.look(&first, FIRST),
+        (Some(ReadNote::ReadAgain), PlaceNote::Same)
+    );
+    assert_eq!(seen.look(&second, FIRST), (None, PlaceNote::Moved));
+}
+
+/// The lines a test captures, the keeper's thread's included (it logs to
+/// its spawner's subscriber).
+#[derive(Clone, Default)]
+struct Lines(Arc<Mutex<Vec<String>>>);
+
+impl Lines {
+    fn text(&self) -> String {
+        self.0.lock().unwrap().join("\n")
+    }
+    fn count(&self, what: &str) -> usize {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.contains(what))
+            .count()
+    }
+}
+
+/// A field visitor that keeps an event's message.
+struct Message<'a>(&'a mut String);
+impl tracing::field::Visit for Message<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            *self.0 = format!("{value:?}");
+        }
+    }
+}
+
+impl tracing::Subscriber for Lines {
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut m = String::new();
+        event.record(&mut Message(&mut m));
+        self.0.lock().unwrap().push(m);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// A global subscriber that answers "sometimes" for every callsite and
+/// enables nothing, set once (as dstack's `test_log::undecided`): a
+/// callsite first hit with no subscriber is never cached as "never", so a
+/// test's scoped capture sees it.
+fn undecided() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        #[derive(Clone)]
+        struct Undecided;
+        impl tracing::Subscriber for Undecided {
+            fn register_callsite(
+                &self,
+                _: &'static tracing::Metadata<'static>,
+            ) -> tracing::subscriber::Interest {
+                tracing::subscriber::Interest::sometimes()
+            }
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                false
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, _: &tracing::Event<'_>) {}
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+        let _ = tracing::subscriber::set_global_default(Undecided);
+    });
+}
+
+/// A keeper spawned under a capture: its lines and the keeper.
+fn captured(list: &List, starts: &Starts) -> (Lines, Keeper<Fake>) {
+    undecided();
+    let lines = Lines::default();
+    let k = tracing::subscriber::with_default(lines.clone(), || kept(list, starts));
+    (lines, k)
+}
+
+/// Every step of a start is in the log: the wait, the list unread, the
+/// place there, the failed start, the device running.
+#[test]
+fn the_wait_and_the_start_are_logged() {
+    let (list, starts) = (List::default(), Starts::default());
+    list.unread.store(true, Ordering::SeqCst);
+    starts.failing.store(1, Ordering::SeqCst);
+    let (lines, k) = captured(&list, &starts);
+    list.read_more(2);
+    list.unread.store(false, Ordering::SeqCst);
+    list.read_more(2);
+    list.set(Some(on(FIRST)));
+    until("the device started", || k.state().starts == 1);
+    drop(stop_within(k));
+    let text = lines.text();
+    assert_eq!(
+        lines.count("the device's place cannot be looked up"),
+        1,
+        "{text}"
+    );
+    // The wait's first look could not read the list: that is its first
+    // line, and the next of either kind is a minute later.
+    assert_eq!(lines.count("waiting for the device's place"), 0, "{text}");
+    assert_eq!(lines.count("the device's place is there now"), 1, "{text}");
+    assert_eq!(lines.count("the device did not start"), 1, "{text}");
+    assert_eq!(lines.count("the device runs"), 1, "{text}");
+    assert_eq!(lines.count("the app's stop"), 1, "{text}");
+}
+
+/// The watch logs each change once: the list unread and read again, the
+/// address gone and back, another address.
+#[test]
+fn the_watch_logs_each_change_once() {
+    let (list, starts) = (List::default(), Starts::default());
+    list.set(Some(on(FIRST)));
+    let (lines, k) = captured(&list, &starts);
+    until("the device started", || k.state().starts == 1);
+    list.unread.store(true, Ordering::SeqCst);
+    list.read_more(3);
+    list.unread.store(false, Ordering::SeqCst);
+    list.set(None);
+    list.read_more(3);
+    list.set(Some(on(FIRST)));
+    list.read_more(3);
+    list.set(Some(on(SECOND)));
+    until("the device started again", || k.state().starts == 2);
+    drop(stop_within(k));
+    let text = lines.text();
+    assert_eq!(
+        lines.count("the device's place cannot be looked up"),
+        1,
+        "{text}"
+    );
+    assert_eq!(lines.count("the device's place is read again"), 1, "{text}");
+    assert_eq!(lines.count("the device's address is gone"), 1, "{text}");
+    assert_eq!(lines.count("the device's address is back"), 1, "{text}");
+    assert_eq!(lines.count("holds another IPv4 address now"), 1, "{text}");
+}
+
+/// A wait whose first look finds no place says so once, and the place
+/// there when it comes.
+#[test]
+fn a_wait_for_a_place_not_there_is_logged_at_its_start() {
+    let (list, starts) = (List::default(), Starts::default());
+    let (lines, k) = captured(&list, &starts);
+    list.read_more(3);
+    list.set(Some(on(FIRST)));
+    until("the device started", || k.state().starts == 1);
+    drop(stop_within(k));
+    let text = lines.text();
+    assert_eq!(lines.count("waiting for the device's place"), 1, "{text}");
+    assert_eq!(lines.count("the device's place is there now"), 1, "{text}");
 }
