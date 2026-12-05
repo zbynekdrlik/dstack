@@ -462,7 +462,8 @@ fn undecided() {
             fn enter(&self, _: &tracing::span::Id) {}
             fn exit(&self, _: &tracing::span::Id) {}
         }
-        let _ = tracing::subscriber::set_global_default(Undecided);
+        tracing::subscriber::set_global_default(Undecided)
+            .expect("no other global subscriber in dlink's lib tests");
     });
 }
 
@@ -546,4 +547,121 @@ fn a_wait_for_a_place_not_there_is_logged_at_its_start() {
     let text = lines.text();
     assert_eq!(lines.count("waiting for the device's place"), 1, "{text}");
     assert_eq!(lines.count("the device's place is there now"), 1, "{text}");
+}
+
+/// The app's stop asked while the start runs (a start takes a while):
+/// the new device is stopped at once, never left running or watched.
+#[test]
+fn a_stop_during_the_start_stops_the_new_device_at_once() {
+    let (list, starts) = (List::default(), Starts::default());
+    list.set(Some(on(FIRST)));
+    let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let start = {
+        let (asked, mut inner) = (Arc::clone(&asked), starts.start());
+        move |place: &Place| {
+            until("the stop asked", || asked.load(Ordering::SeqCst));
+            std::thread::sleep(Duration::from_millis(50));
+            inner(place)
+        }
+    };
+    undecided();
+    let lines = Lines::default();
+    let k = tracing::subscriber::with_default(lines.clone(), || {
+        Keeper::spawn(Place::Iface(IFACE.into()), list.look(), start, FAST).unwrap()
+    });
+    until("the start entered", || {
+        starts.count() == 0 && list.looks() >= 1
+    });
+    asked.store(true, Ordering::SeqCst);
+    assert_eq!(stop_within(k), Some(Stopped::Done));
+    assert_eq!(starts.stops(), 1);
+    let text = lines.text();
+    assert_eq!(
+        lines.count("the app's stop came during its start"),
+        1,
+        "{text}"
+    );
+    assert_eq!(lines.count("the device runs"), 0, "{text}");
+}
+
+/// The app's stop asked while the place was being found: no start.
+#[test]
+fn a_stop_while_the_place_is_found_starts_nothing() {
+    let starts = Starts::default();
+    let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let look: Look = {
+        let asked = Arc::clone(&asked);
+        Box::new(move |_place: &Place| {
+            until("the stop asked", || asked.load(Ordering::SeqCst));
+            std::thread::sleep(Duration::from_millis(50));
+            Ok(Some(on(FIRST)))
+        })
+    };
+    let k = Keeper::spawn(Place::Iface(IFACE.into()), look, starts.start(), FAST).unwrap();
+    asked.store(true, Ordering::SeqCst);
+    assert_eq!(stop_within(k), None);
+    assert_eq!(starts.count(), 0);
+}
+
+/// A start that panics is a failed start: tried again, the keeper lives on.
+#[test]
+fn a_start_that_panics_is_tried_again() {
+    let (list, starts) = (List::default(), Starts::default());
+    list.set(Some(on(FIRST)));
+    let start = {
+        let (mut inner, mut calls) = (starts.start(), 0);
+        move |place: &Place| {
+            calls += 1;
+            assert!(calls > 1, "the app's start panics once");
+            inner(place)
+        }
+    };
+    let k = Keeper::spawn(Place::Iface(IFACE.into()), list.look(), start, FAST).unwrap();
+    until("the device started", || k.state().starts == 1);
+    let state = k.state();
+    assert_eq!(state.last_error.as_deref(), Some("the start panicked"));
+    assert!(state.looks >= 1, "{state:?}");
+    drop(stop_within(k));
+}
+
+/// The state counts the keeper's looks, waiting and watching.
+#[test]
+fn the_state_counts_the_keeper_s_looks() {
+    let (list, starts) = (List::default(), Starts::default());
+    let k = kept(&list, &starts);
+    list.read_more(3);
+    let waiting = k.state().looks;
+    assert!(waiting >= 3, "{waiting}");
+    list.set(Some(on(FIRST)));
+    until("the device started", || k.state().starts == 1);
+    let at_start = k.state().looks;
+    list.read_more(3);
+    until("the watch's looks counted", || {
+        k.state().looks >= at_start + 3
+    });
+    drop(stop_within(k));
+}
+
+/// A setup error (the config, the state file) is kept with its kind.
+#[test]
+fn a_setup_error_is_kept_with_its_kind() {
+    let (list, starts) = (List::default(), Starts::default());
+    list.set(Some(on(FIRST)));
+    let start = {
+        let (mut inner, mut calls) = (starts.start(), 0);
+        move |place: &Place| {
+            calls += 1;
+            if calls == 1 {
+                return Err(HostError::Setup("dlink config: no channel".into()));
+            }
+            inner(place)
+        }
+    };
+    let k = Keeper::spawn(Place::Iface(IFACE.into()), list.look(), start, FAST).unwrap();
+    until("the device started", || k.state().starts == 1);
+    assert_eq!(
+        k.state().last_error.as_deref(),
+        Some("setup: dlink config: no channel")
+    );
+    drop(stop_within(k));
 }

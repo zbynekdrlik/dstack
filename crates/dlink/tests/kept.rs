@@ -41,9 +41,17 @@ fn a_kept_link_comes_up_on_its_place_and_runs_until_its_stop() {
     let status = k.with(Link::status).unwrap();
     assert!(status.starts_with('{'), "{status}");
 
-    // Two of the keeper's 2 s looks: a running device is never started
-    // again (its `ended` reads None, its address is the same).
-    std::thread::sleep(Duration::from_millis(4500));
+    // Two of the keeper's 2 s watch looks: a running device is never
+    // started again (its `ended` reads None, its address is the same).
+    let at_start = k.state().looks;
+    while k.state().looks < at_start + 2 {
+        assert!(
+            Instant::now() < end,
+            "the keeper looks no more: {:?}",
+            k.state()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let state = k.state();
     assert_eq!(
         (state.phase, state.starts),

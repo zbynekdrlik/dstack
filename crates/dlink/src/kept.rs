@@ -62,6 +62,9 @@ pub struct KeptState {
     /// The last failed start (`setup: ...` or `run: ...`) or the last end
     /// by itself (`the device ended: ...`), kept after a later success.
     pub last_error: Option<String>,
+    /// The keeper's looks at the place so far (waiting and watching): a
+    /// count that rises shows the keeper alive.
+    pub looks: u64,
 }
 
 impl Kept {
@@ -81,7 +84,8 @@ impl Kept {
     }
 
     /// `f` on the running device (its status, its RX channels), `None`
-    /// while there is none. The keeper waits while `f` runs: answer at once.
+    /// while there is none. The keeper waits while `f` runs: answer at once,
+    /// and never call this `Kept`'s methods from `f` (they wait for it).
     pub fn with<R>(&self, f: impl FnOnce(&Link) -> R) -> Option<R> {
         self.0.with(f)
     }
@@ -150,22 +154,35 @@ pub(crate) type Look = Box<dyn FnMut(&Place) -> Result<Option<IfAddr>, String> +
 
 /// What the keeper and the app share.
 struct Shared<D> {
-    device: Mutex<Option<D>>,
-    state: Mutex<KeptState>,
+    /// The device and its state under ONE lock: an app that sees the
+    /// device sees it running, and no two locks can be taken in two orders.
+    inner: Mutex<Inner<D>>,
     stop: Mutex<bool>,
     woken: Condvar,
 }
 
+/// The running device and the state.
+struct Inner<D> {
+    device: Option<D>,
+    state: KeptState,
+}
+
 impl<D> Shared<D> {
-    fn state(&self) -> MutexGuard<'_, KeptState> {
-        self.state
+    fn inner(&self) -> MutexGuard<'_, Inner<D>> {
+        self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-    fn device(&self) -> MutexGuard<'_, Option<D>> {
-        self.device
+    /// The app's stop was asked.
+    fn stopped(&self) -> bool {
+        *self
+            .stop
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    /// One more look at the place.
+    fn looked(&self) {
+        self.inner().state.looks += 1;
     }
     /// Sleeps `d` or until the stop: true when stopped.
     fn nap(&self, d: Duration) -> bool {
@@ -196,11 +213,14 @@ impl<D: Device> Keeper<D> {
         periods: Periods,
     ) -> io::Result<Keeper<D>> {
         let shared = Arc::new(Shared {
-            device: Mutex::new(None),
-            state: Mutex::new(KeptState {
-                phase: Phase::Waiting,
-                starts: 0,
-                last_error: None,
+            inner: Mutex::new(Inner {
+                device: None,
+                state: KeptState {
+                    phase: Phase::Waiting,
+                    starts: 0,
+                    last_error: None,
+                    looks: 0,
+                },
             }),
             stop: Mutex::new(false),
             woken: Condvar::new(),
@@ -225,11 +245,11 @@ impl<D: Device> Keeper<D> {
     }
 
     pub(crate) fn with<R>(&self, f: impl FnOnce(&D) -> R) -> Option<R> {
-        self.shared.device().as_ref().map(f)
+        self.shared.inner().device.as_ref().map(f)
     }
 
     pub(crate) fn state(&self) -> KeptState {
-        self.shared.state().clone()
+        self.shared.inner().state.clone()
     }
 
     pub(crate) fn stop(mut self) -> Option<Stopped> {
@@ -287,12 +307,22 @@ impl<D: Device, S: FnMut(&Place) -> Result<D, HostError>> Run<D, S> {
                 info!("dlink kept: stopped while waiting for the device's place");
                 return None;
             };
-            let device = match (self.start)(&self.place) {
-                Ok(device) => device,
-                Err(e) => {
-                    let why = match e {
-                        HostError::Setup(m) => format!("setup: {m}"),
-                        HostError::Run(m) => format!("run: {m}"),
+            if self.shared.stopped() {
+                info!("dlink kept: stopped before the device's start");
+                return None;
+            }
+            // A start that panics is a failed start, tried again: the
+            // keeper never dies with the app's closure.
+            let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                (self.start)(&self.place)
+            }));
+            let device = match started {
+                Ok(Ok(device)) => device,
+                Ok(Err(_)) | Err(_) => {
+                    let why = match started {
+                        Ok(Err(HostError::Setup(m))) => format!("setup: {m}"),
+                        Ok(Err(HostError::Run(m))) => format!("run: {m}"),
+                        _ => "the start panicked".to_string(),
                     };
                     if failures.is_multiple_of(per_minute(self.periods.retry)) {
                         warn!(
@@ -311,15 +341,23 @@ impl<D: Device, S: FnMut(&Place) -> Result<D, HostError>> Run<D, S> {
                     continue;
                 }
             };
-            // The device and its state change under the state's lock (the
-            // lock order is state, then device): an app that sees the
-            // device sees it running, and one that sees it running sees it.
+            // The app's stop came while the start ran (a start takes a
+            // while: sockets, the state file, mDNS): the new device stops at
+            // once, never left running past the stop.
+            if self.shared.stopped() {
+                let stopped = device.stop();
+                info!(
+                    ?stopped,
+                    "dlink kept: the device stopped (the app's stop came during its start)"
+                );
+                return Some(stopped);
+            }
             let starts = {
-                let mut s = self.shared.state();
-                *self.shared.device() = Some(device);
-                s.phase = Phase::Running;
-                s.starts += 1;
-                s.starts
+                let mut i = self.shared.inner();
+                i.device = Some(device);
+                i.state.phase = Phase::Running;
+                i.state.starts += 1;
+                i.state.starts
             };
             info!(
                 starts,
@@ -328,7 +366,11 @@ impl<D: Device, S: FnMut(&Place) -> Result<D, HostError>> Run<D, S> {
             );
             failures = 0;
             let watched = self.watch(at);
-            let device = self.shared.device().take();
+            let device = {
+                let mut i = self.shared.inner();
+                i.state.phase = Phase::Waiting;
+                i.device.take()
+            };
             let stopped = device.map(Device::stop);
             match watched {
                 Watched::Stop => {
@@ -358,6 +400,7 @@ impl<D: Device, S: FnMut(&Place) -> Result<D, HostError>> Run<D, S> {
         let mut looks: u32 = 0;
         loop {
             let looked = (self.look)(&self.place);
+            self.shared.looked();
             match (wait_note(looks, every, &looked), &looked) {
                 (WaitNote::There, _) => {
                     info!(looks, "dlink kept: the device's place is there now");
@@ -391,12 +434,13 @@ impl<D: Device, S: FnMut(&Place) -> Result<D, HostError>> Run<D, S> {
             if self.shared.nap(self.periods.watch) {
                 return Watched::Stop;
             }
-            let ended = self.shared.device().as_ref().and_then(Device::ended);
+            let ended = self.shared.inner().device.as_ref().and_then(Device::ended);
             if let Some(why) = ended {
                 warn!(why = %why, "dlink kept: the device ended by itself; it starts again");
                 return Watched::Again(Some(format!("the device ended: {why}")));
             }
             let looked = (self.look)(&self.place);
+            self.shared.looked();
             let (read, place) = seen.look(&looked, at.ip);
             match (read, &looked) {
                 (Some(ReadNote::Unread), Err(e)) => {
@@ -428,9 +472,9 @@ impl<D: Device, S: FnMut(&Place) -> Result<D, HostError>> Run<D, S> {
     }
 
     fn set(&self, phase: Phase, f: impl FnOnce(&mut KeptState)) {
-        let mut s = self.shared.state();
-        s.phase = phase;
-        f(&mut s);
+        let mut i = self.shared.inner();
+        i.state.phase = phase;
+        f(&mut i.state);
     }
 }
 
