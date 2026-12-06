@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.252
+
+- **The first `every_nic` scan (#465):** `docs/nic-standard.md` records it. Two Linux Dante NICs read flow control on (the SNV and PP editing PCs: `atlantic`, `ixgbe`), and camera-box was asked to turn it off. Every other reachable rig PC passes.
+
 ## 0.6.251
 
 - **Flow control and power saving off on every wired NIC, in the NIC standard (#465, songplayer#346).** `docs/nic-standard.json` version 10 has a second every-NIC rule beside `eee`, `every_nic` (`schema` stays `dstack-nic-standard/2`): on Windows `*FlowControl`, `EnableExtraPowerSaving`, `GigaLite` and `*SelectiveSuspend` must be 0 where the driver offers them (a keyword it does not offer passes as not offered; another vendor's keyword by its display name), on Linux `ethtool -a` RX and TX off. Both checkers (`tools/linux/nic-standard-check.py`, `tools/windows/nic-standard-check.ps1`) judge it on every wired physical NIC, up or down, entry or not, and leave a keyword to the NIC's own Realtek entry where that entry judges it, so no NIC is reported twice for a keyword. A rig NIC with one of them on, or a Linux NIC with pause on, now FAILs the checkers. An older checker refuses the version 10 file (an unknown top key, exit 2): run the checker of the tag whose file you read.

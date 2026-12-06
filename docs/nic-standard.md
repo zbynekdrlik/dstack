@@ -80,6 +80,8 @@ The owner's rules: power saving off on every wired NIC (7.11.2026, songplayer#28
 - **Not yet scanned on the rig PCs** (version 10 went out without a fleet read): a NIC that still has flow control or a power keyword on now FAILs, and goes to its owner project as the EEE ones did. A Linux driver may default to pause on: Intel's `igb` reads RX on (seen on a dev box, 6.12.2026).
 - **An application reads the rule** from the file (`every_nic` beside `eee`), or in Rust from the stack's embedded copy: `dstack::lso::standard::embedded()` gives `eee` and `every_nic` (`WiredRule`: `windows.keywords`, `windows.off`, the display patterns; `linux.keys`, `linux.off`), and `Standard::wired_windows_keywords()` lists both rules' Windows keywords.
 
+**The first `every_nic` scan, 6.12.2026** (read only, one checker run a PC, v0.6.251, #465): **FAIL** on two Linux Dante NICs, both camera-box's: the SNV editing PC's enp7s0 (Aquantia, `atlantic`) and the PP editing PC's enp5s0f0/enp5s0f1 (Intel 82599, `ixgbe`) read `ethtool -a` RX on and TX on (asked to turn off persistently, 6.12.2026). PASS: stream-snv, the PP stream PC, the iemmixer box, companion-snv, the PP presenter PC, mbc, resolume-pp, FOH. Not read: dsg, resolume-snv (off).
+
 ## The file's shape
 
 ```json
