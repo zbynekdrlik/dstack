@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.251
+
+- **Flow control and power saving off on every wired NIC, in the NIC standard (#465, songplayer#346).** `docs/nic-standard.json` version 10 has a second every-NIC rule beside `eee`, `every_nic` (`schema` stays `dstack-nic-standard/2`): on Windows `*FlowControl`, `EnableExtraPowerSaving`, `GigaLite` and `*SelectiveSuspend` must be 0 where the driver offers them (a keyword it does not offer passes as not offered; another vendor's keyword by its display name), on Linux `ethtool -a` RX and TX off. Both checkers (`tools/linux/nic-standard-check.py`, `tools/windows/nic-standard-check.ps1`) judge it on every wired physical NIC, up or down, entry or not, and leave a keyword to the NIC's own Realtek entry where that entry judges it, so no NIC is reported twice for a keyword. A rig NIC with one of them on, or a Linux NIC with pause on, now FAILs the checkers. An older checker refuses the version 10 file (an unknown top key, exit 2): run the checker of the tag whose file you read.
+  - **songplayer:** read the four keywords, with `eee`'s, from the file alone and delete `ALWAYS` in `crates/sp-server/src/prod_env_audio_wired.rs` (and its copy in `scripts/setup-prod-pc.ps1`). In Rust: `dstack::lso::standard::embedded()` now gives `eee` and `every_nic` (`WiredRule { name, windows: WiredWindows { keywords, off, display_name, display_off, display_on }, linux: WiredLinux { keys, off }, evidence }`), and `Standard::wired_windows_keywords()` lists both rules' Windows keywords in the file's order (`*EEE`, `EEE`, `AdvancedEEE`, `EnableGreenEthernet`, `*EnableGreenEthernet`, `GreenEthernet`, `EEELinkAdvertisement`, `*FlowControl`, `EnableExtraPowerSaving`, `GigaLite`, `*SelectiveSuspend`). The standard passes a keyword the driver does not offer, where `ALWAYS` failed it.
+  - API: `lso::standard::Standard` has two new public fields (`eee`, `every_nic`) and `Standard::parse` refuses a file without either (a struct literal of `Standard` must add them; no consumer builds one).
+- **No latency change.** Consumers: songplayer as above; nobody else has anything to port.
+
 ## 0.6.250
 
 - **The NIC standard's EEE scan is complete (#465).** `docs/nic-standard.md`: the iemmixer box's second RTL8168H (down), on at the 20.11 read, reads disabled on 6.12.2026, and resolume-pp reads EEE off on every keyword; no rig PC reads EEE on.

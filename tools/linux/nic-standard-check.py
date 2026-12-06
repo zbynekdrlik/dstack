@@ -31,6 +31,13 @@ its driver and the key:
 
     FAIL  enp1s0  eee:status  expected=disabled|not supported  actual=enabled - inactive  (driver r8169; ...)
 
+Then, the same way on the same NICs, the rule `every_nic` (songplayer#346,
+dstack #465, version 10: flow control and power saving off on every wired
+NIC): `ethtool -a` RX and TX must read off ("not supported", ethtool's
+answer for a driver without pause settings, passes). A key the NIC's own
+Realtek entry judges in this run is left to the entry, so no NIC is
+reported twice for it.
+
 The exit status is 1 when anything FAILs, 2 when the standard cannot be read
 or is malformed, else 0.
 
@@ -92,10 +99,15 @@ def is_number(text):
 
 
 # The keys each object may hold: an unknown key is a typo, never ignored.
-TOP_KEYS = {"schema", "version", "updated", "issue", "doc", "scope", "fields", "eee", "adapters"}
+TOP_KEYS = {"schema", "version", "updated", "issue", "doc", "scope", "fields", "eee", "every_nic", "adapters"}
 EEE_KEYS = {"name", "scope", "windows", "linux", "evidence"}
 EEE_WINDOWS_KEYS = {"keywords", "off", "display_name", "display_off", "display_on"}
 EEE_LINUX_KEYS = {"off"}
+# The every-wired-NIC rule beside eee (songplayer#346, dstack #465, version
+# 10): the same object and Windows part; its Linux part names the ethtool -a
+# rows it judges.
+EVERY_NIC_LINUX_KEYS = {"keys", "off"}
+EVERY_NIC_LINUX_ROWS = ("pause:rx", "pause:tx")
 ENTRY_KEYS = {"id", "chip", "covers", "os", "match", "driver", "values"}
 DRIVER_KEYS = {"allowed", "modules", "bad", "status", "evidence", "plan", "firmware"}
 ALLOWED_KEYS = {"file", "min_version", "evidence"}
@@ -210,29 +222,48 @@ def _validate_value(eid, v, keys):
         raise StandardError(f"{where}: an open value needs its plan")
 
 
-def _validate_eee(rule):
-    """The vendor-independent EEE rule: Windows keywords and display
-    patterns, Linux passing states (dstack #465, owner 20.11.2026)."""
+def _validate_wired_rule(name, rule, linux_keys):
+    """A vendor-independent rule (`eee`, `every_nic`): Windows keywords and
+    display patterns, Linux passing states, and for `every_nic` the Linux
+    rows it judges."""
     if not isinstance(rule, dict):
-        raise StandardError("no eee rule")
-    _only("eee", rule, EEE_KEYS)
-    _text("eee", rule, "evidence", required=True)
-    _text("eee", rule, "name")
-    _text("eee", rule, "scope")
+        raise StandardError(f"no {name} rule")
+    _only(name, rule, EEE_KEYS)
+    _text(name, rule, "evidence", required=True)
+    _text(name, rule, "name")
+    _text(name, rule, "scope")
     win, lin = rule.get("windows"), rule.get("linux")
     if not isinstance(win, dict) or not isinstance(lin, dict):
-        raise StandardError("eee: needs its windows and linux parts")
-    _only("eee/windows", win, EEE_WINDOWS_KEYS)
-    _only("eee/linux", lin, EEE_LINUX_KEYS)
-    for where, obj, key in (("eee/windows", win, "keywords"), ("eee/windows", win, "off"), ("eee/linux", lin, "off")):
+        raise StandardError(f"{name}: needs its windows and linux parts")
+    _only(f"{name}/windows", win, EEE_WINDOWS_KEYS)
+    _only(f"{name}/linux", lin, linux_keys)
+    lists = [("windows", win, "keywords"), ("windows", win, "off")] + [("linux", lin, k) for k in sorted(linux_keys)]
+    for part, obj, key in lists:
         if not _strings(obj.get(key)):
-            raise StandardError(f"{where}: {key} must be a list of strings")
+            raise StandardError(f"{name}/{part}: {key} must be a list of strings")
     for key in ("display_name", "display_off", "display_on"):
-        _text("eee/windows", win, key, required=True)
+        _text(f"{name}/windows", win, key, required=True)
         try:
             re.compile(win[key])
         except re.error as e:
-            raise StandardError(f"eee/windows: {key} is no regular expression: {e}") from e
+            raise StandardError(f"{name}/windows: {key} is no regular expression: {e}") from e
+    return lin
+
+
+def _validate_eee(rule):
+    """The vendor-independent EEE rule: Windows keywords and display
+    patterns, Linux passing states (dstack #465, owner 20.11.2026)."""
+    _validate_wired_rule("eee", rule, EEE_LINUX_KEYS)
+
+
+def _validate_every_nic(rule):
+    """The every-wired-NIC rule (songplayer#346, dstack #465, version 10):
+    the eee shape, plus the ethtool -a rows its Linux part judges, each a
+    known one, once."""
+    lin = _validate_wired_rule("every_nic", rule, EVERY_NIC_LINUX_KEYS)
+    keys = lin["keys"]
+    if any(k not in EVERY_NIC_LINUX_ROWS for k in keys) or len(set(keys)) != len(keys):
+        raise StandardError(f"every_nic/linux: keys are {' and '.join(EVERY_NIC_LINUX_ROWS)}, each once")
 
 
 def validate(std):
@@ -246,6 +277,7 @@ def validate(std):
     if not isinstance(std.get("version"), int) or isinstance(std.get("version"), bool):
         raise StandardError("no integer version")
     _validate_eee(std.get("eee"))
+    _validate_every_nic(std.get("every_nic"))
     if not isinstance(std.get("adapters"), list):
         raise StandardError("no adapters list")
     seen = set()
@@ -556,6 +588,19 @@ def judge_eee_linux(rule, text, driver):
     return ("PASS" if ok else "FAIL", "eee:status", expected, shown, note)
 
 
+def _display_verdict(win, value, display_value, off):
+    """An unlisted keyword found by its display name (or a listed one with
+    no registry value): its display value off passes, on fails; with no
+    display value its value decides; else INFO."""
+    if display_value and re.search(win["display_off"], display_value, re.IGNORECASE):
+        return "PASS"
+    if display_value and re.search(win["display_on"], display_value, re.IGNORECASE):
+        return "FAIL"
+    if not display_value and value.casefold() in off:
+        return "PASS"
+    return "INFO"
+
+
 def judge_eee_windows(rule, props, driver):
     """The EEE rows of a Windows NIC from its advanced properties, each
     (keyword, value, display name, display value), the hidden ones (no
@@ -582,17 +627,84 @@ def judge_eee_windows(rule, props, driver):
         ):
             # A listed keyword with no registry value but a display value
             # (the driver's default shown) is judged as an unlisted one.
-            if display_value and re.search(win["display_off"], display_value, re.IGNORECASE):
-                verdict = "PASS"
-            elif display_value and re.search(win["display_on"], display_value, re.IGNORECASE):
-                verdict = "FAIL"
-            elif not display_value and value.casefold() in off:
-                verdict = "PASS"
-            else:
-                verdict = "INFO"
-            rows.append((verdict, keyword, "off", shown, note))
+            rows.append((_display_verdict(win, value, display_value, off), keyword, "off", shown, note))
     if not rows:
         rows.append(("INFO", "eee", "(a keyword)", "(no EEE keyword)", "the driver's default holds, unread; " + note))
+    return rows
+
+
+# ------------------------------- flow control and power saving on every NIC
+
+
+def judge_every_nic_windows(rule, props, driver, skip=()):
+    """The every-wired-NIC rows of a Windows NIC (songplayer#346, dstack
+    #465), from the same properties as the EEE rows. A listed keyword (any
+    case) passes at a value in off and fails at another; one with no
+    registry value goes by its display value, or is INFO "(no value)"
+    without one; a listed keyword the driver does not offer passes as
+    "(not offered)". Another keyword whose display name matches is judged
+    by its display value, as in eee. A keyword in `skip` (casefolded: the
+    ones the NIC's own entry judges) gets no row here, so a NIC is never
+    reported twice for one keyword."""
+    win = rule["windows"]
+    keywords = {k.casefold() for k in win["keywords"]}
+    off = [o.casefold() for o in win["off"]]
+    expected = "|".join(win["off"])
+    skip = {k.casefold() for k in skip}
+    note = _eee_note(rule, driver)
+    rows = []
+    seen = set()
+    for keyword, value, display_name, display_value in props:
+        folded = keyword.casefold()
+        if folded in skip:
+            continue
+        value = "" if value is None else str(value).strip()
+        display_value = (display_value or "").strip()
+        shown = f"{value} ({display_value})" if display_value else value
+        if folded in keywords:
+            seen.add(folded)
+            if value != "":
+                rows.append(("PASS" if value.casefold() in off else "FAIL", keyword, expected, shown, note))
+            elif display_value:
+                rows.append((_display_verdict(win, value, display_value, off), keyword, expected, shown, note))
+            else:
+                rows.append(("INFO", keyword, expected, "(no value)", "offered with no value: the driver's default holds, unread; " + note))
+        elif display_name and re.search(win["display_name"], display_name, re.IGNORECASE):
+            rows.append((_display_verdict(win, value, display_value, off), keyword, "off", shown, note))
+    for keyword in win["keywords"]:
+        if keyword.casefold() not in seen and keyword.casefold() not in skip:
+            rows.append(("PASS", keyword, expected, "(not offered)", note))
+    return rows
+
+
+# ethtool's own answer for a driver without pause settings: new ethtool over
+# netlink, old over ioctl.
+PAUSE_UNSUPPORTED = re.compile(
+    r"^(netlink error|Cannot get device pause settings): Operation not supported", re.MULTILINE
+)
+
+
+def judge_every_nic_linux(rule, text, driver, skip=()):
+    """The every-wired-NIC rows of a Linux NIC from `ethtool -a` (stdout and
+    stderr together): each of the rule's keys (pause:rx, pause:tx) passes at
+    a value in off; ethtool's answer for a driver without pause settings is
+    "not supported"; no answer is unreadable, a FAIL. A key in `skip` (the
+    NIC's own entry judges it) gets no row."""
+    lin = rule["linux"]
+    off = [o.casefold() for o in lin["off"]]
+    expected = "|".join(lin["off"])
+    note = _eee_note(rule, driver)
+    facts = parse_pause(text)
+    unsupported = not any(k in facts for k in lin["keys"]) and PAUSE_UNSUPPORTED.search(text) is not None
+    rows = []
+    for key in lin["keys"]:
+        if key in skip:
+            continue
+        actual = "not supported" if unsupported else facts.get(key)
+        if actual is None:
+            rows.append(("FAIL", key, expected, "(unreadable)", note))
+        else:
+            rows.append(("PASS" if actual.casefold() in off else "FAIL", key, expected, actual, note))
     return rows
 
 
@@ -696,6 +808,40 @@ def check_eee(rule, sysfs=SYSFS_NET):
     ]
 
 
+def entry_judged(std, iface, named, include_down, profile, sysfs=SYSFS_NET):
+    """The keys (casefolded) the Realtek pass judges on this NIC with its
+    entry: none unless that pass checks the NIC (a Realtek, not wireless,
+    up or --all or named, with an entry), and then only its values with a
+    verdict in this profile (not report, not another profile's). The
+    every-NIC rule leaves these to the entry (one row per keyword)."""
+    if named and iface not in named:
+        return set()
+    ids = nic_ids(iface, sysfs)
+    if ids is None or ids[1].split(":")[0] not in (REALTEK_USB, REALTEK_PCI) or is_wireless(iface, sysfs):
+        return set()
+    if _read(os.path.join(sysfs, iface, "operstate")) != "up" and not include_down and not named:
+        return set()
+    entry = find_entry(std, "linux", *ids)
+    if entry is None:
+        return set()
+    return {
+        v["key"].casefold()
+        for v in entry["values"]
+        if v.get("status", "settled") != "report" and v.get("profile", "normal") in ("normal", profile)
+    }
+
+
+def check_every_nic(rule, skip_by_iface, sysfs=SYSFS_NET):
+    """The every-NIC rows of every wired NIC of this PC, up or down, any
+    vendor, but for the keys its own entry judges (`skip_by_iface`)."""
+    out = []
+    for iface in wired_nics(sysfs):
+        text = run(["ethtool", "-a", iface], with_stderr=True)
+        for row in judge_every_nic_linux(rule, text, nic_driver(iface, sysfs), skip_by_iface.get(iface, set())):
+            out.append((iface, row))
+    return out
+
+
 def power_node(iface, bus, sysfs=SYSFS_NET):
     """The NIC's own runtime-PM node: a USB NIC's is its USB device's (the
     interface's parent), a PCI NIC's its own (`device/..` would be the
@@ -744,6 +890,17 @@ def main(argv=None, sysfs=SYSFS_NET, quirks_path=USBCORE_QUIRKS):
         print(format_row(iface, row))
     eee_failed = sum(row[0] == "FAIL" for _, row in eee_rows)
     print(f"{len(eee_rows)} wired NIC(s) checked for EEE, {eee_failed} FAIL")
+    # Flow control and power saving, the same NICs; a key the NIC's own
+    # entry judges below is left to it.
+    rule = std["every_nic"]
+    print(f"--    every wired NIC: {rule.get('name', 'flow control and power saving off')} (every_nic)")
+    wired = wired_nics(sysfs)
+    skip = {iface: entry_judged(std, iface, a.ifaces, a.all, a.profile, sysfs) for iface in wired}
+    every_rows = check_every_nic(rule, skip, sysfs)
+    for iface, row in every_rows:
+        print(format_row(iface, row))
+    every_failed = sum(row[0] == "FAIL" for _, row in every_rows)
+    print(f"{len(wired)} wired NIC(s) checked for flow control and power saving, {every_failed} FAIL")
     named = bool(a.ifaces)
     ifaces = a.ifaces or sorted(os.listdir(sysfs))
     failed = checked = 0
@@ -770,7 +927,7 @@ def main(argv=None, sysfs=SYSFS_NET, quirks_path=USBCORE_QUIRKS):
             print(format_row(iface, row))
             failed += row[0] == "FAIL"
     print(f"{checked} Realtek NIC(s) checked, {failed} FAIL")
-    return 1 if failed or eee_failed else 0
+    return 1 if failed or eee_failed or every_failed else 0
 
 
 if __name__ == "__main__":
