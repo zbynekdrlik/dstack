@@ -39,6 +39,7 @@
 //! | `07 xx 00 21 00 00 00 xx` | `07 2a 00 20 00 00 00 00` | clock stats as a follower, 188 bytes ([`clock_stats_body`]): only once the media clock is ready and dsync names a grandmaster (DSYX bytes 42–47) |
 //! | `07 xx d5 b1 00 00 00 00` | `07 2a d5 b0 00 00 00 00` | dstack's own: a bridge device's figures, 192 bytes ([`bridge`], dstack #391, version 2 since #419), UNICAST to the asker, only from a device that holds them |
 //! | `07 xx d5 b3 00 00 00 00` | `07 2a d5 b2 00 00 00 00` | dstack's own: the device's clock figures, 66 bytes ([`clock_figures`], dstack #429), UNICAST to the asker |
+//! | `07 xx d5 b5 00 00 00 00` | `07 2a d5 b4 00 00 00 00` | dstack's own: who changed the device's RX subscriptions, a page of its record ([`sub_changes`], dstack #533), UNICAST to the asker |
 //!
 //! Any other opcode gets no reply and is logged by its opcode; a datagram
 //! shorter than the header is dropped. As inferno, neither the start code
@@ -111,6 +112,7 @@ pub mod limit;
 pub mod sendwatch;
 mod server;
 pub mod share;
+pub mod sub_changes;
 pub(crate) mod unanswered;
 
 pub use bridge::{BridgeFigures, FigureSlot, OwnFigures, UnderrunCause};
@@ -301,6 +303,10 @@ pub enum Kind {
     /// ([`clock_figures`]), answered unicast to the asker
     /// ([`InfoBuilder::clock_within`]), never to the info group.
     ClockFigures,
+    /// dstack's own `d5 b5`: who changed the device's RX subscriptions
+    /// ([`sub_changes`]), answered unicast to the asker
+    /// ([`InfoBuilder::sub_changes_within`]), never to the info group.
+    SubChanges,
     /// Anything else: no reply.
     Unknown,
     /// No request: the channel-change notification, sent unasked and
@@ -339,6 +345,7 @@ pub fn parse_request(datagram: &[u8]) -> Option<Request> {
         [0x07, _, 0x00, 0x85, 0, 0, 0, _] => Kind::Pullup,
         o if bridge::is_request(&o) => Kind::BridgeFigures,
         o if clock_figures::is_request(&o) => Kind::ClockFigures,
+        o if sub_changes::is_request(&o) => Kind::SubChanges,
         _ => Kind::Unknown,
     };
     Some(Request { seq, opcode, kind })
@@ -558,6 +565,13 @@ pub trait Beat: Send + Sync {
         None
     }
 
+    /// Who changed the device's RX subscriptions ([`sub_changes`]);
+    /// `None` (no reply to a subscription-changes request) for a source
+    /// that keeps no record.
+    fn sub_changes(&self) -> Option<&crate::arc::who::Record> {
+        None
+    }
+
     /// The device's clock figures ([`clock_figures`], `sequence` 0);
     /// `None` (no reply to a clock-figures request) for a source that
     /// knows no clock.
@@ -670,6 +684,9 @@ pub struct InfoBuilder {
     /// The clock-figures replies sent ([`InfoBuilder::clock_within`]), as
     /// `bridge_replies`.
     clock_replies: u32,
+    /// The subscription-changes replies sent
+    /// ([`InfoBuilder::sub_changes_within`]), as `bridge_replies`.
+    sub_changes_replies: u32,
 }
 
 impl InfoBuilder {
@@ -681,6 +698,7 @@ impl InfoBuilder {
             clock: None,
             bridge_replies: 0,
             clock_replies: 0,
+            sub_changes_replies: 0,
         }
     }
 
@@ -785,9 +803,10 @@ impl InfoBuilder {
                     None
                 }
             },
-            Kind::BridgeFigures | Kind::ClockFigures => {
-                // Never to the info group: [`InfoBuilder::bridge_within`]
-                // and [`InfoBuilder::clock_within`] answer them unicast.
+            Kind::BridgeFigures | Kind::ClockFigures | Kind::SubChanges => {
+                // Never to the info group: [`InfoBuilder::bridge_within`],
+                // [`InfoBuilder::clock_within`] and
+                // [`InfoBuilder::sub_changes_within`] answer them unicast.
                 debug!(op = %opcode, seq = req.seq, "dstack figures asked: answered to the asker only");
                 None
             }
@@ -810,7 +829,10 @@ impl InfoBuilder {
         datagram: &[u8],
     ) -> Option<Vec<u8>> {
         if let Some(req) = parse_request(datagram)
-            && !matches!(req.kind, Kind::BridgeFigures | Kind::ClockFigures)
+            && !matches!(
+                req.kind,
+                Kind::BridgeFigures | Kind::ClockFigures | Kind::SubChanges
+            )
             && !limit.allow(now, req.kind)
         {
             return None;

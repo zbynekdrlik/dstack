@@ -28,6 +28,7 @@ use super::{
     HEARTBEAT_PORT, INFO_GROUP, INFO_PORT, InfoBuilder, RECV_BUFFER, REQUEST_PORT, Records,
     never_answered, peak_byte, share,
 };
+use crate::arc::who::Record;
 use crate::clock::{ClockStats, PtpClock};
 use crate::ctl::{Requests, info_op};
 use crate::media::rx::{MAX_FLOWS, RxShared};
@@ -57,6 +58,9 @@ pub struct Sources {
     /// The device's bridge figures ([`super::bridge`], dstack #391): empty
     /// unless a bridge set its source.
     pub bridge: Arc<FigureSlot>,
+    /// Who changed the device's RX subscriptions ([`super::sub_changes`],
+    /// dstack #533): the ARC server's record.
+    pub who: Arc<Record>,
 }
 
 /// The channels' levels as meter bytes ([`crate::meter::level_of_peak`]),
@@ -98,6 +102,10 @@ impl Beat for Sources {
 
     fn bridge(&self) -> Option<&FigureSlot> {
         Some(&self.bridge)
+    }
+
+    fn sub_changes(&self) -> Option<&Record> {
+        Some(&self.who)
     }
 
     /// The clock's figures from its stats (dstack #429): every running
@@ -397,10 +405,10 @@ impl Served {
                             None
                         }
                         Some(share::Msg::SendTo(asker, packet)) if self.members.is_live(&from, now_ns) => {
-                            if self.asks.holds(&asker, now_ns) && (share::is_bridge_reply(&packet) || share::is_clock_reply(&packet)) {
+                            if self.asks.holds(&asker, now_ns) && share::is_direct_reply(&packet) {
                                 send_direct(sock, &packet, asker).await;
                             } else {
-                                debug!("a member's reply to no asker, or no bridge or clock reply: dropped");
+                                debug!("a member's reply to no asker, or no dstack-own reply: dropped");
                             }
                             None
                         }
@@ -492,14 +500,15 @@ impl Served {
 }
 
 /// What the manager relays to its members for `datagram` from `peer`: a
-/// bridge-figures or clock-figures request with its sender
+/// bridge-figures, clock-figures or subscription-changes request with its
+/// sender
 /// ([`share::Msg::Ask`]), so the member's reply can go back to it alone;
 /// anything else as it came ([`share::Msg::Request`]).
 pub(super) fn relay_of(datagram: &[u8], peer: std::net::SocketAddr) -> share::Msg {
     let direct = super::parse_request(datagram).is_some_and(|r| {
         matches!(
             r.kind,
-            super::Kind::BridgeFigures | super::Kind::ClockFigures
+            super::Kind::BridgeFigures | super::Kind::ClockFigures | super::Kind::SubChanges
         )
     });
     match peer {
@@ -509,7 +518,8 @@ pub(super) fn relay_of(datagram: &[u8], peer: std::net::SocketAddr) -> share::Ms
 }
 
 /// The reply for the asker alone to a dstack-own request in `datagram`
-/// (bridge figures, then clock figures: each answers its own kind only),
+/// (bridge figures, then clock figures, then subscription changes: each
+/// answers its own kind only),
 /// within `bound`; `None` for any other datagram.
 fn direct_reply(
     mc: &mut InfoBuilder,
@@ -519,6 +529,7 @@ fn direct_reply(
 ) -> Option<Vec<u8>> {
     mc.bridge_within(bound, Instant::now(), datagram, beat.bridge())
         .or_else(|| mc.clock_within(bound, Instant::now(), datagram, || beat.clock_figures()))
+        .or_else(|| mc.sub_changes_within(bound, Instant::now(), datagram, beat.sub_changes()))
 }
 
 /// Sends a reply to the one asker `to` (a bridge-figures or clock-figures

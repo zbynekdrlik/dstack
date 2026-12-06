@@ -117,7 +117,7 @@ pub mod gaps;
 mod multicast;
 mod settings;
 mod v289;
-mod who;
+pub mod who;
 mod writes;
 
 use channels::{
@@ -598,7 +598,8 @@ fn set_latency(h: &Header, body: &[u8], device: &mut Device) -> ArcOutcome {
 /// subscription changed or whose status moved to `rx_changes` (the info
 /// server's channel-change notification). Ends only with an error
 /// receiving; a reply that cannot be sent is logged and the server goes
-/// on. Refused and unanswered requests are counted ([`Gaps`]) and their
+/// on. Each RX subscription change is logged with the request's peer and
+/// kept in `who` (dstack #533). Refused and unanswered requests are counted ([`Gaps`]) and their
 /// counts logged as one warning a minute, looked at every [`GAP_CHECK`];
 /// every datagram is counted in `requests` (the control socket's status).
 pub async fn serve<F: Flows>(
@@ -608,6 +609,7 @@ pub async fn serve<F: Flows>(
     changed: Arc<Notify>,
     rx_changes: Arc<Changes>,
     requests: Arc<Requests>,
+    who: Arc<who::Record>,
 ) -> io::Result<()> {
     let mut buf = vec![0u8; RECV_BUFFER];
     let mut gaps = Gaps::new(gaps::WINDOW);
@@ -627,15 +629,17 @@ pub async fn serve<F: Flows>(
                     let outcome = answer(&mut device, flows.as_ref(), &buf[..n]);
                     if let (Some(before), ArcOutcome::Changed(_, c)) = (&before, &outcome) {
                         let op = format!("{op1:#06x}");
+                        let now_ms = crate::stream::wake::unix_ms_now();
                         for ch in who::sub_changes(before, &device.state.subscriptions, &c.subscriptions) {
                             info!(
                                 peer = %peer,
                                 op = %op,
                                 channel = ch.channel,
-                                from = %ch.from,
-                                to = %ch.to,
+                                from = %who::label(ch.from.as_ref()),
+                                to = %who::label(ch.to.as_ref()),
                                 "RX subscription changed"
                             );
+                            who.add(now_ms, peer, op1, &ch);
                         }
                     }
                     if let ArcOutcome::Changed(_, c) = &outcome

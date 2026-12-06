@@ -46,6 +46,12 @@
 //! the request `07 31 d5 b3 00 00 00 00` with no body, answered unicast in
 //! the same way (reply `07 2a d5 b2`): [`clock_figures`].
 //!
+//! Who changed a dstack device's RX subscriptions (dstack #533,
+//! [`super::sub_changes`]): the request `07 31 d5 b5 00 00 00 00` with an
+//! 8-byte body (`after`, the last serial the asker holds, and a `tag`), answered
+//! unicast a page at a time (reply `07 2a d5 b4`): [`sub_changes`] reads
+//! every page.
+//!
 //! Every version is `major u8, minor u8, patch u16`, big-endian.
 //!
 //! | product info (0xc0) | |
@@ -76,7 +82,7 @@
 use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use super::{HEADER_LEN, INFO_GROUP, INFO_PORT, REQUEST_PORT, START_INFO, VENDOR};
@@ -97,6 +103,8 @@ const PRODUCT_MANUFACTURER: (usize, usize) = (0x2c, 0xac);
 const PRODUCT_NAME: (usize, usize) = (0xac, 0x12c);
 const BOARD_SHORT_NAME: (usize, usize) = (0x0c, 0x14);
 const BOARD_MODEL_NAME: (usize, usize) = (0x38, 0xb8);
+/// The subscription-changes request's body: `after`, then `tag`.
+const SUB_CHANGES_REQUEST_BODY: usize = 8;
 /// The zeros netaudio's clock-stats request carries.
 const CLOCK_REQUEST_BODY: usize = 60;
 /// The zeros netaudio's network-info request carries.
@@ -130,6 +138,13 @@ pub enum Ask {
     /// A dstack device's clock figures (dstack's own,
     /// [`super::clock_figures`]).
     ClockFigures,
+    /// A page of a dstack device's subscription changes after the serial
+    /// `after`, marked with the asker's `tag` (dstack's own,
+    /// [`super::sub_changes`]).
+    SubChanges {
+        after: u32,
+        tag: u32,
+    },
 }
 
 impl Ask {
@@ -144,6 +159,7 @@ impl Ask {
             Ask::SetEncoding(_) => [0x00, 0x83],
             Ask::BridgeFigures => super::bridge::REQUEST_CODE,
             Ask::ClockFigures => super::clock_figures::REQUEST_CODE,
+            Ask::SubChanges { .. } => super::sub_changes::REQUEST_CODE,
         }
     }
 
@@ -152,6 +168,7 @@ impl Ask {
     fn request_tail(self) -> (u8, usize) {
         match self {
             Ask::Product | Ask::Board | Ask::BridgeFigures | Ask::ClockFigures => (0, 0),
+            Ask::SubChanges { .. } => (0, SUB_CHANGES_REQUEST_BODY),
             Ask::Clock => (0x64, CLOCK_REQUEST_BODY),
             Ask::Network | Ask::SampleRate | Ask::SetSampleRate(_) | Ask::SetEncoding(_) => {
                 (0x64, NETWORK_REQUEST_BODY)
@@ -180,6 +197,7 @@ impl Ask {
             Ask::SetEncoding(_) => None,
             Ask::BridgeFigures => Some(super::bridge::REPLY_CODE),
             Ask::ClockFigures => Some(super::clock_figures::REPLY_CODE),
+            Ask::SubChanges { .. } => Some(super::sub_changes::REPLY_CODE),
         }
     }
 }
@@ -391,6 +409,9 @@ pub fn request(seq: u16, from: [u8; 8], ask: Ask) -> Vec<u8> {
         }
     }
     out.resize(HEADER_LEN + body, 0);
+    if let Ask::SubChanges { after, tag } = ask {
+        out[HEADER_LEN..].copy_from_slice(&[after.to_be_bytes(), tag.to_be_bytes()].concat());
+    }
     out
 }
 
@@ -512,6 +533,19 @@ pub fn ask(
     ask: Ask,
     wait: Duration,
 ) -> Result<Vec<u8>, InfoError> {
+    ask_until(sock, device, id, ask, wait, |_| true)
+}
+
+/// [`ask`], taking only a reply whose body `take` accepts (a paged read's
+/// own page, [`sub_changes`]); any other is skipped as a stranger's.
+fn ask_until(
+    sock: &UdpSocket,
+    device: SocketAddrV4,
+    id: Option<[u8; 8]>,
+    ask: Ask,
+    wait: Duration,
+    take: impl Fn(&[u8]) -> bool,
+) -> Result<Vec<u8>, InfoError> {
     let io = |e: io::Error| InfoError::Io {
         ask,
         kind: e.kind(),
@@ -536,7 +570,7 @@ pub fn ask(
         let wait = deadline.min(next) - now;
         match crate::recv::recv_from_within(sock, &mut buf, wait).map_err(io)? {
             Some((n, SocketAddr::V4(from))) if from.ip() == device.ip() => {
-                if let Some(body) = reply_body(&buf[..n], ask, id) {
+                if let Some(body) = reply_body(&buf[..n], ask, id).filter(|b| take(b)) {
                     return Ok(body.to_vec());
                 }
             }
@@ -804,6 +838,135 @@ pub fn clock_figures(
     super::clock_figures::parse_figures(&body).map_err(|_| InfoError::Malformed {
         ask: Ask::ClockFigures,
     })
+}
+
+/// The pages one [`sub_changes`] asks for at most: the whole record and one
+/// page more for changes made while it reads. A literal, tied to the record
+/// below (a computed bound's arithmetic is a mutant no read can tell apart).
+pub const MAX_SUB_CHANGE_PAGES: usize = 5;
+const _: () =
+    assert!(MAX_SUB_CHANGE_PAGES == crate::arc::who::KEPT.div_ceil(super::sub_changes::PAGE) + 1);
+
+/// Where a reader of [`sub_changes`] stands: the record it read (its
+/// start) and the last serial it holds of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Cursor {
+    /// The record's start, ms since 1970 ([`super::sub_changes`]'s
+    /// `started_unix_ms`).
+    pub started_unix_ms: u64,
+    /// The last serial read.
+    pub serial: u32,
+}
+
+/// What [`sub_changes`] read ([`super::sub_changes`]'s head table): every
+/// change past the reader's cursor, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SubChanges {
+    /// The record's start (the device's), ms since 1970.
+    pub started_unix_ms: u64,
+    /// The newest serial the device named; 0 = no change since its start.
+    pub newest: u32,
+    /// The oldest serial its record held at the last page.
+    pub oldest: u32,
+    /// The device started again since the cursor's read: its serials began
+    /// at 1 again, and `changes` are the new start's from its first kept.
+    pub restarted: bool,
+    /// Changes past the cursor were dropped from the record (it keeps
+    /// [`crate::arc::who::KEPT`]) before this read reached them.
+    pub dropped: bool,
+    /// The changes past the cursor, oldest first.
+    pub changes: Vec<super::sub_changes::Change>,
+    /// The cursor to read on from next time.
+    pub next: Cursor,
+}
+
+/// The tags of the subscription-changes asks, a new one for every page.
+static TAG: AtomicU32 = AtomicU32::new(1);
+
+/// Who changed the RX subscriptions of the dstack device at `device` with
+/// the device id `id` (several devices can share one address, each with its
+/// own record, so the id is needed): every change past `from` (`None`: every
+/// change the device still holds), asked from `sock` ([`unicast_socket`])
+/// page after page until the last page holds the device's newest, at most
+/// [`MAX_SUB_CHANGE_PAGES`] pages of one record (and those of the record
+/// before it when the device started again), each resent every [`RESEND`], all within
+/// `wait` ([`ask`]). Each page's ask carries a tag of its own, and a reply
+/// with another tag (a late reply to an earlier ask) is skipped while it
+/// waits. A record
+/// that began at another time than `from`'s is read from its start
+/// ([`SubChanges::restarted`]). dcontroller keeps [`SubChanges::next`] and
+/// reads on from it when the device's channel-change notification comes.
+///
+/// [`InfoError::Timeout`] from a device that is no dstack device or runs a
+/// dstack older than dstack #533, from a device whose address's 8700 is
+/// held by such an older dstack app on the same PC, or none within `wait`;
+/// [`InfoError::Malformed`] for a reply that is no version 1 page
+/// ([`super::sub_changes::parse_page`] says why), or when the record's start
+/// changes twice in one read.
+pub fn sub_changes(
+    sock: &UdpSocket,
+    device: Ipv4Addr,
+    id: [u8; 8],
+    from: Option<Cursor>,
+    wait: Duration,
+) -> Result<SubChanges, InfoError> {
+    let deadline = Instant::now() + wait;
+    let mut read = SubChanges::default();
+    let mut started = from.map(|c| c.started_unix_ms);
+    let mut cursor = from.map_or(0, |c| c.serial);
+    let mut pages = 0;
+    loop {
+        let tag = TAG.fetch_add(1, Ordering::Relaxed);
+        let asked = Ask::SubChanges { after: cursor, tag };
+        let left = deadline.saturating_duration_since(Instant::now());
+        // A late reply to an earlier ask carries another tag: skipped
+        // while this one waits (a body that is no page is taken, refused
+        // below).
+        let mine = |b: &[u8]| super::sub_changes::parse_page(b).map_or(true, |p| p.tag == tag);
+        let body = ask_until(
+            sock,
+            SocketAddrV4::new(device, REQUEST_PORT),
+            Some(id),
+            asked,
+            left,
+            mine,
+        )?;
+        let page = super::sub_changes::parse_page(&body)
+            .map_err(|_| InfoError::Malformed { ask: asked })?;
+        if started.is_some_and(|s| s != page.started_unix_ms) {
+            // The device started again: read its new record from the start,
+            // once. A start that changes again within the read is no
+            // device's record (two devices under one id, or a forger).
+            if read.restarted {
+                return Err(InfoError::Malformed { ask: asked });
+            }
+            read = SubChanges {
+                restarted: true,
+                ..SubChanges::default()
+            };
+            started = Some(page.started_unix_ms);
+            cursor = 0;
+            pages = 0;
+            continue;
+        }
+        started = Some(page.started_unix_ms);
+        if page.oldest > cursor.saturating_add(1) {
+            read.dropped = true;
+        }
+        read.started_unix_ms = page.started_unix_ms;
+        read.newest = page.newest;
+        read.oldest = page.oldest;
+        cursor = page.changes.last().map_or(cursor, |c| c.serial);
+        read.changes.extend(page.changes);
+        pages += 1;
+        if cursor >= page.newest || pages == MAX_SUB_CHANGE_PAGES {
+            read.next = Cursor {
+                started_unix_ms: page.started_unix_ms,
+                serial: cursor,
+            };
+            return Ok(read);
+        }
+    }
 }
 
 #[cfg(test)]

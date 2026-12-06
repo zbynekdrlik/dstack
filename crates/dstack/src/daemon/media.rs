@@ -119,6 +119,9 @@ pub struct Media {
     /// The device's bridge figures ([`Media::bridge_figures`], dstack
     /// #391).
     bridge: Arc<crate::info::FigureSlot>,
+    /// Who changed the device's RX subscriptions (dstack #533): the ARC
+    /// server adds, the info server reads ([`crate::info::sub_changes`]).
+    pub who: Arc<crate::arc::who::Record>,
     /// The leg's NIC load the status shows (dstack #425).
     pub leg_load: crate::host::leg_load::Shown,
 }
@@ -213,6 +216,7 @@ impl Media {
             mdns: Mutex::new(None),
             clients: Mutex::default(),
             bridge: Arc::default(),
+            who: Arc::default(),
             leg_load: crate::host::leg_load::Shown::default(),
         })
     }
@@ -472,6 +476,7 @@ impl Media {
             levels: Arc::clone(&self.levels),
             stats: Arc::clone(&self.clock_stats),
             bridge: Arc::clone(&self.bridge),
+            who: Arc::clone(&self.who),
         }
     }
 
