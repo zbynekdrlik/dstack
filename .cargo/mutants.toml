@@ -232,6 +232,10 @@ exclude_re = [
   # The NIC counter's read (`TrafficWatch::watch` takes it as a closure and
   # is tested); `name_of` is tested, the read by a lib test on the real NIC.
   "traffic.rs.*nic_sent_bytes",
+  # The leg-load read's stub on an OS dstack does not build for (dstack
+  # #425): never compiled on the gate's Linux. Reading has no Default, so
+  # this mutant is unviable on Linux's read; its None mutant is caught.
+  "leg_load.rs.*replace read -> Option<Reading> with Some\\(Default",
   # The recorder's CPU read on an OS dstack does not build for (dstack
   # #195): never compiled on the gate's Linux; Linux's and Windows's reads
   # are tested.

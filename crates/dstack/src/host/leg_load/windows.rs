@@ -5,8 +5,8 @@
 //! (`GetIfTable2`) as [`super::IfRow`]s; the leg's row is the adapter
 //! holding the device's address (`GetAdaptersAddresses`' index), and the
 //! parent pick is [`super::parent_row`] (tested on every OS). Windows-only,
-//! so outside the mutation gate (`.cargo/mutants.toml`); CI builds and
-//! tests it on Windows.
+//! so outside the mutation gate (`.cargo/mutants.toml`); CI builds it and
+//! its Windows test reads the runner's table and loopback.
 
 use std::net::Ipv4Addr;
 
@@ -54,10 +54,13 @@ pub fn rows() -> Option<Vec<IfRow>> {
     if unsafe { GetIfTable2(&mut table) } != 0 || table.is_null() {
         return None;
     }
-    // SAFETY: the table the call filled: its count, then that many rows.
+    // SAFETY: the call returned a valid table of `NumEntries` rows, laid
+    // out after its count (the 1-row array is a C flexible array member, so
+    // the base pointer comes from the whole table, not the array, as in
+    // media::bypass); it stays valid until FreeMibTable.
     let out = unsafe {
-        let count = (*table).NumEntries as usize;
-        std::slice::from_raw_parts((*table).Table.as_ptr(), count)
+        let base = std::ptr::addr_of!((*table).Table).cast::<MIB_IF_ROW2>();
+        std::slice::from_raw_parts(base, (*table).NumEntries as usize)
             .iter()
             .map(row_of)
             .collect()

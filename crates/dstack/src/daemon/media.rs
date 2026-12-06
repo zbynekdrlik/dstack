@@ -614,6 +614,8 @@ pub struct Driver {
     /// NIC's (dstack #425), the same.
     traffic: crate::traffic::TrafficWatch,
     leg: crate::host::leg_load::LegWatch,
+    /// The leg's read ([`crate::host::leg_load::read`]; tests: their own).
+    leg_read: fn(Ipv4Addr) -> Option<crate::host::leg_load::Reading>,
     /// Our other devices on the PC, whose audio is not other traffic
     /// (dstack #203).
     neighbours: crate::traffic::neighbours::Neighbours,
@@ -674,6 +676,7 @@ impl Driver {
                 fill: crate::media::tx::FillWatch::new(),
                 traffic: crate::traffic::TrafficWatch::new(),
                 leg: crate::host::leg_load::LegWatch::new(),
+                leg_read: crate::host::leg_load::read,
                 neighbours: crate::traffic::neighbours::Neighbours::default(),
                 nic: crate::traffic::nic_sent_bytes,
                 recorder: crate::traffic::recorder::Recorder::new(),
@@ -736,11 +739,8 @@ impl Driver {
             .neighbours
             .tick(&mut self.traffic, now, ip, || nic(ip), ours);
         self.record(now, window.as_ref(), ours);
-        self.leg.watch(
-            now,
-            || crate::host::leg_load::read(ip),
-            &self.media.leg_load,
-        );
+        let leg_read = self.leg_read;
+        self.leg.watch(now, || leg_read(ip), &self.media.leg_load);
         self.pins.watch(
             crate::media::repin::pin_resets(),
             crate::media::repin::pin_refusals(),

@@ -23,6 +23,15 @@ impl Driver {
         self.nic = nic;
     }
 
+    /// The leg-load watch's read (dstack #425; tests: a fake one, the same
+    /// on every OS).
+    pub(crate) fn set_leg_read(
+        &mut self,
+        read: fn(Ipv4Addr) -> Option<crate::host::leg_load::Reading>,
+    ) {
+        self.leg_read = read;
+    }
+
     /// The recorder's CPU read and the dump's process read (tests: fakes,
     /// the same on every OS).
     pub(crate) fn set_recorder_reads(

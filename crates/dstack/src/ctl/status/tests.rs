@@ -371,34 +371,6 @@ fn a_fresh_device_s_status_is_its_name_and_numbers() {
     );
 }
 
-/// dstack #425: the leg's NIC load shows after `tx_bytes` once the watch
-/// closed a window, in Mbit/s with one decimal, and goes while the leg
-/// cannot be read.
-#[test]
-fn the_status_shows_the_leg_s_nic_load_once_a_window_closed() {
-    use crate::host::leg_load::Rates;
-    let dir = tempfile::tempdir().unwrap();
-    let device = device_at(dir.path());
-    let media = media_on(&device, Arc::new(Unready));
-    assert!(!status(&media).contains("nic_other"), "no window yet");
-    media.leg_load.set(Rates {
-        in_bits: 209_550_000,
-        out_bits: 5_900_000,
-    });
-    let s = status(&media);
-    for word in words_of(&s, "test-device") {
-        assert!(WORDS.contains(&word.as_str()), "{word:?} in {s}");
-    }
-    assert!(
-        s.contains(
-            "\"tx_bytes\":0,\"nic_other_in_mbit\":209.5,\"nic_other_out_mbit\":5.9,\"tx_thread\""
-        ),
-        "{s}"
-    );
-    media.leg_load.clear();
-    assert!(!status(&media).contains("nic_other"), "cleared");
-}
-
 /// dstack #209: the status names the device as it is now (the name its ARC
 /// record announces), so a local reader (the traffic watch, dtray) can tell
 /// which device answered. A rename shows at the next status; the name is
@@ -1413,5 +1385,6 @@ fn the_clock_counts_describe_the_source_in_use_and_each_source_apart() {
 }
 
 mod engine;
+mod leg_load;
 mod mdns;
 mod network;

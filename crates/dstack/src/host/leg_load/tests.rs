@@ -398,27 +398,50 @@ fn the_windows_reading_carries_both_rows_counters() {
 }
 
 #[test]
-fn shown_figures_need_a_window() {
+fn shown_figures_need_a_window_and_keep_tenths_of_a_mbit() {
     let s = Shown::default();
     assert_eq!(s.get(), None);
-    let r = Rates {
-        in_bits: 1,
-        out_bits: 2,
-    };
-    s.set(r);
-    assert_eq!(s.get(), Some(r));
+    s.set(Rates {
+        in_bits: 209_550_000,
+        out_bits: 5_999_999,
+    });
+    assert_eq!(
+        s.get(),
+        Some(Rates {
+            in_bits: 209_500_000,
+            out_bits: 5_900_000
+        }),
+        "both ways, each cut to a tenth"
+    );
     s.clear();
     assert_eq!(s.get(), None);
-    s.set(Rates {
-        in_bits: 1,
-        out_bits: u64::MAX,
-    });
-    assert_eq!(s.get(), None, "half a window is none");
+    s.set(Rates::default());
+    assert_eq!(s.get(), Some(Rates::default()), "zero is a window");
+    // A rate past what a half holds is capped, never read as none.
     s.set(Rates {
         in_bits: u64::MAX,
-        out_bits: 1,
+        out_bits: u64::MAX,
     });
-    assert_eq!(s.get(), None);
+    let capped = u64::from(u32::MAX - 1) * 100_000;
+    assert_eq!(
+        s.get(),
+        Some(Rates {
+            in_bits: capped,
+            out_bits: capped
+        })
+    );
+    s.set(Rates {
+        in_bits: 100_000,
+        out_bits: 300_000,
+    });
+    assert_eq!(
+        s.get(),
+        Some(Rates {
+            in_bits: 100_000,
+            out_bits: 300_000
+        }),
+        "in and out kept apart"
+    );
 }
 
 #[test]
@@ -534,6 +557,11 @@ fn the_watch_tells_its_mapping_once_and_again_at_a_change() {
     assert!(gone.contains("cannot be read"), "{gone}");
     assert_eq!(shown.get(), None, "cleared while unread");
     assert_eq!(look(&mut w, None), "");
+    // Back on the same mapping: told again, and its first look after an
+    // unread one closes no window (the old reading was dropped).
+    let back = look(&mut w, Some(vlan(c(bytes_min(9), 0), c(bytes_min(9), 0))));
+    assert!(back.contains("the Dante leg rides a NIC"), "{back}");
+    assert_eq!(shown.get(), None);
     let bare_line = look(&mut w, Some(bare(c(0, 0))));
     assert!(
         bare_line.contains("the Dante leg is the NIC itself"),
@@ -548,5 +576,23 @@ fn the_watch_tells_its_mapping_once_and_again_at_a_change() {
             in_bits: 1_000_000,
             out_bits: 0
         })
+    );
+}
+
+/// The Windows read on the runner: the interface table reads, and the
+/// loopback leg (no MAC, no physical row) is "the leg is the NIC".
+#[cfg(windows)]
+#[test]
+fn the_windows_read_reads_the_table_and_maps_loopback_to_itself() {
+    use std::net::Ipv4Addr;
+    let rows = super::windows::rows().expect("GetIfTable2");
+    assert!(!rows.is_empty());
+    let got = read(Ipv4Addr::LOCALHOST).expect("loopback's row");
+    assert_eq!(got.mapping.nic, None, "{got:?}");
+    assert_eq!(got.nic, None);
+    assert_eq!(
+        read(Ipv4Addr::new(192, 0, 2, 1)),
+        None,
+        "no adapter holds it"
     );
 }

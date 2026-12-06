@@ -36,8 +36,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use tracing::{info, warn};
 
-/// How often the watch looks, ns.
-pub const EVERY_NS: u64 = 60_000_000_000;
+/// How often the watch looks, ns: the TX traffic watch's minute.
+pub const EVERY_NS: u64 = crate::traffic::EVERY_NS;
 /// Other traffic past this rate either way, bits per second, is warned
 /// about (resolume-pp's NIC sent 209.5 Mbit/s of NDI beside 5.9 of Dante
 /// in #425; stream-pp's carried ~570 in #408).
@@ -315,48 +315,49 @@ pub fn reading_of(rows: &[IfRow], leg_index: u32) -> Option<Reading> {
 }
 
 /// The last window's figures for the status (`nic_other_in_mbit`,
-/// `nic_other_out_mbit`): written by the watch, read by the status.
+/// `nic_other_out_mbit`): written by the watch, read by the status. Both
+/// ways in one atomic (tenths of Mbit/s, in the high half), so a read never
+/// pairs one window's `in` with another's `out`.
 #[derive(Debug)]
-pub struct Shown {
-    in_bits: AtomicU64,
-    out_bits: AtomicU64,
-}
+pub struct Shown(AtomicU64);
 
 /// No window yet.
 const NONE: u64 = u64::MAX;
+/// Bits per second in a tenth of a Mbit/s.
+const TENTH: u64 = 100_000;
 
 impl Default for Shown {
     fn default() -> Self {
-        Shown {
-            in_bits: AtomicU64::new(NONE),
-            out_bits: AtomicU64::new(NONE),
-        }
+        Shown(AtomicU64::new(NONE))
     }
 }
 
+/// `bits_per_s` in tenths of Mbit/s, capped below the half's all-ones
+/// (which only [`NONE`] holds).
+fn tenths(bits_per_s: u64) -> u64 {
+    (bits_per_s / TENTH).min(u64::from(u32::MAX - 1))
+}
+
 impl Shown {
-    /// Shows `r`.
+    /// Shows `r` (to a tenth of a Mbit/s, cut).
     pub fn set(&self, r: Rates) {
-        self.in_bits.store(r.in_bits, Ordering::Relaxed);
-        self.out_bits.store(r.out_bits, Ordering::Relaxed);
+        let packed = (tenths(r.in_bits) << 32) | tenths(r.out_bits);
+        self.0.store(packed, Ordering::Relaxed);
     }
 
     /// Shows nothing (the leg could not be read).
     pub fn clear(&self) {
-        self.set(Rates {
-            in_bits: NONE,
-            out_bits: NONE,
-        });
+        self.0.store(NONE, Ordering::Relaxed);
     }
 
-    /// The figures shown; `None` before the first window and while the leg
-    /// cannot be read.
+    /// The figures shown, to a tenth of a Mbit/s; `None` before the first
+    /// window and while the leg cannot be read.
     pub fn get(&self) -> Option<Rates> {
-        let r = Rates {
-            in_bits: self.in_bits.load(Ordering::Relaxed),
-            out_bits: self.out_bits.load(Ordering::Relaxed),
-        };
-        (r.in_bits != NONE && r.out_bits != NONE).then_some(r)
+        let packed = self.0.load(Ordering::Relaxed);
+        (packed != NONE).then(|| Rates {
+            in_bits: (packed >> 32) * TENTH,
+            out_bits: (packed & u64::from(u32::MAX)) * TENTH,
+        })
     }
 }
 
