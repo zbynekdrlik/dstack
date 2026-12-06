@@ -328,6 +328,10 @@ fn only_the_unicast_path_answers_within_its_own_bound() {
         .filter_map(|_| mc.sub_changes_within(&mut limit, now, &after(1), Some(&r)))
         .collect();
     assert_eq!(replies.len(), 10, "the bound: ten a second");
+    let report = limit
+        .flush(now + limit::REPORT_EVERY)
+        .expect("drops counted");
+    assert_eq!(report.to_string(), "0xd5b5 subscription changes 2");
     for (k, p) in replies.iter().enumerate() {
         let w = walk::reply(p).unwrap();
         assert_eq!(w.get("sequence"), k as u64 + 1);

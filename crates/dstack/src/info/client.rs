@@ -824,9 +824,11 @@ pub fn clock_figures(
 }
 
 /// The pages one [`sub_changes`] asks for at most: the whole record and one
-/// page more for changes made while it reads.
-pub const MAX_SUB_CHANGE_PAGES: usize =
-    crate::arc::who::KEPT.div_ceil(super::sub_changes::PAGE) + 1;
+/// page more for changes made while it reads. A literal, tied to the record
+/// below (a computed bound's arithmetic is a mutant no read can tell apart).
+pub const MAX_SUB_CHANGE_PAGES: usize = 5;
+const _: () =
+    assert!(MAX_SUB_CHANGE_PAGES == crate::arc::who::KEPT.div_ceil(super::sub_changes::PAGE) + 1);
 
 /// What [`sub_changes`] read: every change past the asker's serial, oldest
 /// first, with the device's newest and oldest kept serials
