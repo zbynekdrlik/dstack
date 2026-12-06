@@ -10,6 +10,7 @@ use super::clock::clock_part;
 use super::{CheckKind, CheckStats, check_word, lock, source_word};
 use crate::clock::latency_samples;
 use crate::daemon::media::Media;
+use crate::host::leg_load::mbit;
 use crate::media::ring::Counters;
 use crate::media::rx::RxCounts;
 use crate::media::source::Source;
@@ -150,6 +151,12 @@ impl Json {
 ///   [`crate::media::tx::TxShared::bytes_sent`]):
 ///   another device's traffic watch on the same PC subtracts it from the
 ///   NIC's own count (dstack #203, [`crate::traffic`]).
+/// - `nic_other_in_mbit`, `nic_other_out_mbit` (dstack #425, from the
+///   first minute's look on): the other traffic on the Dante leg's parent
+///   NIC in the last minute, Mbit/s with one decimal, each way: the NIC's
+///   less the leg's ([`crate::host::leg_load`]). On a leg that is the NIC
+///   itself, the NIC's whole rate (nothing tells the rest apart there);
+///   absent while the leg's counters cannot be read.
 /// - `tx_thread` (dstack #359): the TX thread's peaks since the device
 ///   started, which split a `the TX schedule starts again` by cause:
 ///   `oversleep_max_us` (the largest return of its sleep past its target:
@@ -537,6 +544,10 @@ fn tx_part(j: &mut Json, media: &Media) {
     }
     j.close(']');
     j.num("tx_bytes", media.tx.bytes_sent());
+    if let Some(r) = media.leg_load.get() {
+        j.num("nic_other_in_mbit", mbit(r.in_bits));
+        j.num("nic_other_out_mbit", mbit(r.out_bits));
+    }
     let t = media.tx.tx_thread();
     j.open(Some("tx_thread"), '{');
     j.num("oversleep_max_us", t.oversleep_max_us);

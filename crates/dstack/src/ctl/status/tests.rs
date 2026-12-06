@@ -186,6 +186,8 @@ const WORDS: &[&str] = &[
     "info_send_recoveries",
     "tx",
     "tx_bytes",
+    "nic_other_in_mbit",
+    "nic_other_out_mbit",
     "tx_thread",
     "pass_max_us",
     "pass_max_cpu_us",
@@ -1383,5 +1385,6 @@ fn the_clock_counts_describe_the_source_in_use_and_each_source_apart() {
 }
 
 mod engine;
+mod leg_load;
 mod mdns;
 mod network;
