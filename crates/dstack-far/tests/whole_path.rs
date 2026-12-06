@@ -233,7 +233,9 @@ fn a_far_sender_s_tone_comes_out_of_the_bridge_s_dante_device_sample_exact() {
     // Who lost audio, should any be lost: the release thread held past the
     // bridge FIFO's 40 ms, or the sender past the 300 ms buffer, is the
     // runner (a loaded box), anything else ours.
-    let verdict = if after.release_late_max_ms > 35.0 || sender_late > Duration::from_millis(290) {
+    let release_late_in_window =
+        after.release_late_max_ms > before.release_late_max_ms && after.release_late_max_ms > 35.0;
+    let verdict = if release_late_in_window || sender_late > Duration::from_millis(290) {
         "RUNNER"
     } else {
         "OURS"

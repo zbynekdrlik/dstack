@@ -42,8 +42,8 @@ pub const NACK_HEAD: usize = 12;
 pub const RANGE_BYTES: usize = 6;
 /// The largest datagram (an Ethernet MTU less the IPv4 and UDP heads).
 pub const MAX_DATAGRAM: usize = 1472;
-/// The most frames one audio datagram carries.
-pub const MAX_FRAMES: usize = (MAX_DATAGRAM - AUDIO_HEAD) / (2 * CHANNELS);
+/// The most frames one audio datagram carries (2 bytes a sample).
+pub const MAX_FRAMES: usize = (MAX_DATAGRAM - AUDIO_HEAD) / (CHANNELS + CHANNELS);
 /// The most ranges one NACK carries.
 pub const MAX_RANGES: usize = (MAX_DATAGRAM - NACK_HEAD) / RANGE_BYTES;
 /// The resend flag (byte 6).

@@ -97,15 +97,8 @@ impl Packets {
             frames,
             seq: 0,
             next: 0,
-            pending: Vec::with_capacity(frames * CHANNELS),
-            history: (0..len)
-                .map(|_| {
-                    (
-                        u32::MAX,
-                        Vec::with_capacity(wire::AUDIO_HEAD + frames * CHANNELS * 2),
-                    )
-                })
-                .collect(),
+            pending: Vec::new(),
+            history: (0..len).map(|_| (u32::MAX, Vec::new())).collect(),
             stats: Arc::default(),
         }
     }
@@ -165,7 +158,15 @@ impl Packets {
         let mut sent = 0;
         let len = self.history.len();
         for r in ranges {
-            for k in 0..u32::from(r.count) {
+            // A range past the history's length holds packets it cannot
+            // have: counted at once, never walked (a forged NACK of 65535
+            // must not hold the caller).
+            let walked = usize::from(r.count).min(len);
+            SendStats::add(
+                &self.stats.unavailable,
+                (usize::from(r.count) - walked) as u64,
+            );
+            for k in 0..walked as u32 {
                 let seq = r.first.wrapping_add(k);
                 // Only sequences already sent: a sequence the history
                 // holds from a full turn ago is another packet.
@@ -291,7 +292,8 @@ impl Sender {
 /// Whether a datagram from `from` is the bridge's (its address; the port
 /// too unless the bridge's is 0).
 pub fn from_bridge(from: SocketAddr, bridge: SocketAddr) -> bool {
-    from.ip() == bridge.ip() && (bridge.port() == 0 || from.port() == bridge.port())
+    from.ip().to_canonical() == bridge.ip().to_canonical()
+        && (bridge.port() == 0 || from.port() == bridge.port())
 }
 
 fn send_to(socket: &UdpSocket, bytes: &[u8], to: SocketAddr, stats: &SendStats) {

@@ -124,6 +124,11 @@ fn only_the_bridge_s_datagrams_count() {
     assert!(from_bridge("10.0.0.1:5000".parse().unwrap(), bridge));
     assert!(!from_bridge("10.0.0.1:5001".parse().unwrap(), bridge));
     assert!(!from_bridge("10.0.0.2:5000".parse().unwrap(), bridge));
+    // An IPv4 bridge's reply on a dual-stack socket.
+    assert!(from_bridge(
+        "[::ffff:10.0.0.1]:5000".parse().unwrap(),
+        bridge
+    ));
     let any_port: SocketAddr = "10.0.0.1:0".parse().unwrap();
     assert!(from_bridge("10.0.0.1:5001".parse().unwrap(), any_port));
 }
@@ -208,4 +213,22 @@ fn a_flood_never_holds_the_sender_past_its_read_bound() {
     s.serve_nacks();
     assert_eq!(s.stats().nacks.load(Ordering::Relaxed), 1);
     assert_eq!(s.stats().resent.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_range_past_the_history_is_counted_never_walked() {
+    let mut p = Packets::new(9, 8, 4);
+    p.push(&frames(8, 0), |_| {});
+    let mut again = 0;
+    let n = p.resend(
+        [Range {
+            first: 0,
+            count: u16::MAX,
+        }]
+        .into_iter(),
+        |_| again += 1,
+    );
+    // History 2: 0 and 1 resent, the other 65533 unavailable.
+    assert_eq!((n, again), (2, 2));
+    assert_eq!(p.stats().unavailable.load(Ordering::Relaxed), 65_533);
 }

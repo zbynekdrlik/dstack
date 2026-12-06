@@ -149,6 +149,7 @@ impl BridgeStatus {
                 "duplicates": c.duplicates,
                 "refused": c.refused,
                 "restarts": c.restarts,
+                "idles": c.idles,
             },
             "other_senders": self.other_senders,
             "malformed": self.malformed,
@@ -220,12 +221,10 @@ pub fn silence_frames(ns: i64, rate: u32, carry: &mut f64) -> usize {
 /// the release takes what is due anyway.
 pub fn next_release(next_ns: i64, now_ns: i64) -> (i64, u64) {
     let next = next_ns + RELEASE_NS as i64;
-    if next > now_ns {
-        (next, (next - now_ns) as u64)
-    } else if now_ns - next > RESCHEDULE_NS {
+    if now_ns - next > RESCHEDULE_NS {
         (now_ns, 0)
     } else {
-        (next, 0)
+        (next, (next - now_ns).max(0) as u64)
     }
 }
 
@@ -372,16 +371,19 @@ impl Release {
             fifo_rate: options.far_rate,
             dante_rate: options.dante_rate,
             buffer,
-            scratch: Vec::with_capacity(2 * options.far_rate as usize / 100 * CHANNELS),
+            scratch: Vec::new(),
             last_ns: now_ns,
             carry: 0.0,
         }
     }
 
     /// A new FIFO and player for a stream at `rate`, handed to the TX
-    /// thread; on a refusal (the last one not taken yet) the old goes on
-    /// and the next release tries again.
+    /// thread; while the last one handed is not taken yet nothing is built
+    /// (the next release tries again).
     fn follow_rate(&mut self, rate: u32) {
+        if self.switch.pending() > 0 {
+            return;
+        }
         let fifo = Arc::new(fifo_for(CHANNELS, rate));
         let player = match player_for(
             &fifo,
@@ -423,17 +425,20 @@ impl Release {
         }
         let n = {
             let mut far = lock(&self.shared.far);
-            match far.due(now_ns) {
-                Due::Stream(n) => {
-                    self.scratch.resize(n * CHANNELS, 0.0);
-                    far.take(n, &mut self.scratch);
-                    if far.rate() != Some(self.fifo_rate) {
-                        self.scratch.fill(0.0);
-                    }
+            let due = far.due(now_ns);
+            if let Due::Stream(n) = due {
+                self.scratch.resize(n * CHANNELS, 0.0);
+                far.take(n, &mut self.scratch);
+            }
+            match due {
+                // The stream at the FIFO's rate: its frames.
+                Due::Stream(n) if far.rate() == Some(self.fifo_rate) => {
                     self.carry = 0.0;
                     n
                 }
-                Due::Silence => {
+                // No stream, or one whose player is not taken yet: silence
+                // at the FIFO's own rate (its frames released, unheard).
+                _ => {
                     let n = silence_frames(now_ns - self.last_ns, self.fifo_rate, &mut self.carry);
                     self.scratch.clear();
                     self.scratch.resize(n * CHANNELS, 0.0);

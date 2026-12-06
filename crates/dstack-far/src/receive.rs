@@ -105,6 +105,8 @@ pub struct Counters {
     pub duplicates: AtomicU64,
     pub refused: AtomicU64,
     pub restarts: AtomicU64,
+    /// Times the stream went idle (nothing for `idle_ns`).
+    pub idles: AtomicU64,
 }
 
 /// A copy of [`Counters`].
@@ -119,6 +121,7 @@ pub struct Counts {
     pub duplicates: u64,
     pub refused: u64,
     pub restarts: u64,
+    pub idles: u64,
 }
 
 impl Counters {
@@ -139,6 +142,7 @@ impl Counters {
             duplicates: r(&self.duplicates),
             refused: r(&self.refused),
             restarts: r(&self.restarts),
+            idles: r(&self.idles),
         }
     }
 }
@@ -402,7 +406,11 @@ impl FarBuffer {
             return Arrival::Refused;
         };
         let expected = s.first_of(head.seq);
-        if head.rate != s.rate || u64::from(head.frames) != s.frames || head.first != expected {
+        if head.rate != s.rate
+            || u64::from(head.frames) != s.frames
+            || head.first != expected
+            || pcm.len() != usize::from(head.frames) * CHANNELS * 2
+        {
             Counters::add(&self.counters.refused, 1);
             return Arrival::Refused;
         }
@@ -442,6 +450,8 @@ impl FarBuffer {
                         next_ask_ns: now_ns + self.settings.nack_grace_ns as i64,
                         asked: false,
                     });
+                } else {
+                    break;
                 }
             }
             s.highest = head.seq;
@@ -491,7 +501,10 @@ impl FarBuffer {
     pub fn due_nacks(&mut self, now_ns: i64, out: &mut Vec<Range>) -> Option<u32> {
         out.clear();
         let s = self.stream.as_ref()?;
-        let play = s.play;
+        // An idle stream's release stopped: nothing it misses can come in
+        // time any more (its sender is gone), so all is given up.
+        let idle = now_ns - s.last_arrival_ns > self.settings.idle_ns as i64;
+        let play = if idle { u64::MAX } else { s.play };
         let given_up = &mut self.given_up;
         self.pending.retain(|m| {
             let keep = m.first >= play;
@@ -544,6 +557,7 @@ impl FarBuffer {
         if now_ns - s.last_arrival_ns > idle_ns {
             if !s.idle {
                 s.idle = true;
+                Counters::add(&self.counters.idles, 1);
                 tracing::warn!(
                     stream = s.id,
                     idle_ms = idle_ns / 1_000_000,

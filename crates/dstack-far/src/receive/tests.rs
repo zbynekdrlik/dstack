@@ -348,11 +348,11 @@ fn the_status_names_the_fill_and_the_stream() {
     // 240 frames ahead of a line 300 ms away: 305 ms.
     assert!((s.fill_ms - 305.0).abs() < 1e-9, "{s:?}");
     assert_eq!((s.stream, s.rate), (Some(7), Some(RATE)));
-    // Taking with no stream gives silence.
+    // Taking with no stream gives silence, the frames asked only.
     let mut none = FarBuffer::new(Settings::default());
-    let mut out = [5.0; 4];
-    none.take(2, &mut out);
-    assert_eq!(out, [0.0; 4]);
+    let mut out = [5.0; 8];
+    none.take(3, &mut out);
+    assert_eq!(out, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.0, 5.0]);
     assert_eq!(none.counters().read().concealed, 0);
 }
 
@@ -548,4 +548,53 @@ fn a_release_held_past_the_ring_takes_at_most_the_ring() {
     }
     assert_eq!(b.due(10_300 * MS), Due::Stream(ring as usize));
     assert_eq!(b.status(10_300 * MS).fill_ms, 0.0);
+}
+
+#[test]
+fn an_idle_stream_gives_up_what_it_misses_and_counts_going_idle_once() {
+    let mut b = FarBuffer::new(Settings::default());
+    let mut nack = Vec::new();
+    give(&mut b, 0, 0);
+    give(&mut b, 10 * MS, 3);
+    assert!(b.due_nacks(20 * MS, &mut nack).is_some());
+    let idle = Settings::default().idle_ns as i64;
+    // Exactly idle_ns after the last datagram: still asked.
+    assert!(b.due_nacks(10 * MS + idle, &mut nack).is_some());
+    assert_eq!(b.status(10 * MS + idle).pending, 2);
+    // Past it: everything given up, nothing asked again.
+    assert_eq!(b.due_nacks(10 * MS + idle + 1, &mut nack), None);
+    assert_eq!(b.status(10 * MS + idle + 1).pending, 0);
+    assert_eq!(b.due_nacks(10 * MS + idle + 50 * MS, &mut nack), None);
+    for k in 1..=3 {
+        assert_eq!(b.due(10 * MS + idle + k * MS), Due::Silence);
+    }
+    assert_eq!(b.counters().read().idles, 1);
+}
+
+#[test]
+fn a_lost_packet_that_comes_just_as_its_first_sample_is_due_is_recovered() {
+    let mut b = FarBuffer::new(Settings::default());
+    let mut nack = Vec::new();
+    give(&mut b, 0, 0);
+    give(&mut b, 10 * MS, 2);
+    assert!(b.due_nacks(20 * MS, &mut nack).is_some());
+    // The release reaches 1240 exactly: packet 1's first sample is next.
+    let l = release(&mut b, 305 * MS);
+    assert_eq!(l.len(), 240);
+    assert_eq!(b.next_frame(), Some(1240));
+    assert_eq!(give(&mut b, 305 * MS, 1), Arrival::Recovered);
+    release(&mut b, 310 * MS);
+    assert_eq!(b.counters().read().concealed, 0);
+}
+
+#[test]
+fn a_datagram_whose_pcm_is_not_its_frames_is_refused() {
+    let mut b = FarBuffer::new(Settings::default());
+    give(&mut b, 0, 0);
+    let p = pcm(1);
+    assert_eq!(
+        b.on_packet(MS, &head(1), &p[..p.len() - 4]),
+        Arrival::Refused
+    );
+    assert_eq!(b.counters().read().refused, 1);
 }

@@ -214,6 +214,7 @@ fn the_status_carries_the_fill_and_every_counter() {
         "duplicates",
         "refused",
         "restarts",
+        "idles",
         "pending",
         "playing",
         "rate",

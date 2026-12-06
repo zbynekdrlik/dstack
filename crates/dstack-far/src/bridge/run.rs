@@ -146,8 +146,15 @@ impl Bridge {
         self.link.as_ref()
     }
 
-    /// Why the device ended by itself, if it did.
+    /// Why the bridge ended by itself, if it did: one of its threads (a
+    /// panic), or its device.
     pub fn ended(&self) -> Option<String> {
+        if let Some(t) = self.threads.iter().find(|t| t.is_finished()) {
+            return Some(format!(
+                "the thread {} ended",
+                t.thread().name().unwrap_or("?")
+            ));
+        }
         self.link.as_ref().and_then(Link::ended)
     }
 
