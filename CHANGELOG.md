@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.250
+
+- **The NIC standard's EEE scan is complete (#465).** `docs/nic-standard.md`: the iemmixer box's second RTL8168H (down), on at the 20.11 read, reads disabled on 6.12.2026, and resolume-pp reads EEE off on every keyword; no rig PC reads EEE on.
+- **No code or latency change.** Consumers: nothing to port.
+
 ## 0.6.249
 
 - **Test: a Windows CI test no longer fails when its writer thread starts late.** `stream::split::worst::tests::a_take_never_mixes_two_drains_under_a_concurrent_writer` took 200 000 times and failed when the writer had not run once by then (main CI after PR #540: "no take saw a drain (1 written)" on a busy 2-vCPU Windows runner). It now takes at least 200 000 times and on until a take saw a drain, within 10 s, so a writer that never writes still fails.

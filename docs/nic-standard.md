@@ -52,8 +52,8 @@ Every reachable rig PC, every wired NIC, read through the fleet MCP (Windows `Ge
 | stream-snv | rig0, RTL8156B USB | `r8152` | disabled | camera-box |
 | stream-snv | enp56s0, RTL8168 PCIe (down) | `r8169` | disabled (1.12.2026; ON, enabled - inactive, at the 20.11 read) | camera-box |
 | the PP stream PC | rig0, RTL8156B USB | `r8152` | disabled | camera-box |
-| the iemmixer box | enp2s0, RTL8168H PCIe (Dante) | `r8169` | disabled | iemmixer |
-| **the iemmixer box** | enp1s0, RTL8168H PCIe (down) | `r8169` | **ON**: enabled - inactive (20.11; not re-read: unreachable on 30.11 and 1.12.2026) | iemmixer |
+| the iemmixer box | enp2s0, RTL8168H PCIe (Dante) | `r8169` | disabled (6.12.2026: EEE advertised for 100baseT/Full only, so not on at 1 Gb/s) | iemmixer |
+| the iemmixer box | enp1s0, RTL8168H PCIe (down) | `r8169` | disabled (6.12.2026; ON, enabled - inactive, at the 20.11 read) | iemmixer |
 | companion-snv | enp2s0, RTL8168H PCIe | `r8169` | not supported | presenter |
 | the PP presenter PC | enp2s0, RTL8168H PCIe | `r8169` | disabled (on until presenter#988 turned it off, 20.11.2026) | presenter |
 | the PP presenter PC | enp1s0, RTL8168 PCIe (down) | `r8169` | disabled | presenter |
@@ -66,6 +66,8 @@ Every reachable rig PC, every wired NIC, read through the fleet MCP (Windows `Ge
 EEE on, by owner project, to turn off persistently and prove with the checker: **dasio** (mbc's RTL8156B, one of its FAILs since version 1; off since, dasio peer 25.11 pc-profile), **camera-box** (stream-snv's onboard RTL8168, the SNV editing PC's RTL8168, the PP editing PC's RTL8125 and RTL8168: all four down onboard NICs), **iemmixer** (the iemmixer box's second RTL8168H, down). songplayer and presenter pass. The checkers at version 3, run read-only: resolume-snv exit 0 (1 wired NIC, 0 FAIL; the Intel one is Not Present), mbc exit 1 (`*EEE` and `EnableGreenEthernet` FAIL, `EEEMaxSupportSpeed` INFO), the iemmixer box exit 1 (enp1s0), the PP editing PC exit 1 (enp6s0, enp7s0; the ixgbe pair not supported, a PASS).
 
 **The re-scan of 30.11 and 1.12.2026** (read only, every reachable rig PC, #465): no reachable NIC has EEE on. The onboard NICs of stream-snv, the SNV editing PC and the PP editing PC read disabled now; FOH, dsg, mbc, resolume-snv, companion-snv, the PP presenter PC and the PP stream PC read off as before. The PP editing PC's ixgbe pair answers `Operation not supported` (not a proof of off). Not re-read: the iemmixer box and resolume-pp (unreachable through the fleet gateway).
+
+**The last two, 6.12.2026** (read only, #465): the iemmixer box (kernel 7.0.0-38-realtime, rtl8168h-2_0.0.2) reads `EEE status: disabled` on both RTL8168H, the down enp1s0 included, which read on at 20.11; resolume-pp's RTL8156B reads `*EEE`, `EEE`, `AdvancedEEE` and `EnableGreenEthernet` 0 (it came up at 2.5 Gbps full duplex after its 08:55 boot). With them, no rig PC reads EEE on.
 
 ## The file's shape
 
