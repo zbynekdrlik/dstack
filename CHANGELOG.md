@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.249
+
+- **Test: a Windows CI test no longer fails when its writer thread starts late.** `stream::split::worst::tests::a_take_never_mixes_two_drains_under_a_concurrent_writer` took 200 000 times and failed when the writer had not run once by then (main CI after PR #540: "no take saw a drain (1 written)" on a busy 2-vCPU Windows runner). It now takes at least 200 000 times and on until a take saw a drain, within 10 s, so a writer that never writes still fails.
+- **Who changed a subscription (#533).** A controller that re-patches one of our devices is now named in the device's log. `RX subscription changed` comes from the ARC server, one line per changed RX channel, with `peer` (the request's IP:port, the only identity the ARC request carries), `op` (`0x3010` subscribe, `0x3014` netaudio's unsubscribe, `0x1001` a rename that moved our own RX), `channel` (from 1), `from` and `to` (`<tx channel>@<tx device>`, `-` for none). An unsubscribe is the same line with `to=-`: the handlers' old `RX subscription changed` (seq, channel, subscribed) and `RX unsubscribed` lines are now DEBUG `RX subscription set` / `RX unsubscribed`. The state before is kept only for those three opcodes.
+- **dlisten on a headless Linux box (#539):** `docs/dlisten-headless-linux.md` covers the systemd unit (writable state and log under `StateDirectory=` for a read-only root, `--iface` on the Dante leg, `--output plughw:CARD=<id>` by the card's stable name, `Restart=always` for a late lease), and how to find the output and check a run.
+- **No latency change.** Consumers: nothing to port. dcontroller: a re-patch of a dstack device (obs, intercom, dlisten, dasio) names the controller in that device's log from this version on.
+
 ## 0.6.248
 
 - **The device warns when its Dante leg's NIC carries heavy other traffic (#425).** A Dante VLAN on a NIC that also carries video showed nothing in the leg's own counters: resolume-pp's NDI (209.5 Mbit/s beside 5.9 of Dante, #425) delayed its Dante sends 6-9 ms, and stream-pp's program video (~570 Mbit/s, #408) dropped Dante RX, both found only by a manual read after the loss.

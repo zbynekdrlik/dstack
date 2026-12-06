@@ -117,6 +117,7 @@ pub mod gaps;
 mod multicast;
 mod settings;
 mod v289;
+mod who;
 mod writes;
 
 use channels::{
@@ -619,7 +620,24 @@ pub async fn serve<F: Flows>(
                 requests.received(PORT, peer.ip(), header_op(&buf[..n]));
                 let (outcome, moved) = {
                     let mut device = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    // Kept for the change lines, who changed what (#533):
+                    // only for the requests that can change a subscription.
+                    let op1 = header_op(&buf[..n]);
+                    let before = who::can_change(op1).then(|| device.state.subscriptions.clone());
                     let outcome = answer(&mut device, flows.as_ref(), &buf[..n]);
+                    if let (Some(before), ArcOutcome::Changed(_, c)) = (&before, &outcome) {
+                        let op = format!("{op1:#06x}");
+                        for ch in who::sub_changes(before, &device.state.subscriptions, &c.subscriptions) {
+                            info!(
+                                peer = %peer,
+                                op = %op,
+                                channel = ch.channel,
+                                from = %ch.from,
+                                to = %ch.to,
+                                "RX subscription changed"
+                            );
+                        }
+                    }
                     if let ArcOutcome::Changed(_, c) = &outcome
                         && c.device_renamed
                     {

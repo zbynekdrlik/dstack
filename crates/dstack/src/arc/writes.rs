@@ -129,11 +129,12 @@ pub(super) fn subscribe_items(
         };
         let made = sub.is_some();
         if set_subscription(state, cfg, rx, sub) && !changed.contains(&rx) {
-            info!(
+            // The change line with its peer is the server's (`who`, #533).
+            debug!(
                 seq = h.seq,
                 channel = id,
                 subscribed = made,
-                "RX subscription changed"
+                "RX subscription set"
             );
             changed.push(rx);
         }
@@ -159,7 +160,7 @@ pub(super) fn unsubscribe(
         .checked_sub(1)
         .filter(|&rx| set_subscription(state, cfg, rx, None));
     if changed.is_some() {
-        info!(seq = h.seq, channel, "RX unsubscribed");
+        debug!(seq = h.seq, channel, "RX unsubscribed");
     }
     subscribed(h, changed.into_iter().collect())
 }
