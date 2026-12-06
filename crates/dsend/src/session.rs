@@ -110,10 +110,10 @@ struct FarSink {
     /// `--ip`/`--iface` (None: the default route's address), looked up
     /// again every wake once the address sent from is gone.
     place: Option<Place>,
-    /// The counts at the last status, and how much they grew in the second
-    /// before it (the log line's too).
-    last: Counts,
-    grew: Counts,
+    /// The status's last second (the log line's too).
+    second: far::Second,
+    /// The address the thread was asked to move to, while it still tries.
+    requested: Option<IpAddr>,
     /// The address lookup's error logged last (logged once until it
     /// changes or a lookup works).
     lookup_error: Option<String>,
@@ -221,6 +221,9 @@ fn open<P>(
 /// failure is logged at once, then once a minute.
 fn bridge_addr(host: &str, port: u16, mut waiting: impl FnMut()) -> SocketAddr {
     let mut tries: u32 = 0;
+    // A lookup with no name service can take seconds: the status says
+    // what the start waits for before the first one.
+    waiting();
     loop {
         match far::resolve(host, port) {
             Ok(a) => return a,
@@ -318,7 +321,7 @@ fn start_dante(
 /// as a Dante device waits for its place), the bridge's address (looked up
 /// until found), the first capture, then the far thread. While it waits,
 /// its status says so ([`write_waiting`]), so dtray shows the far sender
-/// waiting, not stopped.
+/// waiting, not stopped; a start that fails removes that status.
 fn start_far(
     o: &Options,
     bridge: &str,
@@ -326,9 +329,26 @@ fn start_far(
     state: &Path,
     first: &First<'_>,
 ) -> Result<Started, String> {
-    let (host, port) = cli::bridge_parts(bridge)?;
     let status = far::status_path(state);
-    let waiting = |what: &str| write_waiting(name, bridge, &status, what);
+    let started = start_far_on(o, bridge, name, &status, first);
+    if started.is_err()
+        && let Err(e) = far::remove_status(&status)
+    {
+        tracing::warn!(file = %status.display(), "dsend: the far status: {e}");
+    }
+    started
+}
+
+/// [`start_far`] with its status file `status`.
+fn start_far_on(
+    o: &Options,
+    bridge: &str,
+    name: &str,
+    status: &Path,
+    first: &First<'_>,
+) -> Result<Started, String> {
+    let (host, port) = cli::bridge_parts(bridge)?;
+    let waiting = |what: &str| write_waiting(name, bridge, status, what);
     let bind = match &o.place {
         Some(p) => {
             let found = dstack::daemon::wait_for_interface(p, dstack::host::interfaces, |d| {
@@ -369,10 +389,10 @@ fn start_far(
         name: name.to_string(),
         bridge: bridge.to_string(),
         to,
-        status,
+        status: status.to_path_buf(),
         place: o.place.clone(),
-        last: Counts::default(),
-        grew: Counts::default(),
+        second: far::Second::default(),
+        requested: None,
         lookup_error: None,
         unwritten: false,
     });
@@ -566,7 +586,8 @@ impl Session {
         let looked = dstack::host::interfaces()
             .map_err(|e| format!("the PC's addresses: {e}"))
             .and_then(|addrs| {
-                let held = addrs.iter().any(|a| IpAddr::V4(a.ip) == from);
+                let ips: Vec<_> = addrs.iter().map(|a| a.ip).collect();
+                let held = far::held(from, &ips);
                 // Looked up only once the address is gone.
                 let found = match (held, &f.place) {
                     (true, _) => None,
@@ -587,7 +608,9 @@ impl Session {
                 None
             }
         };
-        if let Some(ip) = to {
+        // Asked once: while the thread still tries it, it is not asked
+        // (or logged) again.
+        if let Some(ip) = far::request(&mut f.requested, from, to) {
             tracing::warn!(from = %from, to = %ip, "dsend: the address sent from is gone: the far stream goes from the new one (a new stream)");
             if let Err(e) = f.far.rebind(ip) {
                 tracing::warn!("dsend: {e}");
@@ -601,12 +624,13 @@ impl Session {
             return;
         };
         let reading = f.far.reading();
-        let grew = reading.counts.since(f.last);
+        let mut second = f.second;
+        let grew = second.tick(reading.counts);
         let text = self.far_view(f, &reading, grew, far::status_json);
         let Sink::Far(f) = &mut self.sink else {
             return;
         };
-        (f.last, f.grew) = (reading.counts, grew);
+        f.second = second;
         match far::write_status(&f.status, &text) {
             Ok(()) => f.unwritten = false,
             Err(e) => {
@@ -759,7 +783,7 @@ impl Session {
             }
             // The second before the last status: the same counts the status
             // file shows.
-            Sink::Far(f) => self.far_view(f, &f.far.reading(), f.grew, far::line),
+            Sink::Far(f) => self.far_view(f, &f.far.reading(), f.second.grew(), far::line),
         }
     }
 

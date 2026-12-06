@@ -85,6 +85,53 @@ pub fn rebind_to(current: IpAddr, held: bool, found: Option<Ipv4Addr>) -> Option
     (found != current).then_some(found)
 }
 
+/// Whether `from`, the address the stream is sent from, is still one of
+/// the PC's `addrs` (an address still listed on a link that is down counts
+/// as held: the PC's list carries no link state).
+pub fn held(from: IpAddr, addrs: &[Ipv4Addr]) -> bool {
+    addrs.iter().any(|&a| IpAddr::V4(a) == from)
+}
+
+/// The move the session asks of the far thread now: `to`
+/// ([`rebind_to`]'s answer) unless it is the move already asked
+/// (`requested`), which the thread is still trying; a move the thread made
+/// (`from` is it) is no longer pending. `requested` follows.
+pub fn request(requested: &mut Option<IpAddr>, from: IpAddr, to: Option<IpAddr>) -> Option<IpAddr> {
+    if *requested == Some(from) {
+        *requested = None;
+    }
+    let to = to?;
+    if *requested == Some(to) {
+        return None;
+    }
+    *requested = Some(to);
+    Some(to)
+}
+
+/// The status's last second: the counts at the last status and how much
+/// they grew in the second before it. The 10 s log line reads the same
+/// [`Second::grew`] the status was written with, never a recount (which,
+/// right after the status, reads 0).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Second {
+    last: Counts,
+    grew: Counts,
+}
+
+impl Second {
+    /// A status at the counts `now`: how much they grew since the last.
+    pub fn tick(&mut self, now: Counts) -> Counts {
+        self.grew = now.since(self.last);
+        self.last = now;
+        self.grew
+    }
+
+    /// The last status's growth.
+    pub fn grew(&self) -> Counts {
+        self.grew
+    }
+}
+
 /// Whether the error `now` (`None`: none) is logged: only when it is not
 /// the one logged last (`last`), which it becomes; no error clears it, so
 /// the same error after a success is logged again.

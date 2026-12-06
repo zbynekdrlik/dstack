@@ -421,3 +421,58 @@ fn a_waiting_start_says_what_it_waits_for_and_warns() {
     assert_eq!(json["line"], "waiting for the default route");
     assert_eq!(json["state"], "warn");
 }
+
+#[test]
+fn an_address_is_held_while_the_pc_lists_it() {
+    let from = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 5));
+    let addrs = [Ipv4Addr::new(198, 51, 100, 7), Ipv4Addr::new(192, 0, 2, 5)];
+    assert!(held(from, &addrs));
+    assert!(!held(from, &addrs[..1]));
+    assert!(!held(from, &[]));
+    assert!(!held(IpAddr::V6(Ipv6Addr::LOCALHOST), &addrs));
+}
+
+#[test]
+fn a_move_is_asked_once_while_the_thread_tries_it() {
+    let ip = |d| IpAddr::V4(Ipv4Addr::new(192, 0, 2, d));
+    let mut requested = None;
+    // Nothing to move: nothing asked.
+    assert_eq!(request(&mut requested, ip(1), None), None);
+    assert_eq!(requested, None);
+    // Asked once; the same answer while the thread still sends from the
+    // old address is not asked again.
+    assert_eq!(request(&mut requested, ip(1), Some(ip(2))), Some(ip(2)));
+    assert_eq!(requested, Some(ip(2)));
+    assert_eq!(request(&mut requested, ip(1), Some(ip(2))), None);
+    assert_eq!(request(&mut requested, ip(1), Some(ip(2))), None);
+    // Another address: asked.
+    assert_eq!(request(&mut requested, ip(1), Some(ip(3))), Some(ip(3)));
+    // The thread moved: the request is done, and a later move to the
+    // same address is asked again.
+    assert_eq!(request(&mut requested, ip(3), None), None);
+    assert_eq!(requested, None);
+    assert_eq!(request(&mut requested, ip(4), Some(ip(3))), Some(ip(3)));
+}
+
+#[test]
+fn the_log_line_reads_the_second_the_status_was_written_with() {
+    let mut s = Second::default();
+    assert_eq!(s.grew(), Counts::default());
+    assert_eq!(s.tick(counts(10)), counts(10));
+    // Read again (the 10 s line, right after the status): the same second,
+    // never a recount of 0.
+    assert_eq!(s.grew(), counts(10));
+    assert_eq!(s.grew(), counts(10));
+    assert_eq!(
+        s.tick(counts(30)),
+        Counts {
+            packets: 20,
+            resent: 20,
+            unavailable: 20,
+            nacks: 20,
+            send_errors: 20,
+        }
+    );
+    assert_eq!(s.grew().packets, 20);
+    assert_eq!(s.tick(counts(30)), Counts::default());
+}
