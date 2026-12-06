@@ -8,33 +8,30 @@ const FIXTURE: &str = include_str!("sender.far.json");
 /// The fixture's `unix_ms`.
 const WRITTEN: u64 = 1_765_000_000_123;
 
-fn os(s: &str) -> Option<OsString> {
-    Some(OsString::from(s))
-}
-
+/// dsend's state folder (`dstack_endpoint::cli::state_path`'s parent):
+/// dsend's `the_state_folder_is_the_one_dtray_reads` checks the same table.
 #[test]
 fn the_folder_is_dsend_s_state_folder() {
-    let t = PathBuf::from("/t");
-    assert_eq!(
-        dir_for(true, os("C:\\L"), os("/x"), os("/h"), t.clone()),
-        PathBuf::from("C:\\L").join("dstack").join("dsend")
-    );
-    assert_eq!(
-        dir_for(false, os("C:\\L"), os("/x"), os("/h"), t.clone()),
-        PathBuf::from("/x/dstack/dsend")
-    );
-    assert_eq!(
-        dir_for(false, None, os(""), os("/h"), t.clone()),
-        PathBuf::from("/h/.local/state/dstack/dsend")
-    );
-    assert_eq!(
-        dir_for(true, os(""), None, None, t.clone()),
-        PathBuf::from("/t/dstack/dsend")
-    );
-    assert_eq!(
-        dir_for(false, None, None, None, t),
-        PathBuf::from("/t/dstack/dsend")
-    );
+    let table: Value = serde_json::from_str(include_str!("state_dirs.json")).unwrap();
+    let cases = table.as_array().unwrap();
+    assert!(cases.len() >= 5);
+    let os = |v: &Value| v.as_str().map(OsString::from);
+    for c in cases {
+        let got = dir_for(
+            c["windows"].as_bool().unwrap(),
+            os(&c["local_app_data"]),
+            os(&c["xdg_state_home"]),
+            os(&c["home"]),
+            PathBuf::from(c["temp"].as_str().unwrap()),
+        );
+        let want: PathBuf = c["dir"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap())
+            .collect();
+        assert_eq!(got, want, "{c}");
+    }
 }
 
 fn fixture() -> Sender {

@@ -387,7 +387,7 @@ fn bridge_takes_host_and_port() {
     assert_eq!(o.bridge.as_deref(), Some("192.0.2.10:7000"));
     assert_eq!(o.place, Some(Place::Ip("192.0.2.5".parse().unwrap())));
     assert_eq!(bridge_parts("bridge.lan:7000"), Ok(("bridge.lan", 7000)));
-    assert_eq!(bridge_parts("[fd00::1]:65535"), Ok(("fd00::1", 65535)));
+    assert_eq!(bridge_parts("bridge.lan:65535"), Ok(("bridge.lan", 65535)));
     assert_eq!(bridge_parts("192.0.2.10:1"), Ok(("192.0.2.10", 1)));
 }
 
@@ -400,9 +400,6 @@ fn bridge_refuses_what_is_no_host_and_port() {
         "192.0.2.10:65536",
         "192.0.2.10:x",
         ":7000",
-        "fd00::1:7000",
-        "[fd00::1:7000",
-        "[]:7000",
         "a b:7000",
     ] {
         let e = bridge_parts(bad).expect_err(bad);
@@ -413,6 +410,10 @@ fn bridge_refuses_what_is_no_host_and_port() {
         );
     }
     assert_eq!(error("--bridge"), "--bridge needs a value");
+    for v6 in ["[fd00::1]:7000", "fd00::1:7000", "[fd00::1:7000", "x]:7000"] {
+        let e = bridge_parts(v6).expect_err(v6);
+        assert!(e.contains("an IPv6 bridge cannot be reached"), "{v6}: {e}");
+    }
 }
 
 #[test]

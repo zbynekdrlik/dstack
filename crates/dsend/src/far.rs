@@ -15,24 +15,33 @@
 //!   No converter and no player on this path: the stream goes at the
 //!   capture's own rate, and the bridge's app-clock bridge follows the
 //!   sender's clock into Dante.
-//! - Another capture (an output chosen in dtray, a reopen after a stall)
-//!   is handed to the thread ([`Far::feed`]) and starts a new stream (a
-//!   new `Sender`, a new stream id), which the bridge counts and buffers
-//!   again. The counts ([`Counts`]) add up over the streams.
+//! - Another capture (a reopen after a stall, a changed output format) is
+//!   handed to the thread ([`Far::feed`]) and starts a new stream (a new
+//!   `Sender`, a new stream id), which the bridge counts and buffers
+//!   again. The counts ([`Counts`]) add up over the streams. A far dsend
+//!   has no Dante device, so dtray's Output menu cannot reach it: its
+//!   output is `--output`'s or the saved choice.
 //! - The UDP socket binds the default route's address (`--ip` or
-//!   `--iface` name another), so it works with no Dante leg.
+//!   `--iface` name another), so it works with no Dante leg. The session
+//!   looks the address up again every second; when it moved (another
+//!   Wi-Fi, a new lease) the thread binds the new one ([`Far::rebind`],
+//!   [`rebind_to`]), a new stream too. A change the thread cannot make yet
+//!   (the socket refused) waits and is tried at every wake, warned once
+//!   ([`Next`]).
 //! - The status ([`status_json`], [`line`](fn@line)) goes once a second to
 //!   `<state file>.far.json` ([`status_path`], [`write_status`]: written,
 //!   then renamed over), which dtray reads, and into the log every 10 s.
-//!   A clean stop removes the file, so a file left behind is a dsend that
-//!   died (dtray shows it as stopped once it is 5 s old).
+//!   A clean stop (Ctrl+C) removes the file; a run that ends on an error,
+//!   or a dsend killed, leaves it, and dtray shows it as stopped (red) once
+//!   it is 5 s old, until dsend runs again with that state file.
 //!
 //! The thread loop is glue (`far/run.rs`, out of the mutation gate,
 //! proven by `tests/far_path.rs`); every decision it makes is a function
 //! here, each unit-tested.
 
+use std::ffi::OsString;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -60,6 +69,68 @@ pub const STATUS_VERSION: u64 = 1;
 /// of them, at most [`CHUNK`] at once (0: nothing to pop).
 pub fn next_pop(held: usize) -> usize {
     held.min(CHUNK)
+}
+
+/// The address the stream should be sent from now, when it is not
+/// `current`: the place's address `found` by the session's lookup (`None`
+/// while there is none: no change, the sends fail and are counted).
+pub fn rebind_to(current: IpAddr, found: Option<Ipv4Addr>) -> Option<IpAddr> {
+    let found = IpAddr::V4(found?);
+    (found != current).then_some(found)
+}
+
+/// The changes waiting for the far thread's next stream: the newest
+/// capture handed over, the newest address to send from, and whether a
+/// refused try was warned (once until one is made).
+#[derive(Debug)]
+pub struct Next<F> {
+    feed: Option<F>,
+    bind: Option<IpAddr>,
+    warned: bool,
+}
+
+impl<F> Default for Next<F> {
+    fn default() -> Self {
+        Next {
+            feed: None,
+            bind: None,
+            warned: false,
+        }
+    }
+}
+
+impl<F> Next<F> {
+    /// A capture handed over: the newest wins.
+    pub fn feed(&mut self, f: F) {
+        self.feed = Some(f);
+    }
+
+    /// An address to send from: the newest wins.
+    pub fn bind(&mut self, ip: IpAddr) {
+        self.bind = Some(ip);
+    }
+
+    /// Whether a new stream is due.
+    pub fn due(&self) -> bool {
+        self.feed.is_some() || self.bind.is_some()
+    }
+
+    /// The capture and the address waiting (`None`: the current one stays).
+    pub fn waiting(&self) -> (Option<&F>, Option<IpAddr>) {
+        (self.feed.as_ref(), self.bind)
+    }
+
+    /// The new stream was made of what waits: takes it.
+    pub fn made(&mut self) -> (Option<F>, Option<IpAddr>) {
+        self.warned = false;
+        (self.feed.take(), self.bind.take())
+    }
+
+    /// The new stream was refused: what waits stays for the next try;
+    /// true for the first refusal since the last stream made (warn it).
+    pub fn refused(&mut self) -> bool {
+        !std::mem::replace(&mut self.warned, true)
+    }
 }
 
 /// The first IPv4 address of `found` (a looked-up `--bridge`): the stream
@@ -161,11 +232,12 @@ pub struct FarView<'a> {
     pub unix_ms: u64,
 }
 
-/// The status's `state`: `warn` while the capture stopped, or when a send
-/// failed or a NACK asked a packet no longer kept in the last second;
-/// else `ok`.
+/// The status's `state`: `warn` while the capture stopped, or when in the
+/// last second nothing was sent (a new stream refused: the thread still
+/// on a capture that stopped), a send failed or a NACK asked a packet no
+/// longer kept; else `ok`.
 pub fn state(v: &FarView<'_>) -> &'static str {
-    if !v.capturing || v.grew.send_errors > 0 || v.grew.unavailable > 0 {
+    if !v.capturing || v.grew.packets == 0 || v.grew.send_errors > 0 || v.grew.unavailable > 0 {
         "warn"
     } else {
         "ok"
@@ -173,12 +245,13 @@ pub fn state(v: &FarView<'_>) -> &'static str {
 }
 
 /// dtray's line: `<output> (48000 Hz) to <bridge>: capturing, resent 3,
-/// unavailable 0, send errors 0`.
+/// unavailable 0, send errors 0` (`no capture` while the capture stopped,
+/// `capturing, nothing sent` when no datagram went in the last second).
 pub fn short_line(v: &FarView<'_>) -> String {
-    let capture = if v.capturing {
-        "capturing"
-    } else {
-        "no capture"
+    let capture = match (v.capturing, v.grew.packets) {
+        (false, _) => "no capture",
+        (true, 0) => "capturing, nothing sent",
+        (true, _) => "capturing",
     };
     format!(
         "{} ({} Hz) to {}: {capture}, resent {}, unavailable {}, send errors {}",
@@ -242,10 +315,18 @@ pub fn status_path(state: &Path) -> PathBuf {
     state.with_extension(STATUS_EXTENSION)
 }
 
-/// Writes `text` to `path` whole: into `<path>.tmp`, then renamed over
+/// The file a status is written to before it is renamed over `path`:
+/// `<path>.tmp`.
+pub fn tmp_path(path: &Path) -> PathBuf {
+    let mut name = OsString::from(path.as_os_str());
+    name.push(".tmp");
+    PathBuf::from(name)
+}
+
+/// Writes `text` to `path` whole: into [`tmp_path`], then renamed over
 /// `path`, so a reader never sees half a file.
 pub fn write_status(path: &Path, text: &str) -> io::Result<()> {
-    let tmp = path.with_extension(format!("{STATUS_EXTENSION}.tmp"));
+    let tmp = tmp_path(path);
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, path)
 }

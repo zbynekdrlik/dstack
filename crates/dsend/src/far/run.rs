@@ -14,7 +14,7 @@ use dstack_endpoint::fifo::Fifo;
 use dstack_far::send::{SendStats, Sender};
 use dstack_far::wire::CHANNELS;
 
-use super::{CHUNK, Counts, WAKE, next_pop, pack};
+use super::{CHUNK, Counts, Next, WAKE, next_pop, pack};
 
 /// A capture the far thread sends: its FIFO (the endpoint's channels) and
 /// rate.
@@ -22,6 +22,14 @@ use super::{CHUNK, Counts, WAKE, next_pop, pack};
 pub struct Feed {
     pub fifo: Arc<Fifo>,
     pub in_rate: u32,
+}
+
+/// A change handed to the thread: a new capture, or a new address to send
+/// from. Either starts a new stream.
+#[derive(Debug)]
+enum Change {
+    Feed(Feed),
+    Bind(IpAddr),
 }
 
 /// What the status reads of the thread.
@@ -48,7 +56,7 @@ pub struct Reading {
 /// The far thread (the module doc of `far`). Dropping it stops the
 /// thread as [`Far::stop`] does.
 pub struct Far {
-    feeds: Tx<Feed>,
+    changes: Tx<Change>,
     sending: Arc<Mutex<Sending>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -94,7 +102,7 @@ impl Far {
     pub fn start(bind: IpAddr, bridge: SocketAddr, first: Feed) -> Result<Far, String> {
         let sending = Arc::new(Mutex::new(Sending::default()));
         let sender = new_sender(bind, bridge, first.in_rate, &sending)?;
-        let (feeds, inbox) = mpsc::channel();
+        let (changes, inbox) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
             let (sending, stop) = (Arc::clone(&sending), Arc::clone(&stop));
@@ -105,7 +113,7 @@ impl Far {
         };
         tracing::info!(%bind, %bridge, "dsend: far mode, sending the capture to the far bridge");
         Ok(Far {
-            feeds,
+            changes,
             sending,
             stop,
             thread: Some(thread),
@@ -115,8 +123,18 @@ impl Far {
     /// Hands a new capture to the thread: it starts a new stream at its
     /// next wake.
     pub fn feed(&self, feed: Feed) -> Result<(), String> {
-        self.feeds
-            .send(feed)
+        self.change(Change::Feed(feed))
+    }
+
+    /// Sends from `bind` from now on (the address moved): a new stream at
+    /// the thread's next wake.
+    pub fn rebind(&self, bind: IpAddr) -> Result<(), String> {
+        self.change(Change::Bind(bind))
+    }
+
+    fn change(&self, c: Change) -> Result<(), String> {
+        self.changes
+            .send(c)
             .map_err(|_| "the far thread ended".to_string())
     }
 
@@ -144,8 +162,15 @@ impl Far {
 
     fn halt(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        if let Some(t) = self.thread.take()
+            && let Err(panic) = t.join()
+        {
+            let why = panic
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "no message".to_string());
+            tracing::error!("dsend: the far thread panicked: {why}");
         }
     }
 }
@@ -156,47 +181,48 @@ impl Drop for Far {
     }
 }
 
-/// The thread: every [`WAKE`] the newest capture handed over (a new
-/// stream), then everything its FIFO holds sent, then the NACKs answered.
+/// The thread: every [`WAKE`] the changes handed over (a new stream, of
+/// the newest capture and address), then everything the FIFO holds sent,
+/// then the NACKs answered.
 fn run(
-    bind: IpAddr,
+    mut bind: IpAddr,
     bridge: SocketAddr,
     mut sender: Sender,
     first: Feed,
-    inbox: &Receiver<Feed>,
+    inbox: &Receiver<Change>,
     sending: &Mutex<Sending>,
     stop: &AtomicBool,
 ) {
     let mut feed = first;
-    let mut pending: Option<Feed> = None;
-    let mut warned = false;
+    let mut next: Next<Feed> = Next::default();
     let mut block = vec![0.0f64; CHUNK * feed.fifo.channels()];
     let mut out: Vec<f32> = Vec::with_capacity(CHUNK * CHANNELS);
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(WAKE);
-        // The newest capture handed over wins.
-        while let Ok(f) = inbox.try_recv() {
-            pending = Some(f);
+        while let Ok(c) = inbox.try_recv() {
+            match c {
+                Change::Feed(f) => next.feed(f),
+                Change::Bind(ip) => next.bind(ip),
+            }
         }
-        if let Some(f) = pending.take() {
-            match new_sender(bind, bridge, f.in_rate, sending) {
+        if next.due() {
+            let (f, b) = next.waiting();
+            let (to_bind, rate) = (b.unwrap_or(bind), f.unwrap_or(&feed).in_rate);
+            match new_sender(to_bind, bridge, rate, sending) {
                 Ok(s) => {
-                    tracing::info!(
-                        stream = s.stream(),
-                        in_rate = f.in_rate,
-                        "dsend: a new far stream"
-                    );
+                    tracing::info!(stream = s.stream(), in_rate = rate, bind = %to_bind, "dsend: a new far stream");
                     sender = s;
-                    block.resize(CHUNK * f.fifo.channels(), 0.0);
-                    feed = f;
-                    warned = false;
+                    bind = to_bind;
+                    if let (Some(f), _) = next.made() {
+                        block.resize(CHUNK * f.fifo.channels(), 0.0);
+                        feed = f;
+                    }
                 }
+                // Tried again at the next wake; the old stream goes on.
                 Err(e) => {
-                    // Tried again at the next wake; the old stream goes on.
-                    if !std::mem::replace(&mut warned, true) {
+                    if next.refused() {
                         tracing::warn!("dsend: {e}");
                     }
-                    pending = Some(f);
                 }
             }
         }

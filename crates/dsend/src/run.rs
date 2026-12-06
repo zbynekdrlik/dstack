@@ -80,6 +80,6 @@ pub fn run(o: &Options) -> Result<(), String> {
             Err(RecvTimeoutError::Disconnected) => break Ok(()),
         }
     };
-    session.stop();
+    session.stop(result.is_ok());
     result
 }

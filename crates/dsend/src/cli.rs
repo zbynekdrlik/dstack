@@ -208,17 +208,17 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
 }
 
 /// The host and port of `--bridge`'s `<host:port>` (dstack #543): the host
-/// a name or an IPv4 address, an IPv6 address in brackets
-/// (`[fd00::1]:7000`), the port 1 to 65535. The host is looked up at the
-/// start, not here.
+/// a name or an IPv4 address (the stream is sent from an IPv4 address, so
+/// an IPv6 one is refused), the port 1 to 65535. The host is looked up at
+/// the start, not here.
 pub fn bridge_parts(value: &str) -> Result<(&str, u16), String> {
     let bad = || format!("{BRIDGE_FLAG} {value:?}: give <host:port>, e.g. 192.0.2.10:7000");
     let (host, port) = value.rsplit_once(':').ok_or_else(bad)?;
-    let host = match host.strip_prefix('[') {
-        Some(inner) => inner.strip_suffix(']').ok_or_else(bad)?,
-        None if host.contains(':') => return Err(bad()),
-        None => host,
-    };
+    if host.contains([':', '[', ']']) {
+        return Err(format!(
+            "{BRIDGE_FLAG} {value:?}: an IPv6 bridge cannot be reached (the stream is sent from IPv4): give <host:port> with an IPv4 address or a name"
+        ));
+    }
     if host.is_empty() || host.chars().any(char::is_whitespace) {
         return Err(bad());
     }

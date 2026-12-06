@@ -1,0 +1,7 @@
+[
+  {"windows": true, "local_app_data": "C:\\L", "xdg_state_home": "/x", "home": "/h", "temp": "/t", "dir": ["C:\\L", "dstack", "dsend"]},
+  {"windows": false, "local_app_data": "C:\\L", "xdg_state_home": "/x", "home": "/h", "temp": "/t", "dir": ["/x", "dstack", "dsend"]},
+  {"windows": false, "local_app_data": null, "xdg_state_home": "", "home": "/h", "temp": "/t", "dir": ["/h", ".local", "state", "dstack", "dsend"]},
+  {"windows": true, "local_app_data": "", "xdg_state_home": null, "home": null, "temp": "/t", "dir": ["/t", "dstack", "dsend"]},
+  {"windows": false, "local_app_data": null, "xdg_state_home": null, "home": null, "temp": "/t", "dir": ["/t", "dstack", "dsend"]}
+]

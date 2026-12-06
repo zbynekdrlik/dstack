@@ -11,8 +11,8 @@
 //! capture's tone (sample-exact apart from the fixed delay), the bridge
 //! must have nothing concealed or too late, and the far thread's counts
 //! must show the relay's losses resent. Then a new capture is handed
-//! over: the thread starts a new stream, which the bridge takes as a
-//! restart. On loopback and the system clock (`.claude/rules/tests.md`),
+//! over, and then a new address to send from: each starts a new stream,
+//! which the bridge takes as a restart. On loopback and the system clock (`.claude/rules/tests.md`),
 //! the shape of `dstack-far/tests/whole_path.rs`.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
@@ -238,13 +238,13 @@ fn dsend_s_far_thread_carries_the_capture_into_the_bridge_s_dante_device_sample_
     let sent = far.reading();
     let first_stream = sent.stream;
 
-    // A new capture (an output chosen in dtray): a new stream, which the
+    // A new capture (a reopen after a stall): a new stream, which the
     // bridge takes as another run.
     let restarts_before = after.far.counts.restarts;
     let next = Arc::new(fifo_for(2, RATE));
     next.push_with(10 * PACKET, |_, _| 0.25);
     far.feed(Feed {
-        fifo: next,
+        fifo: Arc::clone(&next),
         in_rate: RATE,
     })
     .expect("the far thread takes a new capture");
@@ -254,6 +254,19 @@ fn dsend_s_far_thread_carries_the_capture_into_the_bridge_s_dante_device_sample_
     }
     let restarts = bridge.status().far.counts.restarts - restarts_before;
     let switched = far.reading();
+    // The address moved (another network): the next stream is sent from
+    // the new one, and the bridge takes it as another run too.
+    let moved = Ipv4Addr::new(127, 0, 0, 2);
+    let restarts_before = bridge.status().far.counts.restarts;
+    far.rebind(IpAddr::V4(moved))
+        .expect("the far thread takes a new address");
+    next.push_with(10 * PACKET, |_, _| 0.25);
+    let end = Instant::now() + Duration::from_secs(5);
+    while bridge.status().far.counts.restarts == restarts_before && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let rebound = bridge.status().far.counts.restarts - restarts_before;
+    let after_move = far.reading();
     assert!(!far.ended());
 
     stop.store(true, Ordering::Relaxed);
@@ -314,4 +327,7 @@ fn dsend_s_far_thread_carries_the_capture_into_the_bridge_s_dante_device_sample_
         "{switched:?}"
     );
     assert_eq!(restarts, 1, "the bridge's restarts after the new stream");
+    assert_eq!(rebound, 1, "the bridge's restarts after the move");
+    assert_eq!(after_move.streams, 3, "{after_move:?}");
+    assert_eq!(after_move.from.map(|a| a.ip()), Some(IpAddr::V4(moved)));
 }

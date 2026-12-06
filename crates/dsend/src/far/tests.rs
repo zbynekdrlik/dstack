@@ -118,7 +118,10 @@ fn view<'a>() -> FarView<'a> {
             nacks: 2,
             send_errors: 0,
         },
-        grew: Counts::default(),
+        grew: Counts {
+            packets: 200,
+            ..Counts::default()
+        },
         overflows: 7,
         unix_ms: 1_765_000_000_123,
     }
@@ -138,6 +141,7 @@ fn the_state_warns_on_a_stopped_capture_a_failed_send_or_an_unkept_packet() {
     let grew = |c: Counts| state(&FarView { grew: c, ..view() });
     assert_eq!(
         grew(Counts {
+            packets: 200,
             send_errors: 1,
             ..Counts::default()
         }),
@@ -145,10 +149,21 @@ fn the_state_warns_on_a_stopped_capture_a_failed_send_or_an_unkept_packet() {
     );
     assert_eq!(
         grew(Counts {
+            packets: 200,
             unavailable: 1,
             ..Counts::default()
         }),
         "warn"
+    );
+    // Capturing, yet nothing sent in the last second (the thread still on
+    // a capture that stopped): a warning, never a green line.
+    assert_eq!(grew(Counts::default()), "warn");
+    assert_eq!(
+        grew(Counts {
+            packets: 1,
+            ..Counts::default()
+        }),
+        "ok"
     );
     // Packets, resends and NACKs are the path working.
     assert_eq!(
@@ -177,6 +192,21 @@ fn the_lines_name_the_output_the_bridge_and_the_counts() {
         ..view()
     };
     assert!(short_line(&stopped).contains(": no capture, "));
+    let silent = FarView {
+        grew: Counts::default(),
+        ..view()
+    };
+    assert!(
+        short_line(&silent).contains(": capturing, nothing sent, "),
+        "{}",
+        short_line(&silent)
+    );
+    // Not capturing wins over nothing sent.
+    let both = FarView {
+        capturing: false,
+        ..silent
+    };
+    assert!(short_line(&both).contains(": no capture, "));
 }
 
 #[test]
@@ -246,6 +276,11 @@ fn the_status_file_sits_beside_the_state_file() {
 fn the_status_is_written_whole_and_removed() {
     let dir = tempfile::tempdir().unwrap();
     let path = status_path(&dir.path().join("nb-dsend.toml"));
+    assert_eq!(
+        tmp_path(&path),
+        dir.path().join("nb-dsend.far.json.tmp"),
+        "dtray's tests name this file as one to skip"
+    );
     write_status(&path, "{\"a\":1}").unwrap();
     write_status(&path, "{\"a\":2}").unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"a\":2}");
@@ -269,4 +304,84 @@ fn unix_ms_is_now() {
     let t = unix_ms_now();
     // After 2026-01-01 and before 2100.
     assert!((1_767_225_600_000..4_102_444_800_000).contains(&t), "{t}");
+}
+
+#[test]
+fn the_stream_moves_to_a_new_address_only() {
+    let now = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 5));
+    let other = Ipv4Addr::new(198, 51, 100, 7);
+    assert_eq!(rebind_to(now, Some(other)), Some(IpAddr::V4(other)));
+    assert_eq!(rebind_to(now, Some(Ipv4Addr::new(192, 0, 2, 5))), None);
+    // No address (no network): no change.
+    assert_eq!(rebind_to(now, None), None);
+}
+
+#[test]
+fn the_next_stream_takes_the_newest_capture_and_address() {
+    let mut n: Next<u32> = Next::default();
+    assert!(!n.due());
+    assert_eq!(n.waiting(), (None, None));
+    n.feed(1);
+    n.feed(2);
+    assert!(n.due());
+    assert_eq!(n.waiting(), (Some(&2), None));
+    let ip = |d| IpAddr::V4(Ipv4Addr::new(192, 0, 2, d));
+    n.bind(ip(1));
+    n.bind(ip(2));
+    assert_eq!(n.waiting(), (Some(&2), Some(ip(2))));
+    assert_eq!(n.made(), (Some(2), Some(ip(2))));
+    assert!(!n.due());
+    // An address alone is due too, and a capture alone.
+    n.bind(ip(3));
+    assert!(n.due());
+    assert_eq!(n.made(), (None, Some(ip(3))));
+    n.feed(4);
+    assert!(n.due());
+    assert_eq!(n.made(), (Some(4), None));
+}
+
+#[test]
+fn a_refused_stream_waits_and_is_warned_once_until_one_is_made() {
+    let mut n: Next<u32> = Next::default();
+    n.feed(7);
+    assert!(n.refused(), "the first refusal is warned");
+    assert!(!n.refused());
+    assert!(!n.refused());
+    // What waits stays for the next try.
+    assert_eq!(n.waiting(), (Some(&7), None));
+    assert!(n.due());
+    assert_eq!(n.made(), (Some(7), None));
+    // A stream made: the next refusal is warned again.
+    n.feed(8);
+    assert!(n.refused());
+    assert!(!n.refused());
+}
+
+/// dsend's state folder, as dtray finds it (`dtray::far::dir_for`): both
+/// crates read this table, so the two rules cannot drift apart.
+#[test]
+fn the_state_folder_is_the_one_dtray_reads() {
+    let table: serde_json::Value =
+        serde_json::from_str(include_str!("../../../dtray/src/far/state_dirs.json")).unwrap();
+    let cases = table.as_array().unwrap();
+    assert!(cases.len() >= 5);
+    let os = |v: &serde_json::Value| v.as_str().map(std::ffi::OsString::from);
+    for c in cases {
+        let path = dstack_endpoint::cli::state_path(
+            c["windows"].as_bool().unwrap(),
+            crate::cli::APP,
+            "nb-dsend",
+            os(&c["local_app_data"]),
+            os(&c["xdg_state_home"]),
+            os(&c["home"]),
+            PathBuf::from(c["temp"].as_str().unwrap()),
+        );
+        let want: PathBuf = c["dir"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap())
+            .collect();
+        assert_eq!(path.parent(), Some(want.as_path()), "{c}");
+    }
 }
