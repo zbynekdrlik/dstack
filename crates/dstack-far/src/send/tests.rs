@@ -181,3 +181,31 @@ fn a_sender_resends_what_its_bridge_asks_on_the_wire() {
     assert_eq!(st.resent.load(Ordering::Relaxed), 1);
     assert_eq!(st.packets.load(Ordering::Relaxed), 2);
 }
+
+#[test]
+fn a_flood_never_holds_the_sender_past_its_read_bound() {
+    let bridge = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+    bridge
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let to = bridge.local_addr().unwrap();
+    let mut s = Sender::new(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0), to, 48_000).unwrap();
+    let from = s.local_addr().unwrap();
+    s.send(&frames(FRAMES, 0));
+    let mut buf = [0u8; 2048];
+    bridge.recv_from(&mut buf).unwrap();
+    // MAX_NACK_READS of junk from the bridge, then a NACK.
+    for _ in 0..MAX_NACK_READS {
+        bridge.send_to(b"junk", from).unwrap();
+    }
+    let mut nack = Vec::new();
+    wire::write_nack(&mut nack, s.stream(), &[Range { first: 0, count: 1 }]);
+    bridge.send_to(&nack, from).unwrap();
+    // Loopback delivers in order: wait until the NACK is queued.
+    std::thread::sleep(Duration::from_millis(50));
+    s.serve_nacks();
+    assert_eq!(s.stats().nacks.load(Ordering::Relaxed), 0);
+    s.serve_nacks();
+    assert_eq!(s.stats().nacks.load(Ordering::Relaxed), 1);
+    assert_eq!(s.stats().resent.load(Ordering::Relaxed), 1);
+}

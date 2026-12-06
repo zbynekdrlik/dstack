@@ -48,3 +48,4 @@ Start from `docs/HANDOVER.md`, then `docs/design/2026-10-30-shared-dstack.md`.
 - Windows media waits (the one timer CPU, the fallback wake, Windows test builds) → `.claude/rules/windows-waits.md` (auto-loads on its `paths:`)
 - a kept dlink device (dlink::Kept: wait, start, start again) → `.claude/rules/kept.md` (auto-loads on its `paths:`)
 - UDP read loops with a wait (`dstack::recv`, no read timeout on Windows) → `.claude/rules/udp-reads.md` (auto-loads on its `paths:`)
+- the far sender's transport and bridge (dstack-far: the far buffer, NACK, the release line, the lossy stand-in) → `.claude/rules/far.md` (auto-loads on its `paths:`)

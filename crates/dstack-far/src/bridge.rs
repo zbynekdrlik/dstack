@@ -8,35 +8,40 @@
 //!   Dante leg's address ([`Bridge::start`]'s `dante`); the far stream's
 //!   UDP listener binds a separate routed address (`stream`, LAN or
 //!   tailscale). Nothing but Dante goes on the leg. Datagrams from any
-//!   address but the configured sender's are dropped and counted.
-//! - **Threads:** `dstack-far-rx` reads the stream ([`dstack::recv`], a
-//!   5 ms wait) into the [`FarBuffer`] and sends its NACKs back to the
-//!   address the sender's datagrams come from; `dstack-far-play` releases
-//!   the buffer every [`RELEASE_NS`] on the app's clock into the app-clock
-//!   bridge's FIFO (dsend's capture shape). The device's TX thread pulls it
-//!   through the [`Player`] (`dlink::bridge`, [`TxPull`]): the converter,
-//!   steered on the FIFO's depth, follows the release line (and so the
-//!   sender's clock) into the Dante clock.
+//!   address but the configured sender's are dropped and counted, before
+//!   the far buffer is touched.
+//! - **Threads** (`run.rs`, thin glue): `dstack-far-rx` reads the stream
+//!   ([`dstack::recv`], a 5 ms wait) into the [`FarBuffer`] and sends its
+//!   NACKs back to the address the sender's datagrams come from;
+//!   `dstack-far-play` releases the buffer every [`RELEASE_NS`] on the
+//!   app's clock ([`next_release`]) into the app-clock bridge's FIFO
+//!   (dsend's capture shape). The device's TX thread pulls it through the
+//!   [`Player`] (`dlink::bridge`, [`TxPull`](dlink::bridge::TxPull)): the converter, steered on
+//!   the FIFO's depth at [`APP_BUFFER_NS`], follows the release line (and
+//!   so the sender's clock) into the Dante clock. The TX thread takes no
+//!   lock: only the release and the reader share the far buffer's mutex.
 //! - **The rate:** the player starts for [`Options::far_rate`]; a stream at
 //!   another rate gets a new FIFO and player for its rate, handed to the TX
-//!   thread through the pull's [`Switch`].
+//!   thread through the pull's [`Switch`]. While the rates differ (the
+//!   switch not taken yet) the stream's frames are released as silence,
+//!   never played at the wrong speed.
 //! - **Status:** [`Bridge::status`] (buffer fill and the counters) for
 //!   dcontroller, the same as JSON in the device's status (`app`, for
 //!   dtray), and a log line every minute.
 
-use std::io;
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread::JoinHandle;
-use std::time::Duration;
 
-use dlink::bridge::{AppBuffer, Fifo, Idle, Player, Stats, Switch, TxPull, fifo_for};
-use dlink::{Clock, Config, Link, Map, Place, Ports, Stopped};
+use dlink::bridge::{AppBuffer, Fifo, Player, Stats, Switch, fifo_for};
+use dlink::{Config, Ports};
 
 use crate::receive::{Counts, Due, FarBuffer, Settings, Status};
-use crate::wire::{self, CHANNELS, Packet};
+use crate::wire::{self, CHANNELS, Packet, Range};
+
+mod run;
+pub use run::Bridge;
 
 /// How often the release writes the FIFO: 10 ms (the producer's chunk).
 pub const RELEASE_NS: u64 = 10_000_000;
@@ -45,12 +50,12 @@ pub const RELEASE_NS: u64 = 10_000_000;
 /// buffer is 300 ms), so the release thread may be held up to ~35 ms by a
 /// busy PC before the FIFO runs dry.
 pub const APP_BUFFER_NS: u64 = 40_000_000;
+/// The release schedule starts again from now when it is this far behind.
+pub const RESCHEDULE_NS: i64 = 10 * RELEASE_NS as i64;
 /// The device's TX channels.
 pub const TX_NAMES: [&str; CHANNELS] = ["L", "R"];
-/// The stream reader's wait for a datagram.
-const READ_WAIT: Duration = Duration::from_millis(5);
-/// The status log's period, in releases (1 min).
-const LOG_EVERY: u64 = 6000;
+/// A warning that could repeat comes at most this often.
+pub const WARN_EVERY_NS: i64 = 60_000_000_000;
 
 /// How a bridge runs (besides its binds and name).
 #[derive(Debug, Clone)]
@@ -100,8 +105,8 @@ impl Options {
     }
 }
 
-/// What the bridge's status carries: the far buffer's, the sender filter's
-/// and the player's.
+/// What the bridge's status carries: the far buffer's, the sender filter's,
+/// the threads' and the player's.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BridgeStatus {
     pub far: Status,
@@ -109,8 +114,13 @@ pub struct BridgeStatus {
     pub other_senders: u64,
     /// Datagrams that were not the protocol's, dropped.
     pub malformed: u64,
+    /// The stream's reads that failed.
+    pub read_errors: u64,
     /// NACK datagrams sent.
     pub nacks_sent: u64,
+    /// The release thread's latest wake past its due time since the start,
+    /// ms (past [`APP_BUFFER_NS`] the FIFO can run dry).
+    pub release_late_max_ms: f64,
     /// The player's dropouts (the FIFO ran dry) and its rate, ppm.
     pub underruns: u64,
     pub player_ppm: f64,
@@ -142,7 +152,9 @@ impl BridgeStatus {
             },
             "other_senders": self.other_senders,
             "malformed": self.malformed,
+            "read_errors": self.read_errors,
             "nacks_sent": self.nacks_sent,
+            "release_late_max_ms": round1(self.release_late_max_ms),
             "underruns": self.underruns,
             "player_ppm": round1(self.player_ppm),
         })
@@ -153,7 +165,7 @@ impl BridgeStatus {
         let f = &self.far;
         let c = &f.counts;
         format!(
-            "playing={} fill_ms={:.1} ppm={:.1} received={} lost={} asked={} recovered={} too_late={} concealed={} restarts={} other_senders={} underruns={}",
+            "playing={} fill_ms={:.1} ppm={:.1} received={} lost={} asked={} recovered={} too_late={} concealed={} restarts={} other_senders={} release_late_max_ms={:.1} underruns={}",
             f.playing,
             f.fill_ms,
             f.ppm,
@@ -165,6 +177,7 @@ impl BridgeStatus {
             c.concealed,
             c.restarts,
             self.other_senders,
+            self.release_late_max_ms,
             self.underruns
         )
     }
@@ -174,44 +187,8 @@ fn round1(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
 
-/// What the threads share.
-#[derive(Debug)]
-struct Shared {
-    far: Mutex<FarBuffer>,
-    stop: AtomicBool,
-    other_senders: AtomicU64,
-    malformed: AtomicU64,
-    nacks_sent: AtomicU64,
-    stats: Arc<Stats>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-impl Shared {
-    fn status(&self, now_ns: i64) -> BridgeStatus {
-        BridgeStatus {
-            far: lock(&self.far).status(now_ns),
-            other_senders: self.other_senders.load(Ordering::Relaxed),
-            malformed: self.malformed.load(Ordering::Relaxed),
-            nacks_sent: self.nacks_sent.load(Ordering::Relaxed),
-            underruns: self.stats.underruns(),
-            player_ppm: self.stats.ppm(),
-        }
-    }
-}
-
-/// A running bridge (module doc).
-pub struct Bridge {
-    link: Link,
-    shared: Arc<Shared>,
-    stream: SocketAddr,
-    threads: Vec<JoinHandle<()>>,
-}
-
-/// What the stream reader does with a datagram from `from`, the bridge
-/// taking only `sender`'s.
+/// What the stream reader did with a datagram, the bridge taking only its
+/// sender's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Taken {
     /// From another address: dropped.
@@ -222,25 +199,10 @@ pub enum Taken {
     Audio,
 }
 
-/// Takes one datagram `bytes` from `from` into `far` at `now_ns` (only
-/// `sender`'s; module doc).
-pub fn take_datagram(
-    far: &mut FarBuffer,
-    now_ns: i64,
-    bytes: &[u8],
-    from: SocketAddr,
-    sender: IpAddr,
-) -> Taken {
-    if from.ip() != sender {
-        return Taken::Other;
-    }
-    match wire::parse(bytes) {
-        Ok(Packet::Audio(head, pcm)) => {
-            far.on_packet(now_ns, &head, pcm);
-            Taken::Audio
-        }
-        _ => Taken::Malformed,
-    }
+/// Whether `from` is `sender`'s address (an IPv4 sender also as an
+/// IPv4-mapped IPv6 source, on a dual-stack listener).
+pub fn is_sender(from: SocketAddr, sender: IpAddr) -> bool {
+    from.ip().to_canonical() == sender.to_canonical()
 }
 
 /// Frames of silence for `ns` at `rate`, with the fraction carried in
@@ -250,6 +212,117 @@ pub fn silence_frames(ns: i64, rate: u32, carry: &mut f64) -> usize {
     let n = exact.floor();
     *carry = exact - n;
     n as usize
+}
+
+/// The release schedule's next step from the last due time `next_ns` at
+/// `now_ns`: the next due time and how long to sleep, ns. A schedule more
+/// than [`RESCHEDULE_NS`] behind (a suspended PC) starts again from now:
+/// the release takes what is due anyway.
+pub fn next_release(next_ns: i64, now_ns: i64) -> (i64, u64) {
+    let next = next_ns + RELEASE_NS as i64;
+    if next > now_ns {
+        (next, (next - now_ns) as u64)
+    } else if now_ns - next > RESCHEDULE_NS {
+        (now_ns, 0)
+    } else {
+        (next, 0)
+    }
+}
+
+/// Whether a warning last given at `last_ns` may come again at `now_ns`
+/// (then `last_ns` is now).
+pub fn warn_due(last_ns: &mut Option<i64>, now_ns: i64) -> bool {
+    let due = last_ns.is_none_or(|l| now_ns - l >= WARN_EVERY_NS);
+    if due {
+        *last_ns = Some(now_ns);
+    }
+    due
+}
+
+/// What the threads share.
+#[derive(Debug)]
+struct Shared {
+    far: Mutex<FarBuffer>,
+    stop: AtomicBool,
+    other_senders: AtomicU64,
+    malformed: AtomicU64,
+    read_errors: AtomicU64,
+    nacks_sent: AtomicU64,
+    release_late_max_us: AtomicU64,
+    stats: Arc<Stats>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Shared {
+    fn new(far: Settings, stats: Arc<Stats>) -> Shared {
+        Shared {
+            far: Mutex::new(FarBuffer::new(far)),
+            stop: AtomicBool::new(false),
+            other_senders: AtomicU64::new(0),
+            malformed: AtomicU64::new(0),
+            read_errors: AtomicU64::new(0),
+            nacks_sent: AtomicU64::new(0),
+            release_late_max_us: AtomicU64::new(0),
+            stats,
+        }
+    }
+
+    fn status(&self, now_ns: i64) -> BridgeStatus {
+        BridgeStatus {
+            far: lock(&self.far).status(now_ns),
+            other_senders: self.other_senders.load(Ordering::Relaxed),
+            malformed: self.malformed.load(Ordering::Relaxed),
+            read_errors: self.read_errors.load(Ordering::Relaxed),
+            nacks_sent: self.nacks_sent.load(Ordering::Relaxed),
+            release_late_max_ms: self.release_late_max_us.load(Ordering::Relaxed) as f64 / 1e3,
+            underruns: self.stats.underruns(),
+            player_ppm: self.stats.ppm(),
+        }
+    }
+
+    /// Takes one datagram `bytes` from `from` at `now_ns` (only `sender`'s,
+    /// checked before the far buffer's lock), counting what it drops.
+    fn on_datagram(&self, now_ns: i64, bytes: &[u8], from: SocketAddr, sender: IpAddr) -> Taken {
+        if !is_sender(from, sender) {
+            self.other_senders.fetch_add(1, Ordering::Relaxed);
+            return Taken::Other;
+        }
+        match wire::parse(bytes) {
+            Ok(Packet::Audio(head, pcm)) => {
+                lock(&self.far).on_packet(now_ns, &head, pcm);
+                Taken::Audio
+            }
+            _ => {
+                self.malformed.fetch_add(1, Ordering::Relaxed);
+                Taken::Malformed
+            }
+        }
+    }
+
+    /// The NACK due at `now_ns` written into `out`, and where it goes: the
+    /// address the sender's audio last came from (`reply`); `None` when
+    /// nothing is due or no audio came yet.
+    fn nack(
+        &self,
+        now_ns: i64,
+        reply: Option<SocketAddr>,
+        ranges: &mut Vec<Range>,
+        out: &mut Vec<u8>,
+    ) -> Option<SocketAddr> {
+        let to = reply?;
+        let stream = lock(&self.far).due_nacks(now_ns, ranges)?;
+        wire::write_nack(out, stream, ranges);
+        Some(to)
+    }
+
+    /// A release woke `late_ns` past its due time.
+    fn released(&self, late_ns: i64) {
+        let us = (late_ns.max(0) / 1_000) as u64;
+        self.release_late_max_us.fetch_max(us, Ordering::Relaxed);
+    }
 }
 
 /// The release thread's own state.
@@ -265,12 +338,50 @@ struct Release {
     carry: f64,
 }
 
+fn player_for(
+    fifo: &Arc<Fifo>,
+    rate: u32,
+    dante_rate: u32,
+    buffer: AppBuffer,
+    stats: &Arc<Stats>,
+) -> Result<Player, String> {
+    Player::new(
+        Arc::clone(fifo),
+        rate,
+        dante_rate,
+        buffer,
+        RELEASE_NS,
+        Arc::clone(stats),
+    )
+    .map_err(|e| format!("the rate conversion {rate} to {dante_rate} Hz: {e}"))
+}
+
 impl Release {
+    fn new(
+        shared: Arc<Shared>,
+        switch: Switch<Player>,
+        fifo: Arc<Fifo>,
+        options: &Options,
+        buffer: AppBuffer,
+        now_ns: i64,
+    ) -> Release {
+        Release {
+            shared,
+            switch,
+            fifo,
+            fifo_rate: options.far_rate,
+            dante_rate: options.dante_rate,
+            buffer,
+            scratch: Vec::with_capacity(2 * options.far_rate as usize / 100 * CHANNELS),
+            last_ns: now_ns,
+            carry: 0.0,
+        }
+    }
+
     /// A new FIFO and player for a stream at `rate`, handed to the TX
     /// thread; on a refusal (the last one not taken yet) the old goes on
     /// and the next release tries again.
     fn follow_rate(&mut self, rate: u32) {
-        self.switch.collect();
         let fifo = Arc::new(fifo_for(CHANNELS, rate));
         let player = match player_for(
             &fifo,
@@ -280,6 +391,8 @@ impl Release {
             &self.shared.stats,
         ) {
             Ok(p) => p,
+            // The converter refuses only a zero rate, which the far buffer
+            // never starts a stream at.
             Err(e) => {
                 tracing::warn!(rate, "far bridge: no player for the stream's rate: {e}");
                 return;
@@ -301,32 +414,29 @@ impl Release {
 
     /// One release at `now_ns` (module doc).
     fn tick(&mut self, now_ns: i64) {
+        self.switch.collect();
+        let rate = lock(&self.shared.far).rate();
+        if let Some(r) = rate
+            && r != self.fifo_rate
+        {
+            self.follow_rate(r);
+        }
         let n = {
             let mut far = lock(&self.shared.far);
-            let rate = far.rate();
-            let due = far.due(now_ns);
-            if let (Due::Stream(_), Some(r)) = (due, rate)
-                && r != self.fifo_rate
-            {
-                drop(far);
-                self.follow_rate(r);
-                far = lock(&self.shared.far);
-            }
-            match due {
+            match far.due(now_ns) {
                 Due::Stream(n) => {
-                    if self.scratch.len() < n * CHANNELS {
-                        self.scratch.resize(n * CHANNELS, 0.0);
-                    }
+                    self.scratch.resize(n * CHANNELS, 0.0);
                     far.take(n, &mut self.scratch);
+                    if far.rate() != Some(self.fifo_rate) {
+                        self.scratch.fill(0.0);
+                    }
                     self.carry = 0.0;
                     n
                 }
                 Due::Silence => {
                     let n = silence_frames(now_ns - self.last_ns, self.fifo_rate, &mut self.carry);
-                    if self.scratch.len() < n * CHANNELS {
-                        self.scratch.resize(n * CHANNELS, 0.0);
-                    }
-                    self.scratch[..n * CHANNELS].fill(0.0);
+                    self.scratch.clear();
+                    self.scratch.resize(n * CHANNELS, 0.0);
                     n
                 }
             }
@@ -335,249 +445,6 @@ impl Release {
         let s = &self.scratch;
         self.fifo.push_with(n, |f, c| s[f * CHANNELS + c]);
     }
-}
-
-fn player_for(
-    fifo: &Arc<Fifo>,
-    rate: u32,
-    dante_rate: u32,
-    buffer: AppBuffer,
-    stats: &Arc<Stats>,
-) -> Result<Player, String> {
-    Player::new(
-        Arc::clone(fifo),
-        rate,
-        dante_rate,
-        buffer,
-        RELEASE_NS,
-        Arc::clone(stats),
-    )
-    .map_err(|e| format!("the rate conversion {rate} to {dante_rate} Hz: {e}"))
-}
-
-impl Bridge {
-    /// Starts a bridge named `name` (its Dante name): the dlink TX device on
-    /// `dante` (the Dante leg's address), the far stream's listener on
-    /// `stream` (a routed address, port 0: any free), taking only
-    /// `sender`'s datagrams. The device follows the Dante clock (dsync, as
-    /// every dlink device). Fails at once when `dante` is not there.
-    pub fn start(
-        dante: &Place,
-        stream: SocketAddr,
-        sender: IpAddr,
-        name: &str,
-        options: &Options,
-    ) -> Result<Bridge, String> {
-        let clock = options.link_config(name).clock(Clock::Linked);
-        Self::start_on(dante, stream, sender, name, options, clock)
-    }
-
-    /// [`Bridge::start`] on the clock `clock` (tests: `Clock::System`).
-    pub fn start_on(
-        dante: &Place,
-        stream: SocketAddr,
-        sender: IpAddr,
-        name: &str,
-        options: &Options,
-        clock: Clock,
-    ) -> Result<Bridge, String> {
-        let config = options.link_config(name);
-        let buffer = config
-            .bridge_buffer()
-            .ok_or_else(|| "far bridge: the device config states no app buffer".to_string())?;
-        let socket = UdpSocket::bind(stream)
-            .map_err(|e| format!("far bridge: the stream's listener on {stream}: {e}"))?;
-        let stream = socket
-            .local_addr()
-            .map_err(|e| format!("far bridge: the stream's listener: {e}"))?;
-        let stats: Arc<Stats> = Arc::default();
-        let fifo = Arc::new(fifo_for(CHANNELS, options.far_rate));
-        let player = player_for(&fifo, options.far_rate, options.dante_rate, buffer, &stats)?;
-        let (pull, switch) = TxPull::switched(player, CHANNELS);
-        let link = Link::start_tx_pulling_on(
-            &config,
-            dante,
-            Map {
-                rx: vec![],
-                tx: (0..CHANNELS).collect(),
-            },
-            Idle,
-            pull,
-            clock,
-        )
-        .map_err(|e| format!("far bridge: the Dante device {name} did not start: {e}"))?;
-        let shared = Arc::new(Shared {
-            far: Mutex::new(FarBuffer::new(options.far)),
-            stop: AtomicBool::new(false),
-            other_senders: AtomicU64::new(0),
-            malformed: AtomicU64::new(0),
-            nacks_sent: AtomicU64::new(0),
-            stats,
-        });
-        let release = Release {
-            shared: Arc::clone(&shared),
-            switch,
-            fifo,
-            fifo_rate: options.far_rate,
-            dante_rate: options.dante_rate,
-            buffer,
-            scratch: vec![0.0; 2 * options.far_rate as usize / 100 * CHANNELS],
-            last_ns: dstack::clock::app_monotonic_ns(),
-            carry: 0.0,
-        };
-        let threads = vec![
-            spawn("dstack-far-rx", {
-                let shared = Arc::clone(&shared);
-                move || read_stream(&shared, &socket, sender)
-            })?,
-            spawn("dstack-far-play", move || play(release))?,
-        ];
-        {
-            let shared = Arc::clone(&shared);
-            link.set_app_status(move || {
-                shared
-                    .status(dstack::clock::app_monotonic_ns())
-                    .json()
-                    .to_string()
-            });
-        }
-        tracing::info!(
-            name,
-            stream = %stream,
-            sender = %sender,
-            dante_rate = options.dante_rate,
-            far_rate = options.far_rate,
-            buffer_ms = options.far.buffer_ns as f64 / 1e6,
-            "far bridge: running (the Dante device on the leg, the stream on its own address)"
-        );
-        Ok(Bridge {
-            link,
-            shared,
-            stream,
-            threads,
-        })
-    }
-
-    /// The stream listener's address (the port taken, for port 0).
-    pub fn stream_addr(&self) -> SocketAddr {
-        self.stream
-    }
-
-    /// The status now (module doc).
-    pub fn status(&self) -> BridgeStatus {
-        self.shared.status(dstack::clock::app_monotonic_ns())
-    }
-
-    /// The dlink device.
-    pub fn link(&self) -> &Link {
-        &self.link
-    }
-
-    /// Why the device ended by itself, if it did.
-    pub fn ended(&self) -> Option<String> {
-        self.link.ended()
-    }
-
-    /// Stops the threads, then the device (its goodbyes sent).
-    pub fn stop(self) -> Stopped {
-        self.shared.stop.store(true, Ordering::Relaxed);
-        for t in self.threads {
-            let _ = t.join();
-        }
-        tracing::info!(
-            status = %self.shared.status(dstack::clock::app_monotonic_ns()).line(),
-            "far bridge: stopped"
-        );
-        self.link.stop()
-    }
-}
-
-fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>, String> {
-    std::thread::Builder::new()
-        .name(name.to_string())
-        .spawn(f)
-        .map_err(|e| format!("far bridge: the thread {name}: {e}"))
-}
-
-/// The stream reader (module doc).
-fn read_stream(shared: &Shared, socket: &UdpSocket, sender: IpAddr) {
-    let mut buf = vec![0u8; 2048];
-    let mut ranges = Vec::with_capacity(wire::MAX_RANGES);
-    let mut nack = Vec::with_capacity(wire::MAX_DATAGRAM);
-    let mut reply: Option<SocketAddr> = None;
-    let mut warned_ns = i64::MIN;
-    while !shared.stop.load(Ordering::Relaxed) {
-        match dstack::recv::recv_from_within(socket, &mut buf, READ_WAIT) {
-            Ok(Some((n, from))) => {
-                let now = dstack::clock::app_monotonic_ns();
-                let taken = take_datagram(&mut lock(&shared.far), now, &buf[..n], from, sender);
-                match taken {
-                    Taken::Audio => reply = Some(from),
-                    Taken::Other => {
-                        shared.other_senders.fetch_add(1, Ordering::Relaxed);
-                        if now - warned_ns >= 60_000_000_000 {
-                            warned_ns = now;
-                            tracing::warn!(
-                                from = %from.ip(),
-                                sender = %sender,
-                                "far bridge: datagrams from another address than the sender's: dropped (once a minute)"
-                            );
-                        }
-                    }
-                    Taken::Malformed => {
-                        shared.malformed.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
-            }
-            Ok(None) => {}
-            Err(e) => {
-                tracing::warn!("far bridge: the stream's read: {e}");
-                std::thread::sleep(READ_WAIT);
-            }
-        }
-        let now = dstack::clock::app_monotonic_ns();
-        let stream = lock(&shared.far).due_nacks(now, &mut ranges);
-        if let (Some(stream), Some(to)) = (stream, reply) {
-            wire::write_nack(&mut nack, stream, &ranges);
-            match send_nack(socket, &nack, to) {
-                Ok(()) => {
-                    shared.nacks_sent.fetch_add(1, Ordering::Relaxed);
-                }
-                Err(e) => tracing::debug!("far bridge: a NACK not sent: {e}"),
-            }
-        }
-    }
-}
-
-fn send_nack(socket: &UdpSocket, bytes: &[u8], to: SocketAddr) -> io::Result<()> {
-    socket.send_to(bytes, to).map(|_| ())
-}
-
-/// The release thread (module doc): every [`RELEASE_NS`] on an absolute
-/// schedule of the app's clock.
-fn play(mut r: Release) {
-    let mut next = dstack::clock::app_monotonic_ns();
-    let mut releases: u64 = 0;
-    while !r.shared.stop.load(Ordering::Relaxed) {
-        next += RELEASE_NS as i64;
-        let now = dstack::clock::app_monotonic_ns();
-        if next > now {
-            std::thread::sleep(Duration::from_nanos((next - now) as u64));
-        } else if now - next > 10 * RELEASE_NS as i64 {
-            // Held far past the schedule (a suspended box): start the
-            // schedule from now; the release takes what is due anyway.
-            next = now;
-        }
-        r.tick(dstack::clock::app_monotonic_ns());
-        releases += 1;
-        if releases.is_multiple_of(LOG_EVERY) {
-            tracing::info!(
-                "far bridge: {}",
-                r.shared.status(dstack::clock::app_monotonic_ns()).line()
-            );
-        }
-    }
-    r.switch.collect();
 }
 
 #[cfg(test)]

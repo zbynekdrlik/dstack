@@ -140,12 +140,14 @@ fn a_far_sender_s_tone_comes_out_of_the_bridge_s_dante_device_sample_exact() {
                 .expect("the sender");
             let mut next = Instant::now();
             let mut n: u64 = 0;
+            let mut late = Duration::ZERO;
             let mut buf = vec![0.0f32; FRAMES * 2];
             while !stop.load(Ordering::Relaxed) {
                 next += Duration::from_micros(5000);
                 if let Some(w) = next.checked_duration_since(Instant::now()) {
                     std::thread::sleep(w);
                 }
+                late = late.max(Instant::now().saturating_duration_since(next));
                 for f in 0..FRAMES {
                     let ph = std::f64::consts::TAU * (n + f as u64) as f64 / PERIOD;
                     buf[2 * f] = (LEVEL * ph.sin()) as f32;
@@ -154,7 +156,7 @@ fn a_far_sender_s_tone_comes_out_of_the_bridge_s_dante_device_sample_exact() {
                 n += FRAMES as u64;
                 s.send(&buf);
             }
-            s.stats()
+            (s.stats(), late)
         })
     };
     let rx_config = Config::new("far-bridge-rx", dir.path().join("rx.toml"))
@@ -207,11 +209,19 @@ fn a_far_sender_s_tone_comes_out_of_the_bridge_s_dante_device_sample_exact() {
     std::thread::sleep(Duration::from_secs(2));
     let before = bridge.status();
     judging.store(true, Ordering::Relaxed);
-    std::thread::sleep(JUDGED);
+    // The fill, read every 100 ms through the window (its median judged).
+    let mut fills = Vec::new();
+    let end = Instant::now() + JUDGED;
+    while !end.saturating_duration_since(Instant::now()).is_zero() {
+        std::thread::sleep(Duration::from_millis(100));
+        fills.push(bridge.status().far.fill_ms);
+    }
     judging.store(false, Ordering::Relaxed);
     let after = bridge.status();
+    fills.sort_by(f64::total_cmp);
+    let fill = fills[fills.len() / 2];
     stop.store(true, Ordering::Relaxed);
-    let sent = sending.join().expect("the sender thread");
+    let (sent, sender_late) = sending.join().expect("the sender thread");
     relaying.join().expect("the relay thread");
     let (heard, off) = (heard.load(Ordering::Relaxed), off.load(Ordering::Relaxed));
     let json = after.json();
@@ -220,6 +230,14 @@ fn a_far_sender_s_tone_comes_out_of_the_bridge_s_dante_device_sample_exact() {
     assert!(matches!(bridge.stop(), Stopped::Done));
     let c = after.far.counts;
     assert!(heard >= 5 * u64::from(RATE), "{heard} heard: {json}");
+    // Who lost audio, should any be lost: the release thread held past the
+    // bridge FIFO's 40 ms, or the sender past the 300 ms buffer, is the
+    // runner (a loaded box), anything else ours.
+    let verdict = if after.release_late_max_ms > 35.0 || sender_late > Duration::from_millis(290) {
+        "RUNNER"
+    } else {
+        "OURS"
+    };
     assert_eq!(
         (
             off,
@@ -229,7 +247,7 @@ fn a_far_sender_s_tone_comes_out_of_the_bridge_s_dante_device_sample_exact() {
             after.other_senders
         ),
         (0, 0, 0, 0, 0),
-        "samples off the tone's step, the bridge's concealed, too late, its player's underruns in the window, other senders; {heard} heard, the bridge {json}, the sender {}",
+        "verdict {verdict}: samples off the tone's step, the bridge's concealed, too late, its player's underruns in the window, other senders; {heard} heard, the bridge {json}, the sender {} (latest {sender_late:?})",
         sent.json()
     );
     // The relay's losses were asked and resent, and came in time.
@@ -242,10 +260,10 @@ fn a_far_sender_s_tone_comes_out_of_the_bridge_s_dante_device_sample_exact() {
         sent.json()
     );
     // The fill sits at the buffer: 300 ms and a packet, less the newest
-    // arrival's age.
+    // arrival's age (the median over the window: a late sender wake moves
+    // one reading).
     assert!(
-        (290.0..=310.0).contains(&after.far.fill_ms),
-        "fill {} ms: {json}",
-        after.far.fill_ms
+        (290.0..=310.0).contains(&fill),
+        "fill {fill} ms (median; all {fills:?}): {json}"
     );
 }

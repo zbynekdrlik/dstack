@@ -34,6 +34,7 @@
 //!   While nothing plays (before the first datagram's time, or idle) the
 //!   caller releases silence of its own ([`Due::Silence`]), not counted.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -51,6 +52,15 @@ pub const MAX_PPM: f64 = 1000.0;
 pub const MAX_STEP_PPM: f64 = 20.0;
 /// The most missing packets on the list.
 pub const MAX_PENDING: usize = 4096;
+/// The given-up packets remembered, so one that still comes counts too
+/// late.
+pub const GIVEN_UP: usize = 1024;
+/// A stream's first sample index must be under this (2^52: exact in the
+/// release line's f64, and far from u64's wrap).
+pub const MAX_FIRST: u64 = 1 << 52;
+
+// A NACK range of the whole list fits its u16 count.
+const _: () = assert!(MAX_PENDING <= u16::MAX as usize);
 /// The highest sender rate taken, Hz (the ring is sized by it).
 pub const MAX_RATE: u32 = 384_000;
 /// What the ring holds past the buffer, ns.
@@ -198,11 +208,12 @@ struct Missing {
 }
 
 impl Stream {
-    /// The first sample of packet `seq` (one before the run's first is
-    /// before its start).
+    /// The first sample of packet `seq`, from the newest sequence (one
+    /// before it is earlier: signed).
     fn first_of(&self, seq: u32) -> u64 {
-        let d = i64::from(seq.wrapping_sub(self.seq0) as i32);
-        self.first0.wrapping_add_signed(d * self.frames as i64)
+        let d = i64::from(seq.wrapping_sub(self.highest) as i32);
+        self.highest_first
+            .wrapping_add_signed(d * self.frames as i64)
     }
 }
 
@@ -212,9 +223,9 @@ struct Stream {
     id: u32,
     rate: u32,
     frames: u64,
-    seq0: u32,
-    first0: u64,
+    /// The newest sequence received and its first sample.
     highest: u32,
+    highest_first: u64,
     line: Line,
     /// The next sample to release.
     play: u64,
@@ -280,6 +291,11 @@ pub struct FarBuffer {
     tags: Vec<u64>,
     cap: u64,
     pending: Vec<Missing>,
+    /// Asked packets given up at their release, newest last.
+    given_up: VecDeque<u32>,
+    /// The run a new one replaced, and when: its late datagrams are
+    /// refused for [`Settings::idle_ns`], never a restart back to it.
+    retired: Option<(u32, i64)>,
 }
 
 impl FarBuffer {
@@ -292,17 +308,14 @@ impl FarBuffer {
             tags: Vec::new(),
             cap: 0,
             pending: Vec::new(),
+            given_up: VecDeque::with_capacity(GIVEN_UP),
+            retired: None,
         }
     }
 
     /// The counts, shared.
     pub fn counters(&self) -> Arc<Counters> {
         Arc::clone(&self.counters)
-    }
-
-    /// The settings.
-    pub fn settings(&self) -> Settings {
-        self.settings
     }
 
     /// The playing stream's rate, if a stream started.
@@ -321,9 +334,13 @@ impl FarBuffer {
     }
 
     fn start(&mut self, now_ns: i64, head: &Audio) {
-        if self.stream.is_some() {
+        if let Some(old) = &self.stream {
             Counters::add(&self.counters.restarts, 1);
+            if old.id != head.stream {
+                self.retired = Some((old.id, now_ns));
+            }
         }
+        self.given_up.clear();
         let cap = self.ring_frames(head.rate);
         if cap != self.cap {
             self.cap = cap;
@@ -347,9 +364,8 @@ impl FarBuffer {
             id: head.stream,
             rate: head.rate,
             frames,
-            seq0: head.seq,
-            first0: head.first,
             highest: head.seq,
+            highest_first: head.first,
             line: Line::new(at, head.first as f64, head.rate),
             play: head.first,
             newest_end: head.first,
@@ -365,13 +381,19 @@ impl FarBuffer {
     /// Takes one audio datagram (`head`, its PCM bytes) that came at
     /// `now_ns`.
     pub fn on_packet(&mut self, now_ns: i64, head: &Audio, pcm: &[u8]) -> Arrival {
+        let idle_ns = self.settings.idle_ns as i64;
+        if self
+            .retired
+            .is_some_and(|(id, at)| id == head.stream && now_ns - at <= idle_ns)
+        {
+            Counters::add(&self.counters.refused, 1);
+            return Arrival::Refused;
+        }
         let restart = match &self.stream {
             None => true,
-            Some(s) => {
-                s.id != head.stream || now_ns - s.last_arrival_ns > self.settings.idle_ns as i64
-            }
+            Some(s) => s.id != head.stream || now_ns - s.last_arrival_ns > idle_ns,
         };
-        let started = restart && (1..=MAX_RATE).contains(&head.rate);
+        let started = restart && (1..=MAX_RATE).contains(&head.rate) && head.first < MAX_FIRST;
         if started {
             self.start(now_ns, head);
         }
@@ -385,20 +407,8 @@ impl FarBuffer {
             return Arrival::Refused;
         }
         s.last_arrival_ns = now_ns;
-        if s.idle {
-            s.idle = false;
-        }
-        let end = head.first + s.frames;
-        // The steering's lead: how far this arrival is ahead of the line.
-        let mut lead = end as f64 - s.line.pos(now_ns);
-        // Before anything plays, a faster arrival than the first moves the
-        // start earlier (free: nothing was released), so a slow first
-        // datagram never leaves the buffer long.
-        if lead > s.target_lead && s.line.pos(now_ns) < s.play as f64 {
-            s.line.shift(lead - s.target_lead);
-            lead = s.target_lead;
-        }
-        s.window_lead = Some(s.window_lead.map_or(lead, |w| w.max(lead)));
+        s.idle = false;
+        let end = head.first.saturating_add(s.frames);
         let was_missing = self.pending.iter().position(|m| m.seq == head.seq);
         // A missing packet never asked was only reordered.
         let was_lost = was_missing.is_some_and(|i| self.pending[i].asked);
@@ -409,11 +419,15 @@ impl FarBuffer {
                     Counters::add(&self.counters.too_late, 1);
                     return Arrival::TooLate;
                 }
+            } else if let Some(g) = self.given_up.iter().position(|&q| q == head.seq) {
+                self.given_up.remove(g);
+                Counters::add(&self.counters.too_late, 1);
+                return Arrival::TooLate;
             }
             Counters::add(&self.counters.duplicates, 1);
             return Arrival::Duplicate;
         }
-        if end > s.play + self.cap {
+        if end > s.play.saturating_add(self.cap) {
             Counters::add(&self.counters.refused, 1);
             return Arrival::Refused;
         }
@@ -431,10 +445,21 @@ impl FarBuffer {
                 }
             }
             s.highest = head.seq;
+            s.highest_first = head.first;
         } else if self.tags[(head.first % self.cap) as usize] == head.first {
             Counters::add(&self.counters.duplicates, 1);
             return Arrival::Duplicate;
         }
+        // The steering's lead: how far this arrival is ahead of the line.
+        let mut lead = end as f64 - s.line.pos(now_ns);
+        // Before anything plays, a faster arrival than the first moves the
+        // start earlier (free: nothing was released), so a slow first
+        // datagram never leaves the buffer long.
+        if s.line.pos(now_ns) < s.play as f64 {
+            s.line.shift((lead - s.target_lead).max(0.0));
+            lead = lead.min(s.target_lead);
+        }
+        s.window_lead = Some(s.window_lead.map_or(lead, |w| w.max(lead)));
         for f in 0..s.frames {
             let idx = head.first + f;
             let slot = (idx % self.cap) as usize;
@@ -467,7 +492,17 @@ impl FarBuffer {
         out.clear();
         let s = self.stream.as_ref()?;
         let play = s.play;
-        self.pending.retain(|m| m.first >= play);
+        let given_up = &mut self.given_up;
+        self.pending.retain(|m| {
+            let keep = m.first >= play;
+            if !keep && m.asked {
+                if given_up.len() == GIVEN_UP {
+                    given_up.pop_front();
+                }
+                given_up.push_back(m.seq);
+            }
+            keep
+        });
         let retry = self.settings.nack_retry_ns as i64;
         let (mut asked, mut lost) = (0, 0);
         for m in &mut self.pending {
@@ -476,9 +511,7 @@ impl FarBuffer {
             }
             let full = out.len() == wire::MAX_RANGES;
             match out.last_mut() {
-                Some(r)
-                    if r.first.wrapping_add(u32::from(r.count)) == m.seq && r.count < u16::MAX =>
-                {
+                Some(r) if r.first.wrapping_add(u32::from(r.count)) == m.seq => {
                     r.count += 1;
                 }
                 _ if full => break,
@@ -500,8 +533,9 @@ impl FarBuffer {
     }
 
     /// What is due at `now_ns`: the frames of the playing stream up to the
-    /// line, or silence while none plays (module doc). Steers the line at
-    /// each window's end.
+    /// line (at most the ring's: a caller held past it takes the rest at its
+    /// next calls), or silence while none plays (module doc). Steers the
+    /// line at each window's end.
     pub fn due(&mut self, now_ns: i64) -> Due {
         let idle_ns = self.settings.idle_ns as i64;
         let Some(s) = self.stream.as_mut() else {
@@ -532,7 +566,7 @@ impl FarBuffer {
         if pos < s.play as f64 {
             return Due::Silence;
         }
-        Due::Stream((pos as u64 - s.play) as usize)
+        Due::Stream((pos as u64).saturating_sub(s.play).min(self.cap) as usize)
     }
 
     /// Releases the next `n` frames of the stream into `out` (interleaved,
@@ -576,7 +610,7 @@ impl FarBuffer {
             rate: s.map(|s| s.rate),
             buffer_ms: self.settings.buffer_ns as f64 / 1e6,
             fill_ms: s.map_or(0.0, |s| {
-                (s.newest_end as f64 - s.line.pos(now_ns)) * 1e3 / f64::from(s.rate)
+                ((s.newest_end as f64 - s.line.pos(now_ns)) * 1e3 / f64::from(s.rate)).max(0.0)
             }),
             ppm: s.map_or(0.0, |s| s.line.ppm()),
             pending: self.pending.len(),

@@ -153,12 +153,13 @@ pub fn parse(b: &[u8]) -> Result<Packet<'_>, WireError> {
     }
     match b[5] {
         KIND_AUDIO => {
-            if b.len() < AUDIO_HEAD || usize::from(b[7]) != CHANNELS {
+            // At least one frame: a datagram of the head alone is refused.
+            if b.len() <= AUDIO_HEAD || usize::from(b[7]) != CHANNELS {
                 return Err(WireError::Malformed);
             }
             let frames = u16_at(b, 28);
             let pcm = &b[AUDIO_HEAD..];
-            if frames == 0 || pcm.len() != usize::from(frames) * CHANNELS * 2 {
+            if pcm.len() != usize::from(frames) * CHANNELS * 2 {
                 return Err(WireError::Malformed);
             }
             Ok(Packet::Audio(

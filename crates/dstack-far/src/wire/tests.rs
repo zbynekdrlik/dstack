@@ -119,6 +119,12 @@ fn every_refusal_fails_one_check() {
     write_nack(&mut empty, 1, &[]);
     assert_eq!(empty.len(), NACK_HEAD);
     assert!(matches!(parse(&empty), Ok(Packet::Nack { .. })));
+    // The most ranges a NACK holds.
+    let most: Vec<Range> = (0..MAX_RANGES as u32)
+        .map(|k| Range { first: k, count: 1 })
+        .collect();
+    write_nack(&mut nack, 1, &most);
+    assert_eq!(nack.len(), NACK_HEAD + MAX_RANGES * RANGE_BYTES);
 }
 
 const _: () = assert!(NACK_HEAD + MAX_RANGES * RANGE_BYTES <= 1472);

@@ -19,6 +19,9 @@ use crate::wire::{self, Audio, CHANNELS, Packet, Range};
 pub const FRAMES: usize = 240;
 /// How long the sender keeps what it sent, for resends.
 pub const HISTORY_NS: u64 = 1_000_000_000;
+/// The most datagrams one [`Sender::serve_nacks`] reads (a flood of them
+/// never holds the caller's audio thread).
+pub const MAX_NACK_READS: usize = 64;
 
 const _: () = assert!(FRAMES <= wire::MAX_FRAMES);
 
@@ -213,6 +216,9 @@ impl Sender {
     pub fn new(bind: SocketAddr, bridge: SocketAddr, rate: u32) -> io::Result<Sender> {
         let socket = UdpSocket::bind(bind)?;
         socket.set_nonblocking(true)?;
+        // A bridge not yet listening must not end the NACK reads in a
+        // connection reset (Windows).
+        dstack::winsock::no_connreset(&socket)?;
         let packets = Packets::new(stream_id(), rate, FRAMES);
         tracing::info!(
             bridge = %bridge,
@@ -253,11 +259,11 @@ impl Sender {
         self.serve_nacks();
     }
 
-    /// Reads every NACK waiting (only the bridge's, only this stream's)
-    /// and sends again what it asks.
+    /// Reads the NACKs waiting (only the bridge's, only this stream's; at
+    /// most [`MAX_NACK_READS`] datagrams) and sends again what they ask.
     pub fn serve_nacks(&mut self) {
         let stats = self.packets.stats();
-        loop {
+        for _ in 0..MAX_NACK_READS {
             let (n, from) = match self.socket.recv_from(&mut self.buf) {
                 Ok(r) => r,
                 // Nothing waiting (would block), or a refused send's ICMP
