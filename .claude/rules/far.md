@@ -1,6 +1,11 @@
 ---
 paths:
   - "crates/dstack-far/**"
+  - "crates/dsend/src/far.rs"
+  - "crates/dsend/src/far/**"
+  - "crates/dsend/tests/far_path.rs"
+  - "crates/dtray/src/far.rs"
+  - "crates/dtray/src/far/**"
 ---
 
 # The far sender's transport (dstack-far, #543)
@@ -14,3 +19,8 @@ paths:
 - **The simulation harness is shared by `#[path]`:** `tests/sim/harness.rs` names the crate's items through `super::lib`, a module each includer defines (`crate::...` in `src/receive/tests.rs`, `dstack_far::...` in `tests/lossy.rs`). The long runs (60 s x 3 seeds, 30 min drifts: ~10 s in debug) live in the integration test; the unit tests keep short runs (20 s, 7 min at 8 kHz) for the mutation gate's 20 s kill.
 - **The whole-path test bites:** with the relay not carrying NACKs back it failed with 13363 samples off and 20640 concealed (6.12.2026). Its receiver judges each sample's place in a 10 Hz sine/cosine pair (atan2): a step other than one sample, or a level off 0.5, is a sample lost, repeated or concealed.
 - **The design-comment commit gate** rejected the main's #543 design comment (it predates the gate's `Triage:` shape), and a lane worker may not author a design (#1061): the #543 commits carried the logged `[no-design: ...]` bypass naming the main's comment. That is a one-off, never the practice: the next #543 lane asks the main to post its design in the gate's shape first.
+- **dsend's far mode (`--bridge`, v0.6.253) lives in the library** (`crates/dsend/src/far.rs`, cross-platform), not in the Windows-only binary glue, so its loopback whole path (`crates/dsend/tests/far_path.rs`: a synthetic capture FIFO, the far thread, a lossy relay, `Bridge`, a dlink RX) runs on Linux CI. The thread loop is `far/run.rs`, out of the mutation gate like `bridge/run.rs`; a new decision goes into `far.rs` with a unit test. Proved to bite: a temporary drop of every 50th `send` in the loop failed it at once (`verdict OURS`, the bridge's `lost` 91, fill down to 99 ms). A drop keyed on the pop's frame count (`n % 7`) never fired: each wake pops 480 frames, so key a temporary fault on a counter.
+- **A capture handover is a new stream, and the bridge needs a datagram of it to count it:** `Far::feed` makes a new `Sender` (a new stream id) at the next wake; the bridge's `restarts` only moves once that stream's first datagram arrives, so a test that feeds an empty FIFO sees no restart. `far_path.rs` pushes 100 ms into the new FIFO first.
+- **dsend and dtray share the far status by a fixture, not a type:** dsend writes `<state>.far.json` (`far::status_json`), dtray parses it (`dtray::far::parse`) with no dependency between the two crates; `crates/dtray/src/far/sender.far.json` is dtray's fixture, and dsend's `dsend_writes_every_key_dtray_s_fixture_holds` (an `include_str!` across the crates) fails when a key is added or dropped on one side only. Change both and the fixture together.
+- **The far status's age is the file's `unix_ms`, never its mtime:** `dtray::far::stale` is a pure function of two numbers (boundary-tested at 5000/5001 ms), and a status from the future (a clock set back) is not stale. dsend removes the file on a clean stop and a Dante run removes a left one, so a stale file is always a dsend that died.
+- **`dtray --print` waits its discovery passes before it reads the far files** (about 30 s): a status written once before the print reads as stopped. To see a live line by hand, rewrite the file every second while the print runs (`XDG_STATE_HOME=<dir> DSTACK_DEVICES_DIR=<dir>/none dtray-cli --print`).
