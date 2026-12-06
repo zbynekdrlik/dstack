@@ -120,9 +120,13 @@ fn record_n(r: &Record, n: u16) {
 /// oldest first at most [`PAGE`] at a time.
 #[test]
 fn the_record_keeps_the_last_changes_in_order_and_pages_them() {
+    let t0 = crate::stream::wake::unix_ms_now();
     let r = Record::new();
+    let t1 = crate::stream::wake::unix_ms_now();
     let empty = r.page(0);
     assert_eq!((empty.newest, empty.oldest, empty.changes.len()), (0, 0, 0));
+    assert!((t0..=t1).contains(&empty.started_unix_ms), "{empty:?}");
+    assert_eq!(Record::started_at(77).page(5).started_unix_ms, 77);
     r.add(
         1_765_000_000_123,
         peer(4321),

@@ -107,12 +107,12 @@ fn a_running_device_names_who_changed_a_subscription() {
         &subscribe_request(0x0101, 3, "TX 1", "far-device"),
     );
     call(&controller, arc, &unsubscribe_request(0x0102, 3));
-    // The info request, written here: after serial 0.
-    let mut request = vec![0xff, 0xff, 0x00, 0x24, 0x12, 0x34, 0x00, 0x00];
+    // The info request, written here: after serial 0, tag 0x0a0b0c0d.
+    let mut request = vec![0xff, 0xff, 0x00, 0x28, 0x12, 0x34, 0x00, 0x00];
     request.extend_from_slice(&[0; 8]);
     request.extend_from_slice(b"Audinate");
     request.extend_from_slice(&[0x07, 0x31, 0xd5, 0xb5, 0, 0, 0, 0]);
-    request.extend_from_slice(&[0, 0, 0, 0]);
+    request.extend_from_slice(&[0, 0, 0, 0, 0x0a, 0x0b, 0x0c, 0x0d]);
     let asker = UdpSocket::bind(SocketAddrV4::new(ip, 0)).unwrap();
     asker
         .set_read_timeout(Some(Duration::from_millis(100)))
@@ -137,21 +137,30 @@ fn a_running_device_names_who_changed_a_subscription() {
         walked = Some(walk::reply(&buf[..n]).unwrap_or_else(|e| panic!("our reply: {e}")));
     }
     let client_sock = client::unicast_socket(ip).unwrap();
-    let read = client::sub_changes(&client_sock, ip, Some(ours), 0, BOUND);
-    let after_first = client::sub_changes(&client_sock, ip, Some(ours), 1, BOUND);
+    let read = client::sub_changes(&client_sock, ip, ours, None, BOUND);
+    let after_first = read.as_ref().ok().map(|r| {
+        let first = client::Cursor {
+            started_unix_ms: r.started_unix_ms,
+            serial: 1,
+        };
+        client::sub_changes(&client_sock, ip, ours, Some(first), BOUND)
+    });
     let stopped = host.stop(Duration::from_secs(5));
     assert!(matches!(stopped, host::Stopped::Done), "{stopped:?}");
 
     let w = walked.expect("a reply within the bound");
     assert_eq!(
         (
+            w.get("tag"),
             w.get("after"),
             w.get("newest"),
             w.get("oldest"),
             w.get("count")
         ),
-        (0, 2, 1, 2)
+        (0x0a0b_0c0d, 0, 2, 1, 2)
     );
+    // The record began at the device's start, before the changes.
+    assert!(w.get("started_unix_ms") <= before, "{w:?}");
     for (c, serial, op, from, to) in [
         (&w.changes[0], 1, 0x3010, 0, 1),
         (&w.changes[1], 2, 0x3014, 1, 0),
@@ -180,6 +189,8 @@ fn a_running_device_names_who_changed_a_subscription() {
     );
     let read = read.expect("the client reads the changes");
     assert_eq!((read.newest, read.oldest), (2, 1));
+    assert_eq!(read.started_unix_ms, w.get("started_unix_ms"));
+    assert!(!read.dropped && !read.restarted);
     let source = Some(Source::new("TX 1", "far-device"));
     let seen: Vec<_> = read
         .changes
@@ -193,7 +204,9 @@ fn a_running_device_names_who_changed_a_subscription() {
             (2, me, 0x3014, 3, source, None),
         ]
     );
-    let after_first = after_first.expect("the client reads after a serial");
+    let after_first = after_first
+        .expect("a first read")
+        .expect("the client reads after a serial");
     assert_eq!(
         after_first
             .changes

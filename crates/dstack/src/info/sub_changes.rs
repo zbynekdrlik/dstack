@@ -20,13 +20,14 @@
 //!
 //! | | opcode | body |
 //! |---|---|---|
-//! | request | `07 xx d5 b5 00 00 00 00` (byte 1 anything) | `after`: u32, the last serial the asker holds; absent or shorter = 0 |
+//! | request | `07 xx d5 b5 00 00 00 00` (byte 1 anything) | `after`: u32, the last serial the asker holds, then `tag`: u32, the asker's own mark for this ask; either absent = 0 |
 //! | reply | `07 2a d5 b4 00 00 00 00` ([`REPLY_OPCODE`]) | the page below |
 //!
 //! **A page** holds at most [`PAGE`] changes whose serial is past `after`,
 //! oldest first: the record's 32 changes do not fit one datagram (the
 //! share relay reads 1500 bytes). [`super::client::sub_changes`] asks page
-//! after page until it holds `newest`.
+//! after page until it holds `newest`. Serials start at 1 again when the
+//! device starts again: `started_unix_ms` tells a reader so.
 //!
 //! **The body, version 1** ([`page_body`], [`parse_page`]): a
 //! [`HEAD_LEN`]-byte head, then `count` changes of [`CHANGE_LEN`] bytes,
@@ -41,9 +42,11 @@
 //! | 0x00 | u16 | version | 1 |
 //! | 0x02 | u16 | `count` | the changes in this page, 0 to [`PAGE`] |
 //! | 0x04 | u32 | `sequence` | this reply's number, from 1 at the device's start |
-//! | 0x08 | u32 | `after` | the request's `after`, so a reader tells a late reply to an earlier ask |
-//! | 0x0c | u32 | `newest` | the newest change's serial; 0 = no change since the device started |
-//! | 0x10 | u32 | `oldest` | the oldest serial the record still holds; 0 = none. `oldest > after + 1`: changes past `after` were dropped before this read |
+//! | 0x08 | u32 | `tag` | the request's `tag`, so a reader tells its own ask's reply from a late one |
+//! | 0x0c | u32 | `after` | the request's `after` |
+//! | 0x10 | u32 | `newest` | the newest change's serial; 0 = no change since the device started |
+//! | 0x14 | u32 | `oldest` | the oldest serial the record still holds; 0 = none. `oldest > after + 1`: changes past `after` were dropped before this read |
+//! | 0x18 | u64 | `started_unix_ms` | when the record began (the device's start), ms since 1970: another value than an earlier read's means the device started again and its serials began at 1 again |
 //!
 //! Each change, at `HEAD_LEN + k * CHANGE_LEN`:
 //!
@@ -86,7 +89,7 @@ pub const REPLY_OPCODE: [u8; 8] = [0x07, 0x2a, 0xd5, 0xb4, 0x00, 0x00, 0x00, 0x0
 /// The body's version this stack writes and reads.
 pub const VERSION: u16 = 1;
 /// The head's length.
-pub const HEAD_LEN: usize = 0x14;
+pub const HEAD_LEN: usize = 0x20;
 /// One change's length.
 pub const CHANGE_LEN: usize = 0x98;
 /// The most changes in one page.
@@ -103,9 +106,11 @@ mod at {
     pub const VERSION: usize = 0x00;
     pub const COUNT: usize = 0x02;
     pub const SEQUENCE: usize = 0x04;
-    pub const AFTER: usize = 0x08;
-    pub const NEWEST: usize = 0x0c;
-    pub const OLDEST: usize = 0x10;
+    pub const TAG: usize = 0x08;
+    pub const AFTER: usize = 0x0c;
+    pub const NEWEST: usize = 0x10;
+    pub const OLDEST: usize = 0x14;
+    pub const STARTED: usize = 0x18;
     pub const SERIAL: usize = 0x00;
     pub const TIME: usize = 0x04;
     pub const PEER_IP: usize = 0x0c;
@@ -120,12 +125,13 @@ mod at {
     pub const TO_DEVICE: usize = 0x78;
 }
 
-const _: () = assert!(at::OLDEST + 4 == HEAD_LEN);
+const _: () = assert!(at::STARTED + 8 == HEAD_LEN);
 const _: () = assert!(at::FROM_CHANNEL + NAME_LEN == at::FROM_DEVICE);
 const _: () = assert!(at::TO_DEVICE + NAME_LEN == CHANGE_LEN);
-// One page goes through the share relay's 1500-byte buffer with its
-// header and the relay's 7 bytes.
-const _: () = assert!(super::HEADER_LEN + MAX_BODY + 7 <= 1500);
+// One page goes through the share relay's buffer with its header and the
+// relay's kind and address ([`super::share::Msg::SendTo`]).
+const _: () =
+    assert!(super::HEADER_LEN + MAX_BODY + super::share::ADDRESSED_LEN <= super::RECV_BUFFER);
 
 /// A name of at most [`MAX_NAME`] bytes, kept without an allocation.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -209,12 +215,16 @@ pub struct Change {
 pub struct Page {
     /// This reply's number, from 1 at the device's start.
     pub sequence: u32,
+    /// The request's `tag`.
+    pub tag: u32,
     /// The request's `after`.
     pub after: u32,
     /// The newest serial; 0 = no change yet.
     pub newest: u32,
     /// The oldest serial the record holds; 0 = none.
     pub oldest: u32,
+    /// When the record began (the device's start), ms since 1970.
+    pub started_unix_ms: u64,
     /// At most [`PAGE`] changes past the request's `after`, oldest first.
     pub changes: Vec<Change>,
 }
@@ -252,9 +262,11 @@ pub fn page_body(p: &Page) -> Vec<u8> {
     put(&mut c, at::VERSION, &VERSION.to_be_bytes());
     put(&mut c, at::COUNT, &(changes.len() as u16).to_be_bytes());
     put(&mut c, at::SEQUENCE, &p.sequence.to_be_bytes());
+    put(&mut c, at::TAG, &p.tag.to_be_bytes());
     put(&mut c, at::AFTER, &p.after.to_be_bytes());
     put(&mut c, at::NEWEST, &p.newest.to_be_bytes());
     put(&mut c, at::OLDEST, &p.oldest.to_be_bytes());
+    put(&mut c, at::STARTED, &p.started_unix_ms.to_be_bytes());
     for (k, ch) in changes.iter().enumerate() {
         let e = &mut c[HEAD_LEN + k * CHANGE_LEN..HEAD_LEN + (k + 1) * CHANGE_LEN];
         put(e, at::SERIAL, &ch.serial.to_be_bytes());
@@ -369,9 +381,11 @@ pub fn parse_page(body: &[u8]) -> Result<Page, SubChangesError> {
     }
     Ok(Page {
         sequence: u32_at(body, at::SEQUENCE),
+        tag: u32_at(body, at::TAG),
         after: u32_at(body, at::AFTER),
         newest: u32_at(body, at::NEWEST),
         oldest: u32_at(body, at::OLDEST),
+        started_unix_ms: u64_at(body, at::STARTED),
         changes,
     })
 }
@@ -382,19 +396,23 @@ pub fn is_request(opcode: &[u8; 8]) -> bool {
     matches!(opcode, [0x07, _, 0xd5, 0xb5, 0, 0, 0, 0])
 }
 
-/// The request's `after`: the u32 after the header; 0 when the datagram
-/// is shorter.
-pub fn after_of(datagram: &[u8]) -> u32 {
-    datagram
-        .get(super::HEADER_LEN..super::HEADER_LEN + 4)
-        .map_or(0, |b| u32_at(b, 0))
+/// The u32 `k` of a request's body (0 `after`, 1 `tag`): 0 when the
+/// datagram is shorter.
+fn word_of(datagram: &[u8], k: usize) -> u32 {
+    let at = super::HEADER_LEN + 4 * k;
+    datagram.get(at..at + 4).map_or(0, |b| u32_at(b, 0))
 }
 
-/// Whether `body_len` is a page body's length (`count` 0 to [`PAGE`]).
-pub fn is_page_len(body_len: usize) -> bool {
-    body_len >= HEAD_LEN
-        && (body_len - HEAD_LEN).is_multiple_of(CHANGE_LEN)
-        && (body_len - HEAD_LEN) / CHANGE_LEN <= PAGE
+/// The request's `after`: the first u32 after the header; 0 when the
+/// datagram is shorter.
+pub fn after_of(datagram: &[u8]) -> u32 {
+    word_of(datagram, 0)
+}
+
+/// The request's `tag`: the second u32 after the header; 0 when the
+/// datagram is shorter.
+pub fn tag_of(datagram: &[u8]) -> u32 {
+    word_of(datagram, 1)
 }
 
 impl InfoBuilder {
@@ -429,6 +447,7 @@ impl InfoBuilder {
         let mut page = record.page(after);
         self.sub_changes_replies = self.sub_changes_replies.wrapping_add(1);
         page.sequence = self.sub_changes_replies;
+        page.tag = tag_of(datagram);
         debug!(
             seq = req.seq,
             after,

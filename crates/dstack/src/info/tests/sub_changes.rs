@@ -2,7 +2,7 @@
 // Copyright (C) 2026 dstack contributors.
 
 //! dstack's subscription-changes read (dstack #533): the body's codec,
-//! the request's opcode and `after`, the reply's bound and sequence, the
+//! the request's opcode, `after` and `tag`, the reply's bound and sequence, the
 //! share messages, the server answering the asker alone (a member's reply
 //! through its manager), and the client reading page after page. Each
 //! reply is read back with the independent walker
@@ -14,7 +14,7 @@ use crate::arc::who::{Record, SubChange};
 use crate::device::Subscription;
 use crate::info::sub_changes::{
     CHANGE_LEN, Change, HEAD_LEN, MAX_BODY, MAX_NAME, Name, PAGE, Page, REPLY_OPCODE, Source,
-    SubChangesError, after_of, is_page_len, is_request, page_body, parse_page,
+    SubChangesError, after_of, is_request, page_body, parse_page, tag_of,
 };
 
 #[path = "../../../tests/conformance/sub_changes.rs"]
@@ -22,12 +22,22 @@ mod walk;
 
 const REQUEST: [u8; 8] = [0x07, 0x31, 0xd5, 0xb5, 0, 0, 0, 0];
 
-/// A request asking after the serial `after`.
+/// A request asking after the serial `after`, with no tag.
 fn after(after: u32) -> Vec<u8> {
     let mut d = asking(REQUEST);
     d.extend_from_slice(&after.to_be_bytes());
     d
 }
+
+/// A request asking after the serial `after`, tagged `tag`.
+fn tagged(after_serial: u32, tag: u32) -> Vec<u8> {
+    let mut d = after(after_serial);
+    d.extend_from_slice(&tag.to_be_bytes());
+    d
+}
+
+/// The start of the tests' records.
+const STARTED: u64 = 0x0123_4567_89ab;
 
 /// A change whose every multi-byte field differs from every other in
 /// every byte (odd bytes, no two fields alike), so a field written at
@@ -47,9 +57,11 @@ fn distinct(serial: u32) -> Change {
 fn distinct_page(changes: Vec<Change>) -> Page {
     Page {
         sequence: 0x0305_0709,
+        tag: 0x7173_7577,
         after: 0x4143_4547,
         newest: 0x0b0d_0f01,
         oldest: 0x5153_5557,
+        started_unix_ms: 0x8183_8587_898b_8d8f,
         changes,
     }
 }
@@ -93,9 +105,11 @@ fn head_keyed(p: &Page) -> Vec<(&'static str, u64)> {
         ("version", 1),
         ("count", p.changes.len() as u64),
         ("sequence", u64::from(p.sequence)),
+        ("tag", u64::from(p.tag)),
         ("after", u64::from(p.after)),
         ("newest", u64::from(p.newest)),
         ("oldest", u64::from(p.oldest)),
+        ("started_unix_ms", p.started_unix_ms),
     ]
 }
 
@@ -247,19 +261,21 @@ fn the_request_and_the_reply_are_known_by_their_bytes() {
     let mut longer = after(9);
     longer.push(1);
     assert_eq!(after_of(&longer), 9);
-    for n in 0..=PAGE {
-        assert!(is_page_len(HEAD_LEN + n * CHANGE_LEN), "{n}");
-    }
-    for len in [
-        0,
-        HEAD_LEN - 1,
-        HEAD_LEN + 1,
-        HEAD_LEN + CHANGE_LEN - 1,
-        HEAD_LEN + (PAGE + 1) * CHANGE_LEN,
-    ] {
-        assert!(!is_page_len(len), "{len}");
-    }
+    assert_eq!(tag_of(&tagged(1, 0x0506_0708)), 0x0506_0708);
+    assert_eq!((tag_of(&after(1)), tag_of(&tagged(1, 9)[..39])), (0, 0));
+    assert_eq!(after_of(&tagged(3, 9)), 3);
     let reply = packet(&distinct_page(vec![distinct(1)]));
+    // Each check alone: the start code, the length field, a body that is
+    // no page.
+    for (at, b) in [(0, 0xfe), (3, 0), (32 + HEAD_LEN + 0x16, 2), (32 + 3, 2)] {
+        let mut other = reply.clone();
+        other[at] = b;
+        assert!(!share::is_sub_changes_reply(&other), "byte {at}");
+    }
+    for n in 0..=PAGE as u32 {
+        let full = packet(&distinct_page((0..n).map(distinct).collect()));
+        assert!(share::is_sub_changes_reply(&full), "{n}");
+    }
     assert!(share::is_sub_changes_reply(&reply));
     assert!(share::is_direct_reply(&reply));
     assert!(!share::is_clock_reply(&reply) && !share::is_bridge_reply(&reply));
@@ -280,7 +296,7 @@ fn the_request_and_the_reply_are_known_by_their_bytes() {
 /// A record holding the changes of channels 1 to `n`, from the peer
 /// 10.0.0.7:(1000 + k).
 fn record(n: usize) -> Record {
-    let r = Record::new();
+    let r = Record::started_at(STARTED);
     for k in 1..=n {
         r.add(
             k as u64,
@@ -325,7 +341,7 @@ fn only_the_unicast_path_answers_within_its_own_bound() {
     );
     assert_eq!(mc.board_info()[4..6], [0, 1], "no sequence used");
     let replies: Vec<Vec<u8>> = (0..12)
-        .filter_map(|_| mc.sub_changes_within(&mut limit, now, &after(1), Some(&r)))
+        .filter_map(|k| mc.sub_changes_within(&mut limit, now, &tagged(1, 40 + k), Some(&r)))
         .collect();
     assert_eq!(replies.len(), 10, "the bound: ten a second");
     let report = limit
@@ -336,9 +352,15 @@ fn only_the_unicast_path_answers_within_its_own_bound() {
         let w = walk::reply(p).unwrap();
         assert_eq!(w.get("sequence"), k as u64 + 1);
         assert_eq!(
-            (w.get("after"), w.get("newest"), w.get("oldest")),
-            (1, 3, 1)
+            (
+                w.get("tag"),
+                w.get("after"),
+                w.get("newest"),
+                w.get("oldest")
+            ),
+            (40 + k as u64, 1, 3, 1)
         );
+        assert_eq!(w.get("started_unix_ms"), STARTED);
         let serials: Vec<u64> = w.changes.iter().map(|c| c.get("serial")).collect();
         assert_eq!(serials, [2, 3]);
     }
@@ -574,8 +596,9 @@ async fn the_manager_sends_a_member_s_page_only_as_such() {
 }
 
 /// The client asks a server on a 8700 of its own address (127.0.39.3)
-/// page after page: every change past `after`, oldest first; another
-/// device's id gives a timeout.
+/// page after page: every change past its cursor, oldest first, whether
+/// changes were dropped before it read them, and the whole record of a
+/// device that started again; another device's id gives a timeout.
 #[tokio::test]
 async fn the_client_reads_every_page_of_a_device_s_changes() {
     let ip = Ipv4Addr::new(127, 0, 39, 3);
@@ -594,42 +617,66 @@ async fn the_client_reads_every_page_of_a_device_s_changes() {
     recv(&info_rx).await;
     recv(&beat_rx).await;
     let id = identity().device_id;
+    let at = |serial| {
+        Some(client::Cursor {
+            started_unix_ms: STARTED,
+            serial,
+        })
+    };
     let got = tokio::task::spawn_blocking(move || {
         let s = client::unicast_socket(Ipv4Addr::LOCALHOST).unwrap();
-        let all = client::sub_changes(&s, ip, Some(id), 0, BOUND);
-        let late = client::sub_changes(&s, ip, Some(id), 37, BOUND);
-        let none = client::sub_changes(&s, ip, Some(id), 40, BOUND);
-        let other = client::sub_changes(&s, ip, Some([7; 8]), 0, Duration::from_millis(300));
-        (all, late, none, other)
+        let read = |from| client::sub_changes(&s, ip, id, from, BOUND).expect("read");
+        let reads = [
+            read(None),
+            read(at(37)),
+            read(at(40)),
+            read(at(8)),
+            read(at(7)),
+            read(Some(client::Cursor {
+                started_unix_ms: STARTED + 1,
+                serial: 37,
+            })),
+        ];
+        let other = client::sub_changes(&s, ip, [7; 8], None, Duration::from_millis(300));
+        (reads, other)
     })
     .await
     .unwrap();
-    let all = got.0.expect("every page");
-    assert_eq!((all.newest, all.oldest), (40, 9));
-    let serials: Vec<u32> = all.changes.iter().map(|c| c.serial).collect();
-    assert_eq!(serials, (9..=40).collect::<Vec<_>>());
+    let [all, late, none, from_8, from_7, restarted] = got.0;
+    let serials = |c: &client::SubChanges| c.changes.iter().map(|c| c.serial).collect::<Vec<_>>();
+    let every: Vec<u32> = (9..=40).collect();
+    assert_eq!(
+        (all.started_unix_ms, all.newest, all.oldest),
+        (STARTED, 40, 9)
+    );
+    assert_eq!(serials(&all), every);
     let want: Vec<Change> = [8, 16, 24, 32]
         .into_iter()
         .flat_map(|a| r.page(a).changes)
         .collect();
     assert_eq!(all.changes, want);
-    let late = got.1.expect("the last page");
-    assert_eq!(
-        late.changes.iter().map(|c| c.serial).collect::<Vec<_>>(),
-        [38, 39, 40]
-    );
-    let none = got.2.expect("nothing new");
-    assert_eq!((none.newest, none.changes.len()), (40, 0));
-    assert!(matches!(got.3, Err(client::InfoError::Timeout { .. })));
+    assert_eq!(all.next, at(40).unwrap());
+    // Read from the start, 1 to 8 were gone already.
+    assert_eq!((all.dropped, all.restarted), (true, false));
+    assert_eq!((serials(&late), late.dropped), (vec![38, 39, 40], false));
+    assert_eq!((none.changes.len(), none.next), (0, at(40).unwrap()));
+    assert_eq!((serials(&from_8), from_8.dropped), (every.clone(), false));
+    assert_eq!((serials(&from_7), from_7.dropped), (every.clone(), true));
+    assert_eq!((serials(&restarted), restarted.restarted), (every, true));
+    assert_eq!(restarted.next, at(40).unwrap());
+    assert!(!all.restarted && !late.restarted && !none.restarted);
+    assert!(matches!(got.1, Err(client::InfoError::Timeout { .. })));
     task.abort();
 }
 
 /// Against a stand-in device (127.0.39.4:8700) whose newest always runs
-/// ahead, the client stops after its last page; a late reply to another
-/// `after` is skipped, and a body that is no page is refused.
+/// ahead, the client stops after its last page; a late reply (another
+/// tag) is skipped; a start that changes mid-read reads the new record
+/// from its start; a body that is no page is refused.
 #[tokio::test]
 async fn the_client_stops_at_its_page_bound_and_skips_late_replies() {
     let ip = Ipv4Addr::new(127, 0, 39, 4);
+    let id = identity().device_id;
     let device = std::net::UdpSocket::bind((ip, REQUEST_PORT)).unwrap();
     device
         .set_read_timeout(Some(Duration::from_millis(50)))
@@ -639,38 +686,52 @@ async fn the_client_stops_at_its_page_bound_and_skips_late_replies() {
     let stand_in = std::thread::spawn(move || {
         let mut buf = [0u8; 2048];
         let mut asked = Vec::new();
+        let mut started = 111;
         while !stopped.load(Ordering::Relaxed) {
             let Ok((n, from)) = device.recv_from(&mut buf) else {
                 continue;
             };
-            let a = after_of(&buf[..n]);
+            let (a, tag) = (after_of(&buf[..n]), tag_of(&buf[..n]));
             asked.push(a);
-            let reply = |after: u32, serial: u32| {
-                let p = Page {
+            // The device starts again once a page after 12 is asked.
+            if a == 12 {
+                started = 222;
+            }
+            let reply = |tag: u32, serial: u32| {
+                packet(&Page {
                     sequence: 1,
-                    after,
+                    tag,
+                    after: a,
                     newest: 1_000,
                     oldest: 1,
+                    started_unix_ms: started,
                     changes: vec![distinct(serial)],
-                };
-                packet(&p)
+                })
             };
             if a == 99 {
-                let mut bad = reply(a, a + 1);
+                let mut bad = reply(tag, a + 1);
                 bad[32 + 1] = 2;
                 device.send_to(&bad, from).unwrap();
                 continue;
             }
             // A late reply to another ask first, then the right one.
-            device.send_to(&reply(a + 500, a + 600), from).unwrap();
-            device.send_to(&reply(a, a + 1), from).unwrap();
+            device
+                .send_to(&reply(tag.wrapping_add(1_000), a + 600), from)
+                .unwrap();
+            device.send_to(&reply(tag, a + 1), from).unwrap();
         }
         asked
     });
     let got = tokio::task::spawn_blocking(move || {
         let s = client::unicast_socket(Ipv4Addr::LOCALHOST).unwrap();
-        let read = client::sub_changes(&s, ip, None, 10, BOUND);
-        let bad = client::sub_changes(&s, ip, None, 99, BOUND);
+        let cursor = |serial| {
+            Some(client::Cursor {
+                started_unix_ms: 111,
+                serial,
+            })
+        };
+        let read = client::sub_changes(&s, ip, id, cursor(10), BOUND);
+        let bad = client::sub_changes(&s, ip, id, cursor(99), BOUND);
         (read, bad)
     })
     .await
@@ -678,21 +739,33 @@ async fn the_client_stops_at_its_page_bound_and_skips_late_replies() {
     stop.store(true, Ordering::Relaxed);
     let asked = stand_in.join().unwrap();
     let read = got.0.expect("its pages");
+    // 11 and 12 of the first start, then the new record's pages from 1.
+    assert!(read.restarted);
     assert_eq!(
         read.changes.iter().map(|c| c.serial).collect::<Vec<_>>(),
-        (11..11 + client::MAX_SUB_CHANGE_PAGES as u32).collect::<Vec<_>>()
+        (1..=client::MAX_SUB_CHANGE_PAGES as u32).collect::<Vec<_>>()
     );
     assert_eq!(client::MAX_SUB_CHANGE_PAGES, 5);
-    assert_eq!((read.newest, read.oldest), (1_000, 1));
+    assert_eq!(
+        (read.started_unix_ms, read.newest, read.oldest),
+        (222, 1_000, 1)
+    );
+    assert_eq!(
+        read.next,
+        client::Cursor {
+            started_unix_ms: 222,
+            serial: 5
+        }
+    );
     // Each page asked after the last serial read (a skipped late reply
     // asks the same page again).
     let mut pages: Vec<u32> = asked.into_iter().filter(|&a| a != 99).collect();
     pages.dedup();
-    assert_eq!(pages, [10, 11, 12, 13, 14]);
+    assert_eq!(pages, [10, 11, 12, 0, 1, 2, 3, 4]);
     assert!(matches!(
         got.1,
         Err(client::InfoError::Malformed {
-            ask: client::Ask::SubChanges(99)
+            ask: client::Ask::SubChanges { after: 99, .. }
         })
     ));
 }

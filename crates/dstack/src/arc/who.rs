@@ -94,6 +94,9 @@ struct Kept {
     changes: VecDeque<Change>,
     /// The changes recorded since the start: the newest one's serial.
     recorded: u32,
+    /// When the record began (the device's start), ms since 1970: serials
+    /// begin at 1 again in a new one.
+    started_unix_ms: u64,
 }
 
 impl Default for Record {
@@ -103,11 +106,17 @@ impl Default for Record {
 }
 
 impl Record {
-    /// An empty record with room for [`KEPT`] changes.
+    /// An empty record with room for [`KEPT`] changes, begun now.
     pub fn new() -> Self {
+        Self::started_at(crate::stream::wake::unix_ms_now())
+    }
+
+    /// An empty record begun at `started_unix_ms`.
+    pub fn started_at(started_unix_ms: u64) -> Self {
         Record(Mutex::new(Kept {
             changes: VecDeque::with_capacity(KEPT),
             recorded: 0,
+            started_unix_ms,
         }))
     }
 
@@ -138,14 +147,16 @@ impl Record {
         });
     }
 
-    /// The page after the serial `after` (`sequence` 0: the reply sets
-    /// it): at most [`PAGE`] changes past it, oldest first, the newest
-    /// serial and the oldest kept.
+    /// The page after the serial `after` (`sequence` and `tag` 0: the reply
+    /// sets them): at most [`PAGE`] changes past it, oldest first, the
+    /// newest serial, the oldest kept and the record's start.
     pub fn page(&self, after: u32) -> Page {
         let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         Page {
             sequence: 0,
+            tag: 0,
             after,
+            started_unix_ms: kept.started_unix_ms,
             newest: kept.recorded,
             oldest: kept.changes.front().map_or(0, |c| c.serial),
             changes: kept

@@ -85,6 +85,9 @@ const SEND_TO: u8 = b'U';
 /// An address and a port, before the datagram of [`Msg::Ask`] and
 /// [`Msg::SendTo`].
 const ADDR_LEN: usize = 6;
+/// What [`Msg::Ask`] and [`Msg::SendTo`] add before their datagram: the
+/// kind byte and the address.
+pub(crate) const ADDRESSED_LEN: usize = 1 + ADDR_LEN;
 
 /// `kind`, `at` (its address, then its port, big-endian) and `body`.
 fn addressed(kind: u8, at: &SocketAddrV4, body: &[u8]) -> Vec<u8> {
@@ -204,15 +207,18 @@ pub fn is_clock_reply(packet: &[u8]) -> bool {
 }
 
 /// Whether `packet` is a subscription-changes reply
-/// ([`super::sub_changes`], dstack #533): a page body's length and its
-/// opcode. A member's [`Msg::SendTo`] carries this, a bridge or a clock
-/// reply, nothing else.
+/// ([`super::sub_changes`], dstack #533): the info start code, its length
+/// field the datagram's, its opcode, and a body that reads as a page
+/// ([`super::sub_changes::parse_page`]). A member's [`Msg::SendTo`]
+/// carries this, a bridge or a clock reply, nothing else.
 pub fn is_sub_changes_reply(packet: &[u8]) -> bool {
-    packet
-        .len()
-        .checked_sub(super::HEADER_LEN)
-        .is_some_and(super::sub_changes::is_page_len)
-        && packet[24..32] == super::sub_changes::REPLY_OPCODE
+    let Some((head, body)) = packet.split_first_chunk::<{ super::HEADER_LEN }>() else {
+        return false;
+    };
+    head[0..2] == super::START_INFO.to_be_bytes()
+        && usize::from(u16::from_be_bytes([head[2], head[3]])) == packet.len()
+        && head[24..32] == super::sub_changes::REPLY_OPCODE
+        && super::sub_changes::parse_page(body).is_ok()
 }
 
 /// Whether `packet` is a reply a member may hand to one asker

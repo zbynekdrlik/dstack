@@ -9,7 +9,7 @@
 //!
 //! The reply: a 32-byte header (start code 0xffff, the datagram's length,
 //! a sequence, a process id, the device id, `Audinate`, opcode
-//! `07 2a d5 b4 00 00 00 00`), then a 20-byte head and `count` changes of
+//! `07 2a d5 b4 00 00 00 00`), then a 32-byte head and `count` changes of
 //! 152 bytes each, big-endian, version 1:
 //!
 //! | head offset | width | key |
@@ -17,9 +17,11 @@
 //! | 0 | 2 | version (1) |
 //! | 2 | 2 | count (0 to 8) |
 //! | 4 | 4 | sequence |
-//! | 8 | 4 | after |
-//! | 12 | 4 | newest |
-//! | 16 | 4 | oldest |
+//! | 8 | 4 | tag |
+//! | 12 | 4 | after |
+//! | 16 | 4 | newest |
+//! | 20 | 4 | oldest |
+//! | 24 | 8 | started_unix_ms |
 //!
 //! | change offset | width | key |
 //! |---|---|---|
@@ -46,20 +48,22 @@
 /// The header's size.
 pub const HEADER: usize = 32;
 /// The head's size.
-pub const HEAD: usize = 20;
+pub const HEAD: usize = 32;
 /// One change's size.
 pub const CHANGE: usize = 152;
 /// The most changes in a page.
 pub const MOST: usize = 8;
 
 /// The head's fields, as `(key, offset, width)`.
-pub const HEAD_FIELDS: [(&str, usize, usize); 6] = [
+pub const HEAD_FIELDS: [(&str, usize, usize); 8] = [
     ("version", 0, 2),
     ("count", 2, 2),
     ("sequence", 4, 4),
-    ("after", 8, 4),
-    ("newest", 12, 4),
-    ("oldest", 16, 4),
+    ("tag", 8, 4),
+    ("after", 12, 4),
+    ("newest", 16, 4),
+    ("oldest", 20, 4),
+    ("started_unix_ms", 24, 8),
 ];
 
 /// A change's number fields, as `(key, offset, width)`.
@@ -211,7 +215,7 @@ fn change(e: &[u8]) -> Result<Walked, String> {
 }
 
 /// Walks `d` strictly: the header as the table says, the head's fields
-/// tiling its 20 bytes, version 1, a count up to 8, the body exactly the
+/// tiling its 32 bytes, version 1, a count up to 8, the body exactly the
 /// head and `count` changes, each change as [`change`] reads it.
 pub fn reply(d: &[u8]) -> Result<Reply, String> {
     if d.len() < HEADER + HEAD {
