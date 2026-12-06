@@ -652,6 +652,49 @@ Check 'every NIC, keywords its entry judges are left to the entry' {
     $rows = @(Test-NicEveryNicWindows $every @((EeeProp '*FlowControl' '3' 'Flow Control' 'Rx & Tx Enabled'), (EeeProp 'GigaLite' '1')) 'x.sys 1' @('*flowcontrol', 'gigalite', '*selectivesuspend'))
     (EeeVerdicts $rows) -eq 'EnableExtraPowerSaving=PASS'
 }
+Check 'every NIC, an entry judges only its values with a verdict (report and another profile are no judgment)' {
+    $e = [pscustomobject]@{ values = @(
+            [pscustomobject]@{ key = '*FlowControl'; expected = $null; status = 'report'; evidence = 'e' },
+            [pscustomobject]@{ key = 'GigaLite'; expected = '0'; profile = 'low_latency'; evidence = 'e' },
+            [pscustomobject]@{ key = '*SelectiveSuspend'; expected = '0'; status = 'open'; plan = 'p'; evidence = 'e' },
+            [pscustomobject]@{ key = 'PendingTransmits'; expected = '8'; evidence = 'e' }
+        ) }
+    (@(Get-NicEntryKeys $e 'normal') -join ',') -ceq '*selectivesuspend,pendingtransmits' -and
+    (@(Get-NicEntryKeys $e 'low_latency') -join ',') -ceq 'gigalite,*selectivesuspend,pendingtransmits'
+}
+Check 'every NIC, an entry never overrides the rule, as the Python checker refuses it' {
+    $w = { param($s, $k) @((@($s.adapters) | Where-Object { $_.id -eq 'rtl8156b-windows' }).values) | Where-Object { $_.key -eq $k } }
+    $l = { param($s, $k) @((@($s.adapters) | Where-Object { $_.id -eq 'rtl8156b-linux' }).values) | Where-Object { $_.key -eq $k } }
+    (Refused { param($s) (& $w $s '*FlowControl').expected = '3' }) -and
+    (Refused { param($s) (& $w $s 'GigaLite').expected = @('0', '1') }) -and
+    (Refused { param($s) (& $w $s 'GigaLite') | Add-Member -NotePropertyName compare -NotePropertyValue 'contains' }) -and
+    (Refused { param($s) $v = (& $w $s '*FlowControl'); $v.key = '*flowcontrol'; $v.expected = '1' }) -and
+    (Refused { param($s) (& $l $s 'pause:rx').expected = 'on' }) -and
+    -not (Refused { param($s) (& $l $s 'pause:tx').expected = @('off', 'not supported') }) -and
+    -not (Refused { param($s) $v = (& $l $s 'pause:rx'); $v.expected = $null; $v | Add-Member -NotePropertyName status -NotePropertyValue 'report' }) -and
+    -not (Refused { param($s) $e = @($s.adapters) | Where-Object { $_.id -eq 'rtl8156b-windows' }; $e.values = @($e.values) + @([pscustomobject]@{ key = 'pause:rx'; expected = 'on'; evidence = 'e' }) })
+}
+Check 'every NIC on the fake PC: a report value in the entry leaves the keyword to the rule' {
+    $tmp = [IO.Path]::GetTempFileName()
+    try {
+        # The RTL8156B entry's GigaLite as a report value (the file's text,
+        # one line changed).
+        $line = '{"key": "GigaLite", "name": "Gigabit Lite", "expected": "0", "evidence": "songplayer#285"}'
+        if (-not $standardText.Contains($line)) { throw 'the RTL8156B GigaLite line is not in the file' }
+        $text = $standardText.Replace($line, '{"key": "GigaLite", "name": "Gigabit Lite", "expected": null, "status": "report", "evidence": "songplayer#285"}')
+        Set-Content -LiteralPath $tmp -Value $text -Encoding UTF8
+        $props = [ordered]@{}; foreach ($k in $resolumePp.Keys) { $props[$k] = $resolumePp[$k] }
+        $props['GigaLite'] = '1'
+        Set-FakePc @(
+            @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtucx22x64.sys'; Version = '11.19.602.2025'; Hw = $usb; Props = $props; Wired = $true }
+        )
+        $lines = @(Invoke-NicStandardCheck -Source $tmp)
+        $script:NicExit -eq 1 -and
+        @($lines | Where-Object { $_ -like 'FAIL  Ethernet 4  GigaLite  expected=0  actual=1  (driver rtucx22x64.sys 11.19.602.2025; *' }).Count -eq 1 -and
+        @($lines | Where-Object { $_ -like 'INFO  Ethernet 4  GigaLite  expected=(no standard yet)*' }).Count -eq 1 -and
+        @($lines | Where-Object { $_ -like '*  Ethernet 4  `*FlowControl  *' }).Count -eq 1
+    } finally { Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue }
+}
 Check 'every NIC on the fake PC: any vendor, up or disabled, once per keyword; the entry''s NIC keeps its own rows' {
     Set-FakePc @(
         @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtucx22x64.sys'; Version = '11.19.602.2025'; Hw = $usb; Props = $resolumePp; Wired = $true },

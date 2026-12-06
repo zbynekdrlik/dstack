@@ -290,6 +290,24 @@ function Test-NicStandardEveryNic {
     }
 }
 
+# An entry's value for a key of the every-NIC rule (the entry then judges that
+# key on its NICs, the rule leaves it) expects only values the rule lets pass:
+# an entry never overrides the owner's every-NIC rule. Python's
+# _within_every_nic.
+function Test-NicWithinEveryNic {
+    param([string]$Id, [string]$Os, $V, $Rule)
+    $part = if ($Os -ceq 'windows') { $Rule.windows } else { $Rule.linux }
+    $keys = if ($Os -ceq 'windows') { @($part.keywords) } else { @($part.keys) }
+    $off = @(@($part.off) | ForEach-Object { [string]$_ })
+    $key = [string]$V.key
+    if (-not ($keys | Where-Object { [string]$_ -ieq $key })) { return }
+    if ((Get-NicProp $V 'status' 'settled') -ceq 'report') { return }
+    $bad = @(@($V.expected) | Where-Object { $x = [string]$_; -not ($off | Where-Object { $_ -ieq $x }) })
+    if ((Get-NicProp $V 'compare' 'equals') -cne 'equals' -or $bad.Count -gt 0) {
+        throw "$Id/${key}: an every_nic key expects only $($off -join '|')"
+    }
+}
+
 # Throws unless the parsed file is a well-formed standard: a broken file stops
 # the run (exit 2) instead of passing a PC by accident. The same rules as the
 # Python checker's `validate`.
@@ -324,7 +342,10 @@ function Test-NicStandard {
         $values = Get-NicList $entry 'values'
         if ($null -eq $values -or -not ($values -is [array])) { throw "${id}: no values list" }
         $keys = @{}
-        foreach ($v in $values) { Test-NicStandardValue $id $v $keys }
+        foreach ($v in $values) {
+            Test-NicStandardValue $id $v $keys
+            Test-NicWithinEveryNic $id $os $v (Get-NicProp $Std 'every_nic')
+        }
     }
 }
 
@@ -680,9 +701,11 @@ function Get-NicRows {
 
 # The EEE lines of every wired NIC, any vendor, up, down or disabled (the
 # owner, 20.11.2026: EEE on any rig device is a serious failure); sets
-# $script:NicEeeFailed to the number of FAIL lines.
+# $script:NicEeeFailed to the number of FAIL lines. $Reads holds each NIC's
+# advanced properties read in this run (Read-NicWiredProps), shared with the
+# every-NIC lines.
 function Invoke-NicEeeCheck {
-    param($Rule, $Adapters)
+    param($Rule, $Adapters, [hashtable]$Reads = @{})
     "--    every wired NIC: $(Get-NicProp $Rule 'name' 'EEE off') (eee)"
     $failed = 0; $checked = 0
     foreach ($a in @($Adapters)) {
@@ -690,7 +713,7 @@ function Invoke-NicEeeCheck {
         if ($a.Status -eq 'Not Present') { "SKIP  $($a.Name)  EEE: Not Present"; continue }
         $checked++
         $driver = "$($a.DriverFileName) $($a.DriverVersion)"
-        $read = Read-NicWiredProps $a.Name
+        $read = Read-NicWiredProps $Reads $a.Name
         if ($read.Error) {
             "FAIL  $($a.Name)  eee  expected=(readable)  actual=(unreadable)  (driver $($driver.Trim()); $($read.Error))"
             $failed++
@@ -706,19 +729,31 @@ function Invoke-NicEeeCheck {
 }
 
 # One read of a wired NIC's advanced properties for both every-NIC rules
-# (eee, every_nic): each NIC's CIM read is done once a run. Returns Props
-# and Error (the message when the read failed, else '').
-$script:NicWiredProps = @{}
+# (eee, every_nic): each NIC's CIM read is done once a run, kept in $Reads
+# (the run's own table). Returns Props and Error (the message when the read
+# failed, else '').
 function Read-NicWiredProps {
-    param([string]$Name)
-    if (-not $script:NicWiredProps.ContainsKey($Name)) {
+    param([hashtable]$Reads, [string]$Name)
+    if (-not $Reads.ContainsKey($Name)) {
         try {
-            $script:NicWiredProps[$Name] = [pscustomobject]@{ Props = @(Get-NicEeeProps $Name); Error = '' }
+            $Reads[$Name] = [pscustomobject]@{ Props = @(Get-NicEeeProps $Name); Error = '' }
         } catch {
-            $script:NicWiredProps[$Name] = [pscustomobject]@{ Props = @(); Error = $_.Exception.Message }
+            $Reads[$Name] = [pscustomobject]@{ Props = @(); Error = $_.Exception.Message }
         }
     }
-    return $script:NicWiredProps[$Name]
+    return $Reads[$Name]
+}
+
+# The keys (lowercase) an entry judges in this profile: its values with a
+# verdict (not report, not another profile's). The every-NIC rule leaves these
+# to the entry (one row per keyword). Python's entry_keys.
+function Get-NicEntryKeys {
+    param($Entry, [string]$LatencyProfile = 'normal')
+    foreach ($v in @($Entry.values)) {
+        if ((Get-NicProp $v 'status' 'settled') -ceq 'report') { continue }
+        if (-not (@('normal', $LatencyProfile) -ccontains (Get-NicProp $v 'profile' 'normal'))) { continue }
+        ([string]$v.key).ToLowerInvariant()
+    }
 }
 
 # The every-NIC lines (flow control and power saving, songplayer#346, dstack
@@ -726,7 +761,7 @@ function Read-NicWiredProps {
 # lines; a keyword the NIC's own entry judges ($Skip: adapter name -> its
 # lowercase keys) is left to the entry. Sets $script:NicEveryFailed.
 function Invoke-NicEveryNicCheck {
-    param($Rule, $Adapters, [hashtable]$Skip = @{})
+    param($Rule, $Adapters, [hashtable]$Skip = @{}, [hashtable]$Reads = @{})
     "--    every wired NIC: $(Get-NicProp $Rule 'name' 'flow control and power saving off') (every_nic)"
     $failed = 0; $checked = 0
     foreach ($a in @($Adapters)) {
@@ -734,13 +769,14 @@ function Invoke-NicEveryNicCheck {
         if ($a.Status -eq 'Not Present') { "SKIP  $($a.Name)  every_nic: Not Present"; continue }
         $checked++
         $driver = "$($a.DriverFileName) $($a.DriverVersion)"
-        $read = Read-NicWiredProps $a.Name
+        $read = Read-NicWiredProps $Reads $a.Name
         if ($read.Error) {
             "FAIL  $($a.Name)  every_nic  expected=(readable)  actual=(unreadable)  (driver $($driver.Trim()); $($read.Error))"
             $failed++
             continue
         }
-        $keys = if ($Skip.ContainsKey([string]$a.Name)) { @($Skip[[string]$a.Name]) } else { @() }
+        $keys = @()
+        if ($Skip.ContainsKey([string]$a.Name)) { $keys = @($Skip[[string]$a.Name]) }
         foreach ($r in @(Test-NicEveryNicWindows $Rule $read.Props $driver $keys)) {
             Format-NicRow $a.Name $r
             if ($r.Verdict -ceq 'FAIL') { $failed++ }
@@ -763,7 +799,7 @@ function Invoke-NicStandardCheck {
     }
     "nic-standard v$($std.version) ($Source), profile $LatencyProfile"
     $adapters = @(Get-NetAdapter)
-    $script:NicWiredProps = @{}
+    $reads = @{}
     $named = @($Name | Where-Object { $_ })
     # The Realtek pass's plan, read before the every-NIC rules: each Realtek
     # adapter it looks at, whether it judges it (and with which entry). A
@@ -784,17 +820,15 @@ function Invoke-NicStandardCheck {
     $skip = @{}
     foreach ($p in $plan) {
         if ($null -eq $p.Entry) { continue }
-        $skip[[string]$p.Adapter.Name] = @(@($p.Entry.values) | Where-Object {
-                (Get-NicProp $_ 'status' 'settled') -cne 'report' -and @('normal', $LatencyProfile) -ccontains (Get-NicProp $_ 'profile' 'normal')
-            } | ForEach-Object { ([string]$_.key).ToLowerInvariant() })
+        $skip[[string]$p.Adapter.Name] = @(Get-NicEntryKeys $p.Entry $LatencyProfile)
     }
     # EEE first, then flow control and power saving: every wired NIC of the
     # PC, whatever -Name says.
     $script:NicEeeFailed = 0
-    Invoke-NicEeeCheck $std.eee $adapters
+    Invoke-NicEeeCheck $std.eee $adapters $reads
     $eeeFailed = $script:NicEeeFailed
     $script:NicEveryFailed = 0
-    Invoke-NicEveryNicCheck $std.every_nic $adapters $skip
+    Invoke-NicEveryNicCheck $std.every_nic $adapters $skip $reads
     $everyFailed = $script:NicEveryFailed
     $failed = 0; $checked = 0
     $found = @{}

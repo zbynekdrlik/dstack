@@ -219,6 +219,10 @@ fn the_reader_needs_both_rules_and_ignores_other_keys() {
     let mut v: serde_json::Value = serde_json::from_str(FILE).unwrap();
     v["future_rule"] = serde_json::json!({"x": 1});
     assert!(Standard::parse(&v.to_string()).is_ok());
+    // A rule's name is optional, as in the checkers.
+    let mut n: serde_json::Value = serde_json::from_str(FILE).unwrap();
+    n["every_nic"].as_object_mut().unwrap().remove("name");
+    assert_eq!(Standard::parse(&n.to_string()).unwrap().every_nic.name, "");
     for key in ["every_nic", "eee"] {
         let mut w: serde_json::Value = serde_json::from_str(FILE).unwrap();
         w.as_object_mut().unwrap().remove(key);

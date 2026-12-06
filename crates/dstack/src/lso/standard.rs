@@ -46,7 +46,9 @@ pub struct Standard {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct WiredRule {
     /// What the rule holds (`Flow control and power saving off on every
-    /// wired NIC`).
+    /// wired NIC`); empty when the file gives none (the checkers make it
+    /// optional).
+    #[serde(default)]
     pub name: String,
     /// Windows: the advanced-property keywords and their off values.
     pub windows: WiredWindows,

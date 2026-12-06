@@ -266,6 +266,18 @@ def _validate_every_nic(rule):
         raise StandardError(f"every_nic/linux: keys are {' and '.join(EVERY_NIC_LINUX_ROWS)}, each once")
 
 
+def _within_every_nic(eid, os_name, v, rule):
+    """An entry's value for a key of the every-NIC rule (the entry then
+    judges that key on its NICs, the rule leaves it) expects only values the
+    rule lets pass: an entry never overrides the owner's every-NIC rule."""
+    keys = rule["windows"]["keywords"] if os_name == "windows" else rule["linux"]["keys"]
+    off = rule["windows"]["off"] if os_name == "windows" else rule["linux"]["off"]
+    if v["key"].casefold() not in {k.casefold() for k in keys} or v.get("status", "settled") == "report":
+        return
+    if v.get("compare", "equals") != "equals" or any(x.casefold() not in {o.casefold() for o in off} for x in as_list(v["expected"])):
+        raise StandardError(f"{eid}/{v['key']}: an every_nic key expects only {'|'.join(off)}")
+
+
 def validate(std):
     """Raises StandardError unless `std` is a well-formed standard: the
     checkers trust its shape, so a broken file stops the run (exit 2)
@@ -301,6 +313,7 @@ def validate(std):
         keys = set()
         for v in entry["values"]:
             _validate_value(eid, v, keys)
+            _within_every_nic(eid, os_name, v, std["every_nic"])
     return std
 
 
@@ -808,22 +821,10 @@ def check_eee(rule, sysfs=SYSFS_NET):
     ]
 
 
-def entry_judged(std, iface, named, include_down, profile, sysfs=SYSFS_NET):
-    """The keys (casefolded) the Realtek pass judges on this NIC with its
-    entry: none unless that pass checks the NIC (a Realtek, not wireless,
-    up or --all or named, with an entry), and then only its values with a
-    verdict in this profile (not report, not another profile's). The
-    every-NIC rule leaves these to the entry (one row per keyword)."""
-    if named and iface not in named:
-        return set()
-    ids = nic_ids(iface, sysfs)
-    if ids is None or ids[1].split(":")[0] not in (REALTEK_USB, REALTEK_PCI) or is_wireless(iface, sysfs):
-        return set()
-    if _read(os.path.join(sysfs, iface, "operstate")) != "up" and not include_down and not named:
-        return set()
-    entry = find_entry(std, "linux", *ids)
-    if entry is None:
-        return set()
+def entry_keys(entry, profile):
+    """The keys (casefolded) an entry judges in this profile: its values
+    with a verdict (not report, not another profile's). On Windows facts
+    too. The every-NIC rule leaves these to the entry (one row per key)."""
     return {
         v["key"].casefold()
         for v in entry["values"]
@@ -831,13 +832,40 @@ def entry_judged(std, iface, named, include_down, profile, sysfs=SYSFS_NET):
     }
 
 
+def realtek_plan(std, ifaces, include_down, sysfs=SYSFS_NET):
+    """What the Realtek pass does with each interface, decided once for it
+    and for the every-NIC rule's skip sets: (iface, ids, state, verdict,
+    entry), verdict `none` (no Realtek NIC: a FAIL when named), `down`
+    (skipped), `entry` (judged with `entry`) or `no-entry` (a FAIL).
+    `ifaces` are the named ones, else every interface."""
+    named = bool(ifaces)
+    plan = []
+    for iface in ifaces or sorted(os.listdir(sysfs)):
+        ids = nic_ids(iface, sysfs)
+        # A Realtek WiFi (10ec:b852) is out of the wired scan.
+        if ids is None or ids[1].split(":")[0] not in (REALTEK_USB, REALTEK_PCI) or is_wireless(iface, sysfs):
+            plan.append((iface, ids, None, "none", None))
+            continue
+        state = _read(os.path.join(sysfs, iface, "operstate"))
+        if state != "up" and not include_down and not named:
+            plan.append((iface, ids, state, "down", None))
+            continue
+        entry = find_entry(std, "linux", *ids)
+        plan.append((iface, ids, state, "entry" if entry else "no-entry", entry))
+    return plan
+
+
 def check_every_nic(rule, skip_by_iface, sysfs=SYSFS_NET):
     """The every-NIC rows of every wired NIC of this PC, up or down, any
     vendor, but for the keys its own entry judges (`skip_by_iface`)."""
     out = []
     for iface in wired_nics(sysfs):
+        skip = skip_by_iface.get(iface, set())
+        # Nothing left to judge (the entry has every key): no ethtool read.
+        if all(k.casefold() in skip for k in rule["linux"]["keys"]):
+            continue
         text = run(["ethtool", "-a", iface], with_stderr=True)
-        for row in judge_every_nic_linux(rule, text, nic_driver(iface, sysfs), skip_by_iface.get(iface, set())):
+        for row in judge_every_nic_linux(rule, text, nic_driver(iface, sysfs), skip):
             out.append((iface, row))
     return out
 
@@ -895,29 +923,25 @@ def main(argv=None, sysfs=SYSFS_NET, quirks_path=USBCORE_QUIRKS):
     rule = std["every_nic"]
     print(f"--    every wired NIC: {rule.get('name', 'flow control and power saving off')} (every_nic)")
     wired = wired_nics(sysfs)
-    skip = {iface: entry_judged(std, iface, a.ifaces, a.all, a.profile, sysfs) for iface in wired}
+    plan = realtek_plan(std, a.ifaces, a.all, sysfs)
+    skip = {iface: entry_keys(entry, a.profile) for iface, _, _, verdict, entry in plan if verdict == "entry"}
     every_rows = check_every_nic(rule, skip, sysfs)
     for iface, row in every_rows:
         print(format_row(iface, row))
     every_failed = sum(row[0] == "FAIL" for _, row in every_rows)
     print(f"{len(wired)} wired NIC(s) checked for flow control and power saving, {every_failed} FAIL")
     named = bool(a.ifaces)
-    ifaces = a.ifaces or sorted(os.listdir(sysfs))
     failed = checked = 0
-    for iface in ifaces:
-        ids = nic_ids(iface, sysfs)
-        # A Realtek WiFi (10ec:b852) is out of the wired scan.
-        if ids is None or ids[1].split(":")[0] not in (REALTEK_USB, REALTEK_PCI) or is_wireless(iface, sysfs):
+    for iface, ids, state, verdict, entry in plan:
+        if verdict == "none":
             if named:
                 print(f"FAIL  {iface}: no such Realtek NIC")
                 failed += 1
             continue
-        state = _read(os.path.join(sysfs, iface, "operstate"))
-        if state != "up" and not a.all and not named:
+        if verdict == "down":
             print(f"SKIP  {iface}  {ids[0]} {ids[1]} is {state}")
             continue
         checked += 1
-        entry = find_entry(std, "linux", *ids)
         if entry is None:
             print(f"FAIL  {iface}  {ids[0]} {ids[1]}: no standard for this Realtek chip on Linux")
             failed += 1

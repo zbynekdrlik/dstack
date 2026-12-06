@@ -11,6 +11,7 @@ import contextlib
 import copy
 import importlib.util
 import io
+import json
 import os
 import sys
 import tempfile
@@ -827,6 +828,43 @@ class EveryNic(unittest.TestCase):
             self.assertEqual([(r[0], r[3]) for r in rows], [("FAIL", "(unreadable)")] * 2, text)
         self.assertEqual(nsc.judge_every_nic_linux(rule, PAUSE_ON, "x", skip={"pause:rx", "pause:tx"}), [])
 
+    def test_an_entry_judges_only_its_values_with_a_verdict(self):
+        # A report value, or another profile's, is no judgment: the rule
+        # keeps that key (on Windows facts too).
+        e = {"values": [
+            {"key": "pause:rx", "status": "report", "expected": None, "evidence": "e"},
+            {"key": "pause:tx", "expected": "off", "profile": "low_latency", "evidence": "e"},
+            {"key": "*FlowControl", "expected": "0", "status": "open", "plan": "p", "evidence": "e"},
+            {"key": "ring:rx", "expected": "4096", "evidence": "e"},
+        ]}
+        self.assertEqual(nsc.entry_keys(e, "normal"), {"*flowcontrol", "ring:rx"})
+        self.assertEqual(nsc.entry_keys(e, "low_latency"), {"pause:tx", "*flowcontrol", "ring:rx"})
+
+    def test_an_entry_never_overrides_the_rule(self):
+        good = load()
+
+        def refused(change, ok=False):
+            std = copy.deepcopy(good)
+            change(std)
+            if ok:
+                nsc.validate(std)
+                return
+            with self.assertRaises(nsc.StandardError):
+                nsc.validate(std)
+
+        win = lambda s, k: next(v for v in entry(s, "rtl8156b-windows")["values"] if v["key"] == k)  # noqa: E731
+        lin = lambda s, k: next(v for v in entry(s, "rtl8156b-linux")["values"] if v["key"] == k)  # noqa: E731
+        refused(lambda s: win(s, "*FlowControl").update(expected="3"))
+        refused(lambda s: win(s, "GigaLite").update(expected=["0", "1"]))
+        refused(lambda s: win(s, "GigaLite").update(compare="contains"))
+        refused(lambda s: win(s, "*FlowControl").update(key="*flowcontrol", expected="1"))
+        refused(lambda s: lin(s, "pause:rx").update(expected="on"))
+        # The rule's own values pass, and a report value says nothing.
+        refused(lambda s: lin(s, "pause:tx").update(expected=["off", "not supported"]), ok=True)
+        refused(lambda s: (lin(s, "pause:rx").update(status="report", expected=None)), ok=True)
+        # A Linux key on a Windows entry is no rule key there.
+        refused(lambda s: entry(s, "rtl8156b-windows")["values"].append({"key": "pause:rx", "expected": "on", "evidence": "e"}), ok=True)
+
 
 class ThisPc(unittest.TestCase):
     """The I/O layer on a temporary sysfs tree, with ethtool's outputs
@@ -1088,6 +1126,30 @@ class ThisPc(unittest.TestCase):
         self.assertTrue(any(x.startswith("FAIL  enp2s0  pause:tx  expected=off|not supported  actual=on  (driver r8169; ") for x in lines))
         self.assertIn("3 wired NIC(s) checked for flow control and power saving, 3 FAIL", lines)
         self.assertEqual(lines[-1], "1 Realtek NIC(s) checked, 0 FAIL")
+
+    def test_a_report_value_in_the_entry_leaves_the_key_to_the_rule(self):
+        std = load()
+        v = next(x for x in entry(std, "rtl8156b-linux")["values"] if x["key"] == "pause:rx")
+        v.update(status="report", expected=None)
+        path = os.path.join(self.root.name, "std.json")
+        with open(path, "w") as f:
+            json.dump(std, f)
+        self.pause["rig0"] = PAUSE_ON.replace("enp7s0", "rig0")
+        rc, lines = self.main(standard=path)
+        self.assertEqual(rc, 1)
+        self.assertTrue(any(x.startswith("FAIL  rig0  pause:rx  expected=off|not supported  actual=on  (driver r8152; ") for x in lines), lines)
+        self.assertTrue(any(x.startswith("INFO  rig0  pause:rx  expected=(no standard yet)") for x in lines))
+        # pause:tx is the entry's (one row), not the rule's.
+        self.assertEqual(sum(1 for x in lines if x.startswith("PASS  rig0  pause:tx  ")), 1)
+
+    def test_no_pause_read_for_a_nic_whose_entry_judges_every_key(self):
+        calls = []
+        fake = nsc.run
+        nsc.run = lambda args, with_stderr=False: (calls.append(tuple(args)), fake(args, with_stderr))[1]
+        self.main()
+        # rig0's -a is read once (its entry), enp7s0's once (the rule).
+        self.assertEqual(calls.count(("ethtool", "-a", "rig0")), 1)
+        self.assertEqual(calls.count(("ethtool", "-a", "enp7s0")), 1)
 
     def test_pause_ignores_the_named_interfaces(self):
         self.pause["enp7s0"] = PAUSE_ON
