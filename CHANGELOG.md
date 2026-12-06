@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.248
+
+- **The device warns when its Dante leg's NIC carries heavy other traffic (#425).** A Dante VLAN on a NIC that also carries video showed nothing in the leg's own counters: resolume-pp's NDI (209.5 Mbit/s beside 5.9 of Dante, #425) delayed its Dante sends 6-9 ms, and stream-pp's program video (~570 Mbit/s, #408) dropped Dante RX, both found only by a manual read after the loss.
+  - Once a minute, on the device's control tick (never a media thread), the new `dstack::host::leg_load` reads the counters of the leg and of its parent NIC: on Linux the leg's one `lower_<nic>` entry in `/sys/class/net` (a VLAN); on Windows the physical row of `GetIfTable2` (hardware, a connector, not a filter) with the leg's MAC and another index. Other traffic is the NIC's less the leg's.
+  - While it is over 100 Mbit/s either way, one WARN a minute: `the Dante leg's NIC carries other traffic in the last minute`, with `nic`, `other_in_mbit`, `other_out_mbit`, `dante_in_mbit`, `dante_out_mbit`, `nic_in_packets_per_s`, and the NIC's `in_dropped` and `in_missed` rises in the minute. One INFO at the first look (and at a change) names the mapping: the leg and its NIC, the leg as the NIC itself (no warning: nothing to tell apart), or counters that cannot be read.
+  - Two new status keys after `tx_bytes`, from the first minute's look on: `nic_other_in_mbit` and `nic_other_out_mbit` (Mbit/s, one decimal; on a leg that is the NIC, its whole rate; absent while the leg cannot be read). A reader that checks the status's keys against a list adds them.
+  - It reads only the OS's own counters (never `ethtool -S`, which on r8152 is a USB transfer on the same NIC) and changes nothing sent.
+- **No latency change.** Consumers: nothing to port; the warning and the keys come with the next version they take.
+
 ## 0.6.247
 
 - **A dlink device comes up by itself when its interface gets its address late (#537, camera-box#1569).** `Link::start` fails at once on an interface with no IPv4 address yet (#230's contract, kept), and nothing started a device again. On 5.12.2026 OBS started before the Dante VLAN's DHCP lease at a venue power-up; strih-obs and stream-obs stayed down until OBS was restarted by hand.
