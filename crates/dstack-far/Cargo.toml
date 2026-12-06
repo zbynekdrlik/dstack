@@ -1,0 +1,22 @@
+[package]
+name = "dstack-far"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+repository.workspace = true
+authors.workspace = true
+description = "The far sender's transport (dstack #543): a PC without a wired Dante leg sends its audio over routed IP (UDP, a fixed receive buffer, NACK resends) to a bridge, which plays it into a dlink TX device on the Dante leg"
+
+[dependencies]
+dlink = { path = "../dlink" }
+# The app's clock (`clock::app_monotonic_ns`) and the UDP read with a wait
+# (`recv`, dstack #454); already built through dlink.
+dstack = { path = "../dstack" }
+# The bridge's status for dcontroller and dtray (already in the lockfile
+# through dstack).
+serde_json = "1.0"
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"

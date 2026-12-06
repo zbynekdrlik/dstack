@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::time::Duration;
+
+use super::*;
+
+fn frames(n: usize, from: usize) -> Vec<f32> {
+    (from..from + n)
+        .flat_map(|i| {
+            let v = i as f32 / 32767.0;
+            [v, -v]
+        })
+        .collect()
+}
+
+fn heads(datagrams: &[Vec<u8>]) -> Vec<Audio> {
+    datagrams
+        .iter()
+        .map(|d| match wire::parse(d) {
+            Ok(Packet::Audio(h, _)) => h,
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn the_history_holds_a_second() {
+    assert_eq!(history_len(48_000, 240), 200);
+    assert_eq!(history_len(44_100, 240), 184);
+    assert_eq!(history_len(48_000, 7), 6858);
+    assert_eq!(history_len(1, 240), 1);
+}
+
+#[test]
+fn whole_datagrams_go_out_in_order_and_the_rest_waits() {
+    let mut p = Packets::new(9, 48_000, 4);
+    let mut sent = Vec::new();
+    p.push(&frames(10, 0), |d| sent.push(d.to_vec()));
+    assert_eq!(sent.len(), 2);
+    assert_eq!(p.written(), 10);
+    p.push(&frames(2, 10), |d| sent.push(d.to_vec()));
+    assert_eq!(p.written(), 12);
+    let h = heads(&sent);
+    assert_eq!(h.len(), 3);
+    for (k, h) in h.iter().enumerate() {
+        assert_eq!(
+            *h,
+            Audio {
+                stream: 9,
+                seq: k as u32,
+                first: 4 * k as u64,
+                rate: 48_000,
+                frames: 4,
+                resend: false,
+            }
+        );
+    }
+    let Ok(Packet::Audio(_, pcm)) = wire::parse(&sent[2]) else {
+        panic!()
+    };
+    let s: Vec<i16> = (0..8).map(|i| wire::sample(pcm, i)).collect();
+    assert_eq!(s, [8, -8, 9, -9, 10, -10, 11, -11]);
+    assert_eq!(p.stats().packets.load(Ordering::Relaxed), 3);
+    assert_eq!(p.stream(), 9);
+}
+
+#[test]
+fn a_nack_is_answered_from_the_history_marked_as_a_resend() {
+    // 4 frames a datagram at 8 Hz: a history of 2.
+    let mut p = Packets::new(9, 8, 4);
+    let mut sent = Vec::new();
+    p.push(&frames(12, 0), |d| sent.push(d.to_vec()));
+    assert_eq!(sent.len(), 3);
+    let mut again = Vec::new();
+    let n = p.resend(
+        [
+            Range { first: 1, count: 2 },
+            Range { first: 0, count: 1 },
+            Range { first: 3, count: 1 },
+        ]
+        .into_iter(),
+        |d| again.push(d.to_vec()),
+    );
+    // 1 and 2 kept; 0 aged out (its slot holds 2); 3 not sent yet.
+    assert_eq!(n, 2);
+    let h = heads(&again);
+    assert_eq!((h[0].seq, h[1].seq), (1, 2));
+    assert!(h.iter().all(|h| h.resend));
+    assert_eq!(again[0][wire::AUDIO_HEAD..], sent[1][wire::AUDIO_HEAD..]);
+    let st = p.stats();
+    assert_eq!(st.resent.load(Ordering::Relaxed), 2);
+    assert_eq!(st.unavailable.load(Ordering::Relaxed), 2);
+    // The history's copy is a first send again afterwards.
+    p.push(&frames(4, 12), |_| {});
+    let mut later = Vec::new();
+    p.resend([Range { first: 2, count: 2 }].into_iter(), |d| {
+        later.push(d.to_vec())
+    });
+    assert_eq!(
+        heads(&later).iter().map(|h| h.seq).collect::<Vec<_>>(),
+        [2, 3]
+    );
+    let j = st.json();
+    assert_eq!(j["packets"], 4);
+    assert_eq!(j["resent"], 4);
+    assert_eq!(j["unavailable"], 2);
+    assert_eq!(j["nacks"], 0);
+    assert_eq!(j["send_errors"], 0);
+}
+
+#[test]
+fn a_run_s_stream_id_is_never_zero_and_differs() {
+    let a = stream_id();
+    std::thread::sleep(Duration::from_millis(1));
+    let b = stream_id();
+    assert_ne!(a, 0);
+    assert_ne!(a, b);
+}
+
+#[test]
+fn only_the_bridge_s_datagrams_count() {
+    let bridge: SocketAddr = "10.0.0.1:5000".parse().unwrap();
+    assert!(from_bridge("10.0.0.1:5000".parse().unwrap(), bridge));
+    assert!(!from_bridge("10.0.0.1:5001".parse().unwrap(), bridge));
+    assert!(!from_bridge("10.0.0.2:5000".parse().unwrap(), bridge));
+    let any_port: SocketAddr = "10.0.0.1:0".parse().unwrap();
+    assert!(from_bridge("10.0.0.1:5001".parse().unwrap(), any_port));
+}
+
+#[test]
+fn a_sender_resends_what_its_bridge_asks_on_the_wire() {
+    let bridge = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+    bridge
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let to = bridge.local_addr().unwrap();
+    let mut s = Sender::new(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0), to, 48_000).unwrap();
+    let from = s.local_addr().unwrap();
+    s.send(&frames(2 * FRAMES, 0));
+    let mut buf = [0u8; 2048];
+    let mut firsts = Vec::new();
+    for _ in 0..2 {
+        let (n, src) = bridge.recv_from(&mut buf).unwrap();
+        assert_eq!(src, from);
+        let Ok(Packet::Audio(h, _)) = wire::parse(&buf[..n]) else {
+            panic!()
+        };
+        assert_eq!(h.stream, s.stream());
+        firsts.push(h);
+    }
+    // A NACK of another stream, and one from another socket, are ignored.
+    let mut nack = Vec::new();
+    wire::write_nack(&mut nack, s.stream() ^ 1, &[Range { first: 0, count: 1 }]);
+    bridge.send_to(&nack, from).unwrap();
+    let stranger = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+    wire::write_nack(&mut nack, s.stream(), &[Range { first: 0, count: 1 }]);
+    stranger.send_to(&nack, from).unwrap();
+    bridge.send_to(b"junk", from).unwrap();
+    wire::write_nack(&mut nack, s.stream(), &[Range { first: 1, count: 1 }]);
+    bridge.send_to(&nack, from).unwrap();
+    // Served at the next send (a whole datagram less a frame: nothing new).
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while s.stats().nacks.load(Ordering::Relaxed) == 0 && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+        s.send(&frames(0, 0));
+    }
+    let (n, _) = bridge.recv_from(&mut buf).unwrap();
+    let Ok(Packet::Audio(h, _)) = wire::parse(&buf[..n]) else {
+        panic!()
+    };
+    assert_eq!(
+        h,
+        Audio {
+            resend: true,
+            ..firsts[1]
+        }
+    );
+    let st = s.stats();
+    assert_eq!(st.nacks.load(Ordering::Relaxed), 1);
+    assert_eq!(st.resent.load(Ordering::Relaxed), 1);
+    assert_eq!(st.packets.load(Ordering::Relaxed), 2);
+}

@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! dstack #543: the far transport on a lossy, jittery loopback stand-in
+//! (`sim/harness.rs`, fake clocks), long runs. The stated bounds: 5 % of
+//! the datagrams lost each way, 3 ms + 0-30 ms of jitter, a 100 ms delay
+//! burst of 200 ms every 5 s (reordering them behind later ones), the
+//! sender's clock up to 300 ppm off. Within them nothing is concealed,
+//! nothing comes too late and every released frame is the sender's.
+
+#[path = "sim/harness.rs"]
+mod sim;
+
+mod lib {
+    pub use dstack_far::receive::{Counts, Due, FarBuffer, Settings};
+    pub use dstack_far::send::Packets;
+    pub use dstack_far::wire;
+}
+
+use sim::{MS, Path, Plan, run, wifi};
+
+#[test]
+fn nothing_is_concealed_within_the_stated_loss_and_jitter() {
+    for (seed, drift) in [(1, 100.0), (2, -100.0), (3, 0.0)] {
+        let o = run(Plan {
+            rate: 48_000,
+            frames: 240,
+            drift_ppm: drift,
+            seconds: 60,
+            step_ns: MS,
+            forward: wifi(),
+            back: wifi(),
+            settle_ns: 20_000 * MS,
+            seed,
+        });
+        let c = o.counts;
+        assert_eq!(
+            (c.concealed, c.too_late, o.wrong, c.refused),
+            (0, 0, 0, 0),
+            "{o:?}"
+        );
+        // The loss and the bursts' reordering happened, and came back.
+        assert!(c.lost > 1000 && c.asked >= c.lost, "{o:?}");
+        // Every lost packet came back in time, but those still asked at
+        // the end.
+        assert!(c.lost - c.recovered <= o.pending as u64, "{o:?}");
+        assert!(c.duplicates > 100, "{o:?}");
+        assert!(o.released > 55 * 48_000, "{o:?}");
+        // The fill stays around the buffer (300 ms and a packet, less the
+        // newest arrival's jitter).
+        assert!(o.fill_min_ms > 100.0 && o.fill_max_ms < 340.0, "{o:?}");
+    }
+}
+
+/// Half an hour with the sender's clock 300 ppm off either way: the line
+/// follows it, the fill stays put and nothing drains.
+#[test]
+fn the_buffer_holds_against_a_drifting_sender_for_half_an_hour() {
+    for drift in [300.0, -300.0] {
+        let o = run(Plan {
+            rate: 8_000,
+            frames: 40,
+            drift_ppm: drift,
+            seconds: 1800,
+            step_ns: 5 * MS,
+            forward: Path {
+                jitter_ns: 10 * MS,
+                ..Path::clean()
+            },
+            back: Path::clean(),
+            settle_ns: 600_000 * MS,
+            seed: 7,
+        });
+        let c = o.counts;
+        assert_eq!((c.concealed, c.too_late, o.wrong), (0, 0, 0), "{o:?}");
+        assert!((o.ppm - drift).abs() < 5.0, "{o:?}");
+        assert!(o.fill_min_ms > 280.0 && o.fill_max_ms < 320.0, "{o:?}");
+    }
+}

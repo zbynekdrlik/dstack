@@ -441,6 +441,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dstack-far"
+version = "0.6.252"
+dependencies = [
+ "dlink",
+ "dstack",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "dstack-resample"
 version = "0.6.252"
 dependencies = [
