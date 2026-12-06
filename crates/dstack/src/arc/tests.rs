@@ -2677,6 +2677,7 @@ struct Served {
     changed: Arc<Notify>,
     rx_changes: Arc<Changes>,
     requests: Arc<crate::ctl::Requests>,
+    who: Arc<who::Record>,
     task: tokio::task::JoinHandle<std::io::Result<()>>,
     _dir: tempfile::TempDir,
 }
@@ -2689,6 +2690,7 @@ async fn served() -> Served {
     let changed = Arc::new(Notify::new());
     let rx_changes = Arc::new(Changes::default());
     let requests = Arc::new(crate::ctl::Requests::default());
+    let who = Arc::new(who::Record::new());
     let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let addr = sock.local_addr().unwrap();
     let task = tokio::spawn(serve(
@@ -2698,6 +2700,7 @@ async fn served() -> Served {
         changed.clone(),
         rx_changes.clone(),
         requests.clone(),
+        who.clone(),
     ));
     Served {
         addr,
@@ -2706,6 +2709,7 @@ async fn served() -> Served {
         changed,
         rx_changes,
         requests,
+        who,
         task,
         _dir: dir,
     }

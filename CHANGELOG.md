@@ -3,7 +3,12 @@
 ## 0.6.250
 
 - **The NIC standard's EEE scan is complete (#465).** `docs/nic-standard.md`: the iemmixer box's second RTL8168H (down), on at the 20.11 read, reads disabled on 6.12.2026, and resolume-pp reads EEE off on every keyword; no rig PC reads EEE on.
-- **No code or latency change.** Consumers: nothing to port.
+- **Who changed a subscription, readable over the network (#533).** Every dstack device keeps its last 32 RX subscription changes (`dstack::arc::who::Record`, `KEPT`), each with a serial (from 1 since the device's start), the time (unix ms), the controller's address and port (the ARC request's UDP source: the only identity the request carries), the opcode (`0x3010`, `0x3014`, `0x1001`), the RX channel (from 1) and the source before and after (TX channel and TX device, 31 bytes each). The ARC server adds to it where it logs `RX subscription changed`; a request that changes nothing adds nothing, and the record never allocates after its start.
+  - dcontroller reads it with a new dstack-own info request on 8700, `07 xx d5 b5 00 00 00 00` with a 4-byte `after` (the last serial it holds), answered UNICAST to the asker (reply `07 2a d5 b4`, never to the 224.0.0.231 group) with a version 1 page: a 20-byte head (`version`, `count`, `sequence`, `after`, `newest`, `oldest`) and up to 8 changes of 152 bytes (`dstack::info::sub_changes` has the table). Bounded as a kind of its own (10 replies a second, `0xd5b5 subscription changes` in the drop warning). Several devices on one address: relayed through the share path like the clock figures.
+  - `dstack::info::client::sub_changes(sock, device, id, after, wait)` reads every page after `after` (at most `MAX_SUB_CHANGE_PAGES`, 5) into `SubChanges { newest, oldest, changes }`; `oldest > after + 1` means changes were dropped before the read. New `client::Ask::SubChanges(u32)` (a reader that matches `Ask` exhaustively adds the arm).
+  - **dcontroller can read the record from v0.6.250 on any dstack device that took this release.** A device on an older dstack, or one whose address's 8700 is held by an older dstack app on the same PC, leaves the request unanswered (a timeout): every app on a shared PC must take the release.
+  - API: `arc::serve` takes the record as a last argument (`Arc<who::Record>`; the daemon passes `Media::who`); `info::Sources` has a `who` field; `info::Beat` has `sub_changes()` (default `None`); `info::Kind::SubChanges` is a new variant.
+- **No latency change.** Consumers: nothing to port (no consumer calls `arc::serve` or builds `Sources`); dcontroller takes v0.6.250 to read the record.
 
 ## 0.6.249
 

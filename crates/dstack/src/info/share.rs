@@ -12,12 +12,13 @@
 //!   the packet back ([`Msg::Send`]), and the manager sends it from 8700,
 //!   as it sends its own. A member's heartbeats and notifications go the
 //!   same way.
-//! - A bridge-figures or clock-figures request (dstack #391, #429,
-//!   [`super::bridge`], [`super::clock_figures`]) is relayed with its
+//! - A bridge-figures, clock-figures or subscription-changes request
+//!   (dstack #391, #429, #533, [`super::bridge`], [`super::clock_figures`],
+//!   [`super::sub_changes`]) is relayed with its
 //!   sender's address instead ([`Msg::Ask`]): its reply goes back to the
 //!   asker alone, so a member hands it over with that address
 //!   ([`Msg::SendTo`]) and the manager sends it from 8700 unicast, only a
-//!   bridge or clock reply ([`is_bridge_reply`], [`is_clock_reply`]), only
+//!   bridge, clock or subscription-changes reply ([`is_direct_reply`]), only
 //!   to one host ([`is_unicast`]) it relayed a request from within
 //!   [`ASK_HOLD_NS`] ([`Asks`]). An older member or manager reads neither
 //!   message and drops it: that device answers no bridge figures until
@@ -200,6 +201,24 @@ pub fn is_bridge_reply(packet: &[u8]) -> bool {
 pub fn is_clock_reply(packet: &[u8]) -> bool {
     packet.len().checked_sub(super::HEADER_LEN) == Some(super::clock_figures::FIGURES_LEN)
         && packet[24..32] == super::clock_figures::REPLY_OPCODE
+}
+
+/// Whether `packet` is a subscription-changes reply
+/// ([`super::sub_changes`], dstack #533): a page body's length and its
+/// opcode. A member's [`Msg::SendTo`] carries this, a bridge or a clock
+/// reply, nothing else.
+pub fn is_sub_changes_reply(packet: &[u8]) -> bool {
+    packet
+        .len()
+        .checked_sub(super::HEADER_LEN)
+        .is_some_and(super::sub_changes::is_page_len)
+        && packet[24..32] == super::sub_changes::REPLY_OPCODE
+}
+
+/// Whether `packet` is a reply a member may hand to one asker
+/// ([`Msg::SendTo`]): a bridge, a clock or a subscription-changes reply.
+pub fn is_direct_reply(packet: &[u8]) -> bool {
+    is_bridge_reply(packet) || is_clock_reply(packet) || is_sub_changes_reply(packet)
 }
 
 /// The manager's members, by their loopback address.

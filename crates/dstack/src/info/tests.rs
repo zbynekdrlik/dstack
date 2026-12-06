@@ -17,6 +17,7 @@ mod bridge;
 mod clock_figures;
 mod conformance;
 mod send_failures;
+mod sub_changes;
 mod unanswered;
 
 const TEST_DEVICE: &str = include_str!("../../../../config/test-device.toml");
@@ -996,6 +997,7 @@ fn the_records_come_once_the_clock_is_ready_and_each_beat_takes_its_own_second()
         levels: Arc::default(),
         stats: Arc::default(),
         bridge: Arc::default(),
+        who: Arc::default(),
     };
     // Not ready: no records, nothing taken, no clock stats.
     rings[2].write_at(5, &[i32::MAX / 10]);

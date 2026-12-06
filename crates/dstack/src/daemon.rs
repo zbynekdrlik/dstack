@@ -758,6 +758,7 @@ pub async fn serve<R: Registry>(
         Arc::clone(&changed),
         Arc::clone(&rx_changes),
         Arc::clone(&requests),
+        Arc::clone(&media.who),
     );
     let cmc = cmc::serve_cmc(
         sockets.cmc,
