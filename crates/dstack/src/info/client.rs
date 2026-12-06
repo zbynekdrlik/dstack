@@ -888,7 +888,8 @@ static TAG: AtomicU32 = AtomicU32::new(1);
 /// own record, so the id is needed): every change past `from` (`None`: every
 /// change the device still holds), asked from `sock` ([`unicast_socket`])
 /// page after page until the last page holds the device's newest, at most
-/// [`MAX_SUB_CHANGE_PAGES`] pages, each resent every [`RESEND`], all within
+/// [`MAX_SUB_CHANGE_PAGES`] pages of one record (and those of the record
+/// before it when the device started again), each resent every [`RESEND`], all within
 /// `wait` ([`ask`]). Each page's ask carries a tag of its own, and a reply
 /// with another tag (a late reply to an earlier ask) is skipped while it
 /// waits. A record
@@ -900,7 +901,8 @@ static TAG: AtomicU32 = AtomicU32::new(1);
 /// dstack older than dstack #533, from a device whose address's 8700 is
 /// held by such an older dstack app on the same PC, or none within `wait`;
 /// [`InfoError::Malformed`] for a reply that is no version 1 page
-/// ([`super::sub_changes::parse_page`] says why).
+/// ([`super::sub_changes::parse_page`] says why), or when the record's start
+/// changes twice in one read.
 pub fn sub_changes(
     sock: &UdpSocket,
     device: Ipv4Addr,
@@ -932,7 +934,12 @@ pub fn sub_changes(
         let page = super::sub_changes::parse_page(&body)
             .map_err(|_| InfoError::Malformed { ask: asked })?;
         if started.is_some_and(|s| s != page.started_unix_ms) {
-            // The device started again: read its new record from the start.
+            // The device started again: read its new record from the start,
+            // once. A start that changes again within the read is no
+            // device's record (two devices under one id, or a forger).
+            if read.restarted {
+                return Err(InfoError::Malformed { ask: asked });
+            }
             read = SubChanges {
                 restarted: true,
                 ..SubChanges::default()

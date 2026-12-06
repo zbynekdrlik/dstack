@@ -276,6 +276,12 @@ fn the_request_and_the_reply_are_known_by_their_bytes() {
         let full = packet(&distinct_page((0..n).map(distinct).collect()));
         assert!(share::is_sub_changes_reply(&full), "{n}");
     }
+    // The relay's kind and address, which the page's size assert counts.
+    let to = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9);
+    assert_eq!(
+        share::Msg::SendTo(to, vec![1, 2]).encode().len(),
+        share::ADDRESSED_LEN + 2
+    );
     assert!(share::is_sub_changes_reply(&reply));
     assert!(share::is_direct_reply(&reply));
     assert!(!share::is_clock_reply(&reply) && !share::is_bridge_reply(&reply));
@@ -687,15 +693,21 @@ async fn the_client_stops_at_its_page_bound_and_skips_late_replies() {
         let mut buf = [0u8; 2048];
         let mut asked = Vec::new();
         let mut started = 111;
+        let mut wild = false;
         while !stopped.load(Ordering::Relaxed) {
             let Ok((n, from)) = device.recv_from(&mut buf) else {
                 continue;
             };
             let (a, tag) = (after_of(&buf[..n]), tag_of(&buf[..n]));
-            asked.push(a);
-            // The device starts again once a page after 12 is asked.
+            // The device starts again once a page after 12 is asked; from an
+            // ask after 500 on, its start changes on every reply.
+            wild |= a == 500;
+            asked.push((a, wild));
             if a == 12 {
                 started = 222;
+            }
+            if wild {
+                started += 1;
             }
             let reply = |tag: u32, serial: u32| {
                 packet(&Page {
@@ -732,7 +744,8 @@ async fn the_client_stops_at_its_page_bound_and_skips_late_replies() {
         };
         let read = client::sub_changes(&s, ip, id, cursor(10), BOUND);
         let bad = client::sub_changes(&s, ip, id, cursor(99), BOUND);
-        (read, bad)
+        let restless = client::sub_changes(&s, ip, id, cursor(500), BOUND);
+        (read, bad, restless)
     })
     .await
     .unwrap();
@@ -759,13 +772,24 @@ async fn the_client_stops_at_its_page_bound_and_skips_late_replies() {
     );
     // Each page asked after the last serial read (a skipped late reply
     // asks the same page again).
-    let mut pages: Vec<u32> = asked.into_iter().filter(|&a| a != 99).collect();
+    let mut pages: Vec<u32> = asked
+        .into_iter()
+        .filter(|&(a, wild)| a != 99 && !wild)
+        .map(|(a, _)| a)
+        .collect();
     pages.dedup();
     assert_eq!(pages, [10, 11, 12, 0, 1, 2, 3, 4]);
     assert!(matches!(
         got.1,
         Err(client::InfoError::Malformed {
             ask: client::Ask::SubChanges { after: 99, .. }
+        })
+    ));
+    // One restart a read: a start that changes again is refused.
+    assert!(matches!(
+        got.2,
+        Err(client::InfoError::Malformed {
+            ask: client::Ask::SubChanges { after: 0, .. }
         })
     ));
 }
