@@ -37,7 +37,7 @@ function Entry { param([string]$Id) @($std.adapters) | Where-Object { $_.id -eq 
 function ValueSpec { param([string]$Id, [string]$Key) @((Entry $Id).values) | Where-Object { $_.key -eq $Key } }
 
 # ------------------------------------------------------------ the file
-Check 'the repo file reads as the schema, version 5 or later' { $std.schema -eq 'dstack-nic-standard/2' -and $std.version -ge 5 }
+Check 'the repo file reads as the schema, version 10 or later' { $std.schema -eq 'dstack-nic-standard/2' -and $std.version -ge 10 }
 # Version 6: the 28.11.2026 A/B on resolume-pp decided 8 against 32.
 Check 'PendingTransmits is 8, settled against 32, with the A/B as its evidence' {
     $v = ValueSpec 'rtl8156b-windows' 'PendingTransmits'
@@ -581,6 +581,103 @@ Check 'EEE on the fake PC: off everywhere exits 0' {
     )
     $r = Run-Fake
     $r.Exit -eq 0 -and ($r.Lines -contains '2 wired NIC(s) checked for EEE, 0 FAIL')
+}
+
+# ------------------------------------------------------------ flow control and power saving on every wired NIC
+# The every-wired-NIC rule beside eee (songplayer#346, decided 6.12.2026 on
+# dstack #465). The same cases as the Python checker's EveryNic tests.
+$every = Get-NicProp $std 'every_nic'
+function EveryOne { param($P) @(Test-NicEveryNicWindows $every @($P) 'x.sys 1')[0] }
+
+Check 'the every-NIC rule is in the file, version 10 or later' {
+    (@($every.windows.keywords) -join ',') -ceq '*FlowControl,EnableExtraPowerSaving,GigaLite,*SelectiveSuspend' -and
+    (@($every.windows.off) -join ',') -eq '0' -and (@($every.linux.keys) -join ',') -ceq 'pause:rx,pause:tx' -and
+    (@($every.linux.off) -join ',') -eq 'off,not supported' -and $every.evidence -like '*songplayer#285*' -and
+    $every.evidence -like '*20.11.2026*' -and $std.version -ge 10
+}
+Check 'a broken every-NIC rule is refused, as the Python checker refuses it' {
+    (Refused { param($s) $s.PSObject.Properties.Remove('every_nic') }) -and
+    (Refused { param($s) $s.every_nic = @() }) -and
+    (Refused { param($s) $s.every_nic.PSObject.Properties.Remove('evidence') }) -and
+    (Refused { param($s) $s.every_nic | Add-Member -NotePropertyName vendor -NotePropertyValue 'any' }) -and
+    (Refused { param($s) $s.every_nic.PSObject.Properties.Remove('windows') }) -and
+    (Refused { param($s) $s.every_nic.PSObject.Properties.Remove('linux') }) -and
+    (Refused { param($s) $s.every_nic.windows.keywords = @() }) -and
+    (Refused { param($s) $s.every_nic.windows.off = '0' }) -and
+    (Refused { param($s) $s.every_nic.windows.display_name = 'flow[(' }) -and
+    (Refused { param($s) $s.every_nic.windows.display_on = '' }) -and
+    (Refused { param($s) $s.every_nic.windows | Add-Member -NotePropertyName keyword -NotePropertyValue @('*FlowControl') }) -and
+    (Refused { param($s) $s.every_nic.linux.keys = @() }) -and
+    (Refused { param($s) $s.every_nic.linux.keys = @('eee:status') }) -and
+    (Refused { param($s) $s.every_nic.linux.keys = @('pause:rx', 'pause:rx') }) -and
+    (Refused { param($s) $s.every_nic.linux.PSObject.Properties.Remove('keys') }) -and
+    (Refused { param($s) $s.every_nic.linux.off = @() }) -and
+    (Refused { param($s) $s.every_nic.linux | Add-Member -NotePropertyName on -NotePropertyValue @('on') }) -and
+    (Refused { param($s) $s.eee.linux | Add-Member -NotePropertyName keys -NotePropertyValue @('pause:rx') })
+}
+Check 'every NIC, listed keywords: on fails with driver and keyword, off passes, not offered passes' {
+    $rows = @(Test-NicEveryNicWindows $every @(
+        (EeeProp '*EEE' '1' 'Energy-Efficient Ethernet' 'Enabled'),
+        (EeeProp 'GigaLite' '1' 'Gigabit Lite' 'Enabled'),
+        (EeeProp '*FlowControl' '0' 'Flow Control' 'Disabled')
+    ) 'rtu56cx22x64.sys 1156.22.113.2026')
+    $fail = $rows | Where-Object { $_.Key -eq 'GigaLite' }
+    $absent = $rows | Where-Object { $_.Key -eq '*SelectiveSuspend' }
+    (EeeVerdicts $rows) -eq 'GigaLite=FAIL,*FlowControl=PASS,EnableExtraPowerSaving=PASS,*SelectiveSuspend=PASS' -and
+    $fail.Expected -eq '0' -and $fail.Actual -eq '1 (Enabled)' -and $fail.Note -like 'driver rtu56cx22x64.sys 1156.22.113.2026; *' -and
+    $absent.Actual -eq '(not offered)'
+}
+Check 'every NIC, hidden keywords in any case; a driver with none passes four times' {
+    $hidden = @(Test-NicEveryNicWindows $every @((EeeProp '*flowcontrol' '0'), (EeeProp 'ENABLEEXTRAPOWERSAVING' '0'), (EeeProp 'GigaLite' '0'), (EeeProp '*SelectiveSuspend' '1')) 'rtucx22x64.sys 11.19.602.2025')
+    $none = @(Test-NicEveryNicWindows $every @((EeeProp 'IEEE11nMode' '3' '802.11n/ac/ax Wireless Mode' '4. 802.11ax')) 'x.sys 1')
+    (EeeVerdicts $hidden) -eq '*flowcontrol=PASS,ENABLEEXTRAPOWERSAVING=PASS,GigaLite=PASS,*SelectiveSuspend=FAIL' -and
+    $none.Count -eq 4 -and @($none | Where-Object { $_.Verdict -eq 'PASS' -and $_.Actual -eq '(not offered)' }).Count -eq 4
+}
+Check 'every NIC, another vendor by its display name and display value' {
+    (EveryOne (EeeProp 'FlowCtl' '3' 'Flow Control' 'Rx & Tx Enabled')).Verdict -eq 'FAIL' -and
+    (EveryOne (EeeProp 'FlowCtl' '1' 'Flow control' 'Tx Enabled')).Verdict -eq 'FAIL' -and
+    (EveryOne (EeeProp 'FlowCtl' '0' 'Flow Control' 'Disabled')).Verdict -eq 'PASS' -and
+    (EveryOne (EeeProp 'SelSusp' '1' 'Selective Suspend' 'Enabled')).Verdict -eq 'FAIL' -and
+    (EveryOne (EeeProp 'IdlePs' '0' 'Idle Power Saving' '')).Verdict -eq 'PASS' -and
+    (EveryOne (EeeProp 'Lite' '1' 'Gigabit Lite' 'On')).Verdict -eq 'FAIL' -and
+    (EveryOne (EeeProp 'SelSuspTimeout' '5' 'Selective Suspend Idle Timeout' '5')).Verdict -eq 'INFO' -and
+    -not ((EeeVerdicts (Test-NicEveryNicWindows $every @((EeeProp 'EeeEnable' '1' 'Energy-Efficient Ethernet' 'Enabled')) 'x.sys 1')) -match 'EeeEnable')
+}
+Check 'every NIC, a listed keyword without a value goes by its display value, or is INFO' {
+    $on = @(Test-NicEveryNicWindows $every @((EeeProp '*FlowControl' '' 'Flow Control' 'Rx & Tx Enabled')) 'x.sys 1') | Where-Object { $_.Key -eq '*FlowControl' }
+    $bare = @(Test-NicEveryNicWindows $every @((EeeProp 'GigaLite' '')) 'x.sys 1') | Where-Object { $_.Key -eq 'GigaLite' }
+    $on.Verdict -eq 'FAIL' -and $bare.Verdict -eq 'INFO' -and $bare.Expected -eq '0' -and $bare.Actual -eq '(no value)'
+}
+Check 'every NIC, keywords its entry judges are left to the entry' {
+    $rows = @(Test-NicEveryNicWindows $every @((EeeProp '*FlowControl' '3' 'Flow Control' 'Rx & Tx Enabled'), (EeeProp 'GigaLite' '1')) 'x.sys 1' @('*flowcontrol', 'gigalite', '*selectivesuspend'))
+    (EeeVerdicts $rows) -eq 'EnableExtraPowerSaving=PASS'
+}
+Check 'every NIC on the fake PC: any vendor, up or disabled, once per keyword; the entry''s NIC keeps its own rows' {
+    Set-FakePc @(
+        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtucx22x64.sys'; Version = '11.19.602.2025'; Hw = $usb; Props = $resolumePp; Wired = $true },
+        @{ Name = 'Dante70'; Desc = 'Realtek Virtual Adapter'; Status = 'Up'; File = 'RtVlan640.sys'; Version = '10.4.1117.2020'; Hw = 'RTK_VLANMP'; Props = @{ '*FlowControl' = '3' }; Wired = $true; Virtual = $true },
+        @{ Name = 'Ethernet'; Desc = 'Intel(R) Ethernet Controller (2) I225-V'; Status = 'Disabled'; File = 'e2fn.sys'; Version = '2.1.5.7'; Hw = 'PCI\VEN_8086&DEV_15F3'; Props = [ordered]@{ '*FlowControl' = '3'; EEELinkAdvertisement = '0' }; Display = @{ '*FlowControl' = @('Flow Control', 'Rx & Tx Enabled') }; Wired = $true },
+        @{ Name = 'Wi-Fi'; Desc = 'Intel(R) Wi-Fi 6E AX211 160MHz'; Status = 'Up'; File = 'Netwtw14.sys'; Version = '23.150.0.4'; Hw = 'PCI\VEN_8086&DEV_51F0'; Props = @{ '*FlowControl' = '3' }; Medium = 9 }
+    )
+    $r = Run-Fake
+    $r.Exit -eq 1 -and
+    ($r.Lines -contains '--    every wired NIC: Flow control and power saving off on every wired NIC (every_nic)') -and
+    @($r.Lines | Where-Object { $_ -like 'FAIL  Ethernet  `*FlowControl  expected=0  actual=3 (Rx & Tx Enabled)  (driver e2fn.sys 2.1.5.7; *' }).Count -eq 1 -and
+    ($r.Lines -contains 'PASS  Ethernet  GigaLite  expected=0  actual=(not offered)') -and
+    @($r.Lines | Where-Object { $_ -like '*  Ethernet 4  `*FlowControl  *' }).Count -eq 1 -and
+    @($r.Lines | Where-Object { $_ -like '*  Ethernet 4  GigaLite  *' }).Count -eq 1 -and
+    -not ($r.Lines -match 'Wi-Fi') -and -not ($r.Lines -match 'Dante70  \*FlowControl') -and
+    ($r.Lines -contains '2 wired NIC(s) checked for flow control and power saving, 1 FAIL') -and
+    ($r.Lines -contains '2 Realtek NIC(s) checked, 0 FAIL')
+}
+Check 'every NIC on the fake PC: a Realtek the entry pass skips (down) is judged by the rule' {
+    Set-FakePc @(
+        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Disconnected'; File = 'rtucx22x64.sys'; Version = '11.19.602.2025'; Hw = $usb; Props = $resolumePp; Wired = $true }
+    )
+    $r = Run-Fake
+    $r.Exit -eq 0 -and ($r.Lines -contains 'PASS  Ethernet 4  *FlowControl  expected=0  actual=0') -and
+    @($r.Lines | Where-Object { $_ -like '*  Ethernet 4  `*FlowControl  *' }).Count -eq 1 -and
+    ($r.Lines -contains '1 wired NIC(s) checked for flow control and power saving, 0 FAIL')
 }
 
 Check 'a standard that cannot be read exits 2' {

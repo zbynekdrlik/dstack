@@ -154,3 +154,74 @@ fn each_allowed_file_carries_its_own_minimum() {
     };
     assert_eq!(bare.wanted(), "t.sys");
 }
+
+/// The two rules every wired NIC is checked by, whatever its vendor, read
+/// from the file (songplayer#346, decided 6.12.2026 on dstack #465): an
+/// application reads them here instead of keeping its own list.
+#[test]
+fn the_every_wired_nic_rules_are_read_from_the_file() {
+    let std = embedded().expect("the embedded standard parses");
+    assert!(std.version >= 10, "version {}", std.version);
+    assert_eq!(
+        std.every_nic.windows.keywords,
+        [
+            "*FlowControl",
+            "EnableExtraPowerSaving",
+            "GigaLite",
+            "*SelectiveSuspend"
+        ]
+    );
+    assert_eq!(std.every_nic.windows.off, ["0"]);
+    assert_eq!(std.every_nic.linux.keys, ["pause:rx", "pause:tx"]);
+    assert_eq!(std.every_nic.linux.off, ["off", "not supported"]);
+    assert!(std.every_nic.evidence.contains("songplayer#285"));
+    assert!(std.eee.windows.keywords.iter().any(|k| k == "*EEE"));
+    assert_eq!(std.eee.windows.off, ["0"]);
+    assert!(std.eee.linux.keys.is_empty());
+    assert_eq!(std.eee.linux.off, ["disabled", "not supported"]);
+}
+
+/// Every Windows keyword the two rules hold at an off value, once each:
+/// what songplayer's `ALWAYS` list held (minus the vendor names the rules
+/// match by display name), now from the file.
+#[test]
+fn the_wired_keywords_are_both_rules_in_order() {
+    let std = embedded().unwrap();
+    let all: Vec<&str> = std.wired_windows_keywords().collect();
+    for k in [
+        "*FlowControl",
+        "*EEE",
+        "EEE",
+        "EnableGreenEthernet",
+        "AdvancedEEE",
+        "EnableExtraPowerSaving",
+        "GigaLite",
+        "*SelectiveSuspend",
+    ] {
+        assert!(all.contains(&k), "{k} missing from {all:?}");
+    }
+    assert_eq!(
+        all.len(),
+        std.eee.windows.keywords.len() + std.every_nic.windows.keywords.len()
+    );
+    assert_eq!(
+        all.first(),
+        std.eee.windows.keywords.first().map(String::as_str)
+    );
+    assert_eq!(all.last(), Some("*SelectiveSuspend"));
+}
+
+/// A file with a top key the start line does not know still parses (the
+/// checkers refuse unknown keys; the start line reads what it needs), and a
+/// file without the every-NIC rules does not.
+#[test]
+fn the_reader_needs_both_rules_and_ignores_other_keys() {
+    let mut v: serde_json::Value = serde_json::from_str(FILE).unwrap();
+    v["future_rule"] = serde_json::json!({"x": 1});
+    assert!(Standard::parse(&v.to_string()).is_ok());
+    for key in ["every_nic", "eee"] {
+        let mut w: serde_json::Value = serde_json::from_str(FILE).unwrap();
+        w.as_object_mut().unwrap().remove(key);
+        assert!(Standard::parse(&w.to_string()).is_err(), "{key}");
+    }
+}
