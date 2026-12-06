@@ -122,6 +122,7 @@ fn view<'a>() -> FarView<'a> {
             packets: 200,
             ..Counts::default()
         },
+        waiting: None,
         overflows: 7,
         unix_ms: 1_765_000_000_123,
     }
@@ -307,13 +308,35 @@ fn unix_ms_is_now() {
 }
 
 #[test]
-fn the_stream_moves_to_a_new_address_only() {
+fn the_stream_moves_only_once_its_address_is_gone() {
     let now = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 5));
     let other = Ipv4Addr::new(198, 51, 100, 7);
-    assert_eq!(rebind_to(now, Some(other)), Some(IpAddr::V4(other)));
-    assert_eq!(rebind_to(now, Some(Ipv4Addr::new(192, 0, 2, 5))), None);
-    // No address (no network): no change.
-    assert_eq!(rebind_to(now, None), None);
+    // Gone: to the place's new address.
+    assert_eq!(rebind_to(now, false, Some(other)), Some(IpAddr::V4(other)));
+    // Still held (a second network beside it, a VPN): it stays.
+    assert_eq!(rebind_to(now, true, Some(other)), None);
+    // Gone, yet the place's address is the same, or none (no network): no
+    // change.
+    assert_eq!(
+        rebind_to(now, false, Some(Ipv4Addr::new(192, 0, 2, 5))),
+        None
+    );
+    assert_eq!(rebind_to(now, false, None), None);
+}
+
+#[test]
+fn a_lookup_error_is_logged_once_until_it_changes_or_clears() {
+    let mut last = None;
+    assert!(warn_new(&mut last, Some("no route")));
+    assert!(!warn_new(&mut last, Some("no route")));
+    assert!(!warn_new(&mut last, Some("no route")));
+    assert!(warn_new(&mut last, Some("two addresses")));
+    assert_eq!(last.as_deref(), Some("two addresses"));
+    // A lookup that worked clears it: the same error is logged again.
+    assert!(!warn_new(&mut last, None));
+    assert_eq!(last, None);
+    assert!(!warn_new(&mut last, None));
+    assert!(warn_new(&mut last, Some("two addresses")));
 }
 
 #[test]
@@ -384,4 +407,17 @@ fn the_state_folder_is_the_one_dtray_reads() {
             .collect();
         assert_eq!(path.parent(), Some(want.as_path()), "{c}");
     }
+}
+
+#[test]
+fn a_waiting_start_says_what_it_waits_for_and_warns() {
+    let v = FarView {
+        waiting: Some("the default route"),
+        ..view()
+    };
+    assert_eq!(state(&v), "warn");
+    assert_eq!(short_line(&v), "waiting for the default route");
+    let json: serde_json::Value = serde_json::from_str(&status_json(&v)).unwrap();
+    assert_eq!(json["line"], "waiting for the default route");
+    assert_eq!(json["state"], "warn");
 }

@@ -107,12 +107,16 @@ struct FarSink {
     to: SocketAddr,
     /// `<state file>.far.json`.
     status: PathBuf,
-    /// `--ip`/`--iface` (None: the default route's address), and the
-    /// address the stream is sent from, looked up again every wake.
+    /// `--ip`/`--iface` (None: the default route's address), looked up
+    /// again every wake once the address sent from is gone.
     place: Option<Place>,
-    bind: IpAddr,
-    /// The counts at the last status, for what grew since.
+    /// The counts at the last status, and how much they grew in the second
+    /// before it (the log line's too).
     last: Counts,
+    grew: Counts,
+    /// The address lookup's error logged last (logged once until it
+    /// changes or a lookup works).
+    lookup_error: Option<String>,
     /// A status write failed (logged once until one works again).
     unwritten: bool,
 }
@@ -215,7 +219,7 @@ fn open<P>(
 /// The bridge's address of `--bridge`'s `host` and `port`, looked up until
 /// found (at logon the network or its name service may not be up yet): a
 /// failure is logged at once, then once a minute.
-fn bridge_addr(host: &str, port: u16) -> SocketAddr {
+fn bridge_addr(host: &str, port: u16, mut waiting: impl FnMut()) -> SocketAddr {
     let mut tries: u32 = 0;
     loop {
         match far::resolve(host, port) {
@@ -225,16 +229,179 @@ fn bridge_addr(host: &str, port: u16) -> SocketAddr {
                     tracing::warn!("dsend: {e}; trying again");
                 }
                 tries = tries.wrapping_add(1);
+                waiting();
                 std::thread::sleep(RESOLVE_RETRY);
             }
         }
     }
 }
 
-/// The far bridge's lookup is tried again after this.
-const RESOLVE_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+/// The far bridge's lookup is tried again after this (the waiting status
+/// is written as often, under dtray's 5 s).
+const RESOLVE_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 /// Every how many tries a failing lookup is logged (1 min).
-const RESOLVE_LOG_EVERY: u32 = 30;
+const RESOLVE_LOG_EVERY: u32 = 60;
+
+/// The output a start captures first, and the flag its streams set on an
+/// error.
+struct First<'a> {
+    device: &'a cpal::Device,
+    output: &'a str,
+    failed: &'a Arc<AtomicBool>,
+}
+
+/// What a start made: the sink, and the first capture with its FIFO and
+/// rate.
+type Started = (Sink, audio::Capturing, Arc<Fifo>, u32);
+
+/// A Dante run's start: the place (`--ip`/`--iface`, else the default
+/// route's), the first capture and its player, then the dlink device.
+fn start_dante(
+    o: &Options,
+    name: &str,
+    state: &Path,
+    first: &First<'_>,
+) -> Result<Started, String> {
+    // A far run's status left by an earlier run of this state file: this
+    // run is no far sender.
+    let status = far::status_path(state);
+    if let Err(e) = far::remove_status(&status) {
+        tracing::warn!(file = %status.display(), "dsend: an old far status: {e}");
+    }
+    let place = match &o.place {
+        Some(p) => p.clone(),
+        None => {
+            let p = host::routed_ipv4()?;
+            tracing::info!(
+                place = ?p,
+                "dsend: no --ip or --iface, so the default route's address (name the NIC with --ip)"
+            );
+            p
+        }
+    };
+    let stats: Arc<Stats> = Arc::default();
+    let buffer = buffer_of(o, name, state)?;
+    let opened = open(first.device, first.failed, |fifo, in_rate| {
+        player_for(fifo, in_rate, o.rate, buffer, &stats)
+    })?;
+    tracing::info!(output = %first.output, "dsend: the output captured");
+    let (pull, switch) = source::source(opened.reader);
+    let free = with_free_ports(o, &place)
+        .map_err(|e| format!("the Dante device {name} did not start: {e}"))?;
+    // The place is there now (`with_free_ports` waited for it, dstack
+    // #225), so `Link::start`, which fails at once on a place not there
+    // (#230), takes it. The TX thread fills L and R from the player
+    // (dstack #363); the pump has nothing to do.
+    let link = Link::start_tx_pulling(
+        &cli::link_config(&free, name, state.to_path_buf()),
+        &place,
+        Map {
+            rx: vec![],
+            tx: (0..TX_CHANNELS).collect(),
+        },
+        Idle,
+        pull,
+    )
+    .map_err(|e| format!("the Dante device {name} did not start: {e}"))?;
+    tracing::info!(name, state = %state.display(), "dsend: the Dante device runs");
+    let sink = Sink::Dante(Dante {
+        link,
+        switch,
+        stats,
+        rate: o.rate,
+        buffer,
+    });
+    Ok((sink, opened.capturing, opened.fifo, opened.in_rate))
+}
+
+/// A far run's start (dstack #543): the address to send from (waited for
+/// as a Dante device waits for its place), the bridge's address (looked up
+/// until found), the first capture, then the far thread. While it waits,
+/// its status says so ([`write_waiting`]), so dtray shows the far sender
+/// waiting, not stopped.
+fn start_far(
+    o: &Options,
+    bridge: &str,
+    name: &str,
+    state: &Path,
+    first: &First<'_>,
+) -> Result<Started, String> {
+    let (host, port) = cli::bridge_parts(bridge)?;
+    let status = far::status_path(state);
+    let waiting = |what: &str| write_waiting(name, bridge, &status, what);
+    let bind = match &o.place {
+        Some(p) => {
+            let found = dstack::daemon::wait_for_interface(p, dstack::host::interfaces, |d| {
+                waiting("the address to send from");
+                std::thread::sleep(d);
+            })?;
+            IpAddr::V4(found.ip)
+        }
+        None => {
+            let ip = dstack::daemon::wait_for_route(dstack::host::default_route, |d| {
+                waiting("the default route");
+                std::thread::sleep(d);
+            })?;
+            tracing::info!(%ip, "dsend: no --ip or --iface, so the far stream goes from the default route's address");
+            IpAddr::V4(ip)
+        }
+    };
+    let to = bridge_addr(host, port, || waiting("the bridge's name"));
+    let opened = open(first.device, first.failed, |_, _| Ok(()))?;
+    tracing::info!(output = %first.output, "dsend: the output captured");
+    let far = Far::start(
+        bind,
+        to,
+        Feed {
+            fifo: Arc::clone(&opened.fifo),
+            in_rate: opened.in_rate,
+        },
+    )?;
+    tracing::info!(
+        name,
+        bridge,
+        %to,
+        status = %status.display(),
+        "dsend: far mode runs (no Dante device)"
+    );
+    let sink = Sink::Far(FarSink {
+        far,
+        name: name.to_string(),
+        bridge: bridge.to_string(),
+        to,
+        status,
+        place: o.place.clone(),
+        last: Counts::default(),
+        grew: Counts::default(),
+        lookup_error: None,
+        unwritten: false,
+    });
+    Ok((sink, opened.capturing, opened.fifo, opened.in_rate))
+}
+
+/// A far start's status while it waits for `what` (dtray shows it, in
+/// orange, instead of the last run's stopped line).
+fn write_waiting(name: &str, bridge: &str, status: &Path, what: &str) {
+    let text = far::status_json(&FarView {
+        name,
+        bridge,
+        to: None,
+        from: None,
+        output: "-",
+        in_rate: 0,
+        capturing: false,
+        stream: 0,
+        streams: 0,
+        counts: Counts::default(),
+        grew: Counts::default(),
+        waiting: Some(what),
+        overflows: 0,
+        unix_ms: far::unix_ms_now(),
+    });
+    if let Err(e) = far::write_status(status, &text) {
+        tracing::debug!(file = %status.display(), "dsend: the far status: {e}");
+    }
+}
 
 impl Session {
     /// Picks the output (`--output`, the saved one, the default), starts
@@ -262,95 +429,15 @@ impl Session {
         if let Some(note) = note {
             tracing::warn!("dsend: {note}");
         }
-        let place = match &o.place {
-            Some(p) => p.clone(),
-            None => {
-                let p = host::routed_ipv4()?;
-                tracing::info!(
-                    place = ?p,
-                    "dsend: no --ip or --iface, so the default route's address (name the NIC with --ip)"
-                );
-                p
-            }
-        };
         let failed = Arc::new(AtomicBool::new(false));
-        let status = far::status_path(&state);
+        let first = First {
+            device: &devices[current],
+            output: &outputs[current].name,
+            failed: &failed,
+        };
         let (sink, capturing, fifo, in_rate) = match &o.bridge {
-            Some(bridge) => {
-                let (host, port) = cli::bridge_parts(bridge)?;
-                let bind = bind_of(&place)?;
-                let to = bridge_addr(host, port);
-                let first = open(&devices[current], &failed, |_, _| Ok(()))?;
-                tracing::info!(output = %outputs[current].name, "dsend: the output captured");
-                let far = Far::start(
-                    bind,
-                    to,
-                    Feed {
-                        fifo: Arc::clone(&first.fifo),
-                        in_rate: first.in_rate,
-                    },
-                )?;
-                tracing::info!(
-                    name,
-                    bridge,
-                    %to,
-                    status = %status.display(),
-                    "dsend: far mode runs (no Dante device)"
-                );
-                let sink = Sink::Far(FarSink {
-                    far,
-                    name: name.clone(),
-                    bridge: bridge.clone(),
-                    to,
-                    status,
-                    place: o.place.clone(),
-                    bind,
-                    last: Counts::default(),
-                    unwritten: false,
-                });
-                (sink, first.capturing, first.fifo, first.in_rate)
-            }
-            None => {
-                // A far run's status left by an earlier run of this state
-                // file: this run is no far sender.
-                if let Err(e) = far::remove_status(&status) {
-                    tracing::warn!(file = %status.display(), "dsend: an old far status: {e}");
-                }
-                let stats: Arc<Stats> = Arc::default();
-                let buffer = buffer_of(o, &name, &state)?;
-                let first = open(&devices[current], &failed, |fifo, in_rate| {
-                    player_for(fifo, in_rate, o.rate, buffer, &stats)
-                })?;
-                tracing::info!(output = %outputs[current].name, "dsend: the output captured");
-                let (pull, switch) = source::source(first.reader);
-                let free = with_free_ports(o, &place)
-                    .map_err(|e| format!("the Dante device {name} did not start: {e}"))?;
-                // The place is there now (`with_free_ports` waited for it,
-                // dstack #225), so `Link::start`, which fails at once on a
-                // place not there (#230), takes it. The TX thread fills L
-                // and R from the player (dstack #363); the pump has nothing
-                // to do.
-                let link = Link::start_tx_pulling(
-                    &cli::link_config(&free, &name, state.clone()),
-                    &place,
-                    Map {
-                        rx: vec![],
-                        tx: (0..TX_CHANNELS).collect(),
-                    },
-                    Idle,
-                    pull,
-                )
-                .map_err(|e| format!("the Dante device {name} did not start: {e}"))?;
-                tracing::info!(name, state = %state.display(), "dsend: the Dante device runs");
-                let sink = Sink::Dante(Dante {
-                    link,
-                    switch,
-                    stats,
-                    rate: o.rate,
-                    buffer,
-                });
-                (sink, first.capturing, first.fifo, first.in_rate)
-            }
+            Some(bridge) => start_far(o, bridge, &name, &state, &first)?,
+            None => start_dante(o, &name, &state, &first)?,
         };
         let shown = Arc::new(Mutex::new(Shown {
             names: outputs.iter().map(|o| o.name.clone()).collect(),
@@ -464,25 +551,46 @@ impl Session {
         self.write_far_status();
     }
 
-    /// Far mode: the address the stream is sent from looked up again; when
-    /// it moved (another network, a new lease) the thread binds the new one
-    /// ([`far::rebind_to`]). A failed lookup changes nothing.
+    /// Far mode: once the address the stream is sent from is gone from
+    /// the PC (another Wi-Fi, a new lease), the place's address is looked
+    /// up again and the thread binds it ([`far::rebind_to`]: a new
+    /// stream). A failed lookup changes nothing and is logged once
+    /// ([`far::warn_new`]).
     fn follow_address(&mut self) {
         let Sink::Far(f) = &mut self.sink else {
             return;
         };
-        let found = match &f.place {
-            None => dstack::host::default_route().ok().flatten(),
-            Some(p) => dstack::host::interfaces()
-                .ok()
-                .and_then(|a| dstack::daemon::find_interface(p, &a).ok().flatten())
-                .map(|a| a.ip),
+        let Some(from) = f.far.reading().from.map(|a| a.ip()) else {
+            return;
         };
-        if let Some(ip) = far::rebind_to(f.bind, found) {
-            tracing::warn!(from = %f.bind, to = %ip, "dsend: the address moved: the far stream is sent from the new one (a new stream)");
-            match f.far.rebind(ip) {
-                Ok(()) => f.bind = ip,
-                Err(e) => tracing::warn!("dsend: {e}"),
+        let looked = dstack::host::interfaces()
+            .map_err(|e| format!("the PC's addresses: {e}"))
+            .and_then(|addrs| {
+                let held = addrs.iter().any(|a| IpAddr::V4(a.ip) == from);
+                // Looked up only once the address is gone.
+                let found = match (held, &f.place) {
+                    (true, _) => None,
+                    (false, None) => dstack::host::default_route()?,
+                    (false, Some(p)) => dstack::daemon::find_interface(p, &addrs)?.map(|a| a.ip),
+                };
+                Ok(far::rebind_to(from, held, found))
+            });
+        let to = match looked {
+            Ok(to) => {
+                far::warn_new(&mut f.lookup_error, None);
+                to
+            }
+            Err(e) => {
+                if far::warn_new(&mut f.lookup_error, Some(&e)) {
+                    tracing::warn!("dsend: the far stream's address: {e}");
+                }
+                None
+            }
+        };
+        if let Some(ip) = to {
+            tracing::warn!(from = %from, to = %ip, "dsend: the address sent from is gone: the far stream goes from the new one (a new stream)");
+            if let Err(e) = f.far.rebind(ip) {
+                tracing::warn!("dsend: {e}");
             }
         }
     }
@@ -493,11 +601,12 @@ impl Session {
             return;
         };
         let reading = f.far.reading();
-        let text = self.far_view(f, &reading, far::status_json);
+        let grew = reading.counts.since(f.last);
+        let text = self.far_view(f, &reading, grew, far::status_json);
         let Sink::Far(f) = &mut self.sink else {
             return;
         };
-        f.last = reading.counts;
+        (f.last, f.grew) = (reading.counts, grew);
         match far::write_status(&f.status, &text) {
             Ok(()) => f.unwritten = false,
             Err(e) => {
@@ -513,6 +622,7 @@ impl Session {
         &self,
         f: &FarSink,
         reading: &far::Reading,
+        grew: Counts,
         show: impl FnOnce(&FarView<'_>) -> T,
     ) -> T {
         let s = lock(&self.shown);
@@ -531,7 +641,8 @@ impl Session {
             stream: reading.stream,
             streams: reading.streams,
             counts: reading.counts,
-            grew: reading.counts.since(f.last),
+            grew,
+            waiting: None,
             overflows: s.fifo.overflows(),
             unix_ms: far::unix_ms_now(),
         })
@@ -646,7 +757,9 @@ impl Session {
                     status::line(&Snapshot::read(&s.fifo, &d.stats, s.in_rate).with_peak(&s.fifo))
                 )
             }
-            Sink::Far(f) => self.far_view(f, &f.far.reading(), far::line),
+            // The second before the last status: the same counts the status
+            // file shows.
+            Sink::Far(f) => self.far_view(f, &f.far.reading(), f.grew, far::line),
         }
     }
 
@@ -682,15 +795,6 @@ impl Session {
         }
         self.capturing = None;
     }
-}
-
-/// The address far mode sends from: the place's (`--ip`, or `--iface`'s
-/// one IPv4 address, waited for as a Dante device waits; else the default
-/// route's).
-fn bind_of(place: &Place) -> Result<IpAddr, String> {
-    let found =
-        dstack::daemon::wait_for_interface(place, dstack::host::interfaces, std::thread::sleep)?;
-    Ok(IpAddr::V4(found.ip))
 }
 
 /// `o` with the control ports and process id [`dstack_endpoint::slots::pick`]

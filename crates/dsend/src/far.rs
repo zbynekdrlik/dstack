@@ -71,12 +71,29 @@ pub fn next_pop(held: usize) -> usize {
     held.min(CHUNK)
 }
 
-/// The address the stream should be sent from now, when it is not
-/// `current`: the place's address `found` by the session's lookup (`None`
-/// while there is none: no change, the sends fail and are counted).
-pub fn rebind_to(current: IpAddr, found: Option<Ipv4Addr>) -> Option<IpAddr> {
+/// The address the stream should move to, if any: none while the address
+/// it is sent from (`current`) is still `held` by an interface of the PC
+/// (a second network coming up beside it, a VPN, never moves a working
+/// stream); else the place's address `found` by the session's lookup,
+/// when there is one and it is another (`None`: no change, the sends fail
+/// and are counted).
+pub fn rebind_to(current: IpAddr, held: bool, found: Option<Ipv4Addr>) -> Option<IpAddr> {
+    if held {
+        return None;
+    }
     let found = IpAddr::V4(found?);
     (found != current).then_some(found)
+}
+
+/// Whether the error `now` (`None`: none) is logged: only when it is not
+/// the one logged last (`last`), which it becomes; no error clears it, so
+/// the same error after a success is logged again.
+pub fn warn_new(last: &mut Option<String>, now: Option<&str>) -> bool {
+    if last.as_deref() == now {
+        return false;
+    }
+    *last = now.map(str::to_string);
+    now.is_some()
 }
 
 /// The changes waiting for the far thread's next stream: the newest
@@ -225,6 +242,9 @@ pub struct FarView<'a> {
     /// The counts over the run, and how much they grew in the last second.
     pub counts: Counts,
     pub grew: Counts,
+    /// What the start still waits for (the network, the bridge's name),
+    /// before anything is captured or sent.
+    pub waiting: Option<&'a str>,
     /// Captured frames the FIFO dropped (the far thread did not pop them
     /// in time), over the current capture.
     pub overflows: u64,
@@ -232,12 +252,18 @@ pub struct FarView<'a> {
     pub unix_ms: u64,
 }
 
-/// The status's `state`: `warn` while the capture stopped, or when in the
+/// The status's `state`: `warn` while the start waits or the capture
+/// stopped, or when in the
 /// last second nothing was sent (a new stream refused: the thread still
 /// on a capture that stopped), a send failed or a NACK asked a packet no
 /// longer kept; else `ok`.
 pub fn state(v: &FarView<'_>) -> &'static str {
-    if !v.capturing || v.grew.packets == 0 || v.grew.send_errors > 0 || v.grew.unavailable > 0 {
+    if v.waiting.is_some()
+        || !v.capturing
+        || v.grew.packets == 0
+        || v.grew.send_errors > 0
+        || v.grew.unavailable > 0
+    {
         "warn"
     } else {
         "ok"
@@ -246,8 +272,12 @@ pub fn state(v: &FarView<'_>) -> &'static str {
 
 /// dtray's line: `<output> (48000 Hz) to <bridge>: capturing, resent 3,
 /// unavailable 0, send errors 0` (`no capture` while the capture stopped,
-/// `capturing, nothing sent` when no datagram went in the last second).
+/// `capturing, nothing sent` when no datagram went in the last second;
+/// `waiting for <what>` while the start waits).
 pub fn short_line(v: &FarView<'_>) -> String {
+    if let Some(what) = v.waiting {
+        return format!("waiting for {what}");
+    }
     let capture = match (v.capturing, v.grew.packets) {
         (false, _) => "no capture",
         (true, 0) => "capturing, nothing sent",
