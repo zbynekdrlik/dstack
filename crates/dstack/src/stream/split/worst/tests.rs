@@ -156,7 +156,14 @@ fn a_take_never_mixes_two_drains_under_a_concurrent_writer() {
     };
     let mut seen = 0;
     let mut last = 0;
-    for _ in 0..200_000 {
+    // At least 200 000 takes, and on until a take saw a drain: on a busy
+    // 2-vCPU runner the writer may not have run once in the first 200 000
+    // (Windows CI, 6.12.2026: "no take saw a drain (1 written)"). The
+    // deadline keeps a writer that never writes a failure, not a hang.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut takes = 0u32;
+    while (takes < 200_000 || seen == 0) && std::time::Instant::now() < deadline {
+        takes += 1;
         if let Some(d) = s.take() {
             let k = d.wall_ns;
             assert_eq!(d, drain(k, k), "torn: {d:?}");

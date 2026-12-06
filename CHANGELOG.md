@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.249
+
+- **Test only: a Windows CI test no longer fails when its writer thread starts late.** `stream::split::worst::tests::a_take_never_mixes_two_drains_under_a_concurrent_writer` took 200 000 times and failed when the writer had not run once by then (main CI after PR #540: "no take saw a drain (1 written)" on a busy 2-vCPU Windows runner). It now takes at least 200 000 times and on until a take saw a drain, within 10 s, so a writer that never writes still fails.
+- **No library or latency change.** Consumers: nothing to port.
+
 ## 0.6.248
 
 - **The device warns when its Dante leg's NIC carries heavy other traffic (#425).** A Dante VLAN on a NIC that also carries video showed nothing in the leg's own counters: resolume-pp's NDI (209.5 Mbit/s beside 5.9 of Dante, #425) delayed its Dante sends 6-9 ms, and stream-pp's program video (~570 Mbit/s, #408) dropped Dante RX, both found only by a manual read after the loss.
