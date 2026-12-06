@@ -16,6 +16,8 @@
 //!   also reads its neighbours with (dstack #203).
 //! - [`expected`]: the devices this PC should have, one registration file
 //!   each in a folder its installers write.
+//! - [`far`]: dsend's far senders (dstack #543), which have no Dante device:
+//!   their status files in dsend's state folder, one line each.
 //! - [`model`]: the readings as the tray shows them: a colour, a tooltip
 //!   and a line per device ([`model::Tracker`]), the app's own part of the
 //!   status (`app`: its `line` and `state`) and the expected devices not
@@ -80,6 +82,7 @@ pub mod dasio;
 pub mod desktop;
 pub mod discover;
 pub mod expected;
+pub mod far;
 pub mod icon;
 pub mod latency;
 pub mod menu;

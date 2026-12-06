@@ -32,7 +32,7 @@ use dtray::discover::{self, Local, Reading, Scanner};
 use dtray::menu::{self, Known, Shape};
 use dtray::model::{self, Colour, Tracker, View};
 use dtray::switches::{self, Current, Switch};
-use dtray::{expected, icon, output, probe};
+use dtray::{expected, far, icon, output, probe};
 
 /// What a menu click asks of the OS's glue.
 pub enum Action {
@@ -85,6 +85,8 @@ struct Tick {
     devices: Vec<Local>,
     readings: Vec<Reading>,
     expected: Vec<String>,
+    /// dsend's far senders (dstack #543).
+    far: Vec<far::Shown>,
 }
 
 /// The switches' part of the menu: each switch's item, or the switch
@@ -131,7 +133,7 @@ impl Tray {
         let mut known = Known::default();
         let now = tick(&mut scanner);
         read_settings(&now.devices, &mut known, 0);
-        let first = tracker.update_with(&now.readings, &now.expected);
+        let first = tracker.update_all(&now.readings, &now.expected, &now.far);
         let shapes = menu::shapes_of(&now.devices, &known, &now.readings);
         // The switches are read from the first tick on: discovery has only
         // just started.
@@ -178,7 +180,7 @@ impl Tray {
         let new_part = part(&self.switch_file, &self.currents);
         let v = self
             .tracker
-            .update_with(&self.now.readings, &self.now.expected);
+            .update_all(&self.now.readings, &self.now.expected, &self.now.far);
         let new_shapes = menu::shapes_of(&self.now.devices, &self.known, &self.now.readings);
         let devices = self.now.readings.len();
         if new_part != self.switch_part
@@ -364,17 +366,19 @@ fn set_texts(built: &Built, lines: &[String], devices: usize) {
 }
 
 /// Discovery kept in step with the PC's addresses (a failure is tried
-/// again on the next tick), then every local device's reading and the
-/// expected devices.
+/// again on the next tick), then every local device's reading, the
+/// expected devices and dsend's far senders.
 fn tick(scanner: &mut Scanner) -> Tick {
     let _failed = scanner.refresh();
     let devices = scanner.devices();
     let readings = discover::read(&devices);
     let expected = expected::expected(&expected::devices_dir());
+    let far = far::read(&far::dir(), far::now_ms());
     Tick {
         devices,
         readings,
         expected,
+        far,
     }
 }
 

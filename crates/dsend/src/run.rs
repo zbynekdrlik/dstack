@@ -73,7 +73,7 @@ pub fn run(o: &Options) -> Result<(), String> {
                     tracing::info!("dsend: {}", session.line());
                 }
                 if let Some(why) = session.ended() {
-                    break Err(format!("the Dante device ended: {why}"));
+                    break Err(why);
                 }
             }
             // The session holds a sender (its command hook): never.

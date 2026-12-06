@@ -156,7 +156,8 @@ pub struct OutputRow {
 
 /// The panel's rows: one per reading (`view` is [`crate::model::Tracker`]'s
 /// view of `readings`, its lines and colours in their order), then one
-/// per expected device not running (the view's lines after them). A row's
+/// per expected device not running and one per far sender (the view's
+/// lines after them, dstack #543). A row's
 /// line is the view's `whole` one (the app's part never cut, dstack #507;
 /// the panel wraps it), else its menu line.
 pub fn rows(readings: &[Reading], view: &View) -> Vec<Row> {

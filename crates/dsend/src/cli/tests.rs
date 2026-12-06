@@ -12,7 +12,7 @@ fn args(text: &str) -> Vec<String> {
 
 fn run(text: &str) -> Options {
     match parse(&args(text)) {
-        Ok(Command::Run(o)) => o,
+        Ok(Command::Run(o)) => *o,
         other => panic!("{text:?}: {other:?}"),
     }
 }
@@ -38,6 +38,7 @@ fn no_arguments_run_at_the_defaults() {
             ports: None,
             process_id: None,
             state: None,
+            bridge: None,
         }
     );
 }
@@ -169,6 +170,7 @@ fn the_usage_names_every_flag() {
         assert!(USAGE.contains(&format!("  {flag} ")), "{flag}");
     }
     assert!(USAGE.contains(&format!("  {LATENCY_FLAG} ")));
+    assert!(USAGE.contains(&format!("  {BRIDGE_FLAG} ")));
     assert!(USAGE.contains("  --list-outputs "));
     assert!(USAGE.starts_with("usage: dsend [options]"));
 }
@@ -377,4 +379,67 @@ fn the_latency_flag_sets_the_dante_latency() {
     assert_eq!(latency_check(given, None), Ok(()));
     assert_eq!(latency_check(b, None), Ok(()));
     assert_eq!(latency_check(given, Some(2_000_000)), Ok(()));
+}
+
+#[test]
+fn bridge_takes_host_and_port() {
+    let o = run("--bridge 192.0.2.10:7000 --ip 192.0.2.5");
+    assert_eq!(o.bridge.as_deref(), Some("192.0.2.10:7000"));
+    assert_eq!(o.place, Some(Place::Ip("192.0.2.5".parse().unwrap())));
+    assert_eq!(bridge_parts("bridge.lan:7000"), Ok(("bridge.lan", 7000)));
+    assert_eq!(bridge_parts("[fd00::1]:65535"), Ok(("fd00::1", 65535)));
+    assert_eq!(bridge_parts("192.0.2.10:1"), Ok(("192.0.2.10", 1)));
+}
+
+#[test]
+fn bridge_refuses_what_is_no_host_and_port() {
+    for bad in [
+        "192.0.2.10",
+        "192.0.2.10:",
+        "192.0.2.10:0",
+        "192.0.2.10:65536",
+        "192.0.2.10:x",
+        ":7000",
+        "fd00::1:7000",
+        "[fd00::1:7000",
+        "[]:7000",
+        "a b:7000",
+    ] {
+        let e = bridge_parts(bad).expect_err(bad);
+        assert!(e.contains("<host:port>"), "{bad}: {e}");
+        assert!(
+            error(&format!("--bridge {bad}")).contains("<host:port>"),
+            "{bad}"
+        );
+    }
+    assert_eq!(error("--bridge"), "--bridge needs a value");
+}
+
+#[test]
+fn far_mode_refuses_each_dante_only_flag() {
+    for (flag, value) in [
+        ("--rate", "48000"),
+        ("--latency-ms", "10"),
+        ("--network-latency-ms", "1"),
+        ("--receive-buffer-ms", "9"),
+        ("--app-buffer-ms", "20"),
+        ("--ports", "4440,8800,4455"),
+        ("--process-id", "2"),
+    ] {
+        assert!(DANTE_ONLY.contains(&flag));
+        let e = error(&format!("--bridge 192.0.2.10:7000 {flag} {value}"));
+        assert_eq!(
+            e,
+            format!("{flag} sets the Dante device, which --bridge (far mode) does not make")
+        );
+        // Before --bridge too, and without it the flag is taken.
+        assert!(error(&format!("{flag} {value} --bridge 192.0.2.10:7000")).starts_with(flag));
+        assert_eq!(run(&format!("{flag} {value}")).bridge, None);
+    }
+    // The flags far mode keeps.
+    let o = run("--bridge 192.0.2.10:7000 --name nb-dsend --output Speakers --iface wlan0");
+    assert_eq!(o.name.as_deref(), Some("nb-dsend"));
+    assert_eq!(o.output.as_deref(), Some("Speakers"));
+    assert_eq!(far_check(false, &["--rate"]), Ok(()));
+    assert_eq!(far_check(true, &[]), Ok(()));
 }

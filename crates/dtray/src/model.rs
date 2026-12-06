@@ -21,6 +21,8 @@
 //!
 //! The devices this PC should have ([`crate::expected`]) that no reading
 //! names show as "expected, not running", red ([`Tracker::update_with`]).
+//! dsend's far senders ([`crate::far`], no Dante device) add a line each
+//! after them ([`Tracker::update_all`]).
 //!
 //! [`Tracker::update`] keeps each device's counts from the update before,
 //! so the view shows how much they grew since (the first sight of a device
@@ -378,6 +380,18 @@ impl Tracker {
     /// expected name no reading has adds a line `<name>: expected, not
     /// running` after the devices' and is red.
     pub fn update_with(&mut self, readings: &[Reading], expected: &[String]) -> View {
+        self.update_all(readings, expected, &[])
+    }
+
+    /// [`Tracker::update_with`] with dsend's far senders on this PC
+    /// (dstack #543, [`crate::far`]): each adds its line after the
+    /// expected devices', in its colour.
+    pub fn update_all(
+        &mut self,
+        readings: &[Reading],
+        expected: &[String],
+        far: &[crate::far::Shown],
+    ) -> View {
         let mut last = BTreeMap::new();
         let mut lines = Vec::with_capacity(readings.len());
         let mut whole = Vec::with_capacity(readings.len());
@@ -425,8 +439,21 @@ impl Tracker {
                 worst = Some((Colour::Red, missing_line(name)));
             }
         }
+        for f in far {
+            lines.push(f.line.clone());
+            whole.push(f.whole.clone());
+            colours.push(f.colour);
+            if worst.as_ref().is_none_or(|(c, _)| f.colour > *c) {
+                let why = if f.colour == Colour::Green {
+                    "ok".to_string()
+                } else {
+                    f.line.clone()
+                };
+                worst = Some((f.colour, why));
+            }
+        }
         self.last = last;
-        let n = readings.len() + gone.len();
+        let n = readings.len() + gone.len() + far.len();
         let (colour, tooltip) = match worst {
             None => (Colour::Grey, "dstack: no devices on this PC".to_string()),
             Some((c, why)) => {

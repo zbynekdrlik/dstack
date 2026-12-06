@@ -34,6 +34,7 @@ use crate::Mode;
 use crate::dasio;
 use crate::discover::Scanner;
 use crate::expected;
+use crate::far;
 use crate::model::{self, Tracker};
 use crate::switches;
 
@@ -160,7 +161,8 @@ fn print() -> ExitCode {
     let _first = scanner.readings();
     std::thread::sleep(APP_WAIT);
     let expected = expected::expected(&expected::devices_dir());
-    let view = Tracker::default().update_with(&scanner.readings(), &expected);
+    let senders = far::read(&far::dir(), far::now_ms());
+    let view = Tracker::default().update_all(&scanner.readings(), &expected, &senders);
     println!("{}", crate::version_line());
     print!("{}", model::print_text(&view));
     let mut ok = failed.is_empty();

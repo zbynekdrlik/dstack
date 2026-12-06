@@ -77,6 +77,11 @@ exclude_globs = [
   "crates/dsend/src/run.rs",
   "crates/dsend/src/audio.rs",
   "crates/dsend/src/session.rs",
+  # dsend's far thread (dstack #543): the thread loop, its socket and the
+  # bridge's name lookup; their decisions are dsend::far's (next_pop, pack,
+  # Counts, the status: each unit-tested), and the glue is proven by
+  # crates/dsend/tests/far_path.rs (a whole path the gate cannot run).
+  "crates/dsend/src/far/run.rs",
   # dstack-far's running bridge (dstack #543): the device, the socket and
   # the two thread loops; their decisions are bridge.rs's (on_datagram,
   # nack, next_release, warn_due, Release::tick: each unit-tested), and the
@@ -133,6 +138,9 @@ exclude_re = [
   # This PC's dasio folder, the same (dstack #246); its rule `root_for` is
   # tested.
   "dtray/src/dasio.rs.*replace root -> PathBuf",
+  # dsend's state folder of this user (dstack #543), the same; its rule
+  # `far::dir_for` is tested.
+  "dtray/src/far.rs.*replace dir -> PathBuf",
   # dtray's discovery on the PC's real interfaces (mDNS on port 5353, which
   # a unit test may not hold per mutant); its rules (own_addresses,
   # local_devices, plan) and the probe are tested.

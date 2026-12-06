@@ -52,5 +52,6 @@
 
 pub mod capture;
 pub mod cli;
+pub mod far;
 pub mod source;
 pub mod status;

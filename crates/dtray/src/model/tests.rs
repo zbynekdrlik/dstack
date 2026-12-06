@@ -821,3 +821,54 @@ fn lines_without_an_app_part_are_the_same_whole() {
     assert_eq!(v.whole, v.lines);
     assert_eq!(v.whole.len(), 2);
 }
+
+#[test]
+fn far_senders_add_their_lines_after_the_expected_devices() {
+    let far = |line: &str, colour| crate::far::Shown {
+        line: format!("{line} (menu)"),
+        whole: line.to_string(),
+        colour,
+    };
+    let green = far("nb-dsend: far to b:7000; ok", Colour::Green);
+    let v = Tracker::default().update_all(
+        &[ok("app", healthy())],
+        &["gone".to_string()],
+        std::slice::from_ref(&green),
+    );
+    assert_eq!(v.lines.len(), 3);
+    assert_eq!(v.lines[1], "gone: expected, not running");
+    assert_eq!(v.lines[2], "nb-dsend: far to b:7000; ok (menu)");
+    assert_eq!(v.whole[2], "nb-dsend: far to b:7000; ok");
+    assert_eq!(v.colours, [Colour::Green, Colour::Red, Colour::Green]);
+    assert_eq!(v.tooltip, "dstack: 3 devices, gone: expected, not running");
+    // A green far sender alone: green, "ok".
+    let v = Tracker::default().update_all(&[], &[], std::slice::from_ref(&green));
+    assert_eq!(
+        (v.colour, v.tooltip.as_str()),
+        (Colour::Green, "dstack: 1 device, ok")
+    );
+    // A stopped one is the worst and names the tooltip.
+    let red = far("nb-dsend: far sender stopped (9 s ago)", Colour::Red);
+    let orange = far("x-dsend: far to b:7000; no capture", Colour::Orange);
+    let v = Tracker::default().update_all(&[ok("app", healthy())], &[], &[orange.clone(), red]);
+    assert_eq!(v.colour, Colour::Red);
+    assert_eq!(
+        v.tooltip,
+        "dstack: 3 devices, nb-dsend: far sender stopped (9 s ago) (menu)"
+    );
+    let v = Tracker::default().update_all(&[ok("app", healthy())], &[], &[orange]);
+    assert_eq!(v.colour, Colour::Orange);
+    assert_eq!(
+        v.tooltip,
+        "dstack: 2 devices, x-dsend: far to b:7000; no capture (menu)"
+    );
+    // Of equals, the first names the tooltip.
+    let red = far("nb-dsend: far sender stopped (9 s ago)", Colour::Red);
+    let v = Tracker::default().update_all(&[], &["gone".to_string()], &[red]);
+    assert_eq!(v.tooltip, "dstack: 2 devices, gone: expected, not running");
+    // update_with is update_all with none.
+    assert_eq!(
+        Tracker::default().update_with(&[ok("app", healthy())], &[]),
+        Tracker::default().update_all(&[ok("app", healthy())], &[], &[])
+    );
+}

@@ -377,7 +377,9 @@ dependencies = [
  "dlink",
  "dstack",
  "dstack-endpoint",
+ "dstack-far",
  "serde_json",
+ "tempfile",
  "tracing",
 ]
 
