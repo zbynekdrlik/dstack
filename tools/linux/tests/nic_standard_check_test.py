@@ -11,6 +11,7 @@ import contextlib
 import copy
 import importlib.util
 import io
+import json
 import os
 import sys
 import tempfile
@@ -698,6 +699,173 @@ class Eee(unittest.TestCase):
         self.assertEqual((rows[0][0], rows[0][1], rows[0][3]), ("INFO", "eee", "(no EEE keyword)"))
 
 
+def every_nic_rule():
+    return load()["every_nic"]
+
+
+PAUSE_ON = """Pause parameters for enp7s0:
+Autonegotiate:\ton
+RX:\t\ton
+TX:\t\toff
+"""
+
+
+class EveryNic(unittest.TestCase):
+    """The every-wired-NIC rule beside eee (songplayer#346, decided
+    6.12.2026 on dstack #465): flow control and power saving off."""
+
+    def test_the_rule_is_in_the_file(self):
+        rule = every_nic_rule()
+        self.assertEqual(
+            rule["windows"]["keywords"], ["*FlowControl", "EnableExtraPowerSaving", "GigaLite", "*SelectiveSuspend"]
+        )
+        self.assertEqual(rule["windows"]["off"], ["0"])
+        self.assertEqual(rule["linux"]["keys"], ["pause:rx", "pause:tx"])
+        self.assertEqual(rule["linux"]["off"], ["off", "not supported"])
+        self.assertIn("songplayer#285", rule["evidence"])
+        self.assertIn("20.11.2026", rule["evidence"])
+        self.assertGreaterEqual(load()["version"], 10)
+        # The EEE keywords stay in eee: no keyword is in both rules.
+        eee = {k.casefold() for k in eee_rule()["windows"]["keywords"]}
+        self.assertFalse(eee & {k.casefold() for k in rule["windows"]["keywords"]})
+
+    def test_validation_refuses_a_broken_rule(self):
+        good = load()
+
+        def broken(change):
+            std = copy.deepcopy(good)
+            change(std)
+            with self.assertRaises(nsc.StandardError):
+                nsc.validate(std)
+
+        broken(lambda s: s.pop("every_nic"))
+        broken(lambda s: s.update(every_nic=[]))
+        broken(lambda s: s["every_nic"].pop("evidence"))
+        broken(lambda s: s["every_nic"].update(vendor="any"))
+        broken(lambda s: s["every_nic"].pop("windows"))
+        broken(lambda s: s["every_nic"].pop("linux"))
+        broken(lambda s: s["every_nic"]["windows"].update(keywords=[]))
+        broken(lambda s: s["every_nic"]["windows"].update(off="0"))
+        broken(lambda s: s["every_nic"]["windows"].update(display_name="flow[("))
+        broken(lambda s: s["every_nic"]["windows"].update(display_on=""))
+        broken(lambda s: s["every_nic"]["windows"].update(keyword=["*FlowControl"]))
+        broken(lambda s: s["every_nic"]["linux"].update(keys=[]))
+        broken(lambda s: s["every_nic"]["linux"].update(keys=["eee:status"]))
+        broken(lambda s: s["every_nic"]["linux"].update(keys=["pause:rx", "pause:rx"]))
+        broken(lambda s: s["every_nic"]["linux"].pop("keys"))
+        broken(lambda s: s["every_nic"]["linux"].update(off=[]))
+        broken(lambda s: s["every_nic"]["linux"].update(on=["on"]))
+        # eee takes no keys: its one Linux read is --show-eee.
+        broken(lambda s: s["eee"]["linux"].update(keys=["pause:rx"]))
+
+    def test_windows_listed_keywords_on_fail_off_pass_not_offered_pass(self):
+        rule = every_nic_rule()
+        # mbc's 20.11 read: GigaLite on, the 1156.22 driver offers no
+        # *SelectiveSuspend; the EEE keywords are not this rule's.
+        rows = nsc.judge_every_nic_windows(rule, MBC_EEE + [("*FlowControl", "0", "Flow Control", "Disabled")], "rtu56cx22x64.sys 1156.22.113.2026")
+        self.assertEqual(verdicts(rows), {
+            "GigaLite": "FAIL", "*FlowControl": "PASS", "EnableExtraPowerSaving": "PASS", "*SelectiveSuspend": "PASS",
+        })
+        fail = rows_by_key(rows)["GigaLite"]
+        self.assertEqual((fail[2], fail[3]), ("0", "1 (Enabled)"))
+        self.assertTrue(fail[4].startswith("driver rtu56cx22x64.sys 1156.22.113.2026; "))
+        self.assertEqual(rows_by_key(rows)["*SelectiveSuspend"][3], "(not offered)")
+        # resolume's hidden keywords, any case.
+        hidden = [("*flowcontrol", "0", "", ""), ("ENABLEEXTRAPOWERSAVING", "0", "", ""), ("GigaLite", "0", "", ""), ("*SelectiveSuspend", "1", "", "")]
+        rows = nsc.judge_every_nic_windows(rule, hidden, "rtucx22x64.sys 11.19.602.2025")
+        self.assertEqual(verdicts(rows), {
+            "*flowcontrol": "PASS", "ENABLEEXTRAPOWERSAVING": "PASS", "GigaLite": "PASS", "*SelectiveSuspend": "FAIL",
+        })
+        # A driver with none of them: four not-offered passes.
+        rows = nsc.judge_every_nic_windows(rule, WIFI, "x.sys 1")
+        self.assertEqual([r[0] for r in rows], ["PASS"] * 4)
+        self.assertEqual({r[3] for r in rows}, {"(not offered)"})
+
+    def test_another_vendor_by_its_display_name(self):
+        rule = every_nic_rule()
+        one = lambda p: nsc.judge_every_nic_windows(rule, [p], "x.sys 1")[0]  # noqa: E731
+        self.assertEqual(one(("FlowCtl", "3", "Flow Control", "Rx & Tx Enabled"))[0], "FAIL")
+        self.assertEqual(one(("FlowCtl", "1", "Flow control", "Tx Enabled"))[0], "FAIL")
+        self.assertEqual(one(("FlowCtl", "0", "Flow Control", "Disabled"))[0], "PASS")
+        self.assertEqual(one(("SelSusp", "1", "Selective Suspend", "Enabled"))[0], "FAIL")
+        self.assertEqual(one(("IdlePs", "0", "Idle Power Saving", ""))[0], "PASS")
+        self.assertEqual(one(("Lite", "1", "Gigabit Lite", "On"))[0], "FAIL")
+        # A display name that matches but holds no switch is INFO.
+        self.assertEqual(one(("SelSuspTimeout", "5", "Selective Suspend Idle Timeout", "5"))[0], "INFO")
+        # An EEE keyword is eee's, not this rule's.
+        rows = nsc.judge_every_nic_windows(rule, [("EeeEnable", "1", "Energy-Efficient Ethernet", "Enabled")], "x.sys 1")
+        self.assertNotIn("EeeEnable", verdicts(rows))
+
+    def test_a_listed_keyword_without_a_value_goes_by_its_display_value(self):
+        rule = every_nic_rule()
+        on = nsc.judge_every_nic_windows(rule, [("*FlowControl", "", "Flow Control", "Rx & Tx Enabled")], "x.sys 1")
+        bare = nsc.judge_every_nic_windows(rule, [("GigaLite", None, "", "")], "x.sys 1")
+        self.assertEqual(rows_by_key(on)["*FlowControl"][0], "FAIL")
+        self.assertEqual(rows_by_key(bare)["GigaLite"][:4], ("INFO", "GigaLite", "0", "(no value)"))
+
+    def test_keywords_its_entry_judges_are_left_to_the_entry(self):
+        rule = every_nic_rule()
+        rows = nsc.judge_every_nic_windows(
+            rule, [("*FlowControl", "3", "Flow Control", "Rx & Tx Enabled"), ("GigaLite", "1", "", "")], "x.sys 1",
+            skip={"*flowcontrol", "gigalite", "*selectivesuspend"},
+        )
+        self.assertEqual(verdicts(rows), {"EnableExtraPowerSaving": "PASS"})
+
+    def test_linux_pause(self):
+        rule = every_nic_rule()
+        rows = nsc.judge_every_nic_linux(rule, STREAM_A, "r8152")
+        self.assertEqual([r[:4] for r in rows], [("PASS", "pause:rx", "off|not supported", "off"), ("PASS", "pause:tx", "off|not supported", "off")])
+        rows = nsc.judge_every_nic_linux(rule, PAUSE_ON, "ixgbe")
+        self.assertEqual(verdicts(rows), {"pause:rx": "FAIL", "pause:tx": "PASS"})
+        self.assertTrue(nsc.format_row("enp7s0", rows[0]).startswith(
+            "FAIL  enp7s0  pause:rx  expected=off|not supported  actual=on  (driver ixgbe; "
+        ))
+        for text in ("netlink error: Operation not supported\n", "Cannot get device pause settings: Operation not supported\n"):
+            rows = nsc.judge_every_nic_linux(rule, text, "x")
+            self.assertEqual([(r[0], r[3]) for r in rows], [("PASS", "not supported")] * 2, text)
+        for text in ("", "netlink error: No such device\n", "Cannot get EEE settings: Operation not supported\n"):
+            rows = nsc.judge_every_nic_linux(rule, text, "x")
+            self.assertEqual([(r[0], r[3]) for r in rows], [("FAIL", "(unreadable)")] * 2, text)
+        self.assertEqual(nsc.judge_every_nic_linux(rule, PAUSE_ON, "x", skip={"pause:rx", "pause:tx"}), [])
+
+    def test_an_entry_judges_only_its_values_with_a_verdict(self):
+        # A report value, or another profile's, is no judgment: the rule
+        # keeps that key (on Windows facts too).
+        e = {"values": [
+            {"key": "pause:rx", "status": "report", "expected": None, "evidence": "e"},
+            {"key": "pause:tx", "expected": "off", "profile": "low_latency", "evidence": "e"},
+            {"key": "*FlowControl", "expected": "0", "status": "open", "plan": "p", "evidence": "e"},
+            {"key": "ring:rx", "expected": "4096", "evidence": "e"},
+        ]}
+        self.assertEqual(nsc.entry_keys(e, "normal"), {"*flowcontrol", "ring:rx"})
+        self.assertEqual(nsc.entry_keys(e, "low_latency"), {"pause:tx", "*flowcontrol", "ring:rx"})
+
+    def test_an_entry_never_overrides_the_rule(self):
+        good = load()
+
+        def refused(change, ok=False):
+            std = copy.deepcopy(good)
+            change(std)
+            if ok:
+                nsc.validate(std)
+                return
+            with self.assertRaises(nsc.StandardError):
+                nsc.validate(std)
+
+        win = lambda s, k: next(v for v in entry(s, "rtl8156b-windows")["values"] if v["key"] == k)  # noqa: E731
+        lin = lambda s, k: next(v for v in entry(s, "rtl8156b-linux")["values"] if v["key"] == k)  # noqa: E731
+        refused(lambda s: win(s, "*FlowControl").update(expected="3"))
+        refused(lambda s: win(s, "GigaLite").update(expected=["0", "1"]))
+        refused(lambda s: win(s, "GigaLite").update(compare="contains"))
+        refused(lambda s: win(s, "*FlowControl").update(key="*flowcontrol", expected="1"))
+        refused(lambda s: lin(s, "pause:rx").update(expected="on"))
+        # The rule's own values pass, and a report value says nothing.
+        refused(lambda s: lin(s, "pause:tx").update(expected=["off", "not supported"]), ok=True)
+        refused(lambda s: (lin(s, "pause:rx").update(status="report", expected=None)), ok=True)
+        # A Linux key on a Windows entry is no rule key there.
+        refused(lambda s: entry(s, "rtl8156b-windows")["values"].append({"key": "pause:rx", "expected": "on", "evidence": "e"}), ok=True)
+
+
 class ThisPc(unittest.TestCase):
     """The I/O layer on a temporary sysfs tree, with ethtool's outputs
     replaced by stream-snv's (nsc.run patched)."""
@@ -750,9 +918,13 @@ class ThisPc(unittest.TestCase):
         # `ethtool <iface>` per interface (stream-snv's link unless a test
         # sets another).
         self.link = {}
+        # `ethtool -a` per interface (stream-snv's pause, off, unless a test
+        # sets another).
+        self.pause = {}
         nsc.run = lambda args, with_stderr=False: (
             self.eee.get(args[-1], STREAM_EEE) + (self.eee_stderr.get(args[-1], "") if with_stderr else "")
             if args[1] == "--show-eee"
+            else self.pause.get(args[-1], STREAM_A) if args[1] == "-a"
             else STREAM_OUTPUTS[args[1]] if len(args) > 2
             else self.link.get(args[-1], STREAM_LINK)
         )
@@ -790,10 +962,14 @@ class ThisPc(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("SKIP  enp2s0  pci 10ec:8168 is down", lines)
         self.assertIn("PASS  rig0  ring:rx  expected=4096  actual=4096", lines)
-        # enp7s0 (Intel) gets the EEE rule only, never a Realtek value.
+        # enp7s0 (Intel) gets the every-NIC rules only, never a Realtek value.
         self.assertEqual(
             [line for line in lines if "enp7s0" in line],
-            ["PASS  enp7s0  eee:status  expected=disabled|not supported  actual=disabled"],
+            [
+                "PASS  enp7s0  eee:status  expected=disabled|not supported  actual=disabled",
+                "PASS  enp7s0  pause:rx  expected=off|not supported  actual=off",
+                "PASS  enp7s0  pause:tx  expected=off|not supported  actual=off",
+            ],
         )
         self.assertEqual(lines[-1], "1 Realtek NIC(s) checked, 0 FAIL")
 
@@ -922,6 +1098,66 @@ class ThisPc(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("FAIL  wlp4s0: no such Realtek NIC", lines)
         self.assertEqual(lines[-1], "0 Realtek NIC(s) checked, 1 FAIL")
+
+    def test_pause_is_checked_on_every_wired_nic_once(self):
+        # rig0 is judged by its entry (its pause rows there), enp2s0 is down
+        # (no Realtek pass without --all), enp7s0 is no Realtek.
+        rc, lines = self.main()
+        self.assertEqual(rc, 0)
+        self.assertIn("--    every wired NIC: Flow control and power saving off on every wired NIC (every_nic)", lines)
+        self.assertIn("3 wired NIC(s) checked for flow control and power saving, 0 FAIL", lines)
+        for iface in ("rig0", "enp2s0", "enp7s0"):
+            for key in ("pause:rx", "pause:tx"):
+                self.assertEqual(
+                    sum(1 for x in lines if x.startswith(f"PASS  {iface}  {key}  ")), 1, (iface, key, lines)
+                )
+        # With --all the down RTL8168 has its entry's pause rows, not the rule's.
+        rc, lines = self.main("--all")
+        self.assertEqual(sum(1 for x in lines if x.startswith("PASS  enp2s0  pause:rx  ")), 1, lines)
+        entry_at = lines.index("--    enp2s0  RTL8168 (rtl8168-linux)")
+        self.assertTrue(any(x.startswith("PASS  enp2s0  pause:rx  ") for x in lines[entry_at:]))
+
+    def test_pause_on_on_a_non_realtek_or_down_nic_fails(self):
+        self.pause["enp7s0"] = PAUSE_ON
+        self.pause["enp2s0"] = PAUSE_ON.replace("enp7s0", "enp2s0").replace("TX:\t\toff", "TX:\t\ton")
+        rc, lines = self.main()
+        self.assertEqual(rc, 1)
+        self.assertTrue(any(x.startswith("FAIL  enp7s0  pause:rx  expected=off|not supported  actual=on  (driver ixgbe; ") for x in lines))
+        self.assertTrue(any(x.startswith("FAIL  enp2s0  pause:tx  expected=off|not supported  actual=on  (driver r8169; ") for x in lines))
+        self.assertIn("3 wired NIC(s) checked for flow control and power saving, 3 FAIL", lines)
+        self.assertEqual(lines[-1], "1 Realtek NIC(s) checked, 0 FAIL")
+
+    def test_a_report_value_in_the_entry_leaves_the_key_to_the_rule(self):
+        std = load()
+        v = next(x for x in entry(std, "rtl8156b-linux")["values"] if x["key"] == "pause:rx")
+        v.update(status="report", expected=None)
+        path = os.path.join(self.root.name, "std.json")
+        with open(path, "w") as f:
+            json.dump(std, f)
+        self.pause["rig0"] = PAUSE_ON.replace("enp7s0", "rig0")
+        rc, lines = self.main(standard=path)
+        self.assertEqual(rc, 1)
+        self.assertTrue(any(x.startswith("FAIL  rig0  pause:rx  expected=off|not supported  actual=on  (driver r8152; ") for x in lines), lines)
+        self.assertTrue(any(x.startswith("INFO  rig0  pause:rx  expected=(no standard yet)") for x in lines))
+        # pause:tx is the entry's (one row), not the rule's.
+        self.assertEqual(sum(1 for x in lines if x.startswith("PASS  rig0  pause:tx  ")), 1)
+
+    def test_no_pause_read_for_a_nic_whose_entry_judges_every_key(self):
+        calls = []
+        fake = nsc.run
+        nsc.run = lambda args, with_stderr=False: (calls.append(tuple(args)), fake(args, with_stderr))[1]
+        self.main()
+        # rig0's -a is read once (its entry), enp7s0's once (the rule).
+        self.assertEqual(calls.count(("ethtool", "-a", "rig0")), 1)
+        self.assertEqual(calls.count(("ethtool", "-a", "enp7s0")), 1)
+
+    def test_pause_ignores_the_named_interfaces(self):
+        self.pause["enp7s0"] = PAUSE_ON
+        rc, lines = self.main("rig0")
+        self.assertEqual(rc, 1)
+        self.assertTrue(any(x.startswith("FAIL  enp7s0  pause:rx") for x in lines))
+        # enp2s0 is not named, so no Realtek pass judges it: the rule does.
+        self.assertEqual(sum(1 for x in lines if x.startswith("PASS  enp2s0  pause:rx  ")), 1)
 
     def test_an_unreadable_standard_exits_2(self):
         rc, lines = self.main(standard=os.path.join(self.root.name, "missing.json"))

@@ -8,9 +8,15 @@
 //! crate's own files, so a path into `docs/` would break those builds. A
 //! test keeps the copy byte-equal to `docs/nic-standard.json`, the source.
 //!
-//! Only the fields the start line reads are parsed; the file's own
-//! validation is the checkers' (`tools/linux/nic-standard-check.py`,
+//! Only the fields the start line and the applications read are parsed
+//! (an unknown key is ignored here); the file's own validation, which
+//! refuses an unknown key, is the checkers' (`tools/linux/nic-standard-check.py`,
 //! `tools/windows/nic-standard-check.ps1`), which CI runs on it.
+//!
+//! The two rules every wired NIC of a rig PC is checked by, whatever its
+//! vendor ([`Standard::eee`], [`Standard::every_nic`], version 10,
+//! songplayer#346), are parsed too: an application's own gate reads them
+//! here ([`Standard::wired_windows_keywords`]) instead of keeping a list.
 
 use std::cmp::Ordering;
 use std::sync::OnceLock;
@@ -25,8 +31,62 @@ pub const FILE: &str = include_str!("../../nic-standard.json");
 pub struct Standard {
     /// The file's version (raised by one on every change).
     pub version: u32,
+    /// Energy-Efficient Ethernet off on every wired NIC (`eee`, version 3).
+    pub eee: WiredRule,
+    /// Flow control and power saving off on every wired NIC (`every_nic`,
+    /// version 10, songplayer#346).
+    pub every_nic: WiredRule,
     /// The entries.
     pub adapters: Vec<Entry>,
+}
+
+/// A rule every wired physical NIC of a rig PC is checked by, whatever its
+/// vendor or chip, up or down, with or without an entry (`eee`,
+/// `every_nic`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WiredRule {
+    /// What the rule holds (`Flow control and power saving off on every
+    /// wired NIC`); empty when the file gives none (the checkers make it
+    /// optional).
+    #[serde(default)]
+    pub name: String,
+    /// Windows: the advanced-property keywords and their off values.
+    pub windows: WiredWindows,
+    /// Linux: the passing states.
+    pub linux: WiredLinux,
+    /// Why the rule holds.
+    pub evidence: String,
+}
+
+/// A wired rule's Windows part: every keyword (any case) must hold a value
+/// in `off` where the driver offers it; another keyword whose display name
+/// matches `display_name` is judged by its display value (`display_off`
+/// passes, `display_on` fails, else INFO). The patterns are regular
+/// expressions matched without regard to case.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WiredWindows {
+    /// The registry keywords (`*FlowControl`, `GigaLite`).
+    pub keywords: Vec<String>,
+    /// The values that pass (`0`).
+    pub off: Vec<String>,
+    /// The display names of another vendor's keywords for the rule.
+    pub display_name: String,
+    /// A display value that passes.
+    pub display_off: String,
+    /// A display value that fails.
+    pub display_on: String,
+}
+
+/// A wired rule's Linux part: the `ethtool` rows it judges (`pause:rx`,
+/// `pause:tx` for `every_nic`; none for `eee`, which reads
+/// `ethtool --show-eee`) and the values that pass.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WiredLinux {
+    /// The rows judged; empty for `eee`.
+    #[serde(default)]
+    pub keys: Vec<String>,
+    /// The values (or states) that pass.
+    pub off: Vec<String>,
 }
 
 /// One chip on one OS.
@@ -106,6 +166,19 @@ impl Standard {
     /// The standard parsed from the file's text.
     pub fn parse(text: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(text)
+    }
+
+    /// Every Windows keyword the two wired rules hold at an off value, in
+    /// the file's order (`eee`'s, then `every_nic`'s): what an application's
+    /// every-NIC gate checks on each wired adapter, where its driver offers
+    /// the keyword. Their off values are [`WiredWindows::off`].
+    pub fn wired_windows_keywords(&self) -> impl Iterator<Item = &str> {
+        self.eee
+            .windows
+            .keywords
+            .iter()
+            .chain(&self.every_nic.windows.keywords)
+            .map(String::as_str)
     }
 
     /// The Windows entry whose hardware id prefix starts `hardware_id`

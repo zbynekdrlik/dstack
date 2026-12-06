@@ -1,7 +1,7 @@
 {
   "schema": "dstack-nic-standard/2",
-  "version": 9,
-  "updated": "2026-11-28",
+  "version": 10,
+  "updated": "2026-12-06",
   "issue": "https://github.com/zbynekdrlik/dstack/issues/465",
   "doc": "docs/nic-standard.md",
   "scope": "Every Realtek NIC that is up on a production PC with a Dante leg (docs/two-networks.md, scope). One entry per chip and OS; a Realtek adapter without an entry fails until it is measured and added. Read-only checkers: tools/windows/nic-standard-check.ps1, tools/linux/nic-standard-check.py.",
@@ -14,7 +14,8 @@
     "status": "settled: decided with its evidence; open: the standard value until the named measurement decides; report: no standard value yet, printed, never a failure",
     "profile": "low_latency: checked only with the low_latency profile (iemmixer gen3, dasio); every other value holds for every profile",
     "evidence": "a ticket, a measurement or a vendor document; 'none yet: fleet value' where the working PCs already share the value and nothing measured it",
-    "eee": "the vendor-independent rule, checked on every wired physical NIC of the PC (any vendor, with or without an entry, up or down): windows keywords (any case) whose value must be in off; any other keyword whose display_name matches the pattern is judged by its display value (display_off passes, display_on fails, else INFO); linux off lists the passing ethtool --show-eee states (enabled - active and enabled - inactive are enabled). Patterns are regular expressions matched without regard to case"
+    "eee": "the vendor-independent rule, checked on every wired physical NIC of the PC (any vendor, with or without an entry, up or down): windows keywords (any case) whose value must be in off; any other keyword whose display_name matches the pattern is judged by its display value (display_off passes, display_on fails, else INFO); linux off lists the passing ethtool --show-eee states (enabled - active and enabled - inactive are enabled). Patterns are regular expressions matched without regard to case",
+    "every_nic": "the second vendor-independent rule, checked like eee on every wired physical NIC of the PC (any vendor, with or without an entry, up or down): windows keywords (any case) whose value must be in off where the driver offers them (a keyword the driver does not offer passes as not offered); any other keyword whose display_name matches is judged by its display value as in eee; linux keys, the ethtool -a rows (pause:rx, pause:tx), whose value must be in off (not supported: ethtool's answer for a driver without pause settings). A keyword or key an adapters entry judges on that NIC is left to the entry, so a NIC is not reported twice for it"
   },
   "eee": {
     "name": "Energy-Efficient Ethernet off on every wired NIC",
@@ -30,6 +31,22 @@
       "off": ["disabled", "not supported"]
     },
     "evidence": "the owner, 20.11.2026: EEE enabled on any of our rig devices is a serious failure (dstack #465); power saving off on every wired NIC (owner 7.11.2026, songplayer#285). Keywords: Realtek *EEE, EEE, AdvancedEEE, EnableGreenEthernet (read on resolume-snv, resolume-pp, mbc, dsg, FOH 20.11.2026), Intel EEELinkAdvertisement and *EEE; an Aquantia (Marvell AQtion) or any other driver's EEE keyword by its display name (no Windows Aquantia NIC in the fleet to read its keyword). Realtek's EEEMaxSupportSpeed is a speed, not a switch: INFO"
+  },
+  "every_nic": {
+    "name": "Flow control and power saving off on every wired NIC",
+    "scope": "every wired physical NIC of a rig PC, whatever the vendor or chip (Realtek, Intel, Aquantia, any), up or down, with or without an entry in adapters",
+    "windows": {
+      "keywords": ["*FlowControl", "EnableExtraPowerSaving", "GigaLite", "*SelectiveSuspend"],
+      "off": ["0"],
+      "display_name": "flow ?control|idle power sav|giga(bit)? ?lite|selective ?suspend",
+      "display_off": "^(disabled|off)$",
+      "display_on": "\\benabled\\b|^on\\b"
+    },
+    "linux": {
+      "keys": ["pause:rx", "pause:tx"],
+      "off": ["off", "not supported"]
+    },
+    "evidence": "power saving off on every wired NIC (the owner, 7.11.2026, songplayer#285); one standard for every project, not a setting per project (the owner, 20.11.2026, dstack #465); widened from eee to these keywords on songplayer#346 (dstack #465, 6.12.2026). A PAUSE frame stops the NIC's whole send queue, Dante included (dstack #425). Keywords: Realtek *FlowControl (Flow Control), EnableExtraPowerSaving (Idle Power Saving), GigaLite (Gigabit Lite), *SelectiveSuspend (read on resolume-snv, resolume-pp, mbc, alex-nb; the 11.19 RTL8156B driver offers none of the power ones, the 1156.22 driver no *SelectiveSuspend), the NDIS *FlowControl and *SelectiveSuspend of other vendors; another driver's own keyword by its display name. Linux: ethtool -a RX and TX off; the pause a NIC advertises stays INFO (rtl8156b-linux pause:advertised) until a value is agreed with camera-box"
   },
   "adapters": [
     {

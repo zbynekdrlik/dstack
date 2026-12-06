@@ -381,16 +381,20 @@ fn a_realtek_adapter_is_told_as_the_checker_tells_it() {
 /// version of its file), and its sentence without a minimum.
 #[test]
 fn a_version_only_bad_entry_and_an_entry_without_a_minimum() {
-    let std = standard::Standard::parse(
-        r#"{"version": 9, "adapters": [
+    // The real file's every-NIC rules (a standard has both, version 10),
+    // with the test's one entry.
+    let mut file: serde_json::Value = serde_json::from_str(standard::FILE).unwrap();
+    file["adapters"] = serde_json::from_str(
+        r#"[
             {"id": "t-windows", "chip": "RTL-T", "os": "windows",
              "match": {"hardware_id": ["PCI\\VEN_10EC&DEV_7777"]},
              "driver": {"allowed": [{"file": "t.sys"}], "status": "settled",
                         "evidence": "the test's evidence",
                         "bad": [{"version": "1.2.3", "evidence": "bad 1.2.3"}]}}
-        ]}"#,
+        ]"#,
     )
     .unwrap();
+    let std = standard::Standard::parse(&file.to_string()).unwrap();
     let hw = r"PCI\VEN_10EC&DEV_7777&REV_01";
     let f = |file: &str, version: &str| facts("Realtek", hw, file, version);
     let bad = f("other.sys", "1.2.3");
