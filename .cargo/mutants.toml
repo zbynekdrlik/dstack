@@ -18,6 +18,10 @@ exclude_globs = [
   "crates/dstack/src/clock/sys_windows.rs",
   "crates/dstack/src/daemon/cli/windows.rs",
   "crates/dstack/src/host/windows.rs",
+  # The leg-load watch's interface table (dstack #425): GetIfTable2 glue;
+  # the parent pick and the reading are leg_load::parent_row and
+  # reading_of (tested on every OS).
+  "crates/dstack/src/host/leg_load/windows.rs",
   "crates/dstack/src/lso/windows.rs",
   "crates/dstack/src/media/bypass/windows.rs",
   "crates/dstack/src/media/dscp/windows.rs",

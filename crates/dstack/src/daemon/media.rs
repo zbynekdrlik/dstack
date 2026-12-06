@@ -119,6 +119,8 @@ pub struct Media {
     /// The device's bridge figures ([`Media::bridge_figures`], dstack
     /// #391).
     bridge: Arc<crate::info::FigureSlot>,
+    /// The leg's NIC load the status shows (dstack #425).
+    pub leg_load: crate::host::leg_load::Shown,
 }
 
 /// One RX channel's state ([`Media::rx_channels`]).
@@ -211,6 +213,7 @@ impl Media {
             mdns: Mutex::new(None),
             clients: Mutex::default(),
             bridge: Arc::default(),
+            leg_load: crate::host::leg_load::Shown::default(),
         })
     }
 
@@ -607,8 +610,10 @@ pub struct Driver {
     stall: crate::stream::watch::stall::StallWatch,
     /// The TX pull's watch (dstack #363).
     fill: crate::media::tx::FillWatch,
-    /// Other traffic on our NIC, logged once a minute.
+    /// Other traffic on our NIC, logged once a minute; the leg's parent
+    /// NIC's (dstack #425), the same.
     traffic: crate::traffic::TrafficWatch,
+    leg: crate::host::leg_load::LegWatch,
     /// Our other devices on the PC, whose audio is not other traffic
     /// (dstack #203).
     neighbours: crate::traffic::neighbours::Neighbours,
@@ -668,6 +673,7 @@ impl Driver {
                 stall: crate::stream::watch::stall::StallWatch::new(),
                 fill: crate::media::tx::FillWatch::new(),
                 traffic: crate::traffic::TrafficWatch::new(),
+                leg: crate::host::leg_load::LegWatch::new(),
                 neighbours: crate::traffic::neighbours::Neighbours::default(),
                 nic: crate::traffic::nic_sent_bytes,
                 recorder: crate::traffic::recorder::Recorder::new(),
@@ -685,7 +691,7 @@ impl Driver {
 
     /// One round of the manager now, with the channel records `resolver`
     /// knows; then the checks' round and the late, loss, RX minute, send,
-    /// host, pump, pump stall, TX pull, traffic and pin watches, the traffic recorder and its
+    /// host, pump, pump stall, TX pull, traffic, leg load (#425) and pin watches, the traffic recorder and its
     /// dump at a refusal (dstack #195), and the interface watches that join
     /// the RX multicast flows' groups again after a change (dstack #282)
     /// and name the TX flow sockets' multicast send interface again (#411).
@@ -730,6 +736,11 @@ impl Driver {
             .neighbours
             .tick(&mut self.traffic, now, ip, || nic(ip), ours);
         self.record(now, window.as_ref(), ours);
+        self.leg.watch(
+            now,
+            || crate::host::leg_load::read(ip),
+            &self.media.leg_load,
+        );
         self.pins.watch(
             crate::media::repin::pin_resets(),
             crate::media::repin::pin_refusals(),
@@ -756,15 +767,6 @@ impl Driver {
             std::time::Instant::now(),
             &mut self.lister.read,
         );
-    }
-
-    /// The interface list both watches read (tests: a fake list and
-    /// period), each watch started again on it.
-    #[cfg(test)]
-    pub(crate) fn set_lister(&mut self, lister: crate::membership::Lister) {
-        self.membership = lister.watch(self.media.ip);
-        self.send_if = lister.watch(self.media.ip);
-        self.lister = lister;
     }
 
     /// The traffic recorder's step at `now`, this device's audio bytes
@@ -799,33 +801,6 @@ impl Driver {
     /// the traffic watch never counts this device among its neighbours.
     pub fn set_status_port(&mut self, port: Option<u16>) {
         self.neighbours.set_own(port);
-    }
-
-    /// The NIC's sent-bytes counter the traffic watch reads (tests: a fake
-    /// one, the same on every OS).
-    #[cfg(test)]
-    pub(crate) fn set_nic(&mut self, nic: fn(Ipv4Addr) -> Option<u64>) {
-        self.nic = nic;
-    }
-
-    /// The recorder's CPU read and the dump's process read (tests: fakes,
-    /// the same on every OS).
-    #[cfg(test)]
-    pub(crate) fn set_recorder_reads(
-        &mut self,
-        cpu: fn() -> Option<crate::traffic::recorder::CpuTimes>,
-        processes: fn(Ipv4Addr) -> String,
-    ) {
-        self.cpu = cpu;
-        self.processes = processes;
-    }
-
-    /// The traffic watch's discovery of our other devices (tests: their own
-    /// [`crate::traffic::neighbours::Finder`]); set before
-    /// [`Driver::set_status_port`].
-    #[cfg(test)]
-    pub(crate) fn set_finder(&mut self, finder: Box<dyn crate::traffic::neighbours::Finder>) {
-        self.neighbours = crate::traffic::neighbours::Neighbours::new(finder);
     }
 
     /// The answer to the request of `flow`.
@@ -999,5 +974,7 @@ fn tx_binds_first(rx_port_base: Option<u16>, tx_port_base: Option<u16>) -> bool 
     rx_port_base.is_none() && tx_port_base.is_some()
 }
 
+#[cfg(test)]
+mod test_hooks;
 #[cfg(test)]
 pub(crate) mod tests;
