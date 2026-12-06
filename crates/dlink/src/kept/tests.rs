@@ -630,8 +630,10 @@ fn the_state_counts_the_keeper_s_looks() {
     let (list, starts) = (List::default(), Starts::default());
     let k = kept(&list, &starts);
     list.read_more(3);
-    let waiting = k.state().looks;
-    assert!(waiting >= 3, "{waiting}");
+    // The fake counts a look as it is called, the keeper once it returned:
+    // the state can trail the list by the look in progress (windows-2025,
+    // v0.6.251 tag CI: 2 read right after the list's 3), so wait for it.
+    until("the waiting looks counted", || k.state().looks >= 3);
     list.set(Some(on(FIRST)));
     until("the device started", || k.state().starts == 1);
     let at_start = k.state().looks;
