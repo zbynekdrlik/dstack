@@ -3,6 +3,7 @@
 ## 0.6.249
 
 - **Test only: a Windows CI test no longer fails when its writer thread starts late.** `stream::split::worst::tests::a_take_never_mixes_two_drains_under_a_concurrent_writer` took 200 000 times and failed when the writer had not run once by then (main CI after PR #540: "no take saw a drain (1 written)" on a busy 2-vCPU Windows runner). It now takes at least 200 000 times and on until a take saw a drain, within 10 s, so a writer that never writes still fails.
+- **dlisten on a headless Linux box (#539):** `docs/dlisten-headless-linux.md` covers the systemd unit (writable state and log under `StateDirectory=` for a read-only root, `--iface` on the Dante leg, `--output plughw:CARD=<id>` by the card's stable name, `Restart=always` for a late lease), and how to find the output and check a run.
 - **No library or latency change.** Consumers: nothing to port.
 
 ## 0.6.248
