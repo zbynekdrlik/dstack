@@ -205,10 +205,10 @@ fn the_wired_keywords_are_both_rules_in_order() {
         std.eee.windows.keywords.len() + std.every_nic.windows.keywords.len()
     );
     assert_eq!(
-        all.first(),
+        all.first().copied(),
         std.eee.windows.keywords.first().map(String::as_str)
     );
-    assert_eq!(all.last(), Some("*SelectiveSuspend"));
+    assert_eq!(all.last().copied(), Some("*SelectiveSuspend"));
 }
 
 /// A file with a top key the start line does not know still parses (the
