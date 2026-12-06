@@ -77,6 +77,12 @@ exclude_globs = [
   "crates/dsend/src/run.rs",
   "crates/dsend/src/audio.rs",
   "crates/dsend/src/session.rs",
+  # dstack-far's running bridge (dstack #543): the device, the socket and
+  # the two thread loops; their decisions are bridge.rs's (on_datagram,
+  # nack, next_release, warn_due, Release::tick: each unit-tested), and the
+  # glue is proven by tests/whole_path.rs (a whole-device test the gate
+  # cannot run).
+  "crates/dstack-far/src/bridge/run.rs",
   # dstack-asio's Windows glue (dstack #243): the azo driver calls, the
   # static callback slots, the COM apartment and the message pump; every
   # decision is the crate's pure modules (format, state, device, engine,
