@@ -3,8 +3,9 @@ name: Release
 # A tag v* gets a GitHub release with prebuilt `dstack-dev`, `dtray`,
 # `dtray-cli` (dtray's command-line modes as a console program for scripts,
 # dstack #218) and `dlisten` binaries for Linux and Windows,
-# `dstack-far-trial` for Linux (the SNV trial of resend on request, dstack
-# #524), `dsend` for
+# `dstack-far-trial` for Linux and Windows (the SNV trial of resend on
+# request, dstack #524; the Windows one for a sender on a Windows PC),
+# `dsend` for
 # Windows (its capture is WASAPI loopback, dstack #164), dsend's audio
 # output driver as a zip (drivers/dsend-audio, #184), and their sha256
 # files. dsync's stability gate pins
@@ -52,7 +53,7 @@ jobs:
         run: |
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag \
-                 --title "$TAG" --notes "dstack $TAG. CHANGELOG.md has the changes. Prebuilt dstack-dev, dtray, dtray-cli, dlisten, dstack-far-trial (Linux) and dsend (Windows) binaries and the dsend audio driver zip (Windows) with their sha256 below."
+                 --title "$TAG" --notes "dstack $TAG. CHANGELOG.md has the changes. Prebuilt dstack-dev, dtray, dtray-cli, dlisten and dstack-far-trial (Linux and Windows) and dsend (Windows) binaries and the dsend audio driver zip (Windows) with their sha256 below."
 
   binaries:
     needs: release
@@ -67,7 +68,7 @@ jobs:
           - os: windows-2025
             suffix: windows-x86_64
             exe: ".exe"
-            bins: dstack-dev dtray dtray-cli dlisten dsend asio-probe
+            bins: dstack-dev dtray dtray-cli dlisten dsend asio-probe dstack-far-trial
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:

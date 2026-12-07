@@ -1,8 +1,9 @@
 # dstack-far-trial: the SNV trial of resend on request
 
-`dstack-far-trial` (crate `dstack-far`, Linux release asset
-`dstack-far-trial-<tag>-linux-x86_64` with its `.sha256`, since v0.6.258)
-measures what a resend on request (A, #524) recovers before a fixed deadline
+`dstack-far-trial` (crate `dstack-far`; release assets
+`dstack-far-trial-<tag>-linux-x86_64` since v0.6.258 and
+`dstack-far-trial-<tag>-windows-x86_64.exe` since v0.6.259, each with its
+`.sha256`) measures what a resend on request (A, #524) recovers before a fixed deadline
 on a real NIC. It runs the far transport's own resend (`send::Sender`'s
 history and NACK answers, `receive::FarBuffer`'s NACK timing and counters)
 at Dante's shape: 96 kHz, 32 frames a datagram (3000 a second), stereo
@@ -22,9 +23,17 @@ dstack-far-trial rx --listen <ip:port> --from <ip> --buffer-ms <D>
   `dropped`, `nacks`, `resent`, `unavailable` (asked but no longer kept),
   `send_errors`. `--drop-every N` (N >= 2) keeps every Nth new datagram for
   resends but does not send it (never the last one): a deterministic loss on
-  the trial's own stream only. It looks for NACKs every 50 us (a `sleep`,
-  about 20 000 wakes a second on its host), so its answer waits at most
-  that and the timer slack past a NACK.
+  the trial's own stream only. A thread of its own blocks in a read of
+  the sender's socket with no timeout and answers each NACK the moment it
+  arrives (since v0.6.259); the send thread sleeps only until its next
+  datagram is due. So tx wakes about 3000 times a second (its datagrams)
+  plus once per NACK, and not to look for NACKs: v0.6.258 looked every
+  50 us (on dev1's loopback, 2 s + the 1 s tail: 27553 voluntary context
+  switches against 6119 now). On Windows each wake of the send thread is a
+  high-resolution timer, and every such timer on a PC expires on one CPU
+  (`.claude/rules/windows-waits.md`). The reader is stopped by a datagram
+  the sender sends to its own address (at loopback for an unspecified
+  bind).
 - **rx** receives from `--from` only, with the fixed deadline D (the receive
   buffer: the reserve the owner would approve). The first ask comes G after
   a gap is seen (default D/10), the asks repeat every R (default D/4). D, G
