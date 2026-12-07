@@ -4,7 +4,7 @@
 
 - **The far bridge's Dante side defaults to 96 kHz (#543, found 7.12.2026 at the first real run).** `dstack_far::bridge::Options::new` set the bridge's Dante device to 48 kHz, while the network and a Dante-mode dsend run at 96 kHz. Dante subscribes only between devices at one rate, so marek-nb-bridge could not feed repraciky-zbor. The default is now `bridge::DANTE_RATE` (96 kHz). A dsend test keeps it equal to dsend's `--rate` default. The far stream still starts for 48 kHz, and the converter follows the sender's rate.
 - **docs/windows-box.md: dsend in far mode on a notebook (#553).** dtray beside it, dsend's default state folder, and dsend's own output renamed "Dante" as Windows' default (`--output dsend`), so nothing plays from the notebook.
-- **No latency change** for any dlink app. Consumers: **dcontroller** (dcontroller#190) moves its far bridges' pin to v0.6.257. A bridge with no `dante_rate` of its own then runs at 96 kHz; one that sets it keeps its value. Nobody else has anything to port.
+- **No latency change** for any dlink app. Consumers: **dcontroller** (dcontroller#190) moves its far bridges' pin to v0.6.257. A bridge with no `dante_rate` of its own then runs at 96 kHz, so a bridge that feeds a 48 kHz receiver must set `dante_rate = 48000` (`Options::dante_rate`); one that sets it keeps its value. Nobody else uses `dstack_far::bridge`.
 
 ## 0.6.256
 
