@@ -17,8 +17,9 @@ the checker judges and a tool can set:
   `usb:power/control` and `pci:power/control` (the NIC's own sysfs node) and
   `usbcore:no_lpm` (usbcore's `quirks` parameter; it acts at the device's
   next enumeration, and a boot keeps it only from the kernel command line,
-  `usbcore.quirks=<vid>:<pid>:k`). Never `ethtool -C` on a running r8152 link
-(it restarts the MAC): such a change is a FAIL, not made.
+  `usbcore.quirks=<vid>:<pid>:k`). Never `ethtool -C` on a running r8152
+  link (it restarts the MAC): such a change is a FAIL, not made; on an
+  r8152 with no carrier it is made.
 
 A value is changed only when it differs from the standard. Settled and open
 values are set (an open one is the standard's value until its measurement
@@ -32,8 +33,10 @@ Every change prints its before value and, read back after it, its after
 value. The exit status is 1 when a read-back differs, a command fails (the
 run stops there: nothing after it is changed), a value to set cannot be
 read, its standard names several values (r8152's coalescing: 15 us on one
-driver, 15000 ns on the other), or a named interface or a Realtek chip has
-no entry to set from; 2 when the standard cannot be read; else 0.
+driver, 15000 ns on the other), it is a coalescing change on a running
+r8152 link, a named interface or a Realtek chip has no entry to set from,
+or a `--no-dante` name is no wired NIC; 2 when the standard cannot be read
+or is given as a plain http:// URL; else 0.
 
 `ethtool -A`, `-G`, `-C` and `--set-eee` can renegotiate or reset the link
 (an atlantic NIC reset its link for ~8 s on a VLAN add and took its PC off
@@ -47,8 +50,11 @@ reset, not one a value). A real run needs root.
 
 Fetch this file and `nic-standard-check.py` from the same tag into one
 folder: the setter loads the checker from its own folder. `--standard` is
-required (a pinned tag's copy; a URL over https only). `--all` also sets the Realtek values of NICs that are down; IFACEs limit the
-Realtek pass to those interfaces (eee and pause hold for every wired NIC).
+required (a pinned tag's copy). A URL must be https:// (only the scheme
+given is checked: the checker's reader follows a redirect, and
+raw.githubusercontent.com serves a tag's file without one). `--all` also
+sets the Realtek values of NICs that are down; IFACEs limit the Realtek pass
+to those interfaces (eee and pause hold for every wired NIC).
 """
 
 import argparse

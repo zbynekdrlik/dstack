@@ -41,6 +41,8 @@ class FakeEthtool:
         self.features = {}
         # `ethtool -i` per NIC (stream-snv's r8152 unless set).
         self.info = {}
+        # `ethtool <nic>` per NIC (stream-snv's link unless set).
+        self.link = {}
         self.unsupported_pause = set()
         # NICs whose driver answers -A by negotiating pause on again, and
         # ones that turn only RX off.
@@ -71,7 +73,7 @@ class FakeEthtool:
             return texts.STREAM_K.replace("generic-receive-offload: on", f"generic-receive-offload: {self.features.get(iface, 'on')}")
         if opt == "-i":
             return self.info.get(iface, texts.STREAM_I)
-        return texts.STREAM_LINK
+        return self.link.get(iface, texts.STREAM_LINK)
 
     def execute(self, args):
         self.calls.append(tuple(args))
@@ -323,6 +325,17 @@ class Apply(unittest.TestCase):
             "(never ethtool -C a running r8152 link: it restarts the MAC; not set)",
             lines,
         )
+
+    def test_an_r8152_with_no_carrier_is_coalesced(self):
+        def change(std):
+            values = next(e for e in std["adapters"] if e["id"] == "rtl8156b-linux")["values"]
+            next(v for v in values if v["key"] == "coalesce:rx-usecs")["expected"] = "15"
+
+        self.fake.coalesce["rig0"] = {"rx-usecs": "20"}
+        self.fake.link["rig0"] = texts.NO_LINK
+        rc, lines = self.main(standard=self.std_with(change))
+        self.assertEqual((rc, self.fake.calls), (0, [("ethtool", "-C", "rig0", "rx-usecs", "15")]), lines)
+        self.assertIn("DONE  rig0  coalesce:rx-usecs  before=rx-usecs 20  after=rx-usecs 15  expected=rx-usecs 15", lines)
 
     def test_a_plain_http_standard_is_refused(self):
         rc, lines = self.main(standard="http://example.invalid/nic-standard.json")
