@@ -35,8 +35,8 @@ pub fn history_len(rate: u32, frames: usize) -> usize {
 /// The sender's counts.
 #[derive(Debug, Default)]
 pub struct SendStats {
-    /// New datagrams: sent the first time, or kept unsent by a drop
-    /// ([`Sender::send_dropping`]).
+    /// New datagrams ([`Packets::push`]), each counted once: also one its
+    /// `send` keeps off the wire (the SNV trial's drop, dstack #524).
     pub packets: AtomicU64,
     /// Datagrams sent again on a NACK.
     pub resent: AtomicU64,
@@ -216,29 +216,17 @@ impl Sender {
     /// A sender bound to `bind` (port 0: any) sending to `bridge`, its
     /// audio at `rate`, as a new stream ([`stream_id`]).
     pub fn new(bind: SocketAddr, bridge: SocketAddr, rate: u32) -> io::Result<Sender> {
-        Sender::with_frames(bind, bridge, rate, FRAMES)
-    }
-
-    /// [`Sender::new`] with datagrams of `frames` frames (1..=
-    /// [`wire::MAX_FRAMES`]; the far mode's is [`FRAMES`]). The SNV trial
-    /// sends Dante's shape with it (dstack #524: 32 frames at 96 kHz).
-    pub fn with_frames(
-        bind: SocketAddr,
-        bridge: SocketAddr,
-        rate: u32,
-        frames: usize,
-    ) -> io::Result<Sender> {
         let socket = UdpSocket::bind(bind)?;
         socket.set_nonblocking(true)?;
         // A bridge not yet listening must not end the NACK reads in a
         // connection reset (Windows).
         dstack::winsock::no_connreset(&socket)?;
-        let packets = Packets::new(stream_id(), rate, frames);
+        let packets = Packets::new(stream_id(), rate, FRAMES);
         tracing::info!(
             bridge = %bridge,
             rate,
             stream = packets.stream(),
-            frames,
+            frames = FRAMES,
             "far sender: sending to the bridge"
         );
         Ok(Sender {
@@ -267,20 +255,9 @@ impl Sender {
     /// Sends the interleaved stereo samples (whole datagrams; the rest
     /// waits for the next call), then answers the NACKs that came.
     pub fn send(&mut self, interleaved: &[f32]) {
-        self.send_dropping(interleaved, || false);
-    }
-
-    /// [`Sender::send`], asking `drop` before each new datagram goes out: a
-    /// datagram it drops is kept in the history (a NACK resends it) but not
-    /// sent. A deterministic loss on the SNV trial's own stream (dstack
-    /// #524); the far mode never drops.
-    pub fn send_dropping(&mut self, interleaved: &[f32], mut drop: impl FnMut() -> bool) {
         let (socket, bridge, stats) = (&self.socket, self.bridge, self.packets.stats());
-        self.packets.push(interleaved, |b| {
-            if !drop() {
-                send_to(socket, b, bridge, &stats);
-            }
-        });
+        self.packets
+            .push(interleaved, |b| send_to(socket, b, bridge, &stats));
         self.serve_nacks();
     }
 
@@ -296,21 +273,40 @@ impl Sender {
                 // reads again.
                 Err(_) => return,
             };
-            if !from_bridge(from, self.bridge) {
-                continue;
-            }
-            let Ok(Packet::Nack { stream, ranges }) = wire::parse(&self.buf[..n]) else {
-                continue;
-            };
-            if stream != self.packets.stream() {
-                continue;
-            }
-            SendStats::add(&stats.nacks, 1);
             let (socket, bridge) = (&self.socket, self.bridge);
-            self.packets
-                .resend(wire::ranges(ranges), |b| send_to(socket, b, bridge, &stats));
+            answer(&mut self.packets, &self.buf[..n], from, bridge, |b| {
+                send_to(socket, b, bridge, &stats)
+            });
         }
     }
+}
+
+/// Answers one datagram a sender read from `from`: a NACK of `packets`'
+/// stream from `bridge` ([`from_bridge`]) is counted in
+/// [`SendStats::nacks`] and what it asks goes to `send` again
+/// ([`Packets::resend`]); anything else is ignored. Returns whether it was
+/// such a NACK. [`Sender::serve_nacks`] calls it for each datagram it
+/// reads; the SNV trial's sender from its own NACK reader thread (dstack
+/// #524).
+pub fn answer(
+    packets: &mut Packets,
+    datagram: &[u8],
+    from: SocketAddr,
+    bridge: SocketAddr,
+    send: impl FnMut(&[u8]),
+) -> bool {
+    if !from_bridge(from, bridge) {
+        return false;
+    }
+    let Ok(Packet::Nack { stream, ranges }) = wire::parse(datagram) else {
+        return false;
+    };
+    if stream != packets.stream() {
+        return false;
+    }
+    SendStats::add(&packets.stats.nacks, 1);
+    packets.resend(wire::ranges(ranges), send);
+    true
 }
 
 /// Whether a datagram from `from` is the bridge's (its address; the port
@@ -320,7 +316,8 @@ pub fn from_bridge(from: SocketAddr, bridge: SocketAddr) -> bool {
         && (bridge.port() == 0 || from.port() == bridge.port())
 }
 
-fn send_to(socket: &UdpSocket, bytes: &[u8], to: SocketAddr, stats: &SendStats) {
+/// Sends `bytes` to `to`, a failure counted in [`SendStats::send_errors`].
+pub(crate) fn send_to(socket: &UdpSocket, bytes: &[u8], to: SocketAddr, stats: &SendStats) {
     if socket.send_to(bytes, to).is_err() {
         SendStats::add(&stats.send_errors, 1);
     }

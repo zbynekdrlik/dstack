@@ -3,19 +3,24 @@
 //! The SNV trial's whole runs on loopback (dstack #524): the binary's two
 //! sides with a deterministic drop, and the library's sides through a
 //! relay that holds every NACK 30 ms (the round trip), at a deadline
-//! above it (every drop recovered) and below it (resends too late).
+//! above it (every drop recovered) and below it (resends too late); and
+//! the sender's NACK reader alone, with no send loop at all: it answers
+//! each NACK at once and stops on its wake.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dstack_far::send::Packets;
 use dstack_far::trial::cli::{Rx, Tx};
-use dstack_far::trial::run::{RxRun, TxTotals, run_tx};
+use dstack_far::trial::run::{NackReader, RxRun, TxTotals, run_tx};
+use dstack_far::trial::{FRAMES, RATE};
+use dstack_far::wire::{self, Packet, Range};
 
 const MS: u64 = 1_000_000;
 /// The sender's seconds: 6000 datagrams; with every 7th dropped, 857
@@ -235,4 +240,107 @@ fn a_deadline_below_the_round_trip_finds_the_resends_too_late() {
         totals["reply_ns"]["min"].as_u64().unwrap() >= 30 * MS,
         "{totals}"
     );
+}
+
+/// A sender's history of `n` datagrams (none sent) behind the lock its
+/// NACK reader shares.
+fn history(stream: u32, n: usize) -> Arc<Mutex<Packets>> {
+    let mut p = Packets::new(stream, RATE, FRAMES);
+    p.push(&vec![0.25f32; n * FRAMES * 2], |_| {});
+    Arc::new(Mutex::new(p))
+}
+
+fn sender_socket(bind: SocketAddr) -> Arc<UdpSocket> {
+    let s = UdpSocket::bind(bind).unwrap();
+    dstack::winsock::no_connreset(&s).unwrap();
+    Arc::new(s)
+}
+
+#[test]
+fn the_nack_reader_alone_answers_each_nack_at_once() {
+    // No send loop runs at all (the next datagram is never due): only the
+    // reader's blocked read can answer, so a reply proves it woke on the
+    // NACK itself, not on a look between sends.
+    const STREAM: u32 = 0x524;
+    const NACKS: u32 = 50;
+    let packets = history(STREAM, NACKS as usize);
+    let sender = sender_socket(localhost());
+    // Given a timed, non-blocking socket, the reader makes it block with
+    // no timeout (it may never wake to look).
+    sender
+        .set_read_timeout(Some(Duration::from_millis(1)))
+        .unwrap();
+    sender.set_nonblocking(true).unwrap();
+    let at = sender.local_addr().unwrap();
+    let bridge = UdpSocket::bind(localhost()).unwrap();
+    bridge
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let reader = NackReader::start(
+        Arc::clone(&sender),
+        Arc::clone(&packets),
+        bridge.local_addr().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(sender.read_timeout().unwrap(), None);
+    let mut buf = [0u8; 2048];
+    let mut nack = Vec::new();
+    let mut took = Vec::new();
+    for seq in 0..NACKS {
+        // The reader idles in its read between the NACKs.
+        thread::sleep(Duration::from_millis(5));
+        wire::write_nack(
+            &mut nack,
+            STREAM,
+            &[Range {
+                first: seq,
+                count: 1,
+            }],
+        );
+        let asked = Instant::now();
+        bridge.send_to(&nack, at).unwrap();
+        let (n, from) = bridge.recv_from(&mut buf).unwrap();
+        took.push(asked.elapsed());
+        assert_eq!(from, at);
+        match wire::parse(&buf[..n]) {
+            Ok(Packet::Audio(h, _)) => assert_eq!((h.seq, h.resend), (seq, true)),
+            other => panic!("{other:?}"),
+        }
+    }
+    let stopping = Instant::now();
+    reader.stop().unwrap();
+    assert!(stopping.elapsed() < Duration::from_secs(1), "{stopping:?}");
+    let stats = packets.lock().unwrap().stats();
+    assert_eq!(stats.nacks.load(Ordering::Relaxed), u64::from(NACKS));
+    assert_eq!(stats.resent.load(Ordering::Relaxed), u64::from(NACKS));
+    took.sort();
+    // Loopback both ways and one thread wake: tens of microseconds. A
+    // reader that looked every timer tick (15.6 ms on Windows by default)
+    // would miss the median bound; the max allows a busy runner.
+    let median = took[took.len() / 2];
+    let max = took[took.len() - 1];
+    assert!(median < Duration::from_millis(2), "{took:?}");
+    assert!(max < Duration::from_millis(250), "{took:?}");
+}
+
+#[test]
+fn a_nack_reader_stops_on_its_wake_whatever_its_bind() {
+    // A specific address is woken there, the unspecified one at loopback
+    // (Windows refuses a send to 0.0.0.0).
+    for bind in [
+        localhost(),
+        SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0),
+    ] {
+        let reader = NackReader::start(
+            sender_socket(bind),
+            history(1, 1),
+            "127.0.0.1:9".parse().unwrap(),
+        )
+        .unwrap();
+        // Blocked in its read by now.
+        thread::sleep(Duration::from_millis(20));
+        let stopping = Instant::now();
+        reader.stop().unwrap_or_else(|e| panic!("{bind}: {e}"));
+        assert!(stopping.elapsed() < Duration::from_secs(1), "{bind}");
+    }
 }

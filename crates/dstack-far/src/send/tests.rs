@@ -234,58 +234,33 @@ fn a_range_past_the_history_is_counted_never_walked() {
 }
 
 #[test]
-fn a_sender_of_32_frames_drops_what_it_is_told_and_resends_it_on_a_nack() {
+fn a_history_of_32_frames_keeps_what_its_send_drops_and_answer_resends_it() {
     // The SNV trial's shape (dstack #524): 32 frames at 96 kHz, every 2nd
     // new datagram kept but not sent.
-    let bridge = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
-    bridge
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    let to = bridge.local_addr().unwrap();
-    let mut s = Sender::with_frames(
-        SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0),
-        to,
-        96_000,
-        32,
-    )
-    .unwrap();
-    let from = s.local_addr().unwrap();
+    let mut p = Packets::new(7, 96_000, 32);
     let mut n = 0;
-    s.send_dropping(&frames(4 * 32, 0), || {
+    let mut sent = Vec::new();
+    p.push(&frames(4 * 32, 0), |b| {
         n += 1;
-        n % 2 == 0
+        if n % 2 == 1 {
+            sent.push(b.to_vec());
+        }
     });
-    let mut buf = [0u8; 2048];
-    let mut got = Vec::new();
-    for _ in 0..2 {
-        let (len, src) = bridge.recv_from(&mut buf).unwrap();
-        assert_eq!(src, from);
-        got.push(buf[..len].to_vec());
-    }
-    let h = heads(&got);
     assert_eq!(
-        h.iter()
+        heads(&sent)
+            .iter()
             .map(|h| (h.seq, h.first, h.frames, h.rate))
             .collect::<Vec<_>>(),
         [(0, 0, 32, 96_000), (2, 64, 32, 96_000)]
     );
-    // Every datagram counts as sent the first time (the drop is the
-    // network's, as far as the sender's counts go).
-    assert_eq!(s.stats().packets.load(Ordering::Relaxed), 4);
-    // The dropped 1 and 3 are in the history.
+    // Every datagram counts as new (the drop is the network's, as far as
+    // the sender's counts go).
+    assert_eq!(p.stats().packets.load(Ordering::Relaxed), 4);
+    let bridge: SocketAddr = "10.0.0.1:5000".parse().unwrap();
     let mut nack = Vec::new();
-    wire::write_nack(&mut nack, s.stream(), &[Range { first: 1, count: 3 }]);
-    bridge.send_to(&nack, from).unwrap();
-    let end = std::time::Instant::now() + Duration::from_secs(5);
-    while s.stats().nacks.load(Ordering::Relaxed) == 0 && std::time::Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(5));
-        s.serve_nacks();
-    }
+    wire::write_nack(&mut nack, 7, &[Range { first: 1, count: 3 }]);
     let mut again = Vec::new();
-    for _ in 0..3 {
-        let (len, _) = bridge.recv_from(&mut buf).unwrap();
-        again.push(buf[..len].to_vec());
-    }
+    assert!(answer(&mut p, &nack, bridge, bridge, |b| again.push(b.to_vec())));
     assert_eq!(
         heads(&again)
             .iter()
@@ -293,8 +268,28 @@ fn a_sender_of_32_frames_drops_what_it_is_told_and_resends_it_on_a_nack() {
             .collect::<Vec<_>>(),
         [(1, true), (2, true), (3, true)]
     );
-    // send() itself never drops.
-    s.send(&frames(32, 4 * 32));
-    let (len, _) = bridge.recv_from(&mut buf).unwrap();
-    assert_eq!(heads(&[buf[..len].to_vec()])[0].seq, 4);
+    let st = p.stats();
+    assert_eq!(st.nacks.load(Ordering::Relaxed), 1);
+    assert_eq!(st.resent.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn answer_ignores_another_address_another_stream_and_no_nack() {
+    let mut p = Packets::new(7, 96_000, 32);
+    p.push(&frames(2 * 32, 0), |_| {});
+    let bridge: SocketAddr = "10.0.0.1:5000".parse().unwrap();
+    let mut nack = Vec::new();
+    wire::write_nack(&mut nack, 7, &[Range { first: 0, count: 1 }]);
+    let mut other_stream = Vec::new();
+    wire::write_nack(&mut other_stream, 8, &[Range { first: 0, count: 1 }]);
+    let mut sent = 0;
+    let other: SocketAddr = "10.0.0.2:5000".parse().unwrap();
+    assert!(!answer(&mut p, &nack, other, bridge, |_| sent += 1));
+    assert!(!answer(&mut p, &other_stream, bridge, bridge, |_| sent += 1));
+    assert!(!answer(&mut p, b"junk", bridge, bridge, |_| sent += 1));
+    assert_eq!(sent, 0);
+    assert_eq!(p.stats().nacks.load(Ordering::Relaxed), 0);
+    assert!(answer(&mut p, &nack, bridge, bridge, |_| sent += 1));
+    assert_eq!(sent, 1);
+    assert_eq!(p.stats().nacks.load(Ordering::Relaxed), 1);
 }

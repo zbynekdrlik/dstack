@@ -549,3 +549,13 @@ fn a_second_keeps_at_most_its_bound_of_times_and_the_run_all() {
     assert_eq!(r.take_second().count, MAX_SECOND_REPLIES as u64);
     assert_eq!(r.run().count, u64::from(n));
 }
+
+#[test]
+fn the_nack_reader_is_woken_at_its_own_address_loopback_for_an_unspecified_bind() {
+    let at = |a: &str| wake_to(a.parse().unwrap()).to_string();
+    assert_eq!(at("0.0.0.0:4100"), "127.0.0.1:4100");
+    assert_eq!(at("[::]:4100"), "[::1]:4100");
+    assert_eq!(at("10.0.0.5:4100"), "10.0.0.5:4100");
+    assert_eq!(at("[fe80::1]:4100"), "[fe80::1]:4100");
+    assert_eq!(at("127.0.0.1:9"), "127.0.0.1:9");
+}
