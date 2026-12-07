@@ -36,14 +36,19 @@ dstack #465, version 10: flow control and power saving off on every wired
 NIC): `ethtool -a` RX and TX must read off ("not supported", ethtool's
 answer for a driver without pause settings, passes). A key the NIC's own
 Realtek entry judges in this run is left to the entry, so no NIC is
-reported twice for it.
+reported twice for it. The pause rule binds every NIC that carries a Dante
+leg (version 11, ROZHODNUTÉ on camera-box#1577): a NIC named with
+`--no-dante IFACE` may autonegotiate pause ("Autonegotiate: on" with RX or
+TX on reads INFO, here and in its entry's own pause rows), while a forced
+pause ("Autonegotiate: off") still FAILs.
 
 The exit status is 1 when anything FAILs, 2 when the standard cannot be read
 or is malformed, else 0.
 
 It only reads: no `ethtool -s/-K/-G/-C/-A/--set-eee`, nothing written.
 
-    python3 -I nic-standard-check.py [--standard PATH|URL] [--profile normal|low_latency] [--all] [IFACE ...]
+    python3 -I nic-standard-check.py [--standard PATH|URL] [--profile normal|low_latency] [--all]
+        [--no-dante IFACE ...] [IFACE ...]
 
 `--profile low_latency` adds the values only the lowest-latency hosts need
 (iemmixer gen3, dasio); `--all` also checks NICs that are down; IFACEs limit
@@ -721,6 +726,26 @@ def judge_every_nic_linux(rule, text, driver, skip=()):
     return rows
 
 
+NO_DANTE_NOTE = (
+    "no Dante leg (--no-dante): a pause negotiated with the link partner is allowed there, "
+    "a forced pause (Autonegotiate off) still fails"
+)
+
+
+def no_dante_pause(rule, row, facts):
+    """A pause row of a NIC with no Dante leg (`--no-dante`, standard
+    version 11): a FAIL of one of the rule's Linux keys whose value was read
+    turns INFO when `ethtool -a` reads "Autonegotiate: on" (the link partner
+    decides the pause, camera-box#1234). A forced pause (Autonegotiate off
+    or unread), an unreadable value and every other row stay as they are."""
+    verdict, key, expected, actual, _ = row
+    if verdict != "FAIL" or key not in rule["linux"]["keys"] or actual.startswith("("):
+        return row
+    if (_lookup(facts, "pause:autonegotiate") or "").strip().casefold() != "on":
+        return row
+    return ("INFO", key, expected, actual, f"{NO_DANTE_NOTE}; {rule['evidence']}")
+
+
 def format_row(iface, row):
     """One output line; the evidence or plan only where the reader acts on
     it (FAIL, INFO, SKIP), so a clean run stays short."""
@@ -855,9 +880,10 @@ def realtek_plan(std, ifaces, include_down, sysfs=SYSFS_NET):
     return plan
 
 
-def check_every_nic(rule, skip_by_iface, sysfs=SYSFS_NET):
+def check_every_nic(rule, skip_by_iface, sysfs=SYSFS_NET, no_dante=()):
     """The every-NIC rows of every wired NIC of this PC, up or down, any
-    vendor, but for the keys its own entry judges (`skip_by_iface`)."""
+    vendor, but for the keys its own entry judges (`skip_by_iface`). A NIC
+    in `no_dante` (no Dante leg) may autonegotiate pause (`no_dante_pause`)."""
     out = []
     for iface in wired_nics(sysfs):
         skip = skip_by_iface.get(iface, set())
@@ -866,6 +892,8 @@ def check_every_nic(rule, skip_by_iface, sysfs=SYSFS_NET):
             continue
         text = run(["ethtool", "-a", iface], with_stderr=True)
         for row in judge_every_nic_linux(rule, text, nic_driver(iface, sysfs), skip):
+            if iface in no_dante:
+                row = no_dante_pause(rule, row, parse_pause(text))
             out.append((iface, row))
     return out
 
@@ -903,6 +931,13 @@ def main(argv=None, sysfs=SYSFS_NET, quirks_path=USBCORE_QUIRKS):
     ap.add_argument("--standard", default=DEFAULT_STANDARD, help="the standard's path or URL")
     ap.add_argument("--profile", choices=PROFILES, default="normal")
     ap.add_argument("--all", action="store_true", help="also check NICs that are down")
+    ap.add_argument(
+        "--no-dante",
+        action="append",
+        default=[],
+        metavar="IFACE",
+        help="a NIC with no Dante leg: an autonegotiated pause reads INFO there (repeatable)",
+    )
     ap.add_argument("ifaces", nargs="*")
     a = ap.parse_args(argv)
     try:
@@ -923,9 +958,12 @@ def main(argv=None, sysfs=SYSFS_NET, quirks_path=USBCORE_QUIRKS):
     rule = std["every_nic"]
     print(f"--    every wired NIC: {rule.get('name', 'flow control and power saving off')} (every_nic)")
     wired = wired_nics(sysfs)
+    for iface in a.no_dante:
+        if iface not in wired:
+            print(f"INFO  --no-dante {iface}: no such wired NIC")
     plan = realtek_plan(std, a.ifaces, a.all, sysfs)
     skip = {iface: entry_keys(entry, a.profile) for iface, _, _, verdict, entry in plan if verdict == "entry"}
-    every_rows = check_every_nic(rule, skip, sysfs)
+    every_rows = check_every_nic(rule, skip, sysfs, set(a.no_dante))
     for iface, row in every_rows:
         print(format_row(iface, row))
     every_failed = sum(row[0] == "FAIL" for _, row in every_rows)
@@ -947,7 +985,10 @@ def main(argv=None, sysfs=SYSFS_NET, quirks_path=USBCORE_QUIRKS):
             failed += 1
             continue
         print(f"--    {iface}  {entry['chip']} ({entry['id']})")
-        for row in check(entry, read_facts(iface, ids, sysfs, quirks_path), a.profile):
+        facts = read_facts(iface, ids, sysfs, quirks_path)
+        for row in check(entry, facts, a.profile):
+            if iface in a.no_dante:
+                row = no_dante_pause(rule, row, facts)
             print(format_row(iface, row))
             failed += row[0] == "FAIL"
     print(f"{checked} Realtek NIC(s) checked, {failed} FAIL")
