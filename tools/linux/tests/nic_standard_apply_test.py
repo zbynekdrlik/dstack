@@ -356,6 +356,29 @@ class Apply(unittest.TestCase):
         )
         self.assertEqual(lines[-1], "1 change(s) made, 1 not read back, 0 FAIL")
 
+    def test_a_set_that_drops_the_link_is_no_excuse(self):
+        # ethtool -A resets an ixgbe/atlantic link: right after it, a NIC that
+        # had a carrier reads "Link detected: no". A pause negotiated on
+        # again there is still a FAIL: only a NIC down before the set waits
+        # for its link.
+        self.fake.pause["enp7s0"] = ("off", "on", "on")
+        self.fake.renegotiates.add("enp7s0")
+        real = self.fake.execute
+
+        def reset(args):
+            real(args)
+            self.fake.link["enp7s0"] = texts.NO_LINK
+
+        nsa.execute = reset
+        rc, lines = self.main()
+        self.assertEqual(rc, 1, lines)
+        self.assertIn(
+            "FAIL  enp7s0  pause  before=autonegotiate off rx on tx on  after=autonegotiate on rx on tx on  "
+            "expected=autonegotiate off rx off tx off",
+            lines,
+        )
+        self.assertEqual(lines[-1], "1 change(s) made, 1 not read back, 0 FAIL")
+
     def test_an_unreadable_pause_after_a_set_without_a_carrier_fails(self):
         # No link excuses a value that cannot be read back at all.
         self.fake.link["enp7s0"] = texts.NO_LINK
