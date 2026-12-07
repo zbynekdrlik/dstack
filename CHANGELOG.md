@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.258
+
+- **New: `dstack-far-trial`, the SNV trial of resend on request (#524, owner 7.12.2026).** A Linux binary of the `dstack-far` crate, released as `dstack-far-trial-<tag>-linux-x86_64` with its `.sha256`. It runs the far transport's resend (the sender's 1 s history and NACK answers, the far buffer's NACK timing and counters) at Dante's shape: 96 kHz, 32 frames a datagram (3000 a second), stereo 16-bit, unicast. `tx --to <ip:port> [--bind <ip>] [--drop-every N] --seconds S` sends; `rx --listen <ip:port> --from <ip> --buffer-ms D [--nack-grace-ms G] [--nack-retry-ms R] --seconds S` receives with the fixed deadline D (grace D/10, retry D/4 by default) and prints one JSON line a second (lost, asked, recovered, too late, concealed, ...; the request-to-reply time from a datagram's first ask to its resend's arrival, min/p50/p99/max ns) and a totals line, whose `concealed` ends at the newest datagram's last frame (the stopped stream's silent tail is `concealed_after_end`). D, the grace and the retry are at most 1000 ms (the sender keeps a second for resends). `--drop-every` drops every Nth new datagram of the trial's own stream before the send. It is no Dante device and touches no production flow. docs/far-trial.md has the details.
+- **`dstack_far::send::Sender::with_frames` and `Sender::send_dropping`** (new, used by the trial): a sender of any datagram size, and a send that keeps a datagram for resends without sending it (counted in `SendStats::packets`, whose doc now says so). `Sender::new` is `with_frames(.., send::FRAMES)` and `send` is `send_dropping(.., never)`: the far mode (dsend `--bridge`, the bridge) is unchanged on the wire.
+- **No latency change** for any dlink app (no library code an app runs changed). Nobody has anything to port.
+
 ## 0.6.257
 
 - **The far bridge's Dante side defaults to 96 kHz (#543, found 7.12.2026 at the first real run).** `dstack_far::bridge::Options::new` set the bridge's Dante device to 48 kHz, while the network and a Dante-mode dsend run at 96 kHz. Dante subscribes only between devices at one rate, so marek-nb-bridge could not feed repraciky-zbor. The default is now `bridge::DANTE_RATE` (96 kHz). A dsend test keeps it equal to dsend's `--rate` default. The far stream still starts for 48 kHz, and the converter follows the sender's rate.

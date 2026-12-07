@@ -232,3 +232,69 @@ fn a_range_past_the_history_is_counted_never_walked() {
     assert_eq!((n, again), (2, 2));
     assert_eq!(p.stats().unavailable.load(Ordering::Relaxed), 65_533);
 }
+
+#[test]
+fn a_sender_of_32_frames_drops_what_it_is_told_and_resends_it_on_a_nack() {
+    // The SNV trial's shape (dstack #524): 32 frames at 96 kHz, every 2nd
+    // new datagram kept but not sent.
+    let bridge = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+    bridge
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let to = bridge.local_addr().unwrap();
+    let mut s = Sender::with_frames(
+        SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0),
+        to,
+        96_000,
+        32,
+    )
+    .unwrap();
+    let from = s.local_addr().unwrap();
+    let mut n = 0;
+    s.send_dropping(&frames(4 * 32, 0), || {
+        n += 1;
+        n % 2 == 0
+    });
+    let mut buf = [0u8; 2048];
+    let mut got = Vec::new();
+    for _ in 0..2 {
+        let (len, src) = bridge.recv_from(&mut buf).unwrap();
+        assert_eq!(src, from);
+        got.push(buf[..len].to_vec());
+    }
+    let h = heads(&got);
+    assert_eq!(
+        h.iter()
+            .map(|h| (h.seq, h.first, h.frames, h.rate))
+            .collect::<Vec<_>>(),
+        [(0, 0, 32, 96_000), (2, 64, 32, 96_000)]
+    );
+    // Every datagram counts as sent the first time (the drop is the
+    // network's, as far as the sender's counts go).
+    assert_eq!(s.stats().packets.load(Ordering::Relaxed), 4);
+    // The dropped 1 and 3 are in the history.
+    let mut nack = Vec::new();
+    wire::write_nack(&mut nack, s.stream(), &[Range { first: 1, count: 3 }]);
+    bridge.send_to(&nack, from).unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while s.stats().nacks.load(Ordering::Relaxed) == 0 && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+        s.serve_nacks();
+    }
+    let mut again = Vec::new();
+    for _ in 0..3 {
+        let (len, _) = bridge.recv_from(&mut buf).unwrap();
+        again.push(buf[..len].to_vec());
+    }
+    assert_eq!(
+        heads(&again)
+            .iter()
+            .map(|h| (h.seq, h.resend))
+            .collect::<Vec<_>>(),
+        [(1, true), (2, true), (3, true)]
+    );
+    // send() itself never drops.
+    s.send(&frames(32, 4 * 32));
+    let (len, _) = bridge.recv_from(&mut buf).unwrap();
+    assert_eq!(heads(&[buf[..len].to_vec()])[0].seq, 4);
+}

@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The SNV trial's whole runs on loopback (dstack #524): the binary's two
+//! sides with a deterministic drop, and the library's sides through a
+//! relay that holds every NACK 30 ms (the round trip), at a deadline
+//! above it (every drop recovered) and below it (resends too late).
+
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use dstack_far::trial::cli::{Rx, Tx};
+use dstack_far::trial::run::{RxRun, TxTotals, run_tx};
+
+const MS: u64 = 1_000_000;
+/// The sender's seconds: 6000 datagrams; with every 7th dropped, 857
+/// drops (the 5999th the last; the 6000th is sent).
+const TX_SECONDS: u64 = 2;
+const DROP_EVERY: u64 = 7;
+const DROPS: u64 = 857;
+/// The receiver runs past the sender's 2 s and its 1 s of answers.
+const RX_SECONDS: u64 = 4;
+/// What the relay holds each NACK.
+const NACK_DELAY: Duration = Duration::from_millis(30);
+
+fn localhost() -> SocketAddr {
+    SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0)
+}
+
+fn json_lines(text: &str) -> Vec<serde_json::Value> {
+    text.lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+        .collect()
+}
+
+#[test]
+fn the_binary_recovers_every_dropped_datagram_on_loopback() {
+    let bin = env!("CARGO_BIN_EXE_dstack-far-trial");
+    // A free port for the receiver (loopback: nothing else takes it in
+    // the moment between).
+    let port = UdpSocket::bind(localhost())
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut rx = Command::new(bin)
+        .args([
+            "rx",
+            "--listen",
+            &listen,
+            "--from",
+            "127.0.0.1",
+            "--buffer-ms",
+            "200",
+            "--seconds",
+            &RX_SECONDS.to_string(),
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The sender starts once the receiver listens (its log line).
+    let mut log = BufReader::new(rx.stderr.take().unwrap());
+    let mut line = String::new();
+    let end = Instant::now() + Duration::from_secs(20);
+    while !line.contains("trial rx: listening") {
+        line.clear();
+        assert!(log.read_line(&mut line).unwrap() > 0, "rx ended");
+        assert!(Instant::now() < end, "rx never listened");
+    }
+    let rest_of_log = thread::spawn(move || {
+        let mut rest = String::new();
+        for l in log.lines() {
+            rest.push_str(&l.unwrap());
+            rest.push('\n');
+        }
+        rest
+    });
+    let tx = Command::new(bin)
+        .args([
+            "tx",
+            "--to",
+            &listen,
+            "--bind",
+            "127.0.0.1",
+            "--drop-every",
+            &DROP_EVERY.to_string(),
+            "--seconds",
+            &TX_SECONDS.to_string(),
+        ])
+        .output()
+        .unwrap();
+    assert!(tx.status.success(), "{tx:?}");
+    let tx_lines = json_lines(&String::from_utf8(tx.stdout).unwrap());
+    assert_eq!(tx_lines.len(), 1);
+    let sent = &tx_lines[0];
+    assert_eq!(sent["totals"], true);
+    assert_eq!(sent["packets"], TX_SECONDS * 3000);
+    assert_eq!(sent["dropped"], DROPS);
+    assert!(sent["resent"].as_u64().unwrap() >= DROPS, "{sent}");
+    let rx_out = rx.wait_with_output().unwrap();
+    let rx_log = rest_of_log.join().unwrap();
+    assert!(rx_out.status.success(), "{rx_out:?}\n{rx_log}");
+    let lines = json_lines(&String::from_utf8(rx_out.stdout).unwrap());
+    // One line a second, then the totals.
+    assert_eq!(lines.len() as u64, RX_SECONDS + 1, "{lines:?}");
+    for (k, l) in lines[..RX_SECONDS as usize].iter().enumerate() {
+        assert_eq!(l["second"], k as u64 + 1);
+    }
+    let totals = &lines[RX_SECONDS as usize];
+    assert_eq!(totals["totals"], true);
+    let c = &totals["counts"];
+    assert_eq!(c["lost"], DROPS, "{totals}\n{rx_log}");
+    assert_eq!(c["recovered"], DROPS, "{totals}\n{rx_log}");
+    assert_eq!(c["too_late"], 0, "{totals}");
+    assert_eq!(c["concealed"], 0, "{totals}");
+    assert_eq!(totals["reply_ns"]["count"], DROPS, "{totals}");
+    assert!(
+        totals["reply_ns"]["max"].as_u64().unwrap() < 200 * MS,
+        "{totals}"
+    );
+    // The seconds' lines add up to the counts (the run's last second
+    // holds the stream's tail, which the totals keep apart).
+    let recovered: u64 = lines[..RX_SECONDS as usize]
+        .iter()
+        .map(|l| l["counts"]["recovered"].as_u64().unwrap())
+        .sum();
+    assert_eq!(recovered, DROPS);
+}
+
+/// A relay between the sender and the receiver: the audio at once, each
+/// NACK after [`NACK_DELAY`].
+fn relay(sock: UdpSocket, rx: SocketAddr, stop: Arc<AtomicBool>) {
+    let mut tx: Option<SocketAddr> = None;
+    let mut held: VecDeque<(Instant, Vec<u8>)> = VecDeque::new();
+    let mut buf = [0u8; 2048];
+    while !stop.load(Ordering::Relaxed) {
+        if let Ok(Some((n, from))) =
+            dstack::recv::recv_from_within(&sock, &mut buf, Duration::from_millis(1))
+        {
+            if from == rx {
+                held.push_back((Instant::now() + NACK_DELAY, buf[..n].to_vec()));
+            } else {
+                tx = Some(from);
+                let _ = sock.send_to(&buf[..n], rx);
+            }
+        }
+        while held.front().is_some_and(|(at, _)| *at <= Instant::now()) {
+            let (_, nack) = held.pop_front().unwrap();
+            if let Some(to) = tx {
+                let _ = sock.send_to(&nack, to);
+            }
+        }
+    }
+}
+
+/// A run through the relay at a deadline of `buffer_ms`: the sender's and
+/// the receiver's totals lines.
+fn through_the_relay(buffer_ms: u64) -> (TxTotals, serde_json::Value) {
+    let rx = RxRun::bind(&Rx {
+        listen: localhost(),
+        from: Ipv4Addr::LOCALHOST.into(),
+        buffer_ns: buffer_ms * MS,
+        grace_ns: None,
+        retry_ns: None,
+        seconds: RX_SECONDS,
+    })
+    .unwrap();
+    let rx_addr = rx.local_addr().unwrap();
+    let receiving = thread::spawn(move || {
+        let mut out = Vec::new();
+        rx.run(&mut out).unwrap();
+        out
+    });
+    let relay_sock = UdpSocket::bind(localhost()).unwrap();
+    let relay_addr = relay_sock.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let relaying = {
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || relay(relay_sock, rx_addr, stop))
+    };
+    let sent = run_tx(
+        &Tx {
+            to: relay_addr,
+            bind: Some(Ipv4Addr::LOCALHOST.into()),
+            drop_every: DROP_EVERY,
+            seconds: TX_SECONDS,
+        },
+        &mut Vec::new(),
+    )
+    .unwrap();
+    let out = receiving.join().unwrap();
+    stop.store(true, Ordering::Relaxed);
+    relaying.join().unwrap();
+    let lines = json_lines(&String::from_utf8(out).unwrap());
+    (sent, lines.last().unwrap().clone())
+}
+
+#[test]
+fn a_deadline_above_the_round_trip_recovers_every_drop() {
+    let (sent, totals) = through_the_relay(150);
+    assert_eq!(sent.dropped, DROPS);
+    let c = &totals["counts"];
+    assert_eq!(c["recovered"], DROPS, "{totals}");
+    assert_eq!(c["too_late"], 0, "{totals}");
+    assert_eq!(c["concealed"], 0, "{totals}");
+    // Each reply took the relay's hold at least.
+    let reply = &totals["reply_ns"];
+    assert_eq!(reply["count"], DROPS, "{totals}");
+    assert!(reply["min"].as_u64().unwrap() >= 30 * MS, "{totals}");
+}
+
+#[test]
+fn a_deadline_below_the_round_trip_finds_the_resends_too_late() {
+    let (sent, totals) = through_the_relay(5);
+    assert_eq!(sent.dropped, DROPS);
+    let c = &totals["counts"];
+    let too_late = c["too_late"].as_u64().unwrap();
+    let recovered = c["recovered"].as_u64().unwrap();
+    // Asked within the 5 ms, answered 30 ms later: too late. (A receiver
+    // the runner stalls past the hold could still read one in time.)
+    assert!(too_late > DROPS / 2, "{totals}");
+    assert!(recovered < DROPS / 10, "{totals}");
+    assert!(
+        c["concealed"].as_u64().unwrap() >= too_late * 32,
+        "{totals}"
+    );
+    assert!(
+        totals["reply_ns"]["min"].as_u64().unwrap() >= 30 * MS,
+        "{totals}"
+    );
+}

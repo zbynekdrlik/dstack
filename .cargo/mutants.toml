@@ -88,6 +88,13 @@ exclude_globs = [
   # glue is proven by tests/whole_path.rs (a whole-device test the gate
   # cannot run).
   "crates/dstack-far/src/bridge/run.rs",
+  # The SNV trial's running sides and binary (dstack #524): the sockets,
+  # the loops, the JSON lines and main; their decisions are trial.rs's and
+  # trial/cli.rs's (settings, Dropper, Replies, Histogram, Trial, parse:
+  # each unit-tested), and the glue is proven by tests/trial.rs (loopback
+  # runs of the binary and of a relay, which the gate cannot run).
+  "crates/dstack-far/src/trial/run.rs",
+  "crates/dstack-far/src/bin/dstack-far-trial.rs",
   # dstack-asio's Windows glue (dstack #243): the azo driver calls, the
   # static callback slots, the COM apartment and the message pump; every
   # decision is the crate's pure modules (format, state, device, engine,

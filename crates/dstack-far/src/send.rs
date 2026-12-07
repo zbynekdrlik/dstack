@@ -35,7 +35,8 @@ pub fn history_len(rate: u32, frames: usize) -> usize {
 /// The sender's counts.
 #[derive(Debug, Default)]
 pub struct SendStats {
-    /// Datagrams sent the first time.
+    /// New datagrams: sent the first time, or kept unsent by a drop
+    /// ([`Sender::send_dropping`]).
     pub packets: AtomicU64,
     /// Datagrams sent again on a NACK.
     pub resent: AtomicU64,
@@ -215,17 +216,29 @@ impl Sender {
     /// A sender bound to `bind` (port 0: any) sending to `bridge`, its
     /// audio at `rate`, as a new stream ([`stream_id`]).
     pub fn new(bind: SocketAddr, bridge: SocketAddr, rate: u32) -> io::Result<Sender> {
+        Sender::with_frames(bind, bridge, rate, FRAMES)
+    }
+
+    /// [`Sender::new`] with datagrams of `frames` frames (1..=
+    /// [`wire::MAX_FRAMES`]; the far mode's is [`FRAMES`]). The SNV trial
+    /// sends Dante's shape with it (dstack #524: 32 frames at 96 kHz).
+    pub fn with_frames(
+        bind: SocketAddr,
+        bridge: SocketAddr,
+        rate: u32,
+        frames: usize,
+    ) -> io::Result<Sender> {
         let socket = UdpSocket::bind(bind)?;
         socket.set_nonblocking(true)?;
         // A bridge not yet listening must not end the NACK reads in a
         // connection reset (Windows).
         dstack::winsock::no_connreset(&socket)?;
-        let packets = Packets::new(stream_id(), rate, FRAMES);
+        let packets = Packets::new(stream_id(), rate, frames);
         tracing::info!(
             bridge = %bridge,
             rate,
             stream = packets.stream(),
-            frames = FRAMES,
+            frames,
             "far sender: sending to the bridge"
         );
         Ok(Sender {
@@ -254,9 +267,20 @@ impl Sender {
     /// Sends the interleaved stereo samples (whole datagrams; the rest
     /// waits for the next call), then answers the NACKs that came.
     pub fn send(&mut self, interleaved: &[f32]) {
+        self.send_dropping(interleaved, || false);
+    }
+
+    /// [`Sender::send`], asking `drop` before each new datagram goes out: a
+    /// datagram it drops is kept in the history (a NACK resends it) but not
+    /// sent. A deterministic loss on the SNV trial's own stream (dstack
+    /// #524); the far mode never drops.
+    pub fn send_dropping(&mut self, interleaved: &[f32], mut drop: impl FnMut() -> bool) {
         let (socket, bridge, stats) = (&self.socket, self.bridge, self.packets.stats());
-        self.packets
-            .push(interleaved, |b| send_to(socket, b, bridge, &stats));
+        self.packets.push(interleaved, |b| {
+            if !drop() {
+                send_to(socket, b, bridge, &stats);
+            }
+        });
         self.serve_nacks();
     }
 
