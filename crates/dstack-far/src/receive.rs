@@ -414,9 +414,19 @@ impl FarBuffer {
             Counters::add(&self.counters.refused, 1);
             return Arrival::Refused;
         }
+        let end = head.first.saturating_add(s.frames);
+        // Too far ahead of the release (past the ring): refused, and it
+        // keeps nothing alive (#524). A sender that stalled and then sends
+        // more than the ring ahead is refused until the stream goes idle
+        // (`idle_ns` with nothing taken), and its next datagram starts the
+        // stream again on its own audio. Refreshing the last arrival first
+        // refused such a sender for the rest of its run.
+        if end > s.play.saturating_add(self.cap) {
+            Counters::add(&self.counters.refused, 1);
+            return Arrival::Refused;
+        }
         s.last_arrival_ns = now_ns;
         s.idle = false;
-        let end = head.first.saturating_add(s.frames);
         let was_missing = self.pending.iter().position(|m| m.seq == head.seq);
         // A missing packet never asked was only reordered.
         let was_lost = was_missing.is_some_and(|i| self.pending[i].asked);
@@ -434,10 +444,6 @@ impl FarBuffer {
             }
             Counters::add(&self.counters.duplicates, 1);
             return Arrival::Duplicate;
-        }
-        if end > s.play.saturating_add(self.cap) {
-            Counters::add(&self.counters.refused, 1);
-            return Arrival::Refused;
         }
         let ahead = head.seq.wrapping_sub(s.highest) as i32;
         if ahead > 0 {
