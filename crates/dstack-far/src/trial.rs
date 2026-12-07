@@ -21,8 +21,12 @@
 //! - **The request-to-reply time** ([`Replies`]): from a sequence's FIRST
 //!   ask to its resend's arrival (recovered or too late), so it holds the
 //!   network both ways, the sender's answer and every ask a lost resend
-//!   cost. Each second's times are exact; the run's are in 1 us steps
-//!   ([`Histogram`]).
+//!   cost; a late ORIGINAL is no reply. Each second's times are exact (at
+//!   most [`MAX_SECOND_REPLIES`]); the run's are in 1 us steps up to
+//!   [`HISTOGRAM_US`] ([`Histogram`]).
+//! - **The totals end with the stream** ([`Trial::after_end`]): the frames
+//!   released past the newest new datagram's end are the stopped stream's
+//!   silent tail, not a loss, until a newer datagram comes.
 //! - **The receiver** ([`Trial`]) is pure on the caller's clock (ns): the
 //!   datagrams with the time they came, and a tick that releases the due
 //!   audio and gives the NACK due. Its glue (sockets, loops, the JSON
@@ -235,7 +239,8 @@ impl Replies {
         }
     }
 
-    /// The resend of `seq` came at `now_ns`: its time, if it was asked.
+    /// The resend of `seq` came at `now_ns` (recovered or too late): its
+    /// time, if it was asked.
     pub fn replied(&mut self, now_ns: i64, seq: u32) -> Option<u64> {
         let t = (now_ns - self.asked.remove(&seq)?).max(0) as u64;
         if self.second.len() < MAX_SECOND_REPLIES {
@@ -243,6 +248,16 @@ impl Replies {
         }
         self.run.add(t);
         Some(t)
+    }
+
+    /// `seq` came, but not as a resend (its original, late): no reply.
+    pub fn cancel(&mut self, seq: u32) {
+        self.asked.remove(&seq);
+    }
+
+    /// A new run: every ask is forgotten (its sequences start again).
+    pub fn clear(&mut self) {
+        self.asked.clear();
     }
 
     /// Forgets the asks older than `age_ns` at `now_ns` (never answered).
@@ -323,15 +338,16 @@ pub struct Trial {
     replies: Replies,
     ranges: Vec<Range>,
     scratch: Vec<f64>,
-    /// The newest first send's arrival (never a resend's).
-    last_new_ns: Option<i64>,
-    /// The counts up to the stream's end (module doc of `run`): kept while
-    /// the newest first send's audio is not yet all released.
-    settled: Counts,
+    /// The newest new datagram's end (its first frame past it): never a
+    /// resend's, which re-sends an earlier one.
+    new_end: Option<u64>,
     second_from: Counts,
     pub other: u64,
     pub malformed: u64,
     pub nacks: u64,
+    /// Lost datagrams whose ORIGINAL came late (after the grace, reordered
+    /// or delayed), not their resend: never timed as a reply.
+    pub late_originals: u64,
 }
 
 impl Trial {
@@ -347,18 +363,18 @@ impl Trial {
             replies: Replies::default(),
             ranges: Vec::new(),
             scratch: vec![0.0; TAKE_CHUNK * CHANNELS],
-            last_new_ns: None,
-            settled: Counts::default(),
+            new_end: None,
             second_from: Counts::default(),
             other: 0,
             malformed: 0,
             nacks: 0,
+            late_originals: 0,
         }
     }
 
     /// Takes the datagram `bytes` from `src` that came at `now_ns`.
     pub fn on_datagram(&mut self, now_ns: i64, bytes: &[u8], src: SocketAddr) -> Taken {
-        if src.ip().to_canonical() != self.from.to_canonical() {
+        if !crate::bridge::is_sender(src, self.from) {
             self.other += 1;
             return Taken::Other;
         }
@@ -367,14 +383,25 @@ impl Trial {
             return Taken::Malformed;
         };
         let arrival = self.far.on_packet(now_ns, &head, pcm);
-        if arrival != Arrival::Refused {
-            self.reply_to = Some(src);
-            if !head.resend {
-                self.last_new_ns = Some(now_ns);
-            }
+        if arrival == Arrival::Refused {
+            return Taken::Audio(arrival);
+        }
+        self.reply_to = Some(src);
+        let end = head.first + u64::from(head.frames);
+        if arrival == Arrival::Started {
+            // A new run: its sequences start again, and so does its end.
+            self.replies.clear();
+            self.new_end = Some(end);
+        } else if !head.resend {
+            self.new_end = Some(self.new_end.map_or(end, |e| e.max(end)));
         }
         if matches!(arrival, Arrival::Recovered | Arrival::TooLate) {
-            self.replies.replied(now_ns, head.seq);
+            if head.resend {
+                self.replies.replied(now_ns, head.seq);
+            } else {
+                self.replies.cancel(head.seq);
+                self.late_originals += 1;
+            }
         }
         Taken::Audio(arrival)
     }
@@ -386,12 +413,6 @@ impl Trial {
             for at in (0..n).step_by(TAKE_CHUNK) {
                 self.far.take((n - at).min(TAKE_CHUNK), &mut self.scratch);
             }
-        }
-        if self
-            .last_new_ns
-            .is_some_and(|t| now_ns - t <= self.buffer_ns)
-        {
-            self.settled = self.counters.read();
         }
         self.replies.forget(now_ns, self.buffer_ns + IDLE_NS as i64);
         let to = self.reply_to?;
@@ -407,11 +428,23 @@ impl Trial {
         self.counters.read()
     }
 
-    /// The counts up to the stream's end: the newest first send's audio
-    /// released (a stream that stops runs on as silence until it is idle,
-    /// which the far buffer counts concealed; that tail is no loss).
+    /// The frames released past the newest new datagram's end: all
+    /// concealed, and no loss while nothing newer came (a stream that stops
+    /// plays on as silence until it is idle). Once a newer datagram comes
+    /// they are inside the stream: a real loss again.
+    pub fn after_end(&self) -> u64 {
+        match (self.far.next_frame(), self.new_end) {
+            (Some(play), Some(end)) => play.saturating_sub(end),
+            _ => 0,
+        }
+    }
+
+    /// The counts up to the stream's end: [`Trial::counts`] less
+    /// [`Trial::after_end`] from the concealed.
     pub fn settled(&self) -> Counts {
-        self.settled
+        let mut c = self.counts();
+        c.concealed = c.concealed.saturating_sub(self.after_end());
+        c
     }
 
     /// The sequences asked and not yet answered.
@@ -435,18 +468,56 @@ impl Trial {
     /// The run's last line: the counts up to the stream's end, the
     /// concealed frames after it, and the run's request-to-reply times.
     pub fn totals(&self, seconds: u64) -> serde_json::Value {
-        let settled = self.settled();
         serde_json::json!({
             "totals": true,
             "seconds": seconds,
-            "counts": counts_json(&settled),
-            "concealed_after_end": self.counts().concealed - settled.concealed,
+            "counts": counts_json(&self.settled()),
+            "concealed_after_end": self.after_end(),
             "reply_ns": self.replies.run().json(),
             "nacks_sent": self.nacks,
             "unanswered": self.waiting(),
+            "late_originals": self.late_originals,
             "other_senders": self.other,
             "malformed": self.malformed,
         })
+    }
+}
+
+/// The sender's datagrams due `elapsed_ns` after its start, at most
+/// `total`: datagram k (from 0) is due at k / [`PACKETS_PER_S`] s, the
+/// first at once.
+pub fn due_packets(elapsed_ns: u64, total: u64) -> u64 {
+    (elapsed_ns * PACKETS_PER_S / 1_000_000_000 + 1).min(total)
+}
+
+/// When datagram `k` is due after the start, ns (rounded down).
+pub fn due_ns(k: u64) -> u64 {
+    k * 1_000_000_000 / PACKETS_PER_S
+}
+
+/// A run of this many failed reads in a row ends the receiver's run (a
+/// socket that only fails; a refused NACK's error comes once a NACK).
+pub const MAX_READ_ERRORS: u64 = 1000;
+
+/// What the receiver does with a failed read, the `in_a_row`th in a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadFailure {
+    /// The first of a run: logged.
+    Warn,
+    /// Within a run: counted only.
+    Quiet,
+    /// [`MAX_READ_ERRORS`] in a row: the run ends with the error.
+    End,
+}
+
+/// The decision on the `in_a_row`th failed read in a row.
+pub fn read_failure(in_a_row: u64) -> ReadFailure {
+    if in_a_row >= MAX_READ_ERRORS {
+        ReadFailure::End
+    } else if in_a_row == 1 {
+        ReadFailure::Warn
+    } else {
+        ReadFailure::Quiet
     }
 }
 

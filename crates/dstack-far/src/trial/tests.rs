@@ -347,27 +347,132 @@ fn the_totals_end_with_the_stream_and_show_the_tail_apart() {
     let d = datagrams(6);
     let mut t = trial();
     let mut out = Vec::new();
+    // The last datagram comes 1 ms late (over 3 periods): the release line
+    // follows the fastest arrival, so the stream's end is released before
+    // the late arrival's deadline. The end is the datagram's last frame,
+    // never a time.
     for (k, b) in d.iter().enumerate() {
-        t.on_datagram(T0 + k as i64 * PERIOD, b, sender());
+        let late = if k == 5 { MS } else { 0 };
+        t.on_datagram(T0 + k as i64 * PERIOD + late, b, sender());
     }
-    let last = T0 + 5 * PERIOD;
-    // At the deadline past the newest first send its first sample plays:
-    // the counts so far are the stream's.
-    t.tick(last + 5 * MS, &mut out);
-    assert_eq!(t.settled().received, 6);
+    t.tick(T0 + 5 * PERIOD + 5 * MS, &mut out);
+    assert_eq!(t.after_end(), 0);
     // The stream stopped: the release runs on as silence until idle, and
     // that tail stays out of the settled counts.
-    t.tick(last + 25 * MS, &mut out);
-    assert!(t.counts().concealed > 1800, "{:?}", t.counts());
+    t.tick(T0 + 30 * MS, &mut out);
+    let tail = t.after_end();
+    assert_eq!(t.counts().concealed, tail);
+    assert!(tail > 2000, "{tail}");
     assert_eq!(t.settled().concealed, 0);
+    assert_eq!(t.settled().received, 6);
     let totals = t.totals(1);
     assert_eq!(totals["counts"]["concealed"], 0);
     assert_eq!(totals["counts"]["received"], 6);
-    assert_eq!(totals["concealed_after_end"], t.counts().concealed);
+    assert_eq!(totals["concealed_after_end"], tail);
     // A resend is no new send: it never moves the stream's end.
-    t.on_datagram(last + 26 * MS, &resend_of(&d[5]), sender());
-    t.tick(last + 27 * MS, &mut out);
+    t.on_datagram(T0 + 31 * MS, &resend_of(&d[5]), sender());
+    t.tick(T0 + 32 * MS, &mut out);
     assert_eq!(t.settled().concealed, 0);
+}
+
+#[test]
+fn a_loss_before_the_end_stays_in_the_totals_and_the_tail_apart() {
+    let d = datagrams(8);
+    let mut t = trial();
+    let mut out = Vec::new();
+    // Datagram 6 never comes, 7 is the last; nothing answers the asks.
+    for k in [0usize, 1, 2, 3, 4, 5, 7] {
+        t.on_datagram(T0 + k as i64 * PERIOD, &d[k], sender());
+    }
+    t.tick(T0 + 40 * MS, &mut out);
+    let c = t.counts();
+    let tail = t.after_end();
+    assert_eq!(c.concealed, 32 + tail);
+    assert_eq!(t.settled().concealed, 32);
+    assert_eq!(t.totals(1)["concealed_after_end"], tail);
+    assert_eq!(t.totals(1)["counts"]["concealed"], 32);
+}
+
+#[test]
+fn a_tail_becomes_a_loss_once_a_newer_datagram_comes() {
+    let d = datagrams(200);
+    let mut t = trial();
+    let mut out = Vec::new();
+    t.on_datagram(T0, &d[0], sender());
+    // 20 ms of nothing past the deadline: provisionally the stream's end.
+    t.tick(T0 + 25 * MS, &mut out);
+    let silent = t.after_end();
+    assert_eq!(silent, 1920 - 32);
+    assert_eq!(t.settled().concealed, 0);
+    // The stream goes on (datagram 150, new): the silence was a loss.
+    t.on_datagram(T0 + 25 * MS + 1, &d[150], sender());
+    assert_eq!(t.after_end(), 0);
+    assert_eq!(t.settled().concealed, t.counts().concealed);
+    assert!(t.settled().concealed >= silent);
+}
+
+#[test]
+fn a_late_original_is_no_reply() {
+    let d = datagrams(8);
+    let mut t = trial();
+    let mut out = Vec::new();
+    lose_two(&mut t, &d);
+    let ask = T0 + 3 * PERIOD + 500_000;
+    t.tick(ask, &mut out);
+    // Datagram 2's ORIGINAL comes after the ask: recovered, not timed.
+    assert_eq!(
+        t.on_datagram(ask + 100_000, &d[2], sender()),
+        Taken::Audio(Arrival::Recovered)
+    );
+    assert_eq!(t.late_originals, 1);
+    assert_eq!(t.waiting(), 0);
+    let totals = t.totals(1);
+    assert_eq!(totals["reply_ns"]["count"], 0);
+    assert_eq!(totals["late_originals"], 1);
+    assert_eq!(totals["counts"]["recovered"], 1);
+}
+
+#[test]
+fn a_new_run_forgets_the_old_run_s_asks() {
+    let d = datagrams(8);
+    let mut t = trial();
+    let mut out = Vec::new();
+    lose_two(&mut t, &d);
+    t.tick(T0 + 3 * PERIOD + 500_000, &mut out);
+    assert_eq!(t.waiting(), 1);
+    // Another run (stream 10) starts from sequence 0.
+    let mut p = Packets::new(10, RATE, FRAMES);
+    let mut other = Vec::new();
+    p.push(&vec![0.0; FRAMES * CHANNELS], |b| other.push(b.to_vec()));
+    assert_eq!(
+        t.on_datagram(T0 + 4 * MS, &other[0], sender()),
+        Taken::Audio(Arrival::Started)
+    );
+    assert_eq!(t.waiting(), 0);
+    assert_eq!(t.after_end(), 0);
+}
+
+#[test]
+fn the_sender_s_schedule_is_3000_datagrams_a_second_from_the_start() {
+    assert_eq!(due_packets(0, 6000), 1);
+    assert_eq!(due_packets(333_333, 6000), 1);
+    assert_eq!(due_packets(333_334, 6000), 2);
+    assert_eq!(due_packets(999_999_999, 6000), 3000);
+    assert_eq!(due_packets(1_000_000_000, 6000), 3001);
+    assert_eq!(due_packets(10_000_000_000, 6000), 6000);
+    assert_eq!(due_ns(0), 0);
+    assert_eq!(due_ns(1), 333_333);
+    assert_eq!(due_ns(3000), 1_000_000_000);
+    assert_eq!(due_ns(4), 1_333_333);
+}
+
+#[test]
+fn a_run_of_failed_reads_warns_once_and_ends_at_its_bound() {
+    assert_eq!(read_failure(1), ReadFailure::Warn);
+    assert_eq!(read_failure(2), ReadFailure::Quiet);
+    assert_eq!(read_failure(MAX_READ_ERRORS - 1), ReadFailure::Quiet);
+    assert_eq!(read_failure(MAX_READ_ERRORS), ReadFailure::End);
+    assert_eq!(read_failure(MAX_READ_ERRORS + 1), ReadFailure::End);
 }
 
 #[test]
@@ -397,4 +502,22 @@ fn an_unanswered_ask_is_forgotten_a_second_past_the_deadline() {
     t.tick(ask + age + 1, &mut out);
     assert_eq!(t.waiting(), 0);
     assert_eq!(t.totals(1)["unanswered"], 0);
+}
+
+#[test]
+fn a_second_keeps_at_most_its_bound_of_times_and_the_run_all() {
+    let mut r = Replies::default();
+    let n = MAX_SECOND_REPLIES as u32 + 1;
+    for seq in 0..n {
+        r.asked(
+            T0,
+            &[Range {
+                first: seq,
+                count: 1,
+            }],
+        );
+        r.replied(T0 + 1_000, seq);
+    }
+    assert_eq!(r.take_second().count, MAX_SECOND_REPLIES as u64);
+    assert_eq!(r.run().count, u64::from(n));
 }

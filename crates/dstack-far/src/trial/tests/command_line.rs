@@ -74,10 +74,10 @@ fn help_and_version() {
 }
 
 #[test]
-fn a_duration_is_over_0_and_at_most_10_s() {
+fn a_duration_is_over_0_and_at_most_1_s() {
     assert_eq!(ms_to_ns("0.5", "--x"), Ok(500_000));
-    assert_eq!(ms_to_ns("10000", "--x"), Ok(10_000_000_000));
-    assert!(ms_to_ns("10000.001", "--x").is_err());
+    assert_eq!(ms_to_ns("1000", "--x"), Ok(1_000_000_000));
+    assert!(ms_to_ns("1000.001", "--x").is_err());
     assert!(ms_to_ns("0", "--x").is_err());
     assert!(ms_to_ns("-1", "--x").is_err());
     assert!(ms_to_ns("NaN", "--x").is_err());
@@ -135,4 +135,10 @@ fn a_bad_command_line_is_refused_with_its_reason() {
         "rx: unknown option --drop-every"
     );
     assert!(refused(&rx.replace("--buffer-ms 5", "--buffer-ms 0")).contains("not in (0"));
+    // The grace under the deadline, the retry at least 0.1 ms.
+    let five = "rx --listen 10.0.0.2:1 --from 10.0.0.1 --buffer-ms 5 --seconds 1";
+    assert!(parse(words(&format!("{five} --nack-grace-ms 4.999"))).is_ok());
+    assert!(refused(&format!("{five} --nack-grace-ms 5")).contains("under --buffer-ms"));
+    assert!(parse(words(&format!("{five} --nack-retry-ms 0.1"))).is_ok());
+    assert!(refused(&format!("{five} --nack-retry-ms 0.099")).contains("at least 0.1"));
 }

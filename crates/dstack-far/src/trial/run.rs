@@ -12,7 +12,10 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use super::cli::{Rx, Tx};
-use super::{Dropper, FRAMES, PACKETS_PER_S, RATE, Trial, settings};
+use super::{
+    Dropper, FRAMES, MAX_READ_ERRORS, PACKETS_PER_S, RATE, ReadFailure, Trial, due_ns, due_packets,
+    read_failure, settings,
+};
 use crate::send::Sender;
 
 /// The sender's longest sleep between its looks for a NACK: its answer
@@ -86,9 +89,7 @@ pub fn run_tx(o: &Tx, out: &mut impl Write) -> io::Result<TxTotals> {
     let mut made: u64 = 0;
     let mut buf: Vec<f32> = Vec::new();
     while made < total {
-        let elapsed = start.elapsed().as_nanos() as u64;
-        // Packet k is due at k / PACKETS_PER_S s (the first at once).
-        let due = (elapsed * PACKETS_PER_S / 1_000_000_000 + 1).min(total);
+        let due = due_packets(start.elapsed().as_nanos() as u64, total);
         if due > made {
             let first = made * FRAMES as u64;
             let n = ((due - made) as usize) * FRAMES;
@@ -104,8 +105,8 @@ pub fn run_tx(o: &Tx, out: &mut impl Write) -> io::Result<TxTotals> {
         } else {
             s.serve_nacks();
         }
-        let next_ns = made * 1_000_000_000 / PACKETS_PER_S;
-        let wait = Duration::from_nanos(next_ns.saturating_sub(start.elapsed().as_nanos() as u64));
+        let wait =
+            Duration::from_nanos(due_ns(made).saturating_sub(start.elapsed().as_nanos() as u64));
         std::thread::sleep(wait.min(NACK_LOOK));
     }
     let tail = Instant::now();
@@ -171,15 +172,30 @@ impl RxRun {
         let start = Instant::now();
         let now = || dstack::clock::app_monotonic_ns();
         let mut second = 1;
+        let mut failed_in_a_row = 0;
         while second <= o.seconds {
             match dstack::recv::recv_from_within(&self.socket, &mut buf, READ_WAIT) {
                 Ok(Some((n, src))) => {
+                    failed_in_a_row = 0;
                     trial.on_datagram(now(), &buf[..n], src);
                 }
-                Ok(None) => {}
+                Ok(None) => failed_in_a_row = 0,
                 // A refused NACK's ICMP that some OSes return as a read
-                // error: the next read goes on.
-                Err(e) => tracing::debug!(error = %e, "trial rx: a read failed"),
+                // error (the sender went away): the next read goes on.
+                Err(e) => {
+                    failed_in_a_row += 1;
+                    match read_failure(failed_in_a_row) {
+                        ReadFailure::Warn => {
+                            tracing::warn!(error = %e, "trial rx: a read failed");
+                        }
+                        ReadFailure::Quiet => {}
+                        ReadFailure::End => {
+                            return Err(io::Error::other(format!(
+                                "{MAX_READ_ERRORS} reads failed in a row, the last: {e}"
+                            )));
+                        }
+                    }
+                }
             }
             if let Some(to) = trial.tick(now(), &mut nack)
                 && let Err(e) = self.socket.send_to(&nack, to)

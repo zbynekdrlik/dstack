@@ -35,7 +35,8 @@ pub fn history_len(rate: u32, frames: usize) -> usize {
 /// The sender's counts.
 #[derive(Debug, Default)]
 pub struct SendStats {
-    /// Datagrams sent the first time.
+    /// New datagrams: sent the first time, or kept unsent by a drop
+    /// ([`Sender::send_dropping`]).
     pub packets: AtomicU64,
     /// Datagrams sent again on a NACK.
     pub resent: AtomicU64,

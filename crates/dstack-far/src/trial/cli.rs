@@ -5,6 +5,8 @@
 
 use std::net::{IpAddr, SocketAddr};
 
+use super::MIN_RETRY_NS;
+
 /// The usage text (`--help`, and after a refusal).
 pub const USAGE: &str = "\
 dstack-far-trial: the SNV trial of resend on request at Dante's shape
@@ -24,9 +26,11 @@ tx  sends a tone to the receiver for S seconds (S x 3000 datagrams), then
 rx  receives on <ip:port> from <ip> only, for S seconds, with the fixed
     deadline D ms (the receive buffer). The first ask of a missing datagram
     comes G ms after its gap (default D/10), the asks repeat every R ms
-    (default D/4, at least 0.1 ms). Prints one JSON line a second (the
-    counts grown in it and the request-to-reply times, ns: a datagram's
-    first ask to its resend's arrival) and a totals line at the end.
+    (default D/4; at least 0.1 ms). D, G and R are at most 1000 ms (the
+    sender keeps a second for resends), G under D. Prints one JSON line a
+    second (the counts grown in it and the request-to-reply times, ns: a
+    datagram's first ask to its resend's arrival) and a totals line at the
+    end. --seconds should cover tx's S + 1 s + D.
 Exit 0 on a finished run, 1 on a failure, 2 on a usage error.";
 
 /// The sender's options.
@@ -61,8 +65,10 @@ pub enum Command {
 
 /// The longest run, s (a day).
 pub const MAX_SECONDS: u64 = 86_400;
-/// The longest deadline, ms (the far mode's buffer is 300).
-pub const MAX_MS: f64 = 10_000.0;
+/// The longest deadline or wait, ms: the sender keeps a second of
+/// datagrams for resends and answers a second past its last one.
+pub const MAX_MS: f64 = 1_000.0;
+const _: () = assert!(MAX_MS as u64 * 1_000_000 <= crate::send::HISTORY_NS);
 
 fn value<'a>(args: &mut impl Iterator<Item = &'a str>, flag: &str) -> Result<&'a str, String> {
     args.next().ok_or_else(|| format!("{flag} needs a value"))
@@ -129,14 +135,21 @@ fn rx<'a>(mut args: impl Iterator<Item = &'a str>) -> Result<Rx, String> {
             _ => return Err(format!("rx: unknown option {flag}")),
         }
     }
-    Ok(Rx {
+    let rx = Rx {
         listen: listen.ok_or("rx needs --listen")?,
         from: from.ok_or("rx needs --from")?,
         buffer_ns: buffer.ok_or("rx needs --buffer-ms")?,
         grace_ns,
         retry_ns,
         seconds: seconds.ok_or("rx needs --seconds")?,
-    })
+    };
+    if rx.grace_ns.is_some_and(|g| g >= rx.buffer_ns) {
+        return Err("--nack-grace-ms must be under --buffer-ms (nothing would be asked)".into());
+    }
+    if rx.retry_ns.is_some_and(|r| r < MIN_RETRY_NS) {
+        return Err("--nack-retry-ms must be at least 0.1".into());
+    }
+    Ok(rx)
 }
 
 /// The command of `args` (without the program's name).
