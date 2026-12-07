@@ -40,6 +40,8 @@ class FakeEthtool:
         self.coalesce = {}
         self.features = {}
         self.unsupported_pause = set()
+        # NICs whose driver answers -A by negotiating pause on again.
+        self.renegotiates = set()
         self.stuck = set()
         self.refuse = set()
         self.calls = []
@@ -59,7 +61,8 @@ class FakeEthtool:
             rx, tx = self.ring.get(iface, ("4096", "n/a"))
             return f"Ring parameters for {iface}:\nCurrent hardware settings:\nRX:\t\t\t{rx}\nTX:\t\t\t{tx}\n"
         if opt == "-c":
-            return f"Coalesce parameters for {iface}:\nrx-usecs:\t{self.coalesce.get(iface, '15')}\ntx-usecs:\t0\n"
+            c = {"rx-usecs": "15", "tx-usecs": "0", **self.coalesce.get(iface, {})}
+            return f"Coalesce parameters for {iface}:\nrx-usecs:\t{c['rx-usecs']}\ntx-usecs:\t{c['tx-usecs']}\n"
         if opt == "-k":
             return texts.STREAM_K.replace("generic-receive-offload: on", f"generic-receive-offload: {self.features.get(iface, 'on')}")
         if opt == "-i":
@@ -76,12 +79,13 @@ class FakeEthtool:
         if args[1] == "--set-eee":
             self.eee[iface] = "disabled"
         elif args[1] == "-A":
-            self.pause[iface] = ("off", "off", "off")
+            self.pause[iface] = ("on", "on", "on") if iface in self.renegotiates else ("off", "off", "off")
         elif args[1] == "-G":
-            rx, tx = self.ring.get(iface, ("4096", "n/a"))
-            self.ring[iface] = (args[4], tx) if args[3] == "rx" else (rx, args[4])
+            ring = dict(zip(("rx", "tx"), self.ring.get(iface, ("4096", "n/a"))))
+            ring.update(zip(args[3::2], args[4::2]))
+            self.ring[iface] = (ring["rx"], ring["tx"])
         elif args[1] == "-C":
-            self.coalesce[iface] = args[4]
+            self.coalesce[iface] = {**self.coalesce.get(iface, {}), **dict(zip(args[3::2], args[4::2]))}
 
 
 class Apply(unittest.TestCase):
@@ -191,7 +195,7 @@ class Apply(unittest.TestCase):
             "(ethtool -A enp7s0 autoneg off rx off tx off)",
             lines,
         )
-        self.assertIn("PLAN  rig0  ring:rx  1024 -> 4096  (ethtool -G rig0 rx 4096)", lines)
+        self.assertIn("PLAN  rig0  ring:rx  rx 1024 -> rx 4096  (ethtool -G rig0 rx 4096)", lines)
         self.assertTrue(any(x.startswith("PLAN  rig0  usb:power/control  auto -> on  (write on to ") for x in lines), lines)
         self.assertTrue(any(x.startswith("PLAN  rig0  usbcore:no_lpm  off -> on  ") for x in lines), lines)
         warned = [x.split(":")[0] for x in lines if x.startswith("WARN")]
@@ -219,7 +223,7 @@ class Apply(unittest.TestCase):
             "expected=autonegotiate off rx off tx off",
             lines,
         )
-        self.assertIn("DONE  rig0  ring:rx  before=1024  after=4096  expected=4096", lines)
+        self.assertIn("DONE  rig0  ring:rx  before=rx 1024  after=rx 4096  expected=rx 4096", lines)
         self.assertIn("DONE  rig0  usb:power/control  before=auto  after=on  expected=on", lines)
         self.assertIn("DONE  rig0  usbcore:no_lpm  before=off  after=on  expected=on", lines)
         self.assertEqual(lines[-1], "5 change(s) made, 0 not read back, 0 FAIL")
@@ -231,7 +235,7 @@ class Apply(unittest.TestCase):
     def test_a_down_nic_is_set_with_all(self):
         # enp2s0's RTL8168 at its entry but for its runtime PM.
         self.fake.ring["enp2s0"] = ("256", "256")
-        self.fake.coalesce["enp2s0"] = "0"
+        self.fake.coalesce["enp2s0"] = {"rx-usecs": "0"}
         rc, lines = self.main("--all")
         self.assertEqual(rc, 0, lines)
         self.assertEqual(self._readf(self.pci_power), "on")
@@ -260,8 +264,87 @@ class Apply(unittest.TestCase):
         self.fake.pause["rig0"] = ("on", "on", "on")
         rc, lines = self.main("--no-dante", "rig0")
         self.assertEqual((rc, self.fake.calls), (0, []), lines)
-        rc, lines = self.main("--no-dante", "rgi0")
-        self.assertIn("INFO  --no-dante rgi0: no such wired NIC", lines)
+
+    def test_a_no_dante_name_that_is_no_wired_nic_sets_nothing(self):
+        # A typo or a USB NIC renamed by a re-enumeration: the named NIC's
+        # negotiated pause would be turned off.
+        self.off_standard()
+        self.fake.pause["enp7s0"] = ("on", "on", "on")
+        for argv in (("--no-dante", "enp7so"), ("--no-dante", "enp7so", "--dry-run")):
+            rc, lines = self.main(*argv)
+            self.assertEqual((rc, self.fake.calls), (1, []), lines)
+            self.assertIn("FAIL  --no-dante enp7so: no such wired NIC; nothing set", lines)
+            self.assertFalse(any(x.startswith(("PLAN", "SET")) for x in lines), lines)
+        self.assertEqual(self._readf(self.usb_power), "auto")
+
+    def test_a_pause_that_comes_back_negotiated_is_no_success(self):
+        # Forced on, --no-dante: -A is sent; a driver that negotiates pause
+        # on again has not reached the target (off), INFO or not.
+        self.fake.pause["enp7s0"] = ("off", "on", "on")
+        self.fake.renegotiates.add("enp7s0")
+        rc, lines = self.main("--no-dante", "enp7s0")
+        self.assertEqual(rc, 1, lines)
+        self.assertIn(
+            "FAIL  enp7s0  pause  before=autonegotiate off rx on tx on  after=autonegotiate on rx on tx on  "
+            "expected=autonegotiate off rx off tx off",
+            lines,
+        )
+
+    def test_one_command_for_every_value_of_one_option(self):
+        # enp2s0's RTL8168 (rings 256/256, coalescing 0/0) off on all four.
+        self.fake.ring["enp2s0"] = ("128", "64")
+        self.fake.coalesce["enp2s0"] = {"rx-usecs": "15", "tx-usecs": "30"}
+        self._write(self.pci_power, "on")
+        rc, lines = self.main("--all")
+        self.assertEqual(rc, 0, lines)
+        self.assertEqual(
+            self.fake.calls,
+            [("ethtool", "-G", "enp2s0", "rx", "256", "tx", "256"), ("ethtool", "-C", "enp2s0", "rx-usecs", "0", "tx-usecs", "0")],
+        )
+        self.assertIn("DONE  enp2s0  ring:rx,ring:tx  before=rx 128 tx 64  after=rx 256 tx 256  expected=rx 256 tx 256", lines)
+        self.assertIn(
+            "DONE  enp2s0  coalesce:rx-usecs,coalesce:tx-usecs  before=rx-usecs 15 tx-usecs 30  "
+            "after=rx-usecs 0 tx-usecs 0  expected=rx-usecs 0 tx-usecs 0",
+            lines,
+        )
+        # One value of the option differs: only it is in the command.
+        self.fake.calls.clear()
+        self.fake.ring["enp2s0"] = ("256", "64")
+        rc, lines = self.main("--all")
+        self.assertEqual((rc, self.fake.calls), (0, [("ethtool", "-G", "enp2s0", "tx", "256")]), lines)
+
+    def test_a_value_absent_where_the_standard_allows_it_is_not_set(self):
+        def change(absent):
+            def edit(std):
+                values = next(e for e in std["adapters"] if e["id"] == "rtl8156b-linux")["values"]
+                values.append({"key": "ring:tx", "expected": "256", "absent": absent, "evidence": "test"})
+
+            return edit
+
+        # rig0's r8152 has no TX ring (n/a): absent.
+        rc, lines = self.main(standard=self.std_with(change("pass")))
+        self.assertEqual((rc, self.fake.calls), (0, []), lines)
+        rc, lines = self.main(standard=self.std_with(change("fail")))
+        self.assertEqual((rc, self.fake.calls), (1, []), lines)
+        self.assertIn("FAIL  rig0  ring:tx  unreadable: not set", lines)
+
+    def test_a_failing_driver_is_info_never_set(self):
+        def change(std):
+            next(e for e in std["adapters"] if e["id"] == "rtl8156b-linux")["driver"]["modules"] = ["r8152-other"]
+
+        rc, lines = self.main(standard=self.std_with(change))
+        self.assertEqual((rc, self.fake.calls), (0, []), lines)
+        self.assertIn("INFO  rig0  driver  expected=r8152-other  actual=r8152  (not set by this tool)", lines)
+        # A driver that passes prints nothing (its version is no standard yet).
+        rc, lines = self.main()
+        self.assertFalse(any("  driver" in x for x in lines), lines)
+
+    def test_the_standard_must_be_named(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as e:
+            nsa.main(["--dry-run"], sysfs=self.net, quirks_path=self.quirks)
+        self.assertEqual(e.exception.code, 2)
+        self.assertIn("--standard", err.getvalue())
 
     def test_no_pause_settings_is_left_alone(self):
         self.fake.unsupported_pause.add("enp7s0")
@@ -273,7 +356,7 @@ class Apply(unittest.TestCase):
         self.fake.stuck.add("rig0")
         rc, lines = self.main()
         self.assertEqual(rc, 1)
-        self.assertIn("FAIL  rig0  ring:rx  before=1024  after=1024  expected=4096", lines)
+        self.assertIn("FAIL  rig0  ring:rx  before=rx 1024  after=rx 1024  expected=rx 4096", lines)
         self.assertEqual(lines[-1], "5 change(s) made, 1 not read back, 0 FAIL")
 
     def test_a_failed_command_stops_the_run(self):
@@ -317,7 +400,7 @@ class Apply(unittest.TestCase):
             nsa.write_file = keep
         self.assertEqual(rc, 1)
         self.assertEqual([os.path.realpath(w) for w in writes], [os.path.realpath(self.usb_power)])
-        self.assertTrue(any(x.startswith("FAIL  rig0  usb:power/control: cannot write on to ") and x.endswith("stopped, 1 change(s) left undone") for x in lines), lines)
+        self.assertTrue(any(x.startswith("FAIL  rig0  usb:power/control: cannot write on to ") and x.endswith("stopped, 2 change(s) left undone") for x in lines), lines)
         self.assertEqual(self._readf(self.quirks), "")
 
     def test_report_and_other_profile_values_are_never_set(self):
@@ -336,12 +419,12 @@ class Apply(unittest.TestCase):
         self.assertEqual(self._readf(self.usb_power), "auto")
         # The profile that holds the value sets it.
         rc, lines = self.main("--profile", "low_latency", standard=path)
-        self.assertEqual(self.fake.calls, [("ethtool", "-G", "rig0", "rx", "4096")])
+        self.assertEqual((rc, self.fake.calls), (0, [("ethtool", "-G", "rig0", "rx", "4096")]), lines)
 
     def test_several_expected_values_are_not_guessed(self):
         # r8152's coalescing: 15 (us, Realtek's driver) or 15000 (ns, the
         # kernel's): no single value to set.
-        self.fake.coalesce["rig0"] = "20"
+        self.fake.coalesce["rig0"] = {"rx-usecs": "20"}
         rc, lines = self.main()
         self.assertEqual(rc, 1)
         self.assertEqual(self.fake.calls, [])

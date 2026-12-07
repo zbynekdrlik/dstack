@@ -19,10 +19,13 @@ the checker judges and a tool can set:
   next enumeration, and a boot keeps it only from the kernel command line,
   `usbcore.quirks=<vid>:<pid>:k`).
 
-A value is changed only when it differs from the standard. A value with
-status `report`, or of another profile, is never set; the entry's other
-values (offload features, link, driver, firmware) are printed as INFO when
-they differ and left alone: run the checker for the whole verdict.
+A value is changed only when it differs from the standard. Settled and open
+values are set (an open one is the standard's value until its measurement
+decides); a value with status `report`, or of another profile, is never
+set; the entry's driver and its other values (offload features, link) are
+printed as INFO when they differ and left alone: run the checker for the
+whole verdict. A `--no-dante` name that is no wired NIC of the PC (a typo, a
+renamed USB NIC) fails the run before anything is set.
 
 Every change prints its before value and, read back after it, its after
 value. The exit status is 1 when a read-back differs, a command fails (the
@@ -32,12 +35,13 @@ driver, 15000 ns on the other), or a named interface or a Realtek chip has
 no entry to set from; 2 when the standard cannot be read; else 0.
 
 `ethtool -A`, `-G`, `-C` and `--set-eee` can renegotiate or reset the link
-(an atlantic NIC once dropped off the network for ~8 s on a ring change, and
-`ethtool -C` restarts a running r8152's MAC): `--dry-run` prints the plan,
-with that warning on each such change, and changes nothing. A real run needs
-root.
+(an atlantic NIC reset its link for ~8 s on a VLAN add and took its PC off
+the network on an `ethtool -G`; `ethtool -C` restarts a running r8152's
+MAC): `--dry-run` prints the plan, with that warning on each such change,
+and changes nothing. The values of one option are set in one command (one
+reset, not one a value). A real run needs root.
 
-    python3 -I nic-standard-apply.py [--standard PATH|URL] [--profile normal|low_latency] [--all]
+    python3 -I nic-standard-apply.py --standard PATH|URL [--profile normal|low_latency] [--all]
         [--no-dante IFACE ...] [--dry-run] [IFACE ...]
 
 `--all` also sets the Realtek values of NICs that are down; IFACEs limit the
@@ -77,10 +81,7 @@ NO_LPM_KEY = "usbcore:no_lpm"
 # Set by the every-NIC passes (eee, pause), not again from an entry: an
 # entry's value for them expects only the rules' passing values.
 RULE_KEYS = ("eee:status", "pause:rx", "pause:tx", "pause:autonegotiate")
-LINK_RESET_NOTE = (
-    "may renegotiate or reset the link for a few seconds (an atlantic NIC once dropped off "
-    "the network on a ring change; ethtool -C restarts a running r8152's MAC)"
-)
+LINK_RESET_NOTE = "may renegotiate or reset the link: pick the moment, read the link back"
 
 
 class ApplyError(Exception):
@@ -190,15 +191,13 @@ def plan_pause(plan, rule, iface, no_dante, sysfs):
     `--no-dante` NIC an autonegotiated pause is kept (INFO)."""
     driver = nsc.nic_driver(iface, sysfs)
 
-    def judge():
+    def read():
         text = nsc.run(["ethtool", "-a", iface], with_stderr=True)
-        facts = nsc.parse_pause(text)
-        rows = nsc.judge_every_nic_linux(rule, text, driver)
-        if iface in no_dante:
-            rows = [nsc.no_dante_pause(rule, r, facts) for r in rows]
-        return facts, rows
+        return nsc.parse_pause(text), nsc.judge_every_nic_linux(rule, text, driver)
 
-    facts, rows = judge()
+    facts, rows = read()
+    if iface in no_dante:
+        rows = [nsc.no_dante_pause(rule, r, facts) for r in rows]
     if any(r[0] == "FAIL" and r[3] == "(unreadable)" for r in rows):
         plan.problems.append(f"FAIL  {iface}  pause  unreadable: not set")
         return
@@ -209,26 +208,22 @@ def plan_pause(plan, rule, iface, no_dante, sysfs):
     args = ["ethtool", "-A", iface, "autoneg", "off", "rx", "off", "tx", "off"]
 
     def read_back():
-        after, after_rows = judge()
-        return _pause_shown(after), not any(r[0] == "FAIL" for r in after_rows)
+        # The change targets off: every row must pass, on a --no-dante NIC
+        # too (a negotiated pause after it is no success).
+        after, after_rows = read()
+        return _pause_shown(after), all(r[0] == "PASS" for r in after_rows)
 
     plan.changes.append(
         Change(iface, "pause", _pause_shown(facts), "autonegotiate off rx off tx off", " ".join(args), lambda: execute(args), read_back, True)
     )
 
 
-def _setter(spec, iface, ids, target, sysfs, quirks_path):
-    """(action, apply, read, resets_link) for a settable key, or None."""
-    key = spec["key"]
+def _sysfs_setter(key, ids, target, iface, sysfs, quirks_path):
+    """(action, apply, read) for a value set through sysfs, or None."""
     bus, ident = ids
-    if key in ETHTOOL_SETS:
-        option, param = ETHTOOL_SETS[key]
-        args = ["ethtool", option, iface, param, target]
-        parse, read_opt = (nsc.parse_ring, "-g") if option == "-G" else (nsc.parse_coalesce, "-c")
-        return " ".join(args), lambda: execute(args), lambda: parse(nsc.run(["ethtool", read_opt, iface])).get(key), True
-    if key == f"{bus}:power/control" and key in POWER_KEYS:
+    if key in POWER_KEYS and key == f"{bus}:power/control":
         path = nsc.power_node(iface, bus, sysfs)
-        return f"write {target} to {path}", lambda: write_file(path, target), lambda: nsc._read(path), False
+        return f"write {target} to {path}", lambda: write_file(path, target), lambda: nsc._read(path)
     if key == NO_LPM_KEY and bus == "usb":
 
         def apply():
@@ -238,12 +233,44 @@ def _setter(spec, iface, ids, target, sysfs, quirks_path):
             quirks = nsc._read(quirks_path)
             return None if quirks is None else nsc.parse_no_lpm(quirks, ident)[NO_LPM_KEY]
 
-        return f"set the k flag of {ident} in {quirks_path} (acts at the next enumeration)", apply, read, False
+        return f"set the k flag of {ident} in {quirks_path} (acts at the next enumeration)", apply, read
     return None
 
 
+def _ethtool_change(iface, option, items):
+    """One command for every value of one ethtool option on a NIC (`-G rx
+    4096 tx 256`): one link reset, not one a value. `items` are (param,
+    target, spec, actual)."""
+    args = ["ethtool", option, iface] + [x for param, target, _, _ in items for x in (param, target)]
+    parse, read_opt = (nsc.parse_ring, "-g") if option == "-G" else (nsc.parse_coalesce, "-c")
+
+    def read_back():
+        facts = parse(nsc.run(["ethtool", read_opt, iface]))
+        values = [(param, facts.get(spec["key"]), spec) for param, _, spec, _ in items]
+        shown = " ".join(f"{param} {'(absent)' if v is None else v}" for param, v, _ in values)
+        return shown, all(v is not None and nsc.holds(spec, v) for _, v, spec in values)
+
+    return Change(
+        iface,
+        ",".join(spec["key"] for _, _, spec, _ in items),
+        " ".join(f"{param} {actual}" for param, _, _, actual in items),
+        " ".join(f"{param} {target}" for param, target, _, _ in items),
+        " ".join(args),
+        lambda: execute(args),
+        read_back,
+        True,
+    )
+
+
 def plan_entry(plan, entry, iface, ids, facts, profile, sysfs, quirks_path):
-    """Each settable value of the NIC's Realtek entry that differs."""
+    """Each settable value of the NIC's Realtek entry that differs (settled
+    and open values of this profile; never a report value). A failing
+    driver or firmware row and every value no tool here sets are printed as
+    INFO when they differ."""
+    for row in nsc.judge_driver(entry["driver"], facts):
+        if row[0] == "FAIL":
+            plan.notes.append(f"INFO  {iface}  {row[1]}  expected={row[2]}  actual={row[3]}  (not set by this tool)")
+    by_option = {}
     for spec in entry["values"]:
         key = spec["key"]
         if spec.get("status", "settled") == "report" or spec.get("profile", "normal") not in ("normal", profile):
@@ -251,12 +278,14 @@ def plan_entry(plan, entry, iface, ids, facts, profile, sysfs, quirks_path):
         if key in RULE_KEYS or (key in nsc.LINK_STATE_KEYS and nsc.no_link(facts)):
             continue
         actual = facts.get(key)
+        if actual is None and spec.get("absent", "fail") == "pass":
+            continue
         if actual is not None and nsc.holds(spec, actual):
             continue
         shown = "(absent)" if actual is None else actual
         expected = nsc.as_list(spec["expected"])
-        setter = _setter(spec, iface, ids, expected[0], sysfs, quirks_path)
-        if setter is None:
+        sysfs_set = _sysfs_setter(key, ids, expected[0], iface, sysfs, quirks_path)
+        if key not in ETHTOOL_SETS and sysfs_set is None:
             plan.notes.append(f"INFO  {iface}  {key}  expected={'|'.join(expected)}  actual={shown}  (not set by this tool)")
             continue
         if actual is None:
@@ -265,22 +294,30 @@ def plan_entry(plan, entry, iface, ids, facts, profile, sysfs, quirks_path):
         if len(expected) > 1:
             plan.problems.append(f"FAIL  {iface}  {key}  expected={'|'.join(expected)}  actual={actual}  (several values: not set)")
             continue
-        action, apply, read, resets = setter
+        if key in ETHTOOL_SETS:
+            option, param = ETHTOOL_SETS[key]
+            by_option.setdefault(option, []).append((param, expected[0], spec, actual))
+            continue
+        action, apply, read = sysfs_set
 
         def read_back(read=read, spec=spec):
             value = read()
             return ("(absent)" if value is None else value), value is not None and nsc.holds(spec, value)
 
-        plan.changes.append(Change(iface, key, actual, expected[0], action, apply, read_back, resets))
+        plan.changes.append(Change(iface, key, actual, expected[0], action, apply, read_back, False))
+    for option, items in by_option.items():
+        plan.changes.append(_ethtool_change(iface, option, items))
+
+
+def unknown_no_dante(no_dante, sysfs):
+    """The --no-dante names that are no wired NIC of this PC."""
+    wired = nsc.wired_nics(sysfs)
+    return [iface for iface in no_dante if iface not in wired]
 
 
 def make_plan(std, ifaces, include_down, no_dante, profile, sysfs, quirks_path):
     plan = Plan()
-    wired = nsc.wired_nics(sysfs)
-    for iface in no_dante:
-        if iface not in wired:
-            plan.notes.append(f"INFO  --no-dante {iface}: no such wired NIC")
-    for iface in wired:
+    for iface in nsc.wired_nics(sysfs):
         plan_eee(plan, std["eee"], iface, sysfs)
         plan_pause(plan, std["every_nic"], iface, no_dante, sysfs)
     named = bool(ifaces)
@@ -303,7 +340,7 @@ def make_plan(std, ifaces, include_down, no_dante, profile, sysfs, quirks_path):
 
 def main(argv=None, sysfs=nsc.SYSFS_NET, quirks_path=nsc.USBCORE_QUIRKS):
     ap = argparse.ArgumentParser(description="Set this PC's NICs to dstack's NIC standard (Linux).")
-    ap.add_argument("--standard", default=nsc.DEFAULT_STANDARD, help="the standard's path or URL")
+    ap.add_argument("--standard", required=True, help="the standard's path or URL (a pinned tag's copy)")
     ap.add_argument("--profile", choices=nsc.PROFILES, default="normal")
     ap.add_argument("--all", action="store_true", help="also set the Realtek values of NICs that are down")
     ap.add_argument(
@@ -322,6 +359,14 @@ def main(argv=None, sysfs=nsc.SYSFS_NET, quirks_path=nsc.USBCORE_QUIRKS):
         print(f"FAIL  {e}")
         return 2
     print(f"nic-standard v{std['version']} ({a.standard}), profile {a.profile}{', dry run' if a.dry_run else ''}")
+    # A --no-dante name that is no wired NIC (a typo, a USB NIC renamed by a
+    # re-enumeration) would turn that NIC's negotiated pause off: nothing is
+    # set then.
+    unknown = unknown_no_dante(a.no_dante, sysfs)
+    if unknown:
+        for iface in unknown:
+            print(f"FAIL  --no-dante {iface}: no such wired NIC; nothing set")
+        return 1
     plan = make_plan(std, a.ifaces, a.all, set(a.no_dante), a.profile, sysfs, quirks_path)
     for line in plan.notes + plan.problems:
         print(line)
