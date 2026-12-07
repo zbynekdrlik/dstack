@@ -109,6 +109,17 @@ dsend sends what Windows plays to Dante by capturing an output's loopback. On a 
 - **Formats:** 16-bit stereo at 48 kHz (the default) or 44.1 kHz in shared mode; the engine mixes in float at that rate and its loopback hands dsend the mix.
 - **The check:** a tone played on the endpoint at -20 dBFS reads -20 dBFS on dsend's TX L/R at a Dante receiver (dcontroller's meters), and dsend's log line shows the input peak, not `input silent`.
 
+## dsend in far mode on a notebook (dstack #543, #553)
+
+A notebook with no Dante leg (Wi-Fi) sends with `dsend --bridge <host:port>` to a far bridge that dcontroller hosts on a wired PC (marek-nb's runs on companion-snv). A deployment is four parts, each needed (field, marek-nb, 7.12.2026):
+
+- **dtray beside it** (`dtray.exe` and `dtray-cli.exe`, `dtray-cli --autostart on`): the far line (`<host>-dsend: far to <bridge>; <output> (<rate>) ...`) is the only place the user sees what dsend does. A dsend without dtray is not deployed.
+- **dsend's default state folder:** never `--state` elsewhere. dtray reads the far status (`<name>.far.json`) only in `%LOCALAPPDATA%\dstack\dsend\`.
+- **dsend's own output**, installed as in the section above and renamed "Dante" (Sound settings' rename, or the endpoint's `PKEY_Device_DeviceDesc`), so Windows lists "Dante (dsend)". Set it as Windows' default output, and run dsend with `--output dsend`. Then nothing plays from the notebook, and picking its speakers plays locally only. A real speaker's loopback plays twice (the notebook and Dante). Muting that speaker silences its loopback too, and a VB-Audio Matrix VAIO endpoint's loopback is silence as well (both read -126 dBFS at the bridge).
+- **Started at logon in the user's session** (a scheduled task, the logged-on user, `Interactive`): WASAPI loopback needs the user's audio session.
+
+The bridge's Dante side runs at the network's rate, 96 kHz, by default since v0.6.257. Before it, it ran at 48 kHz and could not be subscribed to a 96 kHz receiver.
+
 ## dtray's latency write without a desktop
 
 dtray (dstack #104) is the one tray for every dstack device on a PC; its device menu writes a device's latency. `dtray --set-latency <device> <ms>` runs that same write from the command line, for a PC with no usable display (a test PC) and for a script that checks it. It works on every platform; nothing in it needs the tray.

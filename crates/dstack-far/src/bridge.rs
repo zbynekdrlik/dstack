@@ -57,6 +57,12 @@ pub const TX_NAMES: [&str; CHANNELS] = ["L", "R"];
 /// A warning that could repeat comes at most this often.
 pub const WARN_EVERY_NS: i64 = 60_000_000_000;
 
+/// The bridge's Dante side by default, Hz: the network's rate, the one a
+/// Dante-mode dsend sends at (`dsend::cli::RATE`; a dsend test keeps them
+/// equal). Dante subscribes only between devices at one rate, so a 48 kHz
+/// bridge could not feed the site's 96 kHz receivers (dstack #543).
+pub const DANTE_RATE: u32 = 96_000;
+
 /// How a bridge runs (besides its binds and name).
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -75,11 +81,13 @@ pub struct Options {
 }
 
 impl Options {
-    /// The defaults: 48 kHz both sides, the default far buffer.
+    /// The defaults: the Dante side at [`DANTE_RATE`], the far stream's
+    /// player for 48 kHz (a far dsend's usual capture), the default far
+    /// buffer.
     pub fn new(state: impl Into<PathBuf>) -> Options {
         Options {
             state: state.into(),
-            dante_rate: 48_000,
+            dante_rate: DANTE_RATE,
             far_rate: 48_000,
             far: Settings::default(),
             ports: None,
