@@ -266,3 +266,24 @@ fn the_file_states_how_an_entry_meets_the_every_nic_rules() {
     );
     assert!(v["version"].as_u64().unwrap() >= 12);
 }
+
+/// The file defines "absent" as the checkers read it (dstack #551, 7.12.2026:
+/// a consumer read "not declared in the driver's Ndi\Params" as absent and
+/// failed the 11.19 RTL8156B driver, which hides its keywords but whose
+/// written values the checker reads and judges).
+#[test]
+fn the_file_defines_absent_as_no_value_written() {
+    let v: serde_json::Value = serde_json::from_str(FILE).unwrap();
+    let absent = v["fields"]["absent"].as_str().unwrap();
+    for needle in [
+        "absent means no value written",
+        "a hidden keyword",
+        "Get-NetAdapterAdvancedProperty -AllProperties",
+    ] {
+        assert!(
+            absent.contains(needle),
+            "fields.absent lacks {needle:?}: {absent}"
+        );
+    }
+    assert!(v["version"].as_u64().unwrap() >= 13);
+}
