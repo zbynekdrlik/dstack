@@ -257,6 +257,48 @@ fn a_packet_that_does_not_follow_the_stream_is_refused() {
     assert_eq!(b.ring_frames(MAX_RATE), 499_200);
 }
 
+/// A sender that stalled and then sends audio more than the ring ahead of
+/// the release (#524: the trial tx on dsg stopped ~6 s, then sent its
+/// backlog at once): the refusals must not keep the stream alive, so it
+/// goes idle and starts again on the new audio. Before v0.6.260 a refused
+/// datagram refreshed the stream's last arrival and every later one was
+/// refused until the run ended.
+#[test]
+fn a_stream_refused_as_too_far_ahead_goes_idle_and_starts_again() {
+    let mut b = FarBuffer::new(Settings::default());
+    let idle = Settings::default().idle_ns as i64;
+    // 5 ms a packet (240 frames at 48 kHz).
+    let step = 5 * MS;
+    assert_eq!(give(&mut b, 0, 0), Arrival::Started);
+    assert_eq!(give(&mut b, step, 1), Arrival::Stored);
+    // The sender jumps 2 s ahead (400 packets) and goes on in real time.
+    let jump = 400u32;
+    let ring_packets = (b.ring_frames(RATE) / u64::from(FRAMES)) as u32;
+    assert!(jump > ring_packets);
+    let mut t = 2 * step;
+    let mut seq = 2 + jump;
+    // Refused while the stream lives: until idle_ns after the last datagram
+    // it took (packet 1, at `step`).
+    while t <= step + idle {
+        assert_eq!(give(&mut b, t, seq), Arrival::Refused, "t {t}");
+        release(&mut b, t);
+        t += step;
+        seq += 1;
+    }
+    // Idle once, counted, then the next datagram starts the stream again.
+    assert_eq!(b.due(t), Due::Silence);
+    assert_eq!(b.counters().read().idles, 1);
+    assert_eq!(give(&mut b, t, seq), Arrival::Started);
+    assert_eq!(b.counters().read().restarts, 1);
+    assert_eq!(give(&mut b, t + step, seq + 1), Arrival::Stored);
+    // It plays the new audio the buffer after its start.
+    let buffer = Settings::default().buffer_ns as i64;
+    let l = release(&mut b, t + buffer + MS);
+    assert_eq!(l[0], from_i16((head(seq).first % 32768) as i16));
+    let c = b.counters().read();
+    assert_eq!((c.received, c.refused), (4, u64::from(seq - 2 - jump)));
+}
+
 #[test]
 fn another_run_or_a_packet_after_idle_starts_the_stream_again() {
     let mut b = FarBuffer::new(Settings::default());
