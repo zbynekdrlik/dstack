@@ -17,7 +17,7 @@ value of another profile or a NIC that is down. A Realtek NIC without an entry
 FAILs: a new chip is measured and added before it carries production traffic.
 So does an interface named on the command line that is missing or no Realtek.
 A NIC with no carrier (ethtool's "Link detected: no", a cable-less or down
-port) gets no speed, duplex or pause verdict, the values of a live link: they
+port) gets no speed, duplex or read pause verdict (a live link's values): they
 read INFO "no link" (ixgbe's `ethtool -a` shows the last link's pause until a
 link is up), every other value, EEE included, is judged. Wireless NICs (a
 `wireless` or `phy80211` node, or the PCI class 0x0280, such as the Realtek
@@ -882,7 +882,7 @@ def check_every_nic(rule, skip_by_iface, sysfs=SYSFS_NET, no_dante=()):
     """The every-NIC rows of every wired NIC of this PC, up or down, any
     vendor, but for the keys its own entry judges (`skip_by_iface`). A NIC
     in `no_dante` (no Dante leg) may autonegotiate pause (`no_dante_pause`);
-    one with no carrier gets no pause verdict."""
+    one with no carrier gets no verdict on a pause value it read."""
     out = []
     for iface in wired_nics(sysfs):
         skip = skip_by_iface.get(iface, set())

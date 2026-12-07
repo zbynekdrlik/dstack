@@ -30,7 +30,8 @@ whole verdict. A `--no-dante` name that is no wired NIC of the PC (a typo, a
 renamed USB NIC) fails the run before anything is set.
 
 Every change prints its before value and, read back after it, its after
-value. A pause set on a NIC with no carrier ("Link detected: no") is stored
+value. A pause set on a NIC with no carrier ("Link detected: no", read before
+the set: `ethtool -A` itself resets a live link) is stored
 but `ethtool -a` shows the last link's pause until a link is up (ixgbe's
 current_mode, camera-box#1577): a differing read-back there prints INFO
 "applies at link up" and is no mismatch; with a link it stays strict. The
@@ -215,7 +216,8 @@ def _pause_shown(facts):
 def plan_pause(plan, rule, iface, no_dante, sysfs):
     """Pause off on a wired NIC whose pause fails the every-NIC rule; on a
     `--no-dante` NIC an autonegotiated pause is kept (INFO). Set with or
-    without a carrier; without one a read value that differs is INFO
+    without a carrier; on a NIC with no carrier before the set and still
+    none at the read-back, a read value that differs is INFO
     (AT_LINK_UP_NOTE), never a mismatch."""
     driver = nsc.nic_driver(iface, sysfs)
 
@@ -235,15 +237,24 @@ def plan_pause(plan, rule, iface, no_dante, sysfs):
         return
     args = ["ethtool", "-A", iface, "autoneg", "off", "rx", "off", "tx", "off"]
 
+    def no_carrier():
+        return nsc.no_link(nsc.parse_link(nsc.run(["ethtool", iface])))
+
+    # Read before the set: `ethtool -A` itself resets a live ixgbe/atlantic
+    # link, so a carrier read only after it would excuse a real mismatch.
+    down = no_carrier()
+
     def read_back():
         # The change targets off: every row must pass, on a --no-dante NIC
-        # too (a negotiated pause after it is no success). The link is read
-        # now: it may have come up since the plan.
+        # too (a negotiated pause after it is no success). INFO only for a
+        # NIC down before the set and still down now; the link is read
+        # first, so a link that comes up meanwhile shows its pause (DONE)
+        # or is still down (INFO), never a false FAIL.
+        still_down = down and no_carrier()
         after, after_rows = read()
         if all(r[0] == "PASS" for r in after_rows):
             return _pause_shown(after), "DONE", ""
-        unread = any(r[3] == "(unreadable)" for r in after_rows)
-        if not unread and nsc.no_link(nsc.parse_link(nsc.run(["ethtool", iface]))):
+        if still_down and not any(r[3] == "(unreadable)" for r in after_rows):
             return _pause_shown(after), "INFO", AT_LINK_UP_NOTE
         return _pause_shown(after), "FAIL", ""
 
