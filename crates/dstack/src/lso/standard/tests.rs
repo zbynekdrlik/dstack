@@ -230,30 +230,40 @@ fn the_reader_needs_both_rules_and_ignores_other_keys() {
     }
 }
 
-/// The file itself says which rule wins on a keyword both name (dstack
-/// #551): an adapter entry that judges the keyword on that NIC wins over the
-/// every-NIC rules, its `absent` included. A consumer that reads only the
-/// JSON (songplayer's gate) must get the same verdict as the checkers.
+/// The file itself says how an entry and the every-NIC rules meet on a
+/// keyword both name (dstack #551), as the checkers do: `every_nic` leaves
+/// the keyword to the entry (no row of its own), `eee` judges it beside the
+/// entry and either FAIL fails the NIC, and in both the entry's `absent`
+/// decides an absent keyword. A consumer that reads only the JSON
+/// (songplayer's gate) must get the checkers' verdict.
 #[test]
-fn the_file_states_that_an_entry_wins_over_the_every_nic_rules() {
+fn the_file_states_how_an_entry_meets_the_every_nic_rules() {
     let v: serde_json::Value = serde_json::from_str(FILE).unwrap();
-    let wins = "an adapter entry that judges the same keyword on that NIC wins";
-    for (at, text) in [
-        ("fields.absent", &v["fields"]["absent"]),
-        ("fields.every_nic", &v["fields"]["every_nic"]),
-        ("fields.eee", &v["fields"]["eee"]),
-        ("every_nic.scope", &v["every_nic"]["scope"]),
-        ("eee.scope", &v["eee"]["scope"]),
+    let text = |at: &str, t: &serde_json::Value| -> String {
+        t.as_str()
+            .unwrap_or_else(|| panic!("{at} is no text"))
+            .to_string()
+    };
+    let decides = "the entry's absent decides";
+    let leaves = "leaves a keyword an adapter entry judges on that NIC to the entry";
+    let both = "judged by the rule and the entry, and either FAIL fails the NIC";
+    for (at, t, rule) in [
+        ("fields.every_nic", &v["fields"]["every_nic"], leaves),
+        ("every_nic.scope", &v["every_nic"]["scope"], leaves),
+        ("fields.eee", &v["fields"]["eee"], both),
+        ("eee.scope", &v["eee"]["scope"], both),
     ] {
-        let text = text.as_str().unwrap_or_else(|| panic!("{at} is no text"));
-        assert!(text.contains(wins), "{at} does not say {wins:?}: {text}");
+        let t = text(at, t);
+        assert!(t.contains(rule), "{at} does not say {rule:?}: {t}");
+        assert!(t.contains(decides), "{at} does not say {decides:?}: {t}");
     }
-    assert!(
-        v["fields"]["absent"]
-            .as_str()
-            .unwrap()
-            .contains("its absent included"),
-        "fields.absent must say the entry's absent decides"
-    );
+    let absent = text("fields.absent", &v["fields"]["absent"]);
+    assert!(absent.contains(decides), "fields.absent: {absent}");
+    for wrong in [&v["fields"]["eee"], &v["eee"]["scope"]] {
+        assert!(
+            !text("eee", wrong).contains("wins"),
+            "eee never skips an entry keyword"
+        );
+    }
     assert!(v["version"].as_u64().unwrap() >= 12);
 }
