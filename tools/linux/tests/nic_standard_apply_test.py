@@ -44,6 +44,8 @@ class FakeEthtool:
         # `ethtool <nic>` per NIC (stream-snv's link unless set).
         self.link = {}
         self.unsupported_pause = set()
+        # NICs whose `ethtool -a` fails (ethtool's real error text).
+        self.lost_pause = set()
         # NICs whose driver answers -A by negotiating pause on again, and
         # ones that turn only RX off.
         self.renegotiates = set()
@@ -59,6 +61,8 @@ class FakeEthtool:
                 return "netlink error: No such device\n" if with_stderr else ""
             return f"EEE settings for {iface}:\n\tEEE status: {self.eee.get(iface, 'disabled')}\n"
         if opt == "-a":
+            if iface in self.lost_pause:
+                return "netlink error: No such device\n" if with_stderr else ""
             if iface in self.unsupported_pause:
                 return "netlink error: Operation not supported\n" if with_stderr else ""
             p = self.pause.get(iface, ("on", "off", "off"))
@@ -311,6 +315,62 @@ class Apply(unittest.TestCase):
             "expected=autonegotiate off rx off tx off",
             lines,
         )
+
+    def test_a_pause_set_without_a_carrier_applies_at_link_up(self):
+        # strih-pp's ixgbe enp5s0f0, down, 7.12.2026 (camera-box#1577): the
+        # set sticks (requested_mode) but `ethtool -a` reads the last link's
+        # pause (current_mode) until a link comes up.
+        self.fake.link["enp7s0"] = texts.NO_LINK.replace("enp6s0", "enp7s0")
+        self.fake.pause["enp7s0"] = ("off", "on", "on")
+        self.fake.stuck.add("enp7s0")
+        rc, lines = self.main()
+        self.assertEqual(rc, 0, lines)
+        self.assertEqual(self.fake.calls, [("ethtool", "-A", "enp7s0", "autoneg", "off", "rx", "off", "tx", "off")])
+        line = next(x for x in lines if x.startswith("INFO  enp7s0  pause  "))
+        self.assertTrue(
+            line.startswith(
+                "INFO  enp7s0  pause  before=autonegotiate off rx on tx on  after=autonegotiate off rx on tx on  "
+                "expected=autonegotiate off rx off tx off  (applies at link up"
+            ),
+            line,
+        )
+        self.assertEqual(lines[-1], "1 change(s) made, 0 not read back, 0 FAIL, 1 applies at link up")
+        # A read-back that holds without a link is done as before.
+        self.fake.stuck.clear()
+        self.fake.calls.clear()
+        self.fake.pause["enp7s0"] = ("off", "on", "on")
+        rc, lines = self.main()
+        self.assertEqual(rc, 0, lines)
+        self.assertEqual(lines[-1], "1 change(s) made, 0 not read back, 0 FAIL")
+
+    def test_a_pause_read_back_with_a_link_stays_strict(self):
+        # The UP sibling enp5s0f1 took the set; one that does not is a FAIL.
+        self.fake.pause["enp7s0"] = ("off", "on", "on")
+        self.fake.stuck.add("enp7s0")
+        rc, lines = self.main()
+        self.assertEqual(rc, 1, lines)
+        self.assertIn(
+            "FAIL  enp7s0  pause  before=autonegotiate off rx on tx on  after=autonegotiate off rx on tx on  "
+            "expected=autonegotiate off rx off tx off",
+            lines,
+        )
+        self.assertEqual(lines[-1], "1 change(s) made, 1 not read back, 0 FAIL")
+
+    def test_an_unreadable_pause_after_a_set_without_a_carrier_fails(self):
+        # No link excuses a value that cannot be read back at all.
+        self.fake.link["enp7s0"] = texts.NO_LINK
+        self.fake.pause["enp7s0"] = ("off", "on", "on")
+        real = self.fake.execute
+
+        def lose(args):
+            real(args)
+            self.fake.lost_pause.add("enp7s0")
+
+        self.fake.execute = lose
+        nsa.execute = lose
+        rc, lines = self.main()
+        self.assertEqual(rc, 1, lines)
+        self.assertTrue(any(x.startswith("FAIL  enp7s0  pause  ") for x in lines), lines)
 
     def test_never_coalesce_on_a_running_r8152_link(self):
         def change(std):
