@@ -583,11 +583,13 @@ fn a_release_held_past_the_ring_takes_at_most_the_ring() {
     let mut b = FarBuffer::new(Settings::default());
     give(&mut b, 0, 0);
     let ring = b.ring_frames(RATE);
-    // The release came 10 s late, while the sender kept sending (past the
-    // ring its datagrams are refused, yet keep the stream from idling).
+    // The release came 10 s late, while datagrams the stream takes kept it
+    // from idling (a resend of packet 1, a duplicate after its first time:
+    // a datagram refused as past the ring keeps nothing alive, #524).
     for k in 1..=20 {
-        give(&mut b, i64::from(k) * 500 * MS, k * 100);
+        give(&mut b, i64::from(k) * 500 * MS, 1);
     }
+    assert_eq!(b.counters().read().duplicates, 19);
     assert_eq!(b.due(10_300 * MS), Due::Stream(ring as usize));
     assert_eq!(b.status(10_300 * MS).fill_ms, 0.0);
 }
