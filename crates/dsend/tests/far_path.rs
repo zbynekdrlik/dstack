@@ -145,7 +145,12 @@ fn capture(fifo: Arc<Fifo>, stop: Arc<AtomicBool>) -> Duration {
 fn dsend_s_far_thread_carries_the_capture_into_the_bridge_s_dante_device_sample_exact() {
     let dir = tempfile::tempdir().unwrap();
     let place = Place::Ip(localhost());
-    let options = Options::new(dir.path().join("bridge.toml"));
+    // The receiver below runs at RATE: the bridge's Dante side is set to it
+    // (its default is the network's 96 kHz, dstack #543).
+    let options = Options {
+        dante_rate: RATE,
+        ..Options::new(dir.path().join("bridge.toml"))
+    };
     let bridge = Bridge::start_on(
         &place,
         SocketAddr::new(localhost().into(), 0),

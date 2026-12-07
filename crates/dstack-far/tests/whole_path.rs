@@ -25,6 +25,11 @@ const RATE: u32 = 48_000;
 /// The tone: 10 Hz, a period of 4800 samples; L sine, R cosine.
 const TONE_HZ: f64 = 10.0;
 const PERIOD: f64 = RATE as f64 / TONE_HZ;
+/// The bridge's default Dante rate (the network's, dstack #543): the far
+/// stream at RATE is converted up to it, and the receiver runs at it.
+const DANTE: u32 = dstack_far::bridge::DANTE_RATE;
+/// The tone's period at the receiver, samples.
+const RX_PERIOD: f64 = DANTE as f64 / TONE_HZ;
 const LEVEL: f64 = 0.5;
 const JUDGED: Duration = Duration::from_secs(6);
 
@@ -43,8 +48,8 @@ struct Listen {
 
 /// How far `p` is from `q` + 1 in the period, samples (wrapped).
 fn step_error(q: f64, p: f64) -> f64 {
-    let d = (p - q - 1.0).rem_euclid(PERIOD);
-    d.min(PERIOD - d)
+    let d = (p - q - 1.0).rem_euclid(RX_PERIOD);
+    d.min(RX_PERIOD - d)
 }
 
 impl Process for Listen {
@@ -54,7 +59,8 @@ impl Process for Listen {
         let (mut heard, mut off) = (0, 0);
         for (&x, &y) in l.iter().zip(r) {
             let amp = x.hypot(y);
-            let p = x.atan2(y).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU * PERIOD;
+            let p =
+                x.atan2(y).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU * RX_PERIOD;
             let bad =
                 (amp - LEVEL).abs() > 0.01 || self.last.is_some_and(|q| step_error(q, p) > 0.25);
             self.last = Some(p);
@@ -109,6 +115,8 @@ fn relay(sock: UdpSocket, bridge: SocketAddr, stop: Arc<AtomicBool>, dropped: Ar
 fn a_far_sender_s_tone_comes_out_of_the_bridge_s_dante_device_sample_exact() {
     let dir = tempfile::tempdir().unwrap();
     let place = Place::Ip(localhost());
+    // The bridge's defaults: its Dante side at the network's 96 kHz, the
+    // far stream at the sender's 48 kHz (dstack #543).
     let options = Options::new(dir.path().join("bridge.toml"));
     let bridge = Bridge::start_on(
         &place,
@@ -161,7 +169,7 @@ fn a_far_sender_s_tone_comes_out_of_the_bridge_s_dante_device_sample_exact() {
     };
     let rx_config = Config::new("far-bridge-rx", dir.path().join("rx.toml"))
         .rx(["In L", "In R"])
-        .sample_rate(RATE)
+        .sample_rate(DANTE)
         .ports(Ports {
             arc: 4441,
             cmc: 8801,
@@ -229,7 +237,7 @@ fn a_far_sender_s_tone_comes_out_of_the_bridge_s_dante_device_sample_exact() {
     assert!(matches!(receiver.stop(), Stopped::Done));
     assert!(matches!(bridge.stop(), Stopped::Done));
     let c = after.far.counts;
-    assert!(heard >= 5 * u64::from(RATE), "{heard} heard: {json}");
+    assert!(heard >= 5 * u64::from(DANTE), "{heard} heard: {json}");
     // Who lost audio, should any be lost: the release thread held past the
     // bridge FIFO's 40 ms, or the sender past the 300 ms buffer, is the
     // runner (a loaded box), anything else ours.

@@ -167,12 +167,16 @@ fn the_device_config_names_l_and_r_and_the_release_s_chunk() {
         process_id: Some(3),
         ..Options::new("/tmp/far-test.toml")
     };
-    assert_eq!((o.dante_rate, o.far_rate), (48_000, 48_000));
+    // The Dante side runs at the network's rate, as dsend's Dante mode
+    // (dstack #543: a 48 kHz bridge could not be subscribed to a 96 kHz
+    // receiver); the far stream starts for the sender's 48 kHz.
+    assert_eq!((o.dante_rate, o.far_rate), (DANTE_RATE, 48_000));
+    assert_eq!(DANTE_RATE, 96_000);
     assert_eq!(o.far, Settings::default());
     let c = o.link_config("far-test");
     let d = c.device().expect("a valid device");
     assert_eq!(d.tx, ["L", "R"]);
-    assert_eq!(d.sample_rate, 48_000);
+    assert_eq!(d.sample_rate, 96_000);
     assert_eq!((d.arc_port, d.cmc_port, d.flows_port), (4441, 8801, 4456));
     assert_eq!(d.process_id, 3);
     let b = c.bridge_buffer().expect("an app buffer");
