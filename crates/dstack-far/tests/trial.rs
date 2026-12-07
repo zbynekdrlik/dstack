@@ -265,13 +265,24 @@ fn the_nack_reader_alone_answers_each_nack_at_once() {
     const NACKS: u32 = 50;
     let packets = history(STREAM, NACKS as usize);
     let sender = sender_socket(localhost());
+    // Given a timed, non-blocking socket, the reader makes it block with
+    // no timeout (it may never wake to look).
+    sender
+        .set_read_timeout(Some(Duration::from_millis(1)))
+        .unwrap();
+    sender.set_nonblocking(true).unwrap();
     let at = sender.local_addr().unwrap();
     let bridge = UdpSocket::bind(localhost()).unwrap();
     bridge
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    let reader =
-        NackReader::start(sender, Arc::clone(&packets), bridge.local_addr().unwrap()).unwrap();
+    let reader = NackReader::start(
+        Arc::clone(&sender),
+        Arc::clone(&packets),
+        bridge.local_addr().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(sender.read_timeout().unwrap(), None);
     let mut buf = [0u8; 2048];
     let mut nack = Vec::new();
     let mut took = Vec::new();

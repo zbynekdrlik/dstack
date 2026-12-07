@@ -3,9 +3,10 @@
 `dstack-far-trial` (crate `dstack-far`; release assets
 `dstack-far-trial-<tag>-linux-x86_64` since v0.6.258 and
 `dstack-far-trial-<tag>-windows-x86_64.exe` since v0.6.259, each with its
-`.sha256`) measures what a resend on request (A, #524) recovers before a fixed deadline
-on a real NIC. It runs the far transport's own resend (`send::Sender`'s
-history and NACK answers, `receive::FarBuffer`'s NACK timing and counters)
+`.sha256`) measures what a resend on request (A, #524) recovers before a
+fixed deadline on a real NIC. It runs the far transport's own resend
+(`send::Packets`' history, `send::answer`'s NACK answers,
+`receive::FarBuffer`'s NACK timing and counters)
 at Dante's shape: 96 kHz, 32 frames a datagram (3000 a second), stereo
 16-bit, unicast. It is not a Dante device: it joins no group, answers no
 Dante request and touches no production flow. Each run is one process for a

@@ -80,7 +80,7 @@ fn lock(packets: &Mutex<Packets>) -> MutexGuard<'_, Packets> {
 /// on the sender's socket with NO read timeout, so it wakes only when a
 /// datagram comes and answers a NACK at once from the shared history
 /// ([`send::answer`]). A sender that looked for NACKs between its sends
-/// woke ~20 000 times a second (a 50 us sleep), each a high-resolution
+/// woke ~9000 times a second (a 50 us sleep, measured), each a high-resolution
 /// timer, on Windows all on one CPU (`.claude/rules/windows-waits.md`).
 /// A blocking read with no timeout has none of a timed read's ends either
 /// (#454: on Windows a read ending on `SO_RCVTIMEO` can lose a datagram).
@@ -91,13 +91,17 @@ pub struct NackReader {
 }
 
 impl NackReader {
-    /// Starts reading `socket` (a blocking one, read by nothing else) for
-    /// the NACKs of `bridge`, answering them from `packets`.
+    /// Starts reading `socket` (read by nothing else) for the NACKs of
+    /// `bridge`, answering them from `packets`. It makes the socket
+    /// blocking with no read timeout first: the reader never wakes but
+    /// for a datagram.
     pub fn start(
         socket: Arc<UdpSocket>,
         packets: Arc<Mutex<Packets>>,
         bridge: SocketAddr,
     ) -> io::Result<NackReader> {
+        socket.set_nonblocking(false)?;
+        socket.set_read_timeout(None)?;
         let stop = Arc::new(AtomicBool::new(false));
         let thread = thread::Builder::new().name("trial-nacks".into()).spawn({
             let (socket, stop) = (Arc::clone(&socket), Arc::clone(&stop));
@@ -165,6 +169,12 @@ fn read_nacks(
                     }
                     ReadFailure::Quiet => {}
                     ReadFailure::End => {
+                        // NACKs go unanswered from here: said now, not
+                        // only at the run's end.
+                        tracing::error!(
+                            error = %e,
+                            "trial tx: {MAX_READ_ERRORS} NACK reads failed in a row, no more NACKs are answered"
+                        );
                         return Err(io::Error::other(format!(
                             "{MAX_READ_ERRORS} NACK reads failed in a row, the last: {e}"
                         )));
