@@ -39,9 +39,13 @@ class FakeEthtool:
         self.ring = {}
         self.coalesce = {}
         self.features = {}
+        # `ethtool -i` per NIC (stream-snv's r8152 unless set).
+        self.info = {}
         self.unsupported_pause = set()
-        # NICs whose driver answers -A by negotiating pause on again.
+        # NICs whose driver answers -A by negotiating pause on again, and
+        # ones that turn only RX off.
         self.renegotiates = set()
+        self.half = set()
         self.stuck = set()
         self.refuse = set()
         self.calls = []
@@ -66,7 +70,7 @@ class FakeEthtool:
         if opt == "-k":
             return texts.STREAM_K.replace("generic-receive-offload: on", f"generic-receive-offload: {self.features.get(iface, 'on')}")
         if opt == "-i":
-            return texts.STREAM_I
+            return self.info.get(iface, texts.STREAM_I)
         return texts.STREAM_LINK
 
     def execute(self, args):
@@ -79,7 +83,9 @@ class FakeEthtool:
         if args[1] == "--set-eee":
             self.eee[iface] = "disabled"
         elif args[1] == "-A":
-            self.pause[iface] = ("on", "on", "on") if iface in self.renegotiates else ("off", "off", "off")
+            self.pause[iface] = (
+                ("on", "on", "on") if iface in self.renegotiates else ("off", "off", "on") if iface in self.half else ("off", "off", "off")
+            )
         elif args[1] == "-G":
             ring = dict(zip(("rx", "tx"), self.ring.get(iface, ("4096", "n/a"))))
             ring.update(zip(args[3::2], args[4::2]))
@@ -128,6 +134,8 @@ class Apply(unittest.TestCase):
         self.quirks = os.path.join(root, "quirks")
         self._write(self.quirks, "0bda:8156:k")
         self.fake = FakeEthtool()
+        # enp2s0's RTL8168 on r8169 (the iemmixer box's driver and firmware).
+        self.fake.info["enp2s0"] = "driver: r8169\nversion: 7.0.0\nfirmware-version: rtl8168h-2_0.0.2 02/26/15\n"
         self._run, self._execute = nsc.run, nsa.execute
         nsc.run = self.fake.read
         nsa.execute = self.fake.execute
@@ -237,7 +245,7 @@ class Apply(unittest.TestCase):
         self.fake.ring["enp2s0"] = ("256", "256")
         self.fake.coalesce["enp2s0"] = {"rx-usecs": "0"}
         rc, lines = self.main("--all")
-        self.assertEqual(rc, 0, lines)
+        self.assertEqual((rc, self.fake.calls), (0, []), lines)
         self.assertEqual(self._readf(self.pci_power), "on")
         self.assertIn("DONE  enp2s0  pci:power/control  before=auto  after=on  expected=on", lines)
 
@@ -264,6 +272,7 @@ class Apply(unittest.TestCase):
         self.fake.pause["rig0"] = ("on", "on", "on")
         rc, lines = self.main("--no-dante", "rig0")
         self.assertEqual((rc, self.fake.calls), (0, []), lines)
+        self.assertIn("INFO  rig0  pause  kept: autonegotiate on rx on tx on (no Dante leg: negotiated with the link partner)", lines)
 
     def test_a_no_dante_name_that_is_no_wired_nic_sets_nothing(self):
         # A typo or a USB NIC renamed by a re-enumeration: the named NIC's
@@ -289,6 +298,36 @@ class Apply(unittest.TestCase):
             "expected=autonegotiate off rx off tx off",
             lines,
         )
+        # One row still on is no success either.
+        self.fake.renegotiates.clear()
+        self.fake.half.add("enp7s0")
+        self.fake.pause["enp7s0"] = ("off", "on", "on")
+        rc, lines = self.main()
+        self.assertEqual(rc, 1, lines)
+        self.assertIn(
+            "FAIL  enp7s0  pause  before=autonegotiate off rx on tx on  after=autonegotiate off rx off tx on  "
+            "expected=autonegotiate off rx off tx off",
+            lines,
+        )
+
+    def test_never_coalesce_on_a_running_r8152_link(self):
+        def change(std):
+            values = next(e for e in std["adapters"] if e["id"] == "rtl8156b-linux")["values"]
+            next(v for v in values if v["key"] == "coalesce:rx-usecs")["expected"] = "15"
+
+        self.fake.coalesce["rig0"] = {"rx-usecs": "20"}
+        rc, lines = self.main(standard=self.std_with(change))
+        self.assertEqual((rc, self.fake.calls), (1, []), lines)
+        self.assertIn(
+            "FAIL  rig0  coalesce:rx-usecs  expected=15  actual=20  "
+            "(never ethtool -C a running r8152 link: it restarts the MAC; not set)",
+            lines,
+        )
+
+    def test_a_plain_http_standard_is_refused(self):
+        rc, lines = self.main(standard="http://example.invalid/nic-standard.json")
+        self.assertEqual((rc, self.fake.calls), (2, []), lines)
+        self.assertEqual(lines, ["FAIL  http://example.invalid/nic-standard.json: a root setter reads its standard over https only"])
 
     def test_one_command_for_every_value_of_one_option(self):
         # enp2s0's RTL8168 (rings 256/256, coalescing 0/0) off on all four.

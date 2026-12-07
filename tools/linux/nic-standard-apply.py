@@ -17,7 +17,8 @@ the checker judges and a tool can set:
   `usb:power/control` and `pci:power/control` (the NIC's own sysfs node) and
   `usbcore:no_lpm` (usbcore's `quirks` parameter; it acts at the device's
   next enumeration, and a boot keeps it only from the kernel command line,
-  `usbcore.quirks=<vid>:<pid>:k`).
+  `usbcore.quirks=<vid>:<pid>:k`). Never `ethtool -C` on a running r8152 link
+(it restarts the MAC): such a change is a FAIL, not made.
 
 A value is changed only when it differs from the standard. Settled and open
 values are set (an open one is the standard's value until its measurement
@@ -44,7 +45,9 @@ reset, not one a value). A real run needs root.
     python3 -I nic-standard-apply.py --standard PATH|URL [--profile normal|low_latency] [--all]
         [--no-dante IFACE ...] [--dry-run] [IFACE ...]
 
-`--all` also sets the Realtek values of NICs that are down; IFACEs limit the
+Fetch this file and `nic-standard-check.py` from the same tag into one
+folder: the setter loads the checker from its own folder. `--standard` is
+required (a pinned tag's copy; a URL over https only). `--all` also sets the Realtek values of NICs that are down; IFACEs limit the
 Realtek pass to those interfaces (eee and pause hold for every wired NIC).
 """
 
@@ -82,6 +85,9 @@ NO_LPM_KEY = "usbcore:no_lpm"
 # entry's value for them expects only the rules' passing values.
 RULE_KEYS = ("eee:status", "pause:rx", "pause:tx", "pause:autonegotiate")
 LINK_RESET_NOTE = "may renegotiate or reset the link: pick the moment, read the link back"
+# ethtool -C on a running r8152 link restarts its MAC (dstack #290): never
+# from this tool, whatever the entry says.
+R8152_COALESCE_NOTE = "never ethtool -C a running r8152 link: it restarts the MAC; not set"
 
 
 class ApplyError(Exception):
@@ -296,6 +302,9 @@ def plan_entry(plan, entry, iface, ids, facts, profile, sysfs, quirks_path):
             continue
         if key in ETHTOOL_SETS:
             option, param = ETHTOOL_SETS[key]
+            if option == "-C" and facts.get("driver") == "r8152" and not nsc.no_link(facts):
+                plan.problems.append(f"FAIL  {iface}  {key}  expected={expected[0]}  actual={actual}  ({R8152_COALESCE_NOTE})")
+                continue
             by_option.setdefault(option, []).append((param, expected[0], spec, actual))
             continue
         action, apply, read = sysfs_set
@@ -353,6 +362,9 @@ def main(argv=None, sysfs=nsc.SYSFS_NET, quirks_path=nsc.USBCORE_QUIRKS):
     ap.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
     ap.add_argument("ifaces", nargs="*")
     a = ap.parse_args(argv)
+    if a.standard.startswith("http://"):
+        print(f"FAIL  {a.standard}: a root setter reads its standard over https only")
+        return 2
     try:
         std = nsc.load_standard(a.standard)
     except nsc.StandardError as e:
