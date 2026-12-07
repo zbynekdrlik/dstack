@@ -185,6 +185,15 @@ class TheStandard(unittest.TestCase):
         self.assertIn("issuecomment-7239847314", v["evidence"])
         self.assertGreaterEqual(std["version"], 6)
 
+    def test_rt640x64_wakes_on_lan_for_foh_but_never_on_a_pattern(self):
+        # FOH restarts only by shutdown + WoL (dasio#26; dasio#278, ROZHODNUTÉ
+        # on dstack #465 7.12.2026): magic packet and S5 wake on, pattern off.
+        values = {v["key"]: v for v in entry(load(), "rtl8125-rtl8168-windows")["values"]}
+        for key in ("*WakeOnMagicPacket", "S5WakeOnLan"):
+            self.assertEqual(values[key]["expected"], "1", key)
+            self.assertIn("dasio#26", values[key]["evidence"], key)
+        self.assertEqual(values["*WakeOnPattern"]["expected"], "0")
+
     def test_every_chip_found_in_use_has_an_entry(self):
         std = load()
         self.assertIsNotNone(nsc.find_entry(std, "linux", "usb", "0bda:8156"))
@@ -828,6 +837,40 @@ class EveryNic(unittest.TestCase):
             self.assertEqual([(r[0], r[3]) for r in rows], [("FAIL", "(unreadable)")] * 2, text)
         self.assertEqual(nsc.judge_every_nic_linux(rule, PAUSE_ON, "x", skip={"pause:rx", "pause:tx"}), [])
 
+    def test_version_11_names_the_dante_leg_and_the_no_dante_exception(self):
+        # Standard v11 (ROZHODNUTÉ on camera-box#1577, 7.12.2026): the pause
+        # rule binds every NIC with a Dante leg; a --no-dante NIC may
+        # autonegotiate pause, a forced pause still fails.
+        std = load()
+        self.assertGreaterEqual(std["version"], 11)
+        rule = std["every_nic"]
+        for text in ("Dante leg", "--no-dante", "camera-box#1234", "8-14x", "#425"):
+            self.assertIn(text, rule["evidence"], text)
+        self.assertIn("--no-dante", rule["scope"])
+        self.assertIn("--no-dante", std["fields"]["every_nic"])
+
+    def test_a_negotiated_pause_on_a_no_dante_nic_is_info(self):
+        rule = every_nic_rule()
+        rows = nsc.judge_every_nic_linux(rule, PAUSE_ON, "x")
+        facts = nsc.parse_pause(PAUSE_ON)
+        out = [nsc.no_dante_pause(rule, row, facts) for row in rows]
+        self.assertEqual([(r[0], r[1], r[3]) for r in out], [("INFO", "pause:rx", "on"), ("PASS", "pause:tx", "off")])
+        self.assertIn("--no-dante", out[0][4])
+        self.assertIn("camera-box#1234", out[0][4])
+
+    def test_a_forced_pause_fails_on_a_no_dante_nic_too(self):
+        rule = every_nic_rule()
+        forced = PAUSE_ON.replace("Autonegotiate:\ton", "Autonegotiate:\toff")
+        facts = nsc.parse_pause(forced)
+        for row in nsc.judge_every_nic_linux(rule, forced, "x"):
+            self.assertEqual(nsc.no_dante_pause(rule, row, facts), row)
+        # No autonegotiate line read: nothing negotiated, the FAIL holds.
+        row = ("FAIL", "pause:rx", "off|not supported", "on", "n")
+        self.assertEqual(nsc.no_dante_pause(rule, row, {}), row)
+        # An unreadable pause or another key's FAIL is never excused.
+        for row in (("FAIL", "pause:rx", "off", "(unreadable)", "n"), ("FAIL", "eee:status", "disabled", "enabled", "n")):
+            self.assertEqual(nsc.no_dante_pause(rule, row, nsc.parse_pause(PAUSE_ON)), row)
+
     def test_an_entry_judges_only_its_values_with_a_verdict(self):
         # A report value, or another profile's, is no judgment: the rule
         # keeps that key (on Windows facts too).
@@ -1158,6 +1201,39 @@ class ThisPc(unittest.TestCase):
         self.assertTrue(any(x.startswith("FAIL  enp7s0  pause:rx") for x in lines))
         # enp2s0 is not named, so no Realtek pass judges it: the rule does.
         self.assertEqual(sum(1 for x in lines if x.startswith("PASS  enp2s0  pause:rx  ")), 1)
+
+    def test_no_dante_lets_a_negotiated_pause_pass_as_info(self):
+        self.pause["enp7s0"] = PAUSE_ON
+        rc, lines = self.main()
+        self.assertEqual(rc, 1)
+        rc, lines = self.main("--no-dante", "enp7s0")
+        self.assertEqual(rc, 0, lines)
+        self.assertTrue(any(x.startswith("INFO  enp7s0  pause:rx  expected=off|not supported  actual=on  (no Dante leg") for x in lines), lines)
+        self.assertIn("3 wired NIC(s) checked for flow control and power saving, 0 FAIL", lines)
+
+    def test_no_dante_keeps_a_forced_pause_failing(self):
+        self.pause["enp7s0"] = PAUSE_ON.replace("Autonegotiate:\ton", "Autonegotiate:\toff")
+        rc, lines = self.main("--no-dante", "enp7s0")
+        self.assertEqual(rc, 1)
+        self.assertTrue(any(x.startswith("FAIL  enp7s0  pause:rx  expected=off|not supported  actual=on") for x in lines))
+
+    def test_no_dante_covers_the_entrys_own_pause_rows(self):
+        # rig0's entry (rtl8156b-linux) judges pause:rx/tx itself.
+        self.pause["rig0"] = PAUSE_ON.replace("enp7s0", "rig0").replace("TX:\t\toff", "TX:\t\ton")
+        rc, lines = self.main("rig0")
+        self.assertEqual(rc, 1)
+        rc, lines = self.main("--no-dante", "rig0", "rig0")
+        self.assertEqual(rc, 0, lines)
+        self.assertTrue(any(x.startswith("INFO  rig0  pause:tx  expected=off  actual=on  (no Dante leg") for x in lines), lines)
+        # Only the named NIC: enp7s0's negotiated pause still fails.
+        self.pause["enp7s0"] = PAUSE_ON
+        rc, lines = self.main("--no-dante", "rig0")
+        self.assertEqual(rc, 1)
+
+    def test_no_dante_naming_no_wired_nic_is_reported(self):
+        rc, lines = self.main("--no-dante", "rgi0")
+        self.assertEqual(rc, 0)
+        self.assertIn("INFO  --no-dante rgi0: no such wired NIC", lines)
 
     def test_an_unreadable_standard_exits_2(self):
         rc, lines = self.main(standard=os.path.join(self.root.name, "missing.json"))

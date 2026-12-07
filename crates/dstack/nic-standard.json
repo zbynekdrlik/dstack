@@ -1,7 +1,7 @@
 {
   "schema": "dstack-nic-standard/2",
-  "version": 10,
-  "updated": "2026-12-06",
+  "version": 11,
+  "updated": "2026-12-07",
   "issue": "https://github.com/zbynekdrlik/dstack/issues/465",
   "doc": "docs/nic-standard.md",
   "scope": "Every Realtek NIC that is up on a production PC with a Dante leg (docs/two-networks.md, scope). One entry per chip and OS; a Realtek adapter without an entry fails until it is measured and added. Read-only checkers: tools/windows/nic-standard-check.ps1, tools/linux/nic-standard-check.py.",
@@ -15,7 +15,7 @@
     "profile": "low_latency: checked only with the low_latency profile (iemmixer gen3, dasio); every other value holds for every profile",
     "evidence": "a ticket, a measurement or a vendor document; 'none yet: fleet value' where the working PCs already share the value and nothing measured it",
     "eee": "the vendor-independent rule, checked on every wired physical NIC of the PC (any vendor, with or without an entry, up or down): windows keywords (any case) whose value must be in off; any other keyword whose display_name matches the pattern is judged by its display value (display_off passes, display_on fails, else INFO); linux off lists the passing ethtool --show-eee states (enabled - active and enabled - inactive are enabled). Patterns are regular expressions matched without regard to case",
-    "every_nic": "the second vendor-independent rule, checked like eee on every wired physical NIC of the PC (any vendor, with or without an entry, up or down): windows keywords (any case) whose value must be in off where the driver offers them (a keyword the driver does not offer passes as not offered); any other keyword whose display_name matches is judged by its display value as in eee; linux keys, the ethtool -a rows (pause:rx, pause:tx), whose value must be in off (not supported: ethtool's answer for a driver without pause settings). A keyword or key an adapters entry judges on that NIC is left to the entry, so a NIC is not reported twice for it"
+    "every_nic": "the second vendor-independent rule, checked like eee on every wired physical NIC of the PC (any vendor, with or without an entry, up or down): windows keywords (any case) whose value must be in off where the driver offers them (a keyword the driver does not offer passes as not offered); any other keyword whose display_name matches is judged by its display value as in eee; linux keys, the ethtool -a rows (pause:rx, pause:tx), whose value must be in off (not supported: ethtool's answer for a driver without pause settings). A keyword or key an adapters entry judges on that NIC is left to the entry, so a NIC is not reported twice for it. The Linux pause rows bind every NIC that carries a Dante leg: on a NIC the Linux checker and setter are told has none (--no-dante IFACE), a pause value that fails is INFO while ethtool -a reads Autonegotiate on (negotiated with the link partner), and still fails while it reads Autonegotiate off (a forced pause); the entry's own pause rows on that NIC too"
   },
   "eee": {
     "name": "Energy-Efficient Ethernet off on every wired NIC",
@@ -34,7 +34,7 @@
   },
   "every_nic": {
     "name": "Flow control and power saving off on every wired NIC",
-    "scope": "every wired physical NIC of a rig PC, whatever the vendor or chip (Realtek, Intel, Aquantia, any), up or down, with or without an entry in adapters",
+    "scope": "every wired physical NIC of a rig PC, whatever the vendor or chip (Realtek, Intel, Aquantia, any), up or down, with or without an entry in adapters. Linux pause: every NIC that carries a Dante leg; a NIC with no Dante leg, named --no-dante, may autonegotiate pause (INFO), never force it",
     "windows": {
       "keywords": ["*FlowControl", "EnableExtraPowerSaving", "GigaLite", "*SelectiveSuspend"],
       "off": ["0"],
@@ -46,7 +46,7 @@
       "keys": ["pause:rx", "pause:tx"],
       "off": ["off", "not supported"]
     },
-    "evidence": "power saving off on every wired NIC (the owner, 7.11.2026, songplayer#285); one standard for every project, not a setting per project (the owner, 20.11.2026, dstack #465); widened from eee to these keywords on songplayer#346 (dstack #465, 6.12.2026). A PAUSE frame stops the NIC's whole send queue, Dante included (dstack #425). Keywords: Realtek *FlowControl (Flow Control), EnableExtraPowerSaving (Idle Power Saving), GigaLite (Gigabit Lite), *SelectiveSuspend (read on resolume-snv, resolume-pp, mbc, alex-nb; the 11.19 RTL8156B driver offers none of the power ones, the 1156.22 driver no *SelectiveSuspend), the NDIS *FlowControl and *SelectiveSuspend of other vendors; another driver's own keyword by its display name. Linux: ethtool -a RX and TX off; the pause a NIC advertises stays INFO (rtl8156b-linux pause:advertised) until a value is agreed with camera-box"
+    "evidence": "power saving off on every wired NIC (the owner, 7.11.2026, songplayer#285); one standard for every project, not a setting per project (the owner, 20.11.2026, dstack #465); widened from eee to these keywords on songplayer#346 (dstack #465, 6.12.2026). A PAUSE frame stops the NIC's whole send queue, Dante included (dstack #425). Keywords: Realtek *FlowControl (Flow Control), EnableExtraPowerSaving (Idle Power Saving), GigaLite (Gigabit Lite), *SelectiveSuspend (read on resolume-snv, resolume-pp, mbc, alex-nb; the 11.19 RTL8156B driver offers none of the power ones, the 1156.22 driver no *SelectiveSuspend), the NDIS *FlowControl and *SelectiveSuspend of other vendors; another driver's own keyword by its display name. Linux: ethtool -a RX and TX off; the pause a NIC advertises stays INFO (rtl8156b-linux pause:advertised) until a value is agreed with camera-box. Version 11 (dstack #465, ROZHODNUTÉ on camera-box#1577, 7.12.2026): the pause rule binds every NIC that carries a Dante leg, because its harm is a stopped Dante send queue (#425: a PAUSE stops the whole send queue). A NIC with no Dante leg (--no-dante) may autonegotiate pause: camera-box#1234 measured 8-14x less loss with pause negotiated behind an unmanaged switch (31.8.2026), on boxes that carry no Dante; the link partner decides there, and a direct CRS310 link negotiates it off. A forced pause (Autonegotiate off) still fails on any NIC: nothing negotiates it. The SNV and PP editing PCs read a forced pause on 7.12.2026 (atlantic, ixgbe: RX/TX on). The SNV editing PC's InDroppedDma rose 3272 -> 30178 under load on 24.11.2026 (camera-box#1425, which read no pause itself; the decision on camera-box#1577 takes the same forced pause as in place then) and stopped with the IRQ spread, not with pause: no backpressure benefit seen there. A NIC that gets a Dante leg loses the exception"
   },
   "adapters": [
     {
@@ -168,10 +168,10 @@
         {"key": "link:duplex", "name": "Negotiated duplex (FullDuplex)", "expected": "Full", "evidence": "every PC reads full duplex (28.11.2026); half duplex came with resolume-pp's 100 Mbps link (dstack #465)"},
         {"key": "*RSS", "name": "Receive Side Scaling", "expected": "1", "profile": "low_latency", "evidence": "dasio#1 (dasio's baseline, tuned with its CPU layout); its CPUs are per PC (dasio#128), not in this standard"},
         {"key": "*NumRssQueues", "name": "Maximum Number of RSS Queues", "expected": "4", "profile": "low_latency", "evidence": "none yet: fleet value (both dasio hosts)"},
-        {"key": "*WakeOnMagicPacket", "name": "Wake on Magic Packet", "expected": "0", "evidence": "dasio's baseline"},
-        {"key": "*WakeOnPattern", "name": "Wake on pattern match", "expected": "0", "evidence": "dasio's baseline"},
+        {"key": "*WakeOnMagicPacket", "name": "Wake on Magic Packet", "expected": "1", "evidence": "FOH restarts only by shutting down and waking on LAN: a warm restart hangs in memory training (dasio#26); dasio's cold restart on 7.12.2026 02:03 CET was a WoL sent from mbc, up after 25 s. The every_nic scan of 6.12.2026 read FOH FAIL on this value against a 0 that only copied dasio's old baseline (dasio#278, dasio PR #279, ROZHODNUTÉ on dstack #465 7.12.2026). A magic-packet wake acts only in sleep or soft-off (S3-S5): no cost to the running link"},
+        {"key": "*WakeOnPattern", "name": "Wake on pattern match", "expected": "0", "evidence": "dasio's baseline; stays off while magic-packet wake is on: ordinary traffic patterns could wake a sleeping PC (ROZHODNUTÉ on dstack #465 7.12.2026)"},
         {"key": "*ModernStandbyWoLMagicPacket", "name": "Modern Standby WoL", "expected": "0", "evidence": "dasio's baseline"},
-        {"key": "S5WakeOnLan", "name": "Shutdown Wake-On-Lan", "expected": "0", "evidence": "dasio's baseline"},
+        {"key": "S5WakeOnLan", "name": "Shutdown Wake-On-Lan", "expected": "1", "evidence": "with *WakeOnMagicPacket: FOH's only restart is shutdown + WoL (dasio#26, dasio#278, ROZHODNUTÉ on dstack #465 7.12.2026); acts only in soft-off (S5)"},
         {"key": "WolShutdownLinkSpeed", "name": "WOL & Shutdown Link Speed", "expected": "0", "evidence": "dasio's baseline"},
         {"key": "ASPM", "name": "PCIe ASPM", "expected": "0", "evidence": "none yet: fleet value"},
         {"key": "*PMARPOffload", "name": "ARP Offload", "expected": "1", "evidence": "none yet: fleet value"},
