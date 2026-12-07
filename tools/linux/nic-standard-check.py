@@ -16,36 +16,29 @@ yet (status `report`, or a driver version under an open question); SKIP is a
 value of another profile or a NIC that is down. A Realtek NIC without an entry
 FAILs: a new chip is measured and added before it carries production traffic.
 So does an interface named on the command line that is missing or no Realtek.
-A NIC with no carrier (ethtool's "Link detected: no", a cable-less onboard
-NIC) gets no speed or duplex verdict: those two read INFO "no link", every
-other value is judged. Wireless NICs (a `wireless` or `phy80211` node, or the
-PCI class 0x0280, such as the Realtek WiFi 10ec:b852) are out of the wired
-scan.
+A NIC with no carrier (ethtool's "Link detected: no", a cable-less or down
+port) gets no speed, duplex or pause verdict, the values of a live link: they
+read INFO "no link" (ixgbe's `ethtool -a` shows the last link's pause until a
+link is up), every other value, EEE included, is judged. Wireless NICs (a
+`wireless` or `phy80211` node, or the PCI class 0x0280, such as the Realtek
+WiFi 10ec:b852) are out of the wired scan.
 
 First, whatever the vendor, it checks the standard's vendor-independent rule
 `eee` on EVERY wired physical NIC, up or down, with or without an entry and
 whatever IFACEs name (the owner, 20.11.2026: EEE enabled on any rig device is
-a serious failure): `ethtool --show-eee` "enabled - active" and "enabled -
-inactive" FAIL, "disabled" and "not supported" pass. A FAIL names the NIC,
-its driver and the key:
-
-    FAIL  enp1s0  eee:status  expected=disabled|not supported  actual=enabled - inactive  (driver r8169; ...)
-
-Then, the same way on the same NICs, the rule `every_nic` (songplayer#346,
-dstack #465, version 10: flow control and power saving off on every wired
-NIC): `ethtool -a` RX and TX must read off ("not supported", ethtool's
-answer for a driver without pause settings, passes). A key the NIC's own
-Realtek entry judges in this run is left to the entry, so no NIC is
-reported twice for it. The pause rule binds every NIC that carries a Dante
-leg (version 11, ROZHODNUTÉ on camera-box#1577): a NIC named with
-`--no-dante IFACE` may autonegotiate pause ("Autonegotiate: on" with RX or
-TX on reads INFO, here and in its entry's own pause rows), while a forced
-pause ("Autonegotiate: off") still FAILs.
+a serious failure): `ethtool --show-eee` "enabled - active"/"- inactive" FAIL
+(naming the NIC, its driver and the key), "disabled" and "not supported" pass.
+Then, on the same NICs, the rule `every_nic` (songplayer#346, version 10):
+`ethtool -a` RX and TX must read off ("not supported", ethtool's answer for a
+driver without pause settings, passes). A key the NIC's own Realtek entry
+judges in this run is left to the entry, so no NIC is reported twice for it.
+The pause rule binds every NIC that carries a Dante leg (version 11,
+ROZHODNUTÉ on camera-box#1577): a NIC named with `--no-dante IFACE` may
+autonegotiate pause ("Autonegotiate: on" with RX or TX on reads INFO, here and
+in its entry's own pause rows); a forced pause ("Autonegotiate: off") FAILs.
 
 The exit status is 1 when anything FAILs, 2 when the standard cannot be read
-or is malformed, else 0.
-
-It only reads: no `ethtool -s/-K/-G/-C/-A/--set-eee`, nothing written.
+or is malformed, else 0. It only reads: no `ethtool -s/-K/-G/-C/-A/--set-eee`.
 
     python3 -I nic-standard-check.py [--standard PATH|URL] [--profile normal|low_latency] [--all]
         [--no-dante IFACE ...] [IFACE ...]
@@ -68,9 +61,7 @@ import sys
 import urllib.request
 
 SCHEMA = "dstack-nic-standard/2"
-DEFAULT_STANDARD = (
-    "https://raw.githubusercontent.com/zbynekdrlik/dstack/main/docs/nic-standard.json"
-)
+DEFAULT_STANDARD = "https://raw.githubusercontent.com/zbynekdrlik/dstack/main/docs/nic-standard.json"
 SYSFS_NET = "/sys/class/net"
 USBCORE_QUIRKS = "/sys/module/usbcore/parameters/quirks"
 REALTEK_USB = "0bda"
@@ -108,9 +99,8 @@ TOP_KEYS = {"schema", "version", "updated", "issue", "doc", "scope", "fields", "
 EEE_KEYS = {"name", "scope", "windows", "linux", "evidence"}
 EEE_WINDOWS_KEYS = {"keywords", "off", "display_name", "display_off", "display_on"}
 EEE_LINUX_KEYS = {"off"}
-# The every-wired-NIC rule beside eee (songplayer#346, dstack #465, version
-# 10): the same object and Windows part; its Linux part names the ethtool -a
-# rows it judges.
+# The every-wired-NIC rule beside eee (songplayer#346, version 10): the same
+# object and Windows part; its Linux part names the ethtool -a rows it judges.
 EVERY_NIC_LINUX_KEYS = {"keys", "off"}
 EVERY_NIC_LINUX_ROWS = ("pause:rx", "pause:tx")
 ENTRY_KEYS = {"id", "chip", "covers", "os", "match", "driver", "values"}
@@ -494,6 +484,9 @@ def _lookup(facts, key):
 # "Unknown!", so they get no verdict (camera-box's --all runs, 20.11.2026).
 LINK_STATE_KEYS = ("link:speed", "link:duplex")
 NO_LINK_NOTE = "no carrier: no speed or duplex verdict without a link; the driver and the other values are judged"
+# Pause too is a live link's value: ixgbe reports hw->fc.current_mode, which
+# takes a set pause only at link up (camera-box#1577, 7.12.2026).
+NO_LINK_PAUSE_NOTE = "no carrier: ethtool -a shows the last link's pause; a set pause applies at link up, judged with a link"
 
 
 def no_link(facts):
@@ -513,6 +506,8 @@ def judge_value(spec, facts, profile):
         return ("SKIP", key, expected, shown, f"{spec['profile']} profile only")
     if key in LINK_STATE_KEYS and no_link(facts):
         return ("INFO", key, expected, "no link", NO_LINK_NOTE)
+    if key in EVERY_NIC_LINUX_ROWS and actual is not None and no_link(facts):
+        return ("INFO", key, expected, "no link", f"{NO_LINK_PAUSE_NOTE} (reads {actual})")
     if status == "report":
         return ("INFO", key, expected, shown, note)
     if status == "open":
@@ -702,12 +697,13 @@ PAUSE_UNSUPPORTED = re.compile(
 )
 
 
-def judge_every_nic_linux(rule, text, driver, skip=()):
+def judge_every_nic_linux(rule, text, driver, skip=(), linked=True):
     """The every-wired-NIC rows of a Linux NIC from `ethtool -a` (stdout and
     stderr together): each of the rule's keys (pause:rx, pause:tx) passes at
     a value in off; ethtool's answer for a driver without pause settings is
     "not supported"; no answer is unreadable, a FAIL. A key in `skip` (the
-    NIC's own entry judges it) gets no row."""
+    NIC's own entry judges it) gets no row. Without a link (`linked` false)
+    a value read is INFO "no link" (NO_LINK_PAUSE_NOTE)."""
     lin = rule["linux"]
     off = [o.casefold() for o in lin["off"]]
     expected = "|".join(lin["off"])
@@ -721,6 +717,8 @@ def judge_every_nic_linux(rule, text, driver, skip=()):
         actual = "not supported" if unsupported else facts.get(key)
         if actual is None:
             rows.append(("FAIL", key, expected, "(unreadable)", note))
+        elif not linked and not unsupported:
+            rows.append(("INFO", key, expected, "no link", f"{NO_LINK_PAUSE_NOTE} (reads {actual})"))
         else:
             rows.append(("PASS" if actual.casefold() in off else "FAIL", key, expected, actual, note))
     return rows
@@ -883,7 +881,8 @@ def realtek_plan(std, ifaces, include_down, sysfs=SYSFS_NET):
 def check_every_nic(rule, skip_by_iface, sysfs=SYSFS_NET, no_dante=()):
     """The every-NIC rows of every wired NIC of this PC, up or down, any
     vendor, but for the keys its own entry judges (`skip_by_iface`). A NIC
-    in `no_dante` (no Dante leg) may autonegotiate pause (`no_dante_pause`)."""
+    in `no_dante` (no Dante leg) may autonegotiate pause (`no_dante_pause`);
+    one with no carrier gets no pause verdict."""
     out = []
     for iface in wired_nics(sysfs):
         skip = skip_by_iface.get(iface, set())
@@ -891,7 +890,8 @@ def check_every_nic(rule, skip_by_iface, sysfs=SYSFS_NET, no_dante=()):
         if all(k.casefold() in skip for k in rule["linux"]["keys"]):
             continue
         text = run(["ethtool", "-a", iface], with_stderr=True)
-        for row in judge_every_nic_linux(rule, text, nic_driver(iface, sysfs), skip):
+        linked = not no_link(parse_link(run(["ethtool", iface])))
+        for row in judge_every_nic_linux(rule, text, nic_driver(iface, sysfs), skip, linked):
             if iface in no_dante:
                 row = no_dante_pause(rule, row, parse_pause(text))
             out.append((iface, row))
