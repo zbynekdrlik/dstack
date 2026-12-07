@@ -17,6 +17,8 @@ dstack = { path = "../dstack" }
 # through dstack).
 serde_json = "1.0"
 tracing = "0.1"
+# dstack-far-trial's log (stderr; already in the lockfile through dstack).
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
 tempfile = "3"

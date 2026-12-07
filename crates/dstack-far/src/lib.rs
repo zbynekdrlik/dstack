@@ -23,10 +23,14 @@
 //!   accepts only its configured sender's address. dcontroller hosts the
 //!   bridges (dcontroller#190).
 //!
+//! - [`trial`]: the SNV trial of the resend at Dante's shape (dstack #524),
+//!   the `dstack-far-trial` binary.
+//!
 //! Version 1 has no authentication on the wire: the bridge's sender filter
 //! (an address dcontroller gives) is the only check.
 
 pub mod bridge;
 pub mod receive;
 pub mod send;
+pub mod trial;
 pub mod wire;

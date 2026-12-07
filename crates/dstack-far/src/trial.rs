@@ -1,0 +1,454 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The SNV trial of resend on request (dstack #524): the far transport's
+//! resend (A) run at Dante's shape between two hosts, to measure what a
+//! resend recovers before a fixed deadline on a real NIC.
+//!
+//! It reuses the far transport as it is: [`crate::send::Sender`] (its
+//! history and NACK answers) on the sending host, [`FarBuffer`] (its NACK
+//! timing and counters) on the receiving one. Only the shape differs from
+//! the far mode: [`RATE`] 96 kHz, [`FRAMES`] 32 frames a datagram
+//! ([`PACKETS_PER_S`] 3000 a second, Dante's), stereo 16-bit, unicast.
+//!
+//! - **The deadline** D is the receive buffer ([`Settings::buffer_ns`],
+//!   `--buffer-ms`): the reserve the owner would approve. The first ask
+//!   comes [`GRACE_PARTS`]ths of D after a gap is seen, the asks repeat
+//!   every [`RETRY_PARTS`]th of D (at least [`MIN_RETRY_NS`]), unless set.
+//! - **A deterministic loss** ([`Dropper`], `--drop-every N`): every Nth
+//!   new datagram of the trial's own stream is kept in the history and not
+//!   sent, so the receiver must ask for it. The last one is always sent
+//!   (a drop after it would never be seen).
+//! - **The request-to-reply time** ([`Replies`]): from a sequence's FIRST
+//!   ask to its resend's arrival (recovered or too late), so it holds the
+//!   network both ways, the sender's answer and every ask a lost resend
+//!   cost. Each second's times are exact; the run's are in 1 us steps
+//!   ([`Histogram`]).
+//! - **The receiver** ([`Trial`]) is pure on the caller's clock (ns): the
+//!   datagrams with the time they came, and a tick that releases the due
+//!   audio and gives the NACK due. Its glue (sockets, loops, the JSON
+//!   lines) is `trial/run.rs`, its command line [`cli`].
+//!
+//! It is not a Dante device: it joins no group, answers no Dante request
+//! and touches no production flow. Each run is one process for a bounded
+//! time.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+
+use crate::receive::{Arrival, Counters, Counts, Due, FarBuffer, Settings};
+use crate::wire::{self, CHANNELS, Packet, Range};
+
+pub mod cli;
+pub mod run;
+
+/// The trial's rate: the Dante network's.
+pub const RATE: u32 = 96_000;
+/// The frames of one datagram: Dante's 32 at 96 kHz.
+pub const FRAMES: usize = 32;
+/// Datagrams a second.
+pub const PACKETS_PER_S: u64 = RATE as u64 / FRAMES as u64;
+const _: () = assert!(PACKETS_PER_S * FRAMES as u64 == RATE as u64);
+const _: () = assert!(FRAMES <= wire::MAX_FRAMES);
+/// The first ask comes D / this after a gap.
+pub const GRACE_PARTS: u64 = 10;
+/// The asks repeat every D / this.
+pub const RETRY_PARTS: u64 = 4;
+/// The asks repeat at most this often (a small D never floods the sender).
+pub const MIN_RETRY_NS: u64 = 100_000;
+/// The receiver's idle time: the far mode's.
+pub const IDLE_NS: u64 = 1_000_000_000;
+/// The most request-to-reply times one second keeps (a second has at most
+/// [`PACKETS_PER_S`] packets to ask for).
+pub const MAX_SECOND_REPLIES: usize = 8192;
+/// The run's histogram holds this, in 1 us steps; a time past it counts
+/// in the top bucket (its max stays exact).
+pub const HISTOGRAM_US: usize = 100_000;
+/// The frames one [`FarBuffer::take`] releases at most.
+const TAKE_CHUNK: usize = 4096;
+
+/// The receiver's settings for a deadline of `buffer_ns`: the grace and
+/// the retry given, or scaled to it (module doc).
+pub fn settings(buffer_ns: u64, grace_ns: Option<u64>, retry_ns: Option<u64>) -> Settings {
+    Settings {
+        buffer_ns,
+        nack_grace_ns: grace_ns.unwrap_or(buffer_ns / GRACE_PARTS),
+        nack_retry_ns: retry_ns.unwrap_or((buffer_ns / RETRY_PARTS).max(MIN_RETRY_NS)),
+        idle_ns: IDLE_NS,
+    }
+}
+
+/// The deterministic loss (module doc): every `every`th of `total` new
+/// datagrams is dropped, never the last; `every` 0 drops none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dropper {
+    every: u64,
+    total: u64,
+    seen: u64,
+    dropped: u64,
+}
+
+impl Dropper {
+    pub fn new(every: u64, total: u64) -> Dropper {
+        Dropper {
+            every,
+            total,
+            seen: 0,
+            dropped: 0,
+        }
+    }
+
+    /// Whether the next new datagram is dropped.
+    pub fn drop_next(&mut self) -> bool {
+        self.seen += 1;
+        let drop =
+            self.every != 0 && self.seen.is_multiple_of(self.every) && self.seen != self.total;
+        if drop {
+            self.dropped += 1;
+        }
+        drop
+    }
+
+    /// The datagrams dropped so far.
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+}
+
+/// The times' summary, ns (`None` with no time).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Summary {
+    pub count: u64,
+    pub min: Option<u64>,
+    pub p50: Option<u64>,
+    pub p99: Option<u64>,
+    pub max: Option<u64>,
+}
+
+impl Summary {
+    /// As JSON (nulls with no time).
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "count": self.count,
+            "min": self.min,
+            "p50": self.p50,
+            "p99": self.p99,
+            "max": self.max,
+        })
+    }
+}
+
+/// The nearest rank of percent `pct` among `n` (1-based).
+pub fn rank(n: u64, pct: u64) -> u64 {
+    (n * pct).div_ceil(100).max(1)
+}
+
+/// The summary of `times` (sorted here).
+pub fn summary(times: &mut [u64]) -> Summary {
+    times.sort_unstable();
+    let n = times.len() as u64;
+    let at = |pct| (n > 0).then(|| times[rank(n, pct) as usize - 1]);
+    Summary {
+        count: n,
+        min: times.first().copied(),
+        p50: at(50),
+        p99: at(99),
+        max: times.last().copied(),
+    }
+}
+
+/// The run's times in 1 us steps (a bounded state for a run of any
+/// length): bucket k holds the times in [k us, k + 1 us); the quantiles
+/// read a bucket's upper edge, the min and max are exact.
+#[derive(Debug, Clone)]
+pub struct Histogram {
+    buckets: Vec<u64>,
+    count: u64,
+    min: u64,
+    max: u64,
+}
+
+impl Default for Histogram {
+    fn default() -> Self {
+        Histogram {
+            buckets: vec![0; HISTOGRAM_US],
+            count: 0,
+            min: u64::MAX,
+            max: 0,
+        }
+    }
+}
+
+impl Histogram {
+    pub fn add(&mut self, ns: u64) {
+        let k = ((ns / 1_000) as usize).min(HISTOGRAM_US - 1);
+        self.buckets[k] += 1;
+        self.count += 1;
+        self.min = self.min.min(ns);
+        self.max = self.max.max(ns);
+    }
+
+    /// The bucket's upper edge at percent `pct`, never past the max.
+    fn at(&self, pct: u64) -> u64 {
+        let want = rank(self.count, pct);
+        let mut seen = 0;
+        for (k, &c) in self.buckets.iter().enumerate() {
+            seen += c;
+            if seen >= want {
+                return ((k as u64 + 1) * 1_000).min(self.max);
+            }
+        }
+        self.max
+    }
+
+    pub fn summary(&self) -> Summary {
+        if self.count == 0 {
+            return Summary::default();
+        }
+        Summary {
+            count: self.count,
+            min: Some(self.min),
+            p50: Some(self.at(50)),
+            p99: Some(self.at(99)),
+            max: Some(self.max),
+        }
+    }
+}
+
+/// The request-to-reply times (module doc).
+#[derive(Debug, Default)]
+pub struct Replies {
+    /// Each asked sequence's first ask, ns.
+    asked: HashMap<u32, i64>,
+    second: Vec<u64>,
+    run: Histogram,
+}
+
+impl Replies {
+    /// A NACK of `ranges` went out at `now_ns`: each sequence not yet asked
+    /// is asked from now.
+    pub fn asked(&mut self, now_ns: i64, ranges: &[Range]) {
+        for r in ranges {
+            for k in 0..u32::from(r.count) {
+                self.asked.entry(r.first.wrapping_add(k)).or_insert(now_ns);
+            }
+        }
+    }
+
+    /// The resend of `seq` came at `now_ns`: its time, if it was asked.
+    pub fn replied(&mut self, now_ns: i64, seq: u32) -> Option<u64> {
+        let t = (now_ns - self.asked.remove(&seq)?).max(0) as u64;
+        if self.second.len() < MAX_SECOND_REPLIES {
+            self.second.push(t);
+        }
+        self.run.add(t);
+        Some(t)
+    }
+
+    /// Forgets the asks older than `age_ns` at `now_ns` (never answered).
+    pub fn forget(&mut self, now_ns: i64, age_ns: i64) {
+        self.asked.retain(|_, &mut t| now_ns - t <= age_ns);
+    }
+
+    /// The sequences still waiting for a reply.
+    pub fn waiting(&self) -> usize {
+        self.asked.len()
+    }
+
+    /// This second's summary; the next second starts empty.
+    pub fn take_second(&mut self) -> Summary {
+        let s = summary(&mut self.second);
+        self.second.clear();
+        s
+    }
+
+    /// The run's summary.
+    pub fn run(&self) -> Summary {
+        self.run.summary()
+    }
+}
+
+/// `b` less `a`, each count (`a` read before `b`).
+pub fn grew(a: &Counts, b: &Counts) -> Counts {
+    Counts {
+        received: b.received - a.received,
+        lost: b.lost - a.lost,
+        asked: b.asked - a.asked,
+        recovered: b.recovered - a.recovered,
+        too_late: b.too_late - a.too_late,
+        concealed: b.concealed - a.concealed,
+        duplicates: b.duplicates - a.duplicates,
+        refused: b.refused - a.refused,
+        restarts: b.restarts - a.restarts,
+        idles: b.idles - a.idles,
+    }
+}
+
+/// The counts as JSON (the far buffer's names; `concealed` in frames).
+pub fn counts_json(c: &Counts) -> serde_json::Value {
+    serde_json::json!({
+        "received": c.received,
+        "lost": c.lost,
+        "asked": c.asked,
+        "recovered": c.recovered,
+        "too_late": c.too_late,
+        "concealed": c.concealed,
+        "duplicates": c.duplicates,
+        "refused": c.refused,
+        "restarts": c.restarts,
+        "idles": c.idles,
+    })
+}
+
+/// What a datagram was to the trial's receiver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Taken {
+    /// Audio of the sender, and what the far buffer made of it.
+    Audio(Arrival),
+    /// Not from the sender's address.
+    Other,
+    /// From the sender, not an audio datagram.
+    Malformed,
+}
+
+/// The trial's receiver (module doc), on the caller's clock.
+#[derive(Debug)]
+pub struct Trial {
+    far: FarBuffer,
+    counters: Arc<Counters>,
+    buffer_ns: i64,
+    from: IpAddr,
+    /// Where the NACKs go: the address the sender's audio last came from.
+    reply_to: Option<SocketAddr>,
+    replies: Replies,
+    ranges: Vec<Range>,
+    scratch: Vec<f64>,
+    /// The newest first send's arrival (never a resend's).
+    last_new_ns: Option<i64>,
+    /// The counts up to the stream's end (module doc of `run`): kept while
+    /// the newest first send's audio is not yet all released.
+    settled: Counts,
+    second_from: Counts,
+    pub other: u64,
+    pub malformed: u64,
+    pub nacks: u64,
+}
+
+impl Trial {
+    /// A receiver with `settings`, taking only `from`'s datagrams.
+    pub fn new(settings: Settings, from: IpAddr) -> Trial {
+        let far = FarBuffer::new(settings);
+        Trial {
+            counters: far.counters(),
+            far,
+            buffer_ns: settings.buffer_ns as i64,
+            from,
+            reply_to: None,
+            replies: Replies::default(),
+            ranges: Vec::new(),
+            scratch: vec![0.0; TAKE_CHUNK * CHANNELS],
+            last_new_ns: None,
+            settled: Counts::default(),
+            second_from: Counts::default(),
+            other: 0,
+            malformed: 0,
+            nacks: 0,
+        }
+    }
+
+    /// Takes the datagram `bytes` from `src` that came at `now_ns`.
+    pub fn on_datagram(&mut self, now_ns: i64, bytes: &[u8], src: SocketAddr) -> Taken {
+        if src.ip().to_canonical() != self.from.to_canonical() {
+            self.other += 1;
+            return Taken::Other;
+        }
+        let Ok(Packet::Audio(head, pcm)) = wire::parse(bytes) else {
+            self.malformed += 1;
+            return Taken::Malformed;
+        };
+        let arrival = self.far.on_packet(now_ns, &head, pcm);
+        if arrival != Arrival::Refused {
+            self.reply_to = Some(src);
+            if !head.resend {
+                self.last_new_ns = Some(now_ns);
+            }
+        }
+        if matches!(arrival, Arrival::Recovered | Arrival::TooLate) {
+            self.replies.replied(now_ns, head.seq);
+        }
+        Taken::Audio(arrival)
+    }
+
+    /// Releases the audio due at `now_ns` and writes the NACK due into
+    /// `out`: where it goes, or `None` when none is due.
+    pub fn tick(&mut self, now_ns: i64, out: &mut Vec<u8>) -> Option<SocketAddr> {
+        if let Due::Stream(n) = self.far.due(now_ns) {
+            for at in (0..n).step_by(TAKE_CHUNK) {
+                self.far.take((n - at).min(TAKE_CHUNK), &mut self.scratch);
+            }
+        }
+        if self
+            .last_new_ns
+            .is_some_and(|t| now_ns - t <= self.buffer_ns)
+        {
+            self.settled = self.counters.read();
+        }
+        self.replies.forget(now_ns, self.buffer_ns + IDLE_NS as i64);
+        let to = self.reply_to?;
+        let stream = self.far.due_nacks(now_ns, &mut self.ranges)?;
+        self.replies.asked(now_ns, &self.ranges);
+        wire::write_nack(out, stream, &self.ranges);
+        self.nacks += 1;
+        Some(to)
+    }
+
+    /// The counts now.
+    pub fn counts(&self) -> Counts {
+        self.counters.read()
+    }
+
+    /// The counts up to the stream's end: the newest first send's audio
+    /// released (a stream that stops runs on as silence until it is idle,
+    /// which the far buffer counts concealed; that tail is no loss).
+    pub fn settled(&self) -> Counts {
+        self.settled
+    }
+
+    /// The sequences asked and not yet answered.
+    pub fn waiting(&self) -> usize {
+        self.replies.waiting()
+    }
+
+    /// The line of second `second` (1 from the start): the counts grown in
+    /// it and its request-to-reply times; the next second starts there.
+    pub fn second(&mut self, second: u64) -> serde_json::Value {
+        let now = self.counters.read();
+        let grown = grew(&self.second_from, &now);
+        self.second_from = now;
+        serde_json::json!({
+            "second": second,
+            "counts": counts_json(&grown),
+            "reply_ns": self.replies.take_second().json(),
+        })
+    }
+
+    /// The run's last line: the counts up to the stream's end, the
+    /// concealed frames after it, and the run's request-to-reply times.
+    pub fn totals(&self, seconds: u64) -> serde_json::Value {
+        let settled = self.settled();
+        serde_json::json!({
+            "totals": true,
+            "seconds": seconds,
+            "counts": counts_json(&settled),
+            "concealed_after_end": self.counts().concealed - settled.concealed,
+            "reply_ns": self.replies.run().json(),
+            "nacks_sent": self.nacks,
+            "unanswered": self.waiting(),
+            "other_senders": self.other,
+            "malformed": self.malformed,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;
