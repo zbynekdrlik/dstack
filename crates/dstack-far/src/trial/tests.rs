@@ -625,6 +625,21 @@ fn after_a_stall_the_backlog_past_the_history_is_skipped_never_sent() {
 }
 
 #[test]
+fn a_schedule_keeping_nothing_still_sends_the_newest_datagram() {
+    // `keep` 0 is taken as 1: the newest owed datagram always goes out.
+    let mut s = Schedule::new(10, 0);
+    s.wake(0);
+    assert_eq!(
+        s.wake(due_ns(5)),
+        Wake {
+            skip: 4,
+            send: 1,
+            gap_ns: None
+        }
+    );
+}
+
+#[test]
 fn a_skip_counts_as_seen_so_the_last_datagram_is_still_sent() {
     let mut d = Dropper::new(5, 10);
     d.skip(4);
@@ -636,18 +651,15 @@ fn a_skip_counts_as_seen_so_the_last_datagram_is_still_sent() {
 }
 
 /// The dsg trial's run on the fake clock (#524): the tx held from 0.2 s
-/// to 6.4 s (and its catch-up), the rx at D = 10 ms. Before v0.6.260 the
-/// rx restarted on the burst's 6 s old first datagram and refused every
-/// later one until the end (received 3598, refused 152533 in the field).
-/// Now the tx sends only its history's worth of the backlog (the burst
-/// is 3000, the rx anchors at most 1 s back), and the rx would also go
-/// idle on refusals and start again on the live audio (that half alone is
-/// pinned by `a_stream_refused_as_too_far_ahead_goes_idle_and_starts_again`).
-#[test]
-fn a_held_sender_costs_the_stall_and_not_the_rest_of_the_run() {
+/// to 6.4 s, then its catch-up, the rx at D = 10 ms, 12 s. `keep` is the
+/// most of a backlog the tx sends (the history's 3000; the run's total
+/// stands for v0.6.259's tx, which sent all of it). Returns the catch-up
+/// burst's size, the whole run's counts and those of 9 s to 11.5 s (past
+/// the stall, before the stream's end), and what the tx skipped.
+fn held_run(keep: u64) -> (usize, Counts, Counts, u64) {
     let secs = 12;
     let total = PACKETS_PER_S * secs;
-    let mut sched = Schedule::new(total, history_len(RATE, FRAMES) as u64);
+    let mut sched = Schedule::new(total, keep);
     let mut p = Packets::new(9, RATE, FRAMES);
     let silence = vec![0.0f32; FRAMES * CHANNELS];
     // (arrival, datagram) as the tx sends them; the link takes 0.3 ms.
@@ -667,39 +679,71 @@ fn a_held_sender_costs_the_stall_and_not_the_rest_of_the_run() {
             due.max(t)
         };
     }
-    // The catch-up is one burst of the history's length, never the 18601
-    // owed.
     let burst = arrivals
         .iter()
         .filter(|(at, _)| *at == T0 + 6_400 * MS + 300_000)
         .count();
-    assert_eq!(burst, 3000);
     let mut trial = Trial::new(settings(10 * MS as u64, None, None), sender().ip());
     let mut nack = Vec::new();
     let (mut i, mut now) = (0, T0);
-    let mut late = Counts::default();
+    let (mut from, mut to) = (Counts::default(), Counts::default());
     while now < T0 + (secs as i64 + 1) * 1_000_000_000 {
         while i < arrivals.len() && arrivals[i].0 <= now {
             trial.on_datagram(arrivals[i].0, &arrivals[i].1, sender());
             i += 1;
         }
         trial.tick(now, &mut nack);
-        if now == T0 + 9 * 1_000_000_000 {
-            late = trial.counts();
+        if now == T0 + 9_000 * MS {
+            from = trial.counts();
+        }
+        if now == T0 + 11_500 * MS {
+            to = trial.counts();
         }
         now += 100_000;
     }
-    let end = trial.counts();
-    // From 9 s to the end (12 s) every datagram is taken: none refused.
-    let tail = grew(&late, &end);
-    assert_eq!(tail.refused, 0, "{}", counts_json(&tail));
-    assert!(
-        tail.received >= 3 * PACKETS_PER_S - 10,
+    (burst, trial.counts(), grew(&from, &to), sched.skipped())
+}
+
+/// The dsg trial (#524) with v0.6.260's tx: before, the rx restarted on
+/// the burst's 6 s old first datagram and refused every later one until
+/// the end (received 3598, refused 152533 in the field). The tx now sends
+/// only its history's worth of the backlog, so the rx anchors at most
+/// 1 s back and plays the live audio from then on.
+#[test]
+fn a_held_sender_costs_the_stall_and_not_the_rest_of_the_run() {
+    let (burst, run, tail, skipped) = held_run(history_len(RATE, FRAMES) as u64);
+    // 600 sent before the hold (0..200 ms), 19201 due at 6.4 s: 3000 of
+    // the 18601 owed sent in one burst, 15601 skipped.
+    assert_eq!((burst, skipped), (3000, 15_601));
+    // 9 s to 11.5 s: every datagram taken and played, nothing refused.
+    assert_eq!(
+        (tail.refused, tail.concealed),
+        (0, 0),
         "{}",
         counts_json(&tail)
     );
-    // The stall's backlog was cut to the history (3000), never 18600.
-    // 600 sent before the hold (0..200 ms), 19201 due at 6.4 s: 3000 of
-    // the 18601 owed sent, 15601 skipped.
-    assert_eq!(sched.skipped(), 15_601);
+    assert_eq!(tail.received, 7500, "{}", counts_json(&tail));
+    // One idle (the stall) and one restart (on the burst).
+    assert_eq!((run.idles, run.restarts), (1, 1), "{}", counts_json(&run));
+}
+
+/// v0.6.259's tx (its whole backlog at once) into v0.6.260's rx: the
+/// refused burst keeps the stream alive no more, so it goes idle once more
+/// and starts again on the live audio (the receiver half of #524 on the
+/// trial's whole path; the far buffer's own test is
+/// `a_stream_refused_as_too_far_ahead_goes_idle_and_starts_again`).
+#[test]
+fn the_receiver_recovers_from_a_whole_backlog_burst_too() {
+    let (burst, run, tail, skipped) = held_run(PACKETS_PER_S * 12);
+    assert_eq!((burst, skipped), (18_601, 0));
+    assert_eq!(
+        (tail.refused, tail.concealed),
+        (0, 0),
+        "{}",
+        counts_json(&tail)
+    );
+    assert_eq!(tail.received, 7500, "{}", counts_json(&tail));
+    // The stall's idle, then the refusals' idle, each followed by a
+    // restart: on the burst's 6 s old first datagram, then on live audio.
+    assert_eq!((run.idles, run.restarts), (2, 2), "{}", counts_json(&run));
 }

@@ -52,8 +52,8 @@ pub struct TxTotals {
     /// stall ([`Schedule`]).
     pub skipped: u64,
     /// Send-loop gaps above [`super::GAP_WARN_NS`], and the longest, ns.
-    pub gaps: u64,
-    pub max_gap_ns: u64,
+    pub send_gaps: u64,
+    pub max_send_gap_ns: u64,
 }
 
 impl TxTotals {
@@ -67,8 +67,8 @@ impl TxTotals {
             "unavailable": self.unavailable,
             "send_errors": self.send_errors,
             "skipped": self.skipped,
-            "send_gaps": self.gaps,
-            "max_send_gap_ns": self.max_gap_ns,
+            "send_gaps": self.send_gaps,
+            "max_send_gap_ns": self.max_send_gap_ns,
         })
     }
 }
@@ -229,18 +229,8 @@ pub fn run_tx(o: &Tx, out: &mut impl Write) -> io::Result<TxTotals> {
     let mut buf: Vec<f32> = Vec::new();
     loop {
         let w = schedule.wake(start.elapsed().as_nanos() as u64);
-        if let Some(gap_ns) = w.gap_ns {
-            // The gap ended now: its start is `gap_ns` before.
-            let now_ms = dstack::clock::realtime_ns() / 1_000_000;
-            tracing::warn!(
-                gap_ms = gap_ns as f64 / 1e6,
-                from_unix_ms = now_ms - (gap_ns / 1_000_000) as i64,
-                to_unix_ms = now_ms,
-                skipped = w.skip,
-                backlog_sent = w.send,
-                "trial tx: the send thread was held (nothing sent in the gap)"
-            );
-        }
+        // The wall clock only at a gap's end, for its log line.
+        let woke_unix_ns = w.gap_ns.map(|_| dstack::clock::realtime_ns());
         // The tone of what is sent, made before the history's lock (the
         // NACK reader answers under it).
         let first = (schedule.made() - w.send) * FRAMES as u64;
@@ -262,6 +252,19 @@ pub fn run_tx(o: &Tx, out: &mut impl Write) -> io::Result<TxTotals> {
                 }
             });
         }
+        if let (Some(gap_ns), Some(woke_unix_ns)) = (w.gap_ns, woke_unix_ns) {
+            // Logged after the catch-up went out (the write must not delay
+            // it): the gap ended at this wake, `gap_ns` after its start.
+            let now_ms = woke_unix_ns / 1_000_000;
+            tracing::warn!(
+                gap_ms = gap_ns as f64 / 1e6,
+                from_unix_ms = now_ms - (gap_ns / 1_000_000) as i64,
+                to_unix_ms = now_ms,
+                skipped = w.skip,
+                backlog_sent = w.send,
+                "trial tx: the send thread was held (no new datagram in the gap)"
+            );
+        }
         let Some(due) = schedule.next_due_ns() else {
             break;
         };
@@ -273,7 +276,7 @@ pub fn run_tx(o: &Tx, out: &mut impl Write) -> io::Result<TxTotals> {
     thread::sleep(TAIL);
     reader.stop()?;
     let r = |c: &AtomicU64| c.load(Ordering::Relaxed);
-    let (gaps, max_gap_ns) = schedule.gaps();
+    let (send_gaps, max_send_gap_ns) = schedule.gaps();
     let totals = TxTotals {
         packets: r(&stats.packets),
         dropped: dropper.dropped(),
@@ -282,8 +285,8 @@ pub fn run_tx(o: &Tx, out: &mut impl Write) -> io::Result<TxTotals> {
         unavailable: r(&stats.unavailable),
         send_errors: r(&stats.send_errors),
         skipped: schedule.skipped(),
-        gaps,
-        max_gap_ns,
+        send_gaps,
+        max_send_gap_ns,
     };
     writeln!(out, "{}", totals.json())?;
     Ok(totals)

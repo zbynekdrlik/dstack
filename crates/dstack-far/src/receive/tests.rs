@@ -594,6 +594,62 @@ fn a_release_held_past_the_ring_takes_at_most_the_ring() {
     assert_eq!(b.status(10_300 * MS).fill_ms, 0.0);
 }
 
+/// The release held (the bridge's Dante side stalled) while the sender
+/// keeps sending in real time (#524): past the ring its datagrams are
+/// refused and keep nothing alive, so idle_ns after the last one taken
+/// the stream goes idle and the next datagram starts it again on the live
+/// audio. Before v0.6.260 the refusals kept it alive and it was refused
+/// for the rest of the run.
+#[test]
+fn a_release_held_past_the_ring_starts_again_on_the_live_audio() {
+    let mut b = FarBuffer::new(Settings::default());
+    let idle = Settings::default().idle_ns as i64;
+    let step = 5 * MS;
+    let ring_packets = (b.ring_frames(RATE) / u64::from(FRAMES)) as u32;
+    // Datagrams every 5 ms, no release meanwhile: the ring's worth taken,
+    // the rest refused, until idle_ns after the last one taken.
+    let last_taken = i64::from(ring_packets - 1) * step;
+    let back = (ring_packets..)
+        .find(|&k| i64::from(k) * step > last_taken + idle)
+        .unwrap();
+    for k in 0..back {
+        let want = match k {
+            0 => Arrival::Started,
+            k if k < ring_packets => Arrival::Stored,
+            _ => Arrival::Refused,
+        };
+        assert_eq!(give(&mut b, i64::from(k) * step, k), want, "packet {k}");
+    }
+    let at = i64::from(back) * step;
+    assert_eq!(b.due(at), Due::Silence);
+    assert_eq!(b.counters().read().idles, 1);
+    assert_eq!(give(&mut b, at, back), Arrival::Started);
+    assert_eq!(b.counters().read().restarts, 1);
+    assert_eq!(give(&mut b, at + step, back + 1), Arrival::Stored);
+    let buffer = Settings::default().buffer_ns as i64;
+    let l = release(&mut b, at + buffer + MS);
+    assert_eq!(l[0], from_i16((head(back).first % 32768) as i16));
+}
+
+/// A release held less than the ring catches up with no restart: every
+/// datagram is taken meanwhile.
+#[test]
+fn a_release_held_within_the_ring_catches_up_with_no_restart() {
+    let mut b = FarBuffer::new(Settings::default());
+    let step = 5 * MS;
+    // 1 s of datagrams (200), within the ring (buffer + 1 s), no release.
+    for k in 0..200u32 {
+        assert_ne!(give(&mut b, i64::from(k) * step, k), Arrival::Refused);
+    }
+    // The release comes back: 1.3 s after the start it owes 1 s of audio.
+    let Due::Stream(n) = b.due(1_300 * MS) else {
+        panic!("not playing")
+    };
+    assert_eq!(n, 48_000);
+    let c = b.counters().read();
+    assert_eq!((c.refused, c.restarts, c.idles), (0, 0, 0));
+}
+
 #[test]
 fn an_idle_stream_gives_up_what_it_misses_and_counts_going_idle_once() {
     let mut b = FarBuffer::new(Settings::default());

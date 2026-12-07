@@ -59,8 +59,9 @@ dstack-far-trial rx --listen <ip:port> --from <ip> --buffer-ms <D>
 - **Counts** are the far buffer's: `lost` (still missing at its first ask),
   `asked` (each ask of each datagram), `recovered` (came before its first
   sample was released), `too_late`, `concealed` (frames released as
-  silence), `duplicates`, `refused` (another format, or more than the
-  buffer + 1 s ahead of the release), `restarts`, `idles`. A refused datagram
+  silence), `duplicates`, `refused` (another format, a datagram that does
+  not follow its sequence, a replaced stream's within its 1 s, or more than
+  the buffer + 1 s ahead of the release), `restarts`, `idles`. A refused datagram
   keeps no stream alive (since v0.6.260): a sender that jumped more than
   that ahead is refused until the stream goes idle (1 s) and then starts it
   again. Only `concealed`
