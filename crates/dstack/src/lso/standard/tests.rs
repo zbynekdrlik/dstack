@@ -229,3 +229,31 @@ fn the_reader_needs_both_rules_and_ignores_other_keys() {
         assert!(Standard::parse(&w.to_string()).is_err(), "{key}");
     }
 }
+
+/// The file itself says which rule wins on a keyword both name (dstack
+/// #551): an adapter entry that judges the keyword on that NIC wins over the
+/// every-NIC rules, its `absent` included. A consumer that reads only the
+/// JSON (songplayer's gate) must get the same verdict as the checkers.
+#[test]
+fn the_file_states_that_an_entry_wins_over_the_every_nic_rules() {
+    let v: serde_json::Value = serde_json::from_str(FILE).unwrap();
+    let wins = "an adapter entry that judges the same keyword on that NIC wins";
+    for (at, text) in [
+        ("fields.absent", &v["fields"]["absent"]),
+        ("fields.every_nic", &v["fields"]["every_nic"]),
+        ("fields.eee", &v["fields"]["eee"]),
+        ("every_nic.scope", &v["every_nic"]["scope"]),
+        ("eee.scope", &v["eee"]["scope"]),
+    ] {
+        let text = text.as_str().unwrap_or_else(|| panic!("{at} is no text"));
+        assert!(text.contains(wins), "{at} does not say {wins:?}: {text}");
+    }
+    assert!(
+        v["fields"]["absent"]
+            .as_str()
+            .unwrap()
+            .contains("its absent included"),
+        "fields.absent must say the entry's absent decides"
+    );
+    assert!(v["version"].as_u64().unwrap() >= 12);
+}
