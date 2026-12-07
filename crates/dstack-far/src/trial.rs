@@ -120,6 +120,12 @@ impl Dropper {
         drop
     }
 
+    /// `n` new datagrams were skipped (never made, [`Schedule`]): they
+    /// count as seen, none dropped, so the last is still the run's last.
+    pub fn skip(&mut self, n: u64) {
+        self.seen += n;
+    }
+
     /// The datagrams dropped so far.
     pub fn dropped(&self) -> u64 {
         self.dropped
@@ -510,9 +516,107 @@ pub fn due_packets(elapsed_ns: u64, total: u64) -> u64 {
     (elapsed_ns * PACKETS_PER_S / 1_000_000_000 + 1).min(total)
 }
 
-/// When datagram `k` is due after the start, ns (rounded down).
+/// When datagram `k` is due after the start, ns, rounded UP: the first
+/// ns at which [`due_packets`] counts it, so a wake at `due_ns(k)` always
+/// sends it (rounded down, a wake there sent nothing and the loop woke
+/// again at once).
 pub fn due_ns(k: u64) -> u64 {
-    k * 1_000_000_000 / PACKETS_PER_S
+    (k * 1_000_000_000).div_ceil(PACKETS_PER_S)
+}
+
+/// A send-loop gap above this is logged (WARN) and counted: the sender's
+/// thread wakes every 333 us, so a few ms is a held thread (#524: the dsg
+/// tx stopped ~6.2 s and ~1.6 s, which nothing showed).
+pub const GAP_WARN_NS: u64 = 5_000_000;
+
+/// What the send loop does at a wake ([`Schedule::wake`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wake {
+    /// Overdue datagrams left out first, never made nor sent: the part of
+    /// a backlog older than the sender's history (#524).
+    pub skip: u64,
+    /// Then this many datagrams made and sent, in order.
+    pub send: u64,
+    /// The time since the previous wake that sent, ns, when it is above
+    /// [`GAP_WARN_NS`].
+    pub gap_ns: Option<u64>,
+}
+
+/// The sender's schedule (pure, on the elapsed time since its start):
+/// datagram k is due at [`due_ns`]`(k)`; a wake sends what is due. After a
+/// stall it sends at most `keep` datagrams of the backlog (the newest: the
+/// history's length, what a NACK can still get) and skips the older ones,
+/// which no deadline can use and which, sent at once, overflowed the
+/// receiver (#524, the dsg trial: a 6 s backlog in one burst). Each gap
+/// above [`GAP_WARN_NS`] between two sending wakes is counted.
+#[derive(Debug, Clone)]
+pub struct Schedule {
+    total: u64,
+    keep: u64,
+    made: u64,
+    skipped: u64,
+    last_wake_ns: Option<u64>,
+    gaps: u64,
+    max_gap_ns: u64,
+}
+
+impl Schedule {
+    /// `total` datagrams, at most `keep` (at least 1) of a backlog sent.
+    pub fn new(total: u64, keep: u64) -> Schedule {
+        Schedule {
+            total,
+            keep: keep.max(1),
+            made: 0,
+            skipped: 0,
+            last_wake_ns: None,
+            gaps: 0,
+            max_gap_ns: 0,
+        }
+    }
+
+    /// The wake at `elapsed_ns`: what to skip and send now.
+    pub fn wake(&mut self, elapsed_ns: u64) -> Wake {
+        let due = due_packets(elapsed_ns, self.total).max(self.made);
+        let owed = due - self.made;
+        let skip = owed.saturating_sub(self.keep);
+        let send = owed - skip;
+        let mut gap_ns = None;
+        if send > 0 {
+            if let Some(last) = self.last_wake_ns {
+                let gap = elapsed_ns.saturating_sub(last);
+                if gap > GAP_WARN_NS {
+                    self.gaps += 1;
+                    self.max_gap_ns = self.max_gap_ns.max(gap);
+                    gap_ns = Some(gap);
+                }
+            }
+            self.last_wake_ns = Some(elapsed_ns);
+        }
+        self.made = due;
+        self.skipped += skip;
+        Wake { skip, send, gap_ns }
+    }
+
+    /// When the next datagram is due, ns after the start; `None` once all
+    /// are made or skipped.
+    pub fn next_due_ns(&self) -> Option<u64> {
+        (self.made < self.total).then(|| due_ns(self.made))
+    }
+
+    /// Datagrams made or skipped so far.
+    pub fn made(&self) -> u64 {
+        self.made
+    }
+
+    /// Datagrams skipped so far.
+    pub fn skipped(&self) -> u64 {
+        self.skipped
+    }
+
+    /// Gaps above [`GAP_WARN_NS`] so far, and the longest, ns.
+    pub fn gaps(&self) -> (u64, u64) {
+        (self.gaps, self.max_gap_ns)
+    }
 }
 
 /// Where the sender's NACK reader is woken to stop: its socket's own

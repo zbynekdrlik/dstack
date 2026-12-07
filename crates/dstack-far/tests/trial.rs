@@ -109,6 +109,12 @@ fn the_binary_recovers_every_dropped_datagram_on_loopback() {
     assert_eq!(sent["packets"], TX_SECONDS * 3000);
     assert_eq!(sent["dropped"], DROPS);
     assert!(sent["resent"].as_u64().unwrap() >= DROPS, "{sent}");
+    // No stall past the history on loopback: nothing skipped; the gap
+    // count and the longest gap are there (a busy runner may hold the
+    // thread a few ms).
+    assert_eq!(sent["skipped"], 0, "{sent}");
+    assert!(sent["send_gaps"].is_u64(), "{sent}");
+    assert!(sent["max_send_gap_ns"].is_u64(), "{sent}");
     let rx_out = rx.wait_with_output().unwrap();
     let rx_log = rest_of_log.join().unwrap();
     assert!(rx_out.status.success(), "{rx_out:?}\n{rx_log}");

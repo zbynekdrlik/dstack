@@ -16,10 +16,10 @@ use std::time::{Duration, Instant};
 
 use super::cli::{Rx, Tx};
 use super::{
-    Dropper, FRAMES, MAX_READ_ERRORS, PACKETS_PER_S, RATE, ReadFailure, Trial, due_ns, due_packets,
+    Dropper, FRAMES, MAX_READ_ERRORS, PACKETS_PER_S, RATE, ReadFailure, Schedule, Trial,
     read_failure, settings, wake_to,
 };
-use crate::send::{self, Packets, stream_id};
+use crate::send::{self, Packets, history_len, stream_id};
 use crate::wire;
 
 /// The sender answers NACKs this long after its last datagram.
@@ -48,6 +48,12 @@ pub struct TxTotals {
     pub resent: u64,
     pub unavailable: u64,
     pub send_errors: u64,
+    /// Overdue datagrams never sent: a backlog past the history after a
+    /// stall ([`Schedule`]).
+    pub skipped: u64,
+    /// Send-loop gaps above [`super::GAP_WARN_NS`], and the longest, ns.
+    pub gaps: u64,
+    pub max_gap_ns: u64,
 }
 
 impl TxTotals {
@@ -60,6 +66,9 @@ impl TxTotals {
             "resent": self.resent,
             "unavailable": self.unavailable,
             "send_errors": self.send_errors,
+            "skipped": self.skipped,
+            "send_gaps": self.gaps,
+            "max_send_gap_ns": self.max_gap_ns,
         })
     }
 }
@@ -186,9 +195,10 @@ fn read_nacks(
 }
 
 /// Runs the sender (`tx`): `seconds` x [`PACKETS_PER_S`] datagrams of
-/// the tone on their own schedule (the send thread sleeps until the next
-/// is due), its [`NackReader`] answering NACKs meanwhile and [`TAIL`]
-/// more. The totals line goes to `out`.
+/// the tone on their own schedule ([`Schedule`]: the send thread sleeps
+/// until the next is due; after a stall it skips the backlog older than
+/// its history and logs the gap), its [`NackReader`] answering NACKs
+/// meanwhile and [`TAIL`] more. The totals line goes to `out`.
 pub fn run_tx(o: &Tx, out: &mut impl Write) -> io::Result<TxTotals> {
     let bind = SocketAddr::new(o.bind.unwrap_or_else(|| unspecified(o.to)), 0);
     // Blocking (the reader's read waits in it); the sends are a datagram
@@ -205,6 +215,7 @@ pub fn run_tx(o: &Tx, out: &mut impl Write) -> io::Result<TxTotals> {
     };
     let total = o.seconds * PACKETS_PER_S;
     let mut dropper = Dropper::new(o.drop_every, total);
+    let mut schedule = Schedule::new(total, history_len(RATE, FRAMES) as u64);
     tracing::info!(
         to = %o.to,
         from = %socket.local_addr()?,
@@ -215,37 +226,54 @@ pub fn run_tx(o: &Tx, out: &mut impl Write) -> io::Result<TxTotals> {
     );
     let reader = NackReader::start(Arc::clone(&socket), Arc::clone(&packets), o.to)?;
     let start = Instant::now();
-    let mut made: u64 = 0;
     let mut buf: Vec<f32> = Vec::new();
-    while made < total {
-        let due = due_packets(start.elapsed().as_nanos() as u64, total);
-        if due > made {
-            let first = made * FRAMES as u64;
-            let n = ((due - made) as usize) * FRAMES;
-            buf.clear();
-            for f in 0..n {
-                let ph =
-                    std::f64::consts::TAU * TONE_HZ * (first + f as u64) as f64 / f64::from(RATE);
-                buf.push((LEVEL * ph.sin()) as f32);
-                buf.push((LEVEL * ph.cos()) as f32);
+    loop {
+        let w = schedule.wake(start.elapsed().as_nanos() as u64);
+        if let Some(gap_ns) = w.gap_ns {
+            // The gap ended now: its start is `gap_ns` before.
+            let now_ms = dstack::clock::realtime_ns() / 1_000_000;
+            tracing::warn!(
+                gap_ms = gap_ns as f64 / 1e6,
+                from_unix_ms = now_ms - (gap_ns / 1_000_000) as i64,
+                to_unix_ms = now_ms,
+                skipped = w.skip,
+                backlog_sent = w.send,
+                "trial tx: the send thread was held (nothing sent in the gap)"
+            );
+        }
+        // The tone of what is sent, made before the history's lock (the
+        // NACK reader answers under it).
+        let first = (schedule.made() - w.send) * FRAMES as u64;
+        buf.clear();
+        for f in 0..w.send as usize * FRAMES {
+            let ph = std::f64::consts::TAU * TONE_HZ * (first + f as u64) as f64 / f64::from(RATE);
+            buf.push((LEVEL * ph.sin()) as f32);
+            buf.push((LEVEL * ph.cos()) as f32);
+        }
+        {
+            let mut p = lock(&packets);
+            if w.skip > 0 {
+                p.skip(w.skip);
+                dropper.skip(w.skip);
             }
-            lock(&packets).push(&buf, |b| {
+            p.push(&buf, |b| {
                 if !dropper.drop_next() {
                     send::send_to(&socket, b, o.to, &stats);
                 }
             });
-            made = due;
         }
-        if made < total {
-            let wait = due_ns(made).saturating_sub(start.elapsed().as_nanos() as u64);
-            if wait > 0 {
-                thread::sleep(Duration::from_nanos(wait));
-            }
+        let Some(due) = schedule.next_due_ns() else {
+            break;
+        };
+        let wait = due.saturating_sub(start.elapsed().as_nanos() as u64);
+        if wait > 0 {
+            thread::sleep(Duration::from_nanos(wait));
         }
     }
     thread::sleep(TAIL);
     reader.stop()?;
     let r = |c: &AtomicU64| c.load(Ordering::Relaxed);
+    let (gaps, max_gap_ns) = schedule.gaps();
     let totals = TxTotals {
         packets: r(&stats.packets),
         dropped: dropper.dropped(),
@@ -253,6 +281,9 @@ pub fn run_tx(o: &Tx, out: &mut impl Write) -> io::Result<TxTotals> {
         resent: r(&stats.resent),
         unavailable: r(&stats.unavailable),
         send_errors: r(&stats.send_errors),
+        skipped: schedule.skipped(),
+        gaps,
+        max_gap_ns,
     };
     writeln!(out, "{}", totals.json())?;
     Ok(totals)

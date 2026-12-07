@@ -22,7 +22,8 @@ dstack-far-trial rx --listen <ip:port> --from <ip> --buffer-ms <D>
   their own schedule), then answers NACKs 1 s more, and prints one JSON
   totals line: `packets` (new datagrams, the dropped ones included),
   `dropped`, `nacks`, `resent`, `unavailable` (asked but no longer kept),
-  `send_errors`. `--drop-every N` (N >= 2) keeps every Nth new datagram for
+  `send_errors`, `skipped`, `send_gaps`, `max_send_gap_ns` (since
+  v0.6.260). `--drop-every N` (N >= 2) keeps every Nth new datagram for
   resends but does not send it (never the last one): a deterministic loss on
   the trial's own stream only. A thread of its own blocks in a read of
   the sender's socket with no timeout and answers each NACK the moment it
@@ -35,6 +36,16 @@ dstack-far-trial rx --listen <ip:port> --from <ip> --buffer-ms <D>
   (`.claude/rules/windows-waits.md`). The reader is stopped by a datagram
   the sender sends to its own address (at loopback for an unspecified
   bind).
+- **A held tx (since v0.6.260, #524).** When the send thread runs again
+  after a stall it sends at most its history's worth (3000, 1 s) of the
+  overdue datagrams, the newest, and skips the older ones (`skipped`: never
+  made nor sent, so a NACK of one is `unavailable`); v0.6.259 sent the
+  whole backlog at once (on dsg a ~6 s stall gave one burst of ~18600). Every
+  gap above 5 ms between two wakes that sent is a WARN line `trial tx: the
+  send thread was held` with `gap_ms`, `from_unix_ms`, `to_unix_ms` (UTC)
+  and what was skipped and sent after it; `send_gaps` counts them and
+  `max_send_gap_ns` is the longest. A gap is the tx's own thread: a gap the
+  rx sees with none on the tx is the network's.
 - **rx** receives from `--from` only, with the fixed deadline D (the receive
   buffer: the reserve the owner would approve). The first ask comes G after
   a gap is seen (default D/10), the asks repeat every R (default D/4). D, G
@@ -48,7 +59,11 @@ dstack-far-trial rx --listen <ip:port> --from <ip> --buffer-ms <D>
 - **Counts** are the far buffer's: `lost` (still missing at its first ask),
   `asked` (each ask of each datagram), `recovered` (came before its first
   sample was released), `too_late`, `concealed` (frames released as
-  silence), `duplicates`, `refused`, `restarts`, `idles`. Only `concealed`
+  silence), `duplicates`, `refused` (another format, or more than the
+  buffer + 1 s ahead of the release), `restarts`, `idles`. A refused datagram
+  keeps no stream alive (since v0.6.260): a sender that jumped more than
+  that ahead is refused until the stream goes idle (1 s) and then starts it
+  again. Only `concealed`
   is audio that stayed missing. A lost datagram whose original came late
   (not its resend) counts `recovered` or `too_late` and `late_originals`
   (totals), and is never timed as a reply.

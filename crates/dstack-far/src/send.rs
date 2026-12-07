@@ -148,6 +148,16 @@ impl Packets {
         }
     }
 
+    /// Leaves out the next `datagrams` datagrams (dstack #524, the trial's
+    /// sender after a stall): their sequences and frames pass with nothing
+    /// made, sent, kept or counted, so a NACK of one is unavailable. Only
+    /// between whole datagrams (nothing pending).
+    pub fn skip(&mut self, datagrams: u64) {
+        assert!(self.pending.is_empty(), "skip only between whole datagrams");
+        self.seq = self.seq.wrapping_add(datagrams as u32);
+        self.next += datagrams * self.frames as u64;
+    }
+
     /// Answers a NACK of this stream: every packet of `ranges` still kept
     /// goes to `send` again, marked as a resend; the rest is counted
     /// unavailable. Returns the packets sent again.

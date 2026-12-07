@@ -489,9 +489,11 @@ fn the_sender_s_schedule_is_3000_datagrams_a_second_from_the_start() {
     assert_eq!(due_packets(1_000_000_000, 6000), 3001);
     assert_eq!(due_packets(10_000_000_000, 6000), 6000);
     assert_eq!(due_ns(0), 0);
-    assert_eq!(due_ns(1), 333_333);
+    assert_eq!(due_ns(1), 333_334);
+    assert_eq!(due_packets(due_ns(1), 6000), 2);
+    assert_eq!(due_packets(due_ns(1) - 1, 6000), 1);
     assert_eq!(due_ns(3000), 1_000_000_000);
-    assert_eq!(due_ns(4), 1_333_333);
+    assert_eq!(due_ns(4), 1_333_334);
 }
 
 #[test]
@@ -558,4 +560,146 @@ fn the_nack_reader_is_woken_at_its_own_address_loopback_for_an_unspecified_bind(
     assert_eq!(at("10.0.0.5:4100"), "10.0.0.5:4100");
     assert_eq!(at("[fe80::1]:4100"), "[fe80::1]:4100");
     assert_eq!(at("127.0.0.1:9"), "127.0.0.1:9");
+}
+
+#[test]
+fn the_schedule_sends_each_datagram_when_due_and_counts_no_gap() {
+    let mut s = Schedule::new(4, 3000);
+    let w = |send| Wake {
+        skip: 0,
+        send,
+        gap_ns: None,
+    };
+    assert_eq!(s.wake(0), w(1));
+    assert_eq!(s.next_due_ns(), Some(due_ns(1)));
+    // Early: nothing due yet.
+    assert_eq!(s.wake(due_ns(1) - 1), w(0));
+    assert_eq!(s.wake(due_ns(1)), w(1));
+    // Two due at one wake: both sent, in one go.
+    assert_eq!(s.wake(due_ns(3)), w(2));
+    assert_eq!(s.next_due_ns(), None);
+    assert_eq!(s.wake(due_ns(9)), w(0));
+    assert_eq!((s.made(), s.skipped(), s.gaps()), (4, 0, (0, 0)));
+}
+
+#[test]
+fn a_gap_above_the_bound_is_counted_and_reported_once() {
+    let bound = GAP_WARN_NS;
+    let mut s = Schedule::new(PACKETS_PER_S * 10, 3000);
+    assert_eq!(s.wake(0).gap_ns, None);
+    // Exactly the bound since the last send: no gap.
+    assert_eq!(s.wake(bound).gap_ns, None);
+    // A wake that sends nothing neither ends nor starts a gap.
+    assert_eq!(s.wake(bound + 1).send, 0);
+    // Past the bound: counted, with its length.
+    let t = 2 * bound + 1;
+    assert_eq!(s.wake(t).gap_ns, Some(bound + 1));
+    assert_eq!(s.wake(t + 3 * bound).gap_ns, Some(3 * bound));
+    assert_eq!(s.gaps(), (2, 3 * bound));
+    assert_eq!(s.skipped(), 0);
+}
+
+#[test]
+fn after_a_stall_the_backlog_past_the_history_is_skipped_never_sent() {
+    // The dsg trial (#524): sends to 0.2 s, held to 6.4 s.
+    let keep = 3000;
+    let mut s = Schedule::new(PACKETS_PER_S * 60, keep);
+    let mut t = 0;
+    while t <= 200 * MS as u64 {
+        s.wake(t);
+        t += PERIOD as u64;
+    }
+    let before = s.made();
+    let at = 6_400 * MS as u64;
+    let w = s.wake(at);
+    let due = due_packets(at, PACKETS_PER_S * 60);
+    assert_eq!(w.send, keep);
+    assert_eq!(w.skip, due - before - keep);
+    assert!(w.gap_ns.unwrap() > 6_000 * MS as u64);
+    assert_eq!((s.made(), s.skipped()), (due, w.skip));
+    // A backlog within the history is all sent.
+    let mut s = Schedule::new(PACKETS_PER_S * 60, keep);
+    s.wake(0);
+    let w = s.wake(due_ns(keep));
+    assert_eq!((w.skip, w.send), (0, keep));
+}
+
+#[test]
+fn a_skip_counts_as_seen_so_the_last_datagram_is_still_sent() {
+    let mut d = Dropper::new(5, 10);
+    d.skip(4);
+    assert!(d.drop_next());
+    d.skip(4);
+    // The 10th: the last, never dropped.
+    assert!(!d.drop_next());
+    assert_eq!(d.dropped(), 1);
+}
+
+/// The dsg trial's run on the fake clock (#524): the tx held from 0.2 s
+/// to 6.4 s (and its catch-up), the rx at D = 10 ms. Before v0.6.260 the
+/// rx restarted on the burst's 6 s old first datagram and refused every
+/// later one until the end (received 3598, refused 152533 in the field).
+/// Now the tx sends only its history's worth of the backlog (the burst
+/// is 3000, the rx anchors at most 1 s back), and the rx would also go
+/// idle on refusals and start again on the live audio (that half alone is
+/// pinned by `a_stream_refused_as_too_far_ahead_goes_idle_and_starts_again`).
+#[test]
+fn a_held_sender_costs_the_stall_and_not_the_rest_of_the_run() {
+    let secs = 12;
+    let total = PACKETS_PER_S * secs;
+    let mut sched = Schedule::new(total, history_len(RATE, FRAMES) as u64);
+    let mut p = Packets::new(9, RATE, FRAMES);
+    let silence = vec![0.0f32; FRAMES * CHANNELS];
+    // (arrival, datagram) as the tx sends them; the link takes 0.3 ms.
+    let mut arrivals: Vec<(i64, Vec<u8>)> = Vec::new();
+    let mut t: u64 = 0;
+    while let Some(due) = sched.next_due_ns() {
+        let w = sched.wake(t);
+        p.skip(w.skip);
+        for _ in 0..w.send {
+            p.push(&silence, |b| {
+                arrivals.push((T0 + t as i64 + 300_000, b.to_vec()))
+            });
+        }
+        t = if (200 * MS as u64..6_400 * MS as u64).contains(&due) {
+            6_400 * MS as u64
+        } else {
+            due.max(t)
+        };
+    }
+    // The catch-up is one burst of the history's length, never the 18601
+    // owed.
+    let burst = arrivals
+        .iter()
+        .filter(|(at, _)| *at == T0 + 6_400 * MS + 300_000)
+        .count();
+    assert_eq!(burst, 3000);
+    let mut trial = Trial::new(settings(10 * MS as u64, None, None), sender().ip());
+    let mut nack = Vec::new();
+    let (mut i, mut now) = (0, T0);
+    let mut late = Counts::default();
+    while now < T0 + (secs as i64 + 1) * 1_000_000_000 {
+        while i < arrivals.len() && arrivals[i].0 <= now {
+            trial.on_datagram(arrivals[i].0, &arrivals[i].1, sender());
+            i += 1;
+        }
+        trial.tick(now, &mut nack);
+        if now == T0 + 9 * 1_000_000_000 {
+            late = trial.counts();
+        }
+        now += 100_000;
+    }
+    let end = trial.counts();
+    // From 9 s to the end (12 s) every datagram is taken: none refused.
+    let tail = grew(&late, &end);
+    assert_eq!(tail.refused, 0, "{}", counts_json(&tail));
+    assert!(
+        tail.received >= 3 * PACKETS_PER_S - 10,
+        "{}",
+        counts_json(&tail)
+    );
+    // The stall's backlog was cut to the history (3000), never 18600.
+    // 600 sent before the hold (0..200 ms), 19201 due at 6.4 s: 3000 of
+    // the 18601 owed sent, 15601 skipped.
+    assert_eq!(sched.skipped(), 15_601);
 }
