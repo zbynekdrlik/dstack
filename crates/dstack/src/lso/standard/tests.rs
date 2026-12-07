@@ -259,11 +259,10 @@ fn the_file_states_how_an_entry_meets_the_every_nic_rules() {
     }
     let absent = text("fields.absent", &v["fields"]["absent"]);
     assert!(absent.contains(decides), "fields.absent: {absent}");
-    for wrong in [&v["fields"]["eee"], &v["eee"]["scope"]] {
-        assert!(
-            !text("eee", wrong).contains("wins"),
-            "eee never skips an entry keyword"
-        );
-    }
+    let evidence = text("every_nic.evidence", &v["every_nic"]["evidence"]);
+    assert!(
+        evidence.contains("Version 12 (dstack #551") && evidence.contains(decides),
+        "every_nic.evidence must record version 12: {evidence}"
+    );
     assert!(v["version"].as_u64().unwrap() >= 12);
 }
