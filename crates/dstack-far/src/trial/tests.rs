@@ -489,9 +489,11 @@ fn the_sender_s_schedule_is_3000_datagrams_a_second_from_the_start() {
     assert_eq!(due_packets(1_000_000_000, 6000), 3001);
     assert_eq!(due_packets(10_000_000_000, 6000), 6000);
     assert_eq!(due_ns(0), 0);
-    assert_eq!(due_ns(1), 333_333);
+    assert_eq!(due_ns(1), 333_334);
+    assert_eq!(due_packets(due_ns(1), 6000), 2);
+    assert_eq!(due_packets(due_ns(1) - 1, 6000), 1);
     assert_eq!(due_ns(3000), 1_000_000_000);
-    assert_eq!(due_ns(4), 1_333_333);
+    assert_eq!(due_ns(4), 1_333_334);
 }
 
 #[test]
@@ -558,4 +560,190 @@ fn the_nack_reader_is_woken_at_its_own_address_loopback_for_an_unspecified_bind(
     assert_eq!(at("10.0.0.5:4100"), "10.0.0.5:4100");
     assert_eq!(at("[fe80::1]:4100"), "[fe80::1]:4100");
     assert_eq!(at("127.0.0.1:9"), "127.0.0.1:9");
+}
+
+#[test]
+fn the_schedule_sends_each_datagram_when_due_and_counts_no_gap() {
+    let mut s = Schedule::new(4, 3000);
+    let w = |send| Wake {
+        skip: 0,
+        send,
+        gap_ns: None,
+    };
+    assert_eq!(s.wake(0), w(1));
+    assert_eq!(s.next_due_ns(), Some(due_ns(1)));
+    // Early: nothing due yet.
+    assert_eq!(s.wake(due_ns(1) - 1), w(0));
+    assert_eq!(s.wake(due_ns(1)), w(1));
+    // Two due at one wake: both sent, in one go.
+    assert_eq!(s.wake(due_ns(3)), w(2));
+    assert_eq!(s.next_due_ns(), None);
+    assert_eq!(s.wake(due_ns(9)), w(0));
+    assert_eq!((s.made(), s.skipped(), s.gaps()), (4, 0, (0, 0)));
+}
+
+#[test]
+fn a_gap_above_the_bound_is_counted_and_reported_once() {
+    let bound = GAP_WARN_NS;
+    let mut s = Schedule::new(PACKETS_PER_S * 10, 3000);
+    assert_eq!(s.wake(0).gap_ns, None);
+    // Exactly the bound since the last send: no gap.
+    assert_eq!(s.wake(bound).gap_ns, None);
+    // A wake that sends nothing neither ends nor starts a gap.
+    assert_eq!(s.wake(bound + 1).send, 0);
+    // Past the bound: counted, with its length.
+    let t = 2 * bound + 1;
+    assert_eq!(s.wake(t).gap_ns, Some(bound + 1));
+    assert_eq!(s.wake(t + 3 * bound).gap_ns, Some(3 * bound));
+    assert_eq!(s.gaps(), (2, 3 * bound));
+    assert_eq!(s.skipped(), 0);
+}
+
+#[test]
+fn after_a_stall_the_backlog_past_the_history_is_skipped_never_sent() {
+    // The dsg trial (#524): sends to 0.2 s, held to 6.4 s.
+    let keep = 3000;
+    let mut s = Schedule::new(PACKETS_PER_S * 60, keep);
+    let mut t = 0;
+    while t <= 200 * MS as u64 {
+        s.wake(t);
+        t += PERIOD as u64;
+    }
+    let before = s.made();
+    let at = 6_400 * MS as u64;
+    let w = s.wake(at);
+    let due = due_packets(at, PACKETS_PER_S * 60);
+    assert_eq!(w.send, keep);
+    assert_eq!(w.skip, due - before - keep);
+    assert!(w.gap_ns.unwrap() > 6_000 * MS as u64);
+    assert_eq!((s.made(), s.skipped()), (due, w.skip));
+    // A backlog within the history is all sent.
+    let mut s = Schedule::new(PACKETS_PER_S * 60, keep);
+    s.wake(0);
+    let w = s.wake(due_ns(keep));
+    assert_eq!((w.skip, w.send), (0, keep));
+}
+
+#[test]
+fn a_schedule_keeping_nothing_still_sends_the_newest_datagram() {
+    // `keep` 0 is taken as 1: the newest owed datagram always goes out.
+    let mut s = Schedule::new(10, 0);
+    s.wake(0);
+    assert_eq!(
+        s.wake(due_ns(5)),
+        Wake {
+            skip: 4,
+            send: 1,
+            gap_ns: None
+        }
+    );
+}
+
+#[test]
+fn a_skip_counts_as_seen_so_the_last_datagram_is_still_sent() {
+    let mut d = Dropper::new(5, 10);
+    d.skip(4);
+    assert!(d.drop_next());
+    d.skip(4);
+    // The 10th: the last, never dropped.
+    assert!(!d.drop_next());
+    assert_eq!(d.dropped(), 1);
+}
+
+/// The dsg trial's run on the fake clock (#524): the tx held from 0.2 s
+/// to 6.4 s, then its catch-up, the rx at D = 10 ms, 12 s. `keep` is the
+/// most of a backlog the tx sends (the history's 3000; the run's total
+/// stands for v0.6.259's tx, which sent all of it). Returns the catch-up
+/// burst's size, the whole run's counts and those of 9 s to 11.5 s (past
+/// the stall, before the stream's end), and what the tx skipped.
+fn held_run(keep: u64) -> (usize, Counts, Counts, u64) {
+    let secs = 12;
+    let total = PACKETS_PER_S * secs;
+    let mut sched = Schedule::new(total, keep);
+    let mut p = Packets::new(9, RATE, FRAMES);
+    let silence = vec![0.0f32; FRAMES * CHANNELS];
+    // (arrival, datagram) as the tx sends them; the link takes 0.3 ms.
+    let mut arrivals: Vec<(i64, Vec<u8>)> = Vec::new();
+    let mut t: u64 = 0;
+    while let Some(due) = sched.next_due_ns() {
+        let w = sched.wake(t);
+        p.skip(w.skip);
+        for _ in 0..w.send {
+            p.push(&silence, |b| {
+                arrivals.push((T0 + t as i64 + 300_000, b.to_vec()))
+            });
+        }
+        t = if (200 * MS as u64..6_400 * MS as u64).contains(&due) {
+            6_400 * MS as u64
+        } else {
+            due.max(t)
+        };
+    }
+    let burst = arrivals
+        .iter()
+        .filter(|(at, _)| *at == T0 + 6_400 * MS + 300_000)
+        .count();
+    let mut trial = Trial::new(settings(10 * MS as u64, None, None), sender().ip());
+    let mut nack = Vec::new();
+    let (mut i, mut now) = (0, T0);
+    let (mut from, mut to) = (Counts::default(), Counts::default());
+    while now < T0 + (secs as i64 + 1) * 1_000_000_000 {
+        while i < arrivals.len() && arrivals[i].0 <= now {
+            trial.on_datagram(arrivals[i].0, &arrivals[i].1, sender());
+            i += 1;
+        }
+        trial.tick(now, &mut nack);
+        if now == T0 + 9_000 * MS {
+            from = trial.counts();
+        }
+        if now == T0 + 11_500 * MS {
+            to = trial.counts();
+        }
+        now += 100_000;
+    }
+    (burst, trial.counts(), grew(&from, &to), sched.skipped())
+}
+
+/// The dsg trial (#524) with v0.6.260's tx: before, the rx restarted on
+/// the burst's 6 s old first datagram and refused every later one until
+/// the end (received 3598, refused 152533 in the field). The tx now sends
+/// only its history's worth of the backlog, so the rx anchors at most
+/// 1 s back and plays the live audio from then on.
+#[test]
+fn a_held_sender_costs_the_stall_and_not_the_rest_of_the_run() {
+    let (burst, run, tail, skipped) = held_run(history_len(RATE, FRAMES) as u64);
+    // 600 sent before the hold (0..200 ms), 19201 due at 6.4 s: 3000 of
+    // the 18601 owed sent in one burst, 15601 skipped.
+    assert_eq!((burst, skipped), (3000, 15_601));
+    // 9 s to 11.5 s: every datagram taken and played, nothing refused.
+    assert_eq!(
+        (tail.refused, tail.concealed),
+        (0, 0),
+        "{}",
+        counts_json(&tail)
+    );
+    assert_eq!(tail.received, 7500, "{}", counts_json(&tail));
+    // One idle (the stall) and one restart (on the burst).
+    assert_eq!((run.idles, run.restarts), (1, 1), "{}", counts_json(&run));
+}
+
+/// v0.6.259's tx (its whole backlog at once) into v0.6.260's rx: the
+/// refused burst keeps the stream alive no more, so it goes idle once more
+/// and starts again on the live audio (the receiver half of #524 on the
+/// trial's whole path; the far buffer's own test is
+/// `a_stream_refused_as_too_far_ahead_goes_idle_and_starts_again`).
+#[test]
+fn the_receiver_recovers_from_a_whole_backlog_burst_too() {
+    let (burst, run, tail, skipped) = held_run(PACKETS_PER_S * 12);
+    assert_eq!((burst, skipped), (18_601, 0));
+    assert_eq!(
+        (tail.refused, tail.concealed),
+        (0, 0),
+        "{}",
+        counts_json(&tail)
+    );
+    assert_eq!(tail.received, 7500, "{}", counts_json(&tail));
+    // The stall's idle, then the refusals' idle, each followed by a
+    // restart: on the burst's 6 s old first datagram, then on live audio.
+    assert_eq!((run.idles, run.restarts), (2, 2), "{}", counts_json(&run));
 }

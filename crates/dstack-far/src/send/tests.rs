@@ -293,3 +293,33 @@ fn answer_ignores_another_address_another_stream_and_no_nack() {
     assert_eq!(sent, 1);
     assert_eq!(p.stats().nacks.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn a_skip_passes_its_sequences_and_frames_and_keeps_none_of_them() {
+    let mut p = Packets::new(9, 48_000, 2);
+    let mut out = Vec::new();
+    p.push(&frames(4, 0), |b| out.push(b.to_vec()));
+    p.skip(3);
+    p.push(&frames(2, 10), |b| out.push(b.to_vec()));
+    let h = heads(&out);
+    assert_eq!(
+        h.iter().map(|a| (a.seq, a.first)).collect::<Vec<_>>(),
+        [(0, 0), (1, 2), (5, 10)]
+    );
+    assert_eq!(p.written(), 12);
+    assert_eq!(p.stats().packets.load(Ordering::Relaxed), 3);
+    // A skipped sequence is unavailable; a sent one is resent.
+    let ranges = [Range { first: 1, count: 4 }];
+    let mut again = Vec::new();
+    assert_eq!(p.resend(ranges.into_iter(), |b| again.push(b.to_vec())), 1);
+    assert_eq!(heads(&again)[0].seq, 1);
+    assert_eq!(p.stats().unavailable.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+#[should_panic(expected = "skip only between whole datagrams")]
+fn a_skip_within_a_datagram_is_refused() {
+    let mut p = Packets::new(9, 48_000, 2);
+    p.push(&frames(1, 0), |_| {});
+    p.skip(1);
+}
