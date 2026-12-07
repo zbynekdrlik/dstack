@@ -117,6 +117,22 @@ A notebook with no Dante leg (Wi-Fi) sends with `dsend --bridge <host:port>` to 
 - **dsend's default state folder:** never `--state` elsewhere. dtray reads the far status (`<name>.far.json`) only in `%LOCALAPPDATA%\dstack\dsend\`.
 - **dsend's own output**, installed as in the section above and renamed "Dante" (Sound settings' rename, or the endpoint's `PKEY_Device_DeviceDesc`), so Windows lists "Dante (dsend)". Set it as Windows' default output, and run dsend with `--output dsend`. Then nothing plays from the notebook, and picking its speakers plays locally only. A real speaker's loopback plays twice (the notebook and Dante). Muting that speaker silences its loopback too, and a VB-Audio Matrix VAIO endpoint's loopback is silence as well (both read -126 dBFS at the bridge).
 - **Started at logon in the user's session** (a scheduled task, the logged-on user, `Interactive`): WASAPI loopback needs the user's audio session.
+- **On battery too** (#543, marek-nb 7.12.2026): Task Scheduler's defaults are `DisallowStartIfOnBatteries=True` and `StopIfGoingOnBatteries=True`, so a notebook that goes on battery stops the task's dsend (last result `0x8007042B`) and never starts it there. Register every `dsend-far*` task, and any task that starts dtray (a one-shot start in the user's session after a remote install; the HKCU Run entry of `dtray-cli --autostart on` has no battery condition), with these settings; the main `dsend-far` task also restarts on failure:
+
+  ```powershell
+  # every other dsend-far* task and a dtray start task
+  $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0
+  # the main dsend-far task: the same, and a restart on failure every minute
+  $main = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0 -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
+  Register-ScheduledTask dsend-far -Action $action -Trigger $trigger -Principal $principal -Settings $main
+  # an existing task: Set-ScheduledTask dsend-far -Settings $main
+  ```
+
+  Read it back (expected `False`, `False`, `999`):
+
+  ```powershell
+  (Get-ScheduledTask dsend-far).Settings | select DisallowStartIfOnBatteries,StopIfGoingOnBatteries,RestartCount
+  ```
 
 The bridge's Dante side runs at the network's rate, 96 kHz, by default since v0.6.257. Before it, it ran at 48 kHz and could not be subscribed to a 96 kHz receiver.
 
