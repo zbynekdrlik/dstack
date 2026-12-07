@@ -29,6 +29,14 @@ tracing = "0.1"
 # line, built on every OS); the status's size bound (dstack::ctl::app_object).
 # Already built through dlink.
 dstack = { path = "../dstack" }
+# Far mode (dstack #543): the far sender's transport (its `Sender`, the
+# wire's stereo).
+dstack-far = { path = "../dstack-far" }
+
+[dev-dependencies]
+# The far status file in tests, and the far path's state files (already in
+# the lockfile).
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 # The captured output (WASAPI loopback), as dlisten's output (RustAudio,

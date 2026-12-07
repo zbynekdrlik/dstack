@@ -47,6 +47,15 @@ the network's rate and clock. Windows only (WASAPI loopback).
                               device on this PC holds Dante's defaults
   --process-id <n>            the device's process id, with --ports
   --state <file>              where Dante Controller's settings are kept
+  --bridge <host:port>        far mode (a PC with no Dante leg, e.g. on
+                              Wi-Fi): no Dante device; the capture goes
+                              at its own rate over routed IP to the far
+                              bridge at <host:port> (dcontroller gives
+                              it), which plays it into Dante. --ip or
+                              --iface names the address it sends from
+                              (default: the default route's); the Dante
+                              flags (--rate, the latencies, --app-buffer-ms,
+                              --ports, --process-id) are refused with it
   --version, -V               the version
   --help, -h                  this text
 
@@ -55,7 +64,8 @@ chooses the output to capture, remembered for the next start; --output
 wins). Subscribe a receiver to <host>-dsend's L and R in Dante Controller.
 The status is also logged every 10 s, to stderr and to <state file>.log;
 a start, and a log past 10 MiB, moves it to <state file>.log.1 (the older
-ones up to .log.3). Ctrl+C stops it.";
+ones up to .log.3). Ctrl+C stops it. In far mode the status is also
+written once a second to <state file>.far.json, which dtray shows.";
 
 /// The network's rate unless `--rate`.
 pub const RATE: u32 = 96_000;
@@ -70,6 +80,22 @@ const VALUE_FLAGS: [&str; 11] = SHARED_FLAGS;
 
 /// dsend's own flag (dstack #480): the Dante latency P, ms.
 pub const LATENCY_FLAG: &str = "--latency-ms";
+
+/// dsend's own flag (dstack #543): far mode, the far bridge's
+/// `<host:port>`.
+pub const BRIDGE_FLAG: &str = "--bridge";
+
+/// The flags that only set the Dante device, refused in far mode
+/// ([`far_check`]).
+pub const DANTE_ONLY: [&str; 7] = [
+    "--rate",
+    LATENCY_FLAG,
+    "--network-latency-ms",
+    "--receive-buffer-ms",
+    "--app-buffer-ms",
+    "--ports",
+    "--process-id",
+];
 
 /// What a run is given.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +114,9 @@ pub struct Options {
     pub ports: Option<Ports>,
     pub process_id: Option<u16>,
     pub state: Option<PathBuf>,
+    /// Far mode (dstack #543): the far bridge's `<host:port>`, checked by
+    /// [`bridge_parts`]; None: a Dante device.
+    pub bridge: Option<String>,
 }
 
 impl Options {
@@ -111,7 +140,8 @@ impl Options {
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    Run(Options),
+    /// A run (boxed: the options are far larger than the other variants).
+    Run(Box<Options>),
     ListOutputs,
     Help,
     Version,
@@ -129,8 +159,10 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         ports: None,
         process_id: None,
         state: None,
+        bridge: None,
     };
     let mut list = false;
+    let mut dante_flags: Vec<&str> = Vec::new();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let flag = arg.as_str();
@@ -143,9 +175,18 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             }
             _ => {}
         }
+        if DANTE_ONLY.contains(&flag) {
+            dante_flags.push(flag);
+        }
         if flag == LATENCY_FLAG {
             let value = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
             o.latency_ns = Some(latency_ms(flag, value)?);
+            continue;
+        }
+        if flag == BRIDGE_FLAG {
+            let value = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
+            bridge_parts(value)?;
+            o.bridge = Some(value.clone());
             continue;
         }
         if !VALUE_FLAGS.contains(&flag) {
@@ -158,11 +199,45 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         }
     }
     latency_check(o.latency, o.latency_ns)?;
+    far_check(o.bridge.is_some(), &dante_flags)?;
     Ok(if list {
         Command::ListOutputs
     } else {
-        Command::Run(o)
+        Command::Run(Box::new(o))
     })
+}
+
+/// The host and port of `--bridge`'s `<host:port>` (dstack #543): the host
+/// a name or an IPv4 address (the stream is sent from an IPv4 address, so
+/// an IPv6 one is refused), the port 1 to 65535. The host is looked up at
+/// the start, not here.
+pub fn bridge_parts(value: &str) -> Result<(&str, u16), String> {
+    let bad = || format!("{BRIDGE_FLAG} {value:?}: give <host:port>, e.g. 192.0.2.10:7000");
+    let (host, port) = value.rsplit_once(':').ok_or_else(bad)?;
+    if host.contains([':', '[', ']']) {
+        return Err(format!(
+            "{BRIDGE_FLAG} {value:?}: an IPv6 bridge cannot be reached (the stream is sent from IPv4): give <host:port> with an IPv4 address or a name"
+        ));
+    }
+    if host.is_empty() || host.chars().any(char::is_whitespace) {
+        return Err(bad());
+    }
+    match port.parse::<u16>() {
+        Ok(p) if p != 0 => Ok((host, p)),
+        _ => Err(bad()),
+    }
+}
+
+/// Whether the flags agree with far mode (dstack #543): with `--bridge`
+/// (`far`) dsend makes no Dante device, so a flag that only sets one
+/// (`given`, of [`DANTE_ONLY`]) is refused, naming it.
+pub fn far_check(far: bool, given: &[&str]) -> Result<(), String> {
+    match given.first() {
+        Some(flag) if far => Err(format!(
+            "{flag} sets the Dante device, which {BRIDGE_FLAG} (far mode) does not make"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Whether this OS can capture an output's sound: Windows only (WASAPI
