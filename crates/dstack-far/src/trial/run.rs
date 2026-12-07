@@ -116,7 +116,7 @@ impl NackReader {
 
     /// Stops the reader: sets its flag and sends a datagram to the
     /// socket's own address ([`wake_to`]), which ends its read; again
-    /// every [`WAKE_AGAIN`] until the thread ended. Its error, if its
+    /// every millisecond until the thread ended. Its error, if its
     /// reads failed [`MAX_READ_ERRORS`] times in a row.
     pub fn stop(self) -> io::Result<()> {
         self.stop.store(true, Ordering::Release);
