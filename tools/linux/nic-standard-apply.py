@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Sets a Linux PC's NICs to dstack's NIC standard (dstack #465, version 11).
+
+The checker's sibling (`nic-standard-check.py`, imported, never copied): the
+same standard file, the same wired-NIC walk, the same reads. It sets what
+the checker judges and a tool can set:
+
+- `eee` on every wired NIC, up or down, any vendor: `ethtool --set-eee
+  <nic> eee off`;
+- `every_nic`'s pause on every wired NIC: `ethtool -A <nic> autoneg off rx
+  off tx off`. A NIC named `--no-dante IFACE` (no Dante leg) keeps a pause
+  it autonegotiated ("Autonegotiate: on"); a forced one is turned off there
+  too;
+- each matching Realtek Linux entry's settable values in this profile:
+  `ring:rx|tx` (`ethtool -G`), `coalesce:rx-usecs|tx-usecs` (`ethtool -C`),
+  `usb:power/control` and `pci:power/control` (the NIC's own sysfs node) and
+  `usbcore:no_lpm` (usbcore's `quirks` parameter; it acts at the device's
+  next enumeration, and a boot keeps it only from the kernel command line,
+  `usbcore.quirks=<vid>:<pid>:k`).
+
+A value is changed only when it differs from the standard. A value with
+status `report`, or of another profile, is never set; the entry's other
+values (offload features, link, driver, firmware) are printed as INFO when
+they differ and left alone: run the checker for the whole verdict.
+
+Every change prints its before value and, read back after it, its after
+value. The exit status is 1 when a read-back differs, a command fails (the
+run stops there: nothing after it is changed), a value to set cannot be
+read, its standard names several values (r8152's coalescing: 15 us on one
+driver, 15000 ns on the other), or a named interface or a Realtek chip has
+no entry to set from; 2 when the standard cannot be read; else 0.
+
+`ethtool -A`, `-G`, `-C` and `--set-eee` can renegotiate or reset the link
+(an atlantic NIC once dropped off the network for ~8 s on a ring change, and
+`ethtool -C` restarts a running r8152's MAC): `--dry-run` prints the plan,
+with that warning on each such change, and changes nothing. A real run needs
+root.
+
+    python3 -I nic-standard-apply.py [--standard PATH|URL] [--profile normal|low_latency] [--all]
+        [--no-dante IFACE ...] [--dry-run] [IFACE ...]
+
+`--all` also sets the Realtek values of NICs that are down; IFACEs limit the
+Realtek pass to those interfaces (eee and pause hold for every wired NIC).
+"""
+
+import argparse
+import importlib.util
+import os
+import subprocess
+import sys
+from dataclasses import dataclass
+from typing import Callable, Tuple
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load_checker():
+    """The checker module (hyphenated file name, so by path)."""
+    spec = importlib.util.spec_from_file_location("nic_standard_check", os.path.join(HERE, "nic-standard-check.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+nsc = _load_checker()
+
+# The ethtool option and parameter that set each value.
+ETHTOOL_SETS = {
+    "ring:rx": ("-G", "rx"),
+    "ring:tx": ("-G", "tx"),
+    "coalesce:rx-usecs": ("-C", "rx-usecs"),
+    "coalesce:tx-usecs": ("-C", "tx-usecs"),
+}
+POWER_KEYS = ("usb:power/control", "pci:power/control")
+NO_LPM_KEY = "usbcore:no_lpm"
+# Set by the every-NIC passes (eee, pause), not again from an entry: an
+# entry's value for them expects only the rules' passing values.
+RULE_KEYS = ("eee:status", "pause:rx", "pause:tx", "pause:autonegotiate")
+LINK_RESET_NOTE = (
+    "may renegotiate or reset the link for a few seconds (an atlantic NIC once dropped off "
+    "the network on a ring change; ethtool -C restarts a running r8152's MAC)"
+)
+
+
+class ApplyError(Exception):
+    """A set command or a sysfs write failed: the run stops."""
+
+
+@dataclass
+class Change:
+    """One value to set: `apply` sets it, `read_back` reads it again and
+    says whether it now holds."""
+
+    iface: str
+    key: str
+    before: str
+    target: str
+    action: str
+    apply: Callable[[], None]
+    read_back: Callable[[], Tuple[str, bool]]
+    resets_link: bool
+
+
+# --------------------------------------------------------------- doing
+
+
+def execute(args):
+    """Runs a set command; any failure raises ApplyError (never ignored)."""
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ApplyError(f"{' '.join(args)} did not run: {e}") from e
+    if r.returncode != 0:
+        raise ApplyError(f"{' '.join(args)} exited {r.returncode}: {r.stderr.strip()}")
+
+
+def write_file(path, value):
+    """Writes a sysfs value; a failure raises ApplyError."""
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(value)
+    except OSError as e:
+        raise ApplyError(f"cannot write {value} to {path}: {e}") from e
+
+
+def with_no_lpm(quirks, ident, on):
+    """usbcore's `quirks` (`vid:pid:flags,...`) with the NO_LPM flag `k` of
+    the USB device `ident` set (`on`) or cleared, every other entry kept."""
+    items = [x.strip() for x in quirks.split(",") if x.strip()]
+    out = []
+    found = False
+    for item in items:
+        parts = item.split(":")
+        if len(parts) == 3 and f"{parts[0]}:{parts[1]}".lower() == ident:
+            found = True
+            flags = parts[2].replace("k", "").replace("K", "") + ("k" if on else "")
+            if flags:
+                out.append(f"{parts[0]}:{parts[1]}:{flags}")
+            continue
+        out.append(item)
+    if on and not found:
+        out.append(f"{ident}:k")
+    return ",".join(out)
+
+
+# ------------------------------------------------------------ planning
+
+
+class Plan:
+    """What a run changes (`changes`), cannot do (`problems`, each a FAIL)
+    and leaves alone on purpose (`notes`, INFO)."""
+
+    def __init__(self):
+        self.changes = []
+        self.problems = []
+        self.notes = []
+
+
+def plan_eee(plan, rule, iface, sysfs):
+    """EEE off on a wired NIC whose EEE reads enabled."""
+    driver = nsc.nic_driver(iface, sysfs)
+
+    def judge():
+        return nsc.judge_eee_linux(rule, nsc.run(["ethtool", "--show-eee", iface], with_stderr=True), driver)
+
+    row = judge()
+    if row[0] == "PASS":
+        return
+    if row[3] == "(unreadable)":
+        plan.problems.append(f"FAIL  {iface}  eee:status  unreadable: not set")
+        return
+    args = ["ethtool", "--set-eee", iface, "eee", "off"]
+
+    def read_back():
+        after = judge()
+        return after[3], after[0] == "PASS"
+
+    plan.changes.append(
+        Change(iface, "eee:status", row[3], "disabled", " ".join(args), lambda: execute(args), read_back, True)
+    )
+
+
+def _pause_shown(facts):
+    return " ".join(f"{k} {facts.get('pause:' + k, '(absent)')}" for k in ("autonegotiate", "rx", "tx"))
+
+
+def plan_pause(plan, rule, iface, no_dante, sysfs):
+    """Pause off on a wired NIC whose pause fails the every-NIC rule; on a
+    `--no-dante` NIC an autonegotiated pause is kept (INFO)."""
+    driver = nsc.nic_driver(iface, sysfs)
+
+    def judge():
+        text = nsc.run(["ethtool", "-a", iface], with_stderr=True)
+        facts = nsc.parse_pause(text)
+        rows = nsc.judge_every_nic_linux(rule, text, driver)
+        if iface in no_dante:
+            rows = [nsc.no_dante_pause(rule, r, facts) for r in rows]
+        return facts, rows
+
+    facts, rows = judge()
+    if any(r[0] == "FAIL" and r[3] == "(unreadable)" for r in rows):
+        plan.problems.append(f"FAIL  {iface}  pause  unreadable: not set")
+        return
+    if not any(r[0] == "FAIL" for r in rows):
+        if any(r[0] == "INFO" for r in rows):
+            plan.notes.append(f"INFO  {iface}  pause  kept: {_pause_shown(facts)} (no Dante leg: negotiated with the link partner)")
+        return
+    args = ["ethtool", "-A", iface, "autoneg", "off", "rx", "off", "tx", "off"]
+
+    def read_back():
+        after, after_rows = judge()
+        return _pause_shown(after), not any(r[0] == "FAIL" for r in after_rows)
+
+    plan.changes.append(
+        Change(iface, "pause", _pause_shown(facts), "autonegotiate off rx off tx off", " ".join(args), lambda: execute(args), read_back, True)
+    )
+
+
+def _setter(spec, iface, ids, target, sysfs, quirks_path):
+    """(action, apply, read, resets_link) for a settable key, or None."""
+    key = spec["key"]
+    bus, ident = ids
+    if key in ETHTOOL_SETS:
+        option, param = ETHTOOL_SETS[key]
+        args = ["ethtool", option, iface, param, target]
+        parse, read_opt = (nsc.parse_ring, "-g") if option == "-G" else (nsc.parse_coalesce, "-c")
+        return " ".join(args), lambda: execute(args), lambda: parse(nsc.run(["ethtool", read_opt, iface])).get(key), True
+    if key == f"{bus}:power/control" and key in POWER_KEYS:
+        path = nsc.power_node(iface, bus, sysfs)
+        return f"write {target} to {path}", lambda: write_file(path, target), lambda: nsc._read(path), False
+    if key == NO_LPM_KEY and bus == "usb":
+
+        def apply():
+            write_file(quirks_path, with_no_lpm(nsc._read(quirks_path) or "", ident, target == "on"))
+
+        def read():
+            quirks = nsc._read(quirks_path)
+            return None if quirks is None else nsc.parse_no_lpm(quirks, ident)[NO_LPM_KEY]
+
+        return f"set the k flag of {ident} in {quirks_path} (acts at the next enumeration)", apply, read, False
+    return None
+
+
+def plan_entry(plan, entry, iface, ids, facts, profile, sysfs, quirks_path):
+    """Each settable value of the NIC's Realtek entry that differs."""
+    for spec in entry["values"]:
+        key = spec["key"]
+        if spec.get("status", "settled") == "report" or spec.get("profile", "normal") not in ("normal", profile):
+            continue
+        if key in RULE_KEYS or (key in nsc.LINK_STATE_KEYS and nsc.no_link(facts)):
+            continue
+        actual = facts.get(key)
+        if actual is not None and nsc.holds(spec, actual):
+            continue
+        shown = "(absent)" if actual is None else actual
+        expected = nsc.as_list(spec["expected"])
+        setter = _setter(spec, iface, ids, expected[0], sysfs, quirks_path)
+        if setter is None:
+            plan.notes.append(f"INFO  {iface}  {key}  expected={'|'.join(expected)}  actual={shown}  (not set by this tool)")
+            continue
+        if actual is None:
+            plan.problems.append(f"FAIL  {iface}  {key}  unreadable: not set")
+            continue
+        if len(expected) > 1:
+            plan.problems.append(f"FAIL  {iface}  {key}  expected={'|'.join(expected)}  actual={actual}  (several values: not set)")
+            continue
+        action, apply, read, resets = setter
+
+        def read_back(read=read, spec=spec):
+            value = read()
+            return ("(absent)" if value is None else value), value is not None and nsc.holds(spec, value)
+
+        plan.changes.append(Change(iface, key, actual, expected[0], action, apply, read_back, resets))
+
+
+def make_plan(std, ifaces, include_down, no_dante, profile, sysfs, quirks_path):
+    plan = Plan()
+    wired = nsc.wired_nics(sysfs)
+    for iface in no_dante:
+        if iface not in wired:
+            plan.notes.append(f"INFO  --no-dante {iface}: no such wired NIC")
+    for iface in wired:
+        plan_eee(plan, std["eee"], iface, sysfs)
+        plan_pause(plan, std["every_nic"], iface, no_dante, sysfs)
+    named = bool(ifaces)
+    for iface, ids, state, verdict, entry in nsc.realtek_plan(std, ifaces, include_down, sysfs):
+        if verdict == "none":
+            if named:
+                plan.problems.append(f"FAIL  {iface}: no such Realtek NIC")
+        elif verdict == "down":
+            plan.notes.append(f"SKIP  {iface}  {ids[0]} {ids[1]} is {state}")
+        elif verdict == "no-entry":
+            plan.problems.append(f"FAIL  {iface}  {ids[0]} {ids[1]}: no standard for this Realtek chip on Linux, nothing set")
+        else:
+            facts = nsc.read_facts(iface, ids, sysfs, quirks_path)
+            plan_entry(plan, entry, iface, ids, facts, profile, sysfs, quirks_path)
+    return plan
+
+
+# ------------------------------------------------------------------ run
+
+
+def main(argv=None, sysfs=nsc.SYSFS_NET, quirks_path=nsc.USBCORE_QUIRKS):
+    ap = argparse.ArgumentParser(description="Set this PC's NICs to dstack's NIC standard (Linux).")
+    ap.add_argument("--standard", default=nsc.DEFAULT_STANDARD, help="the standard's path or URL")
+    ap.add_argument("--profile", choices=nsc.PROFILES, default="normal")
+    ap.add_argument("--all", action="store_true", help="also set the Realtek values of NICs that are down")
+    ap.add_argument(
+        "--no-dante",
+        action="append",
+        default=[],
+        metavar="IFACE",
+        help="a NIC with no Dante leg: an autonegotiated pause is kept (repeatable)",
+    )
+    ap.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
+    ap.add_argument("ifaces", nargs="*")
+    a = ap.parse_args(argv)
+    try:
+        std = nsc.load_standard(a.standard)
+    except nsc.StandardError as e:
+        print(f"FAIL  {e}")
+        return 2
+    print(f"nic-standard v{std['version']} ({a.standard}), profile {a.profile}{', dry run' if a.dry_run else ''}")
+    plan = make_plan(std, a.ifaces, a.all, set(a.no_dante), a.profile, sysfs, quirks_path)
+    for line in plan.notes + plan.problems:
+        print(line)
+    for c in plan.changes:
+        print(f"PLAN  {c.iface}  {c.key}  {c.before} -> {c.target}  ({c.action})")
+        if c.resets_link:
+            print(f"WARN  {c.iface}  {c.key}: {LINK_RESET_NOTE}")
+    if a.dry_run:
+        print(f"{len(plan.changes)} change(s) planned, {len(plan.problems)} FAIL")
+        return 1 if plan.problems else 0
+    done = mismatched = 0
+    for c in plan.changes:
+        print(f"SET   {c.iface}  {c.key}  before={c.before}  ({c.action})", flush=True)
+        try:
+            c.apply()
+        except ApplyError as e:
+            print(f"FAIL  {c.iface}  {c.key}: {e}; stopped, {len(plan.changes) - done - 1} change(s) left undone")
+            return 1
+        done += 1
+        after, ok = c.read_back()
+        print(f"{'DONE' if ok else 'FAIL'}  {c.iface}  {c.key}  before={c.before}  after={after}  expected={c.target}")
+        mismatched += not ok
+    print(f"{done} change(s) made, {mismatched} not read back, {len(plan.problems)} FAIL")
+    return 1 if mismatched or plan.problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

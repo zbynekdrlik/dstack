@@ -93,6 +93,19 @@ Decided 7.12.2026 on camera-box#1577's questions (#465, ROZHODNUTÉ). The Linux 
 - **A NIC that gets a Dante leg loses the exception** (the intercom design for the camboxes): its pause goes off, and the unmanaged segment then needs its own ports or a managed switch.
 - A `--no-dante` name that is no wired NIC of the PC prints `INFO  --no-dante <name>: no such wired NIC`. Windows has no `--no-dante`: its rule is unchanged.
 
+## The Linux setter (version 11)
+
+`tools/linux/nic-standard-apply.py`, beside the checker, sets a Linux PC's NICs to this file (decided 7.12.2026 on camera-box#1577: camera-box drops its own setter and pins the release). It imports the checker, so the wired-NIC walk, the reads, the validation and `--no-dante` are the checker's own.
+
+    sudo python3 -I nic-standard-apply.py --standard <path|url> [--profile low_latency] [--all] [--no-dante IFACE ...] [--dry-run] [IFACE ...]
+
+- **What it sets:** `eee` on every wired NIC (`ethtool --set-eee <nic> eee off`); `every_nic`'s pause on every wired NIC (`ethtool -A <nic> autoneg off rx off tx off`; a `--no-dante` NIC keeps a pause it autonegotiated, a forced one goes off there too); and each matching Realtek Linux entry's settable values in the run's profile: `ring:rx|tx` (`ethtool -G`), `coalesce:rx-usecs|tx-usecs` (`ethtool -C`), `usb:power/control` / `pci:power/control` (the NIC's own sysfs node) and `usbcore:no_lpm` (the `k` flag in usbcore's `quirks` parameter: it acts at the device's next enumeration; a boot keeps it only from the kernel command line `usbcore.quirks=0bda:8156:k`, the project's setup).
+- **Never set:** a value with status `report` or of another profile, and every value no tool here sets (offload features, link, driver, firmware): printed `INFO ... (not set by this tool)` when it differs. The checker gives the whole verdict.
+- **Only what differs** is changed. Each change prints `SET` with its before value, then `DONE` (or `FAIL`) with the value read back after it.
+- **Exit status:** 1 when a read-back differs; when a command or a sysfs write fails (the run stops there, the rest is left undone and counted); when a value to set cannot be read; when its entry names several values (r8152's coalescing, 15 us on Realtek's driver and 15000 ns on the kernel's: never guessed); when a named interface or a Realtek chip has no entry. 2 when the file cannot be read; else 0.
+- **`--dry-run`** prints the plan (`PLAN  <nic>  <key>  <before> -> <target>  (<command>)`) and changes nothing. `ethtool -A`, `-G`, `-C` and `--set-eee` can renegotiate or reset the link (an atlantic NIC once dropped off the network on a ring change; `ethtool -C` restarts a running r8152's MAC, #290): each such change carries a `WARN` line, so the project picks the moment and reads it back.
+- **Tests:** `tools/linux/tests/nic_standard_apply_test.py` on a fake ethtool that keeps each NIC's state and a temporary sysfs tree; CI runs it beside the checker's tests.
+
 ## The file's shape
 
 ```json
