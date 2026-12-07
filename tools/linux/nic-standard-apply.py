@@ -30,7 +30,12 @@ whole verdict. A `--no-dante` name that is no wired NIC of the PC (a typo, a
 renamed USB NIC) fails the run before anything is set.
 
 Every change prints its before value and, read back after it, its after
-value. The exit status is 1 when a read-back differs, a command fails (the
+value. A pause set on a NIC with no carrier ("Link detected: no", read before
+the set: `ethtool -A` itself resets a live link) is stored
+but `ethtool -a` shows the last link's pause until a link is up (ixgbe's
+current_mode, camera-box#1577): a differing read-back there prints INFO
+"applies at link up" and is no mismatch; with a link it stays strict. The
+exit status is 1 when a read-back differs, a command fails (the
 run stops there: nothing after it is changed), a value to set cannot be
 read, its standard names several values (r8152's coalescing: 15 us on one
 driver, 15000 ns on the other), it is a coalescing change on a running
@@ -94,6 +99,10 @@ LINK_RESET_NOTE = "may renegotiate or reset the link: pick the moment, read the 
 # ethtool -C on a running r8152 link restarts its MAC (dstack #290): never
 # from this tool, whatever the entry says.
 R8152_COALESCE_NOTE = "never ethtool -C a running r8152 link: it restarts the MAC; not set"
+# A pause set on a NIC with no carrier: ixgbe stores it (requested_mode) and
+# `ethtool -a` reports current_mode, which takes it only at link up
+# (camera-box#1577, 7.12.2026). Not a mismatch; the checker judges it later.
+AT_LINK_UP_NOTE = "applies at link up: no carrier, ethtool -a shows the last link's pause until then"
 
 
 class ApplyError(Exception):
@@ -103,7 +112,8 @@ class ApplyError(Exception):
 @dataclass
 class Change:
     """One value to set: `apply` sets it, `read_back` reads it again and
-    says whether it now holds."""
+    gives (shown, verdict, note): DONE when it now holds, FAIL when not,
+    INFO when only a link can show it (a pause without a carrier)."""
 
     iface: str
     key: str
@@ -111,8 +121,13 @@ class Change:
     target: str
     action: str
     apply: Callable[[], None]
-    read_back: Callable[[], Tuple[str, bool]]
+    read_back: Callable[[], Tuple[str, str, str]]
     resets_link: bool
+
+
+def held(ok):
+    """A read-back's verdict and note: DONE when the value holds, else FAIL."""
+    return ("DONE" if ok else "FAIL"), ""
 
 
 # --------------------------------------------------------------- doing
@@ -187,7 +202,7 @@ def plan_eee(plan, rule, iface, sysfs):
 
     def read_back():
         after = judge()
-        return after[3], after[0] == "PASS"
+        return (after[3], *held(after[0] == "PASS"))
 
     plan.changes.append(
         Change(iface, "eee:status", row[3], "disabled", " ".join(args), lambda: execute(args), read_back, True)
@@ -200,7 +215,10 @@ def _pause_shown(facts):
 
 def plan_pause(plan, rule, iface, no_dante, sysfs):
     """Pause off on a wired NIC whose pause fails the every-NIC rule; on a
-    `--no-dante` NIC an autonegotiated pause is kept (INFO)."""
+    `--no-dante` NIC an autonegotiated pause is kept (INFO). Set with or
+    without a carrier; on a NIC with no carrier before the set and still
+    none at the read-back, a read value that differs is INFO
+    (AT_LINK_UP_NOTE), never a mismatch."""
     driver = nsc.nic_driver(iface, sysfs)
 
     def read():
@@ -219,11 +237,26 @@ def plan_pause(plan, rule, iface, no_dante, sysfs):
         return
     args = ["ethtool", "-A", iface, "autoneg", "off", "rx", "off", "tx", "off"]
 
+    def no_carrier():
+        return nsc.no_link(nsc.parse_link(nsc.run(["ethtool", iface])))
+
+    # Read before the set: `ethtool -A` itself resets a live ixgbe/atlantic
+    # link, so a carrier read only after it would excuse a real mismatch.
+    down = no_carrier()
+
     def read_back():
         # The change targets off: every row must pass, on a --no-dante NIC
-        # too (a negotiated pause after it is no success).
+        # too (a negotiated pause after it is no success). INFO only for a
+        # NIC down before the set and still down now. The link is read
+        # first: a link up by then shows its pause (DONE or FAIL); only one
+        # that comes up between the two reads can still read INFO.
+        still_down = down and no_carrier()
         after, after_rows = read()
-        return _pause_shown(after), all(r[0] == "PASS" for r in after_rows)
+        if all(r[0] == "PASS" for r in after_rows):
+            return _pause_shown(after), "DONE", ""
+        if still_down and not any(r[3] == "(unreadable)" for r in after_rows):
+            return _pause_shown(after), "INFO", AT_LINK_UP_NOTE
+        return _pause_shown(after), "FAIL", ""
 
     plan.changes.append(
         Change(iface, "pause", _pause_shown(facts), "autonegotiate off rx off tx off", " ".join(args), lambda: execute(args), read_back, True)
@@ -260,7 +293,7 @@ def _ethtool_change(iface, option, items):
         facts = parse(nsc.run(["ethtool", read_opt, iface]))
         values = [(param, facts.get(spec["key"]), spec) for param, _, spec, _ in items]
         shown = " ".join(f"{param} {'(absent)' if v is None else v}" for param, v, _ in values)
-        return shown, all(v is not None and nsc.holds(spec, v) for _, v, spec in values)
+        return (shown, *held(all(v is not None and nsc.holds(spec, v) for _, v, spec in values)))
 
     return Change(
         iface,
@@ -317,7 +350,7 @@ def plan_entry(plan, entry, iface, ids, facts, profile, sysfs, quirks_path):
 
         def read_back(read=read, spec=spec):
             value = read()
-            return ("(absent)" if value is None else value), value is not None and nsc.holds(spec, value)
+            return ("(absent)" if value is None else value, *held(value is not None and nsc.holds(spec, value)))
 
         plan.changes.append(Change(iface, key, actual, expected[0], action, apply, read_back, False))
     for option, items in by_option.items():
@@ -395,7 +428,7 @@ def main(argv=None, sysfs=nsc.SYSFS_NET, quirks_path=nsc.USBCORE_QUIRKS):
     if a.dry_run:
         print(f"{len(plan.changes)} change(s) planned, {len(plan.problems)} FAIL")
         return 1 if plan.problems else 0
-    done = mismatched = 0
+    done = mismatched = later = 0
     for c in plan.changes:
         print(f"SET   {c.iface}  {c.key}  before={c.before}  ({c.action})", flush=True)
         try:
@@ -404,10 +437,13 @@ def main(argv=None, sysfs=nsc.SYSFS_NET, quirks_path=nsc.USBCORE_QUIRKS):
             print(f"FAIL  {c.iface}  {c.key}: {e}; stopped, {len(plan.changes) - done - 1} change(s) left undone")
             return 1
         done += 1
-        after, ok = c.read_back()
-        print(f"{'DONE' if ok else 'FAIL'}  {c.iface}  {c.key}  before={c.before}  after={after}  expected={c.target}")
-        mismatched += not ok
-    print(f"{done} change(s) made, {mismatched} not read back, {len(plan.problems)} FAIL")
+        after, verdict, note = c.read_back()
+        line = f"{verdict:<4}  {c.iface}  {c.key}  before={c.before}  after={after}  expected={c.target}"
+        print(f"{line}  ({note})" if note else line)
+        mismatched += verdict == "FAIL"
+        later += verdict == "INFO"
+    at_link_up = f", {later} applies at link up" if later else ""
+    print(f"{done} change(s) made, {mismatched} not read back, {len(plan.problems)} FAIL{at_link_up}")
     return 1 if mismatched or plan.problems else 0
 
 

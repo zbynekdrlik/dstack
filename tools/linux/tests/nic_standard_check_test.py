@@ -488,6 +488,29 @@ class Judging(unittest.TestCase):
         rows = rows_by_key(nsc.check(entry(load(), "rtl8168-linux"), {"driver": "r8169"}, "normal"))
         self.assertEqual(rows["link:speed"][0], "FAIL")
 
+    def test_a_nic_without_a_link_gets_no_pause_verdict(self):
+        # ixgbe/r8169 report the pause of the last link until a link is up
+        # (dstack #465, camera-box#1577): an entry's own pause rows read INFO
+        # "no link", on or off; a pause row of a NIC with a link is judged.
+        std = load()
+        for rx in ("on", "off"):
+            facts = {"driver": "r8169", "pause:autonegotiate": "off", "pause:rx": rx, "pause:tx": "on"}
+            facts.update(nsc.parse_link(NO_LINK))
+            rows = rows_by_key(nsc.check(entry(std, "rtl8168-linux"), facts, "normal"))
+            for key in ("pause:rx", "pause:tx"):
+                self.assertEqual(rows[key][0], "INFO", (rx, key))
+                self.assertEqual(rows[key][3], "no link")
+                self.assertIn("applies at link up", rows[key][4])
+        facts.update(nsc.parse_link(STREAM_LINK))
+        rows = rows_by_key(nsc.check(entry(std, "rtl8168-linux"), facts, "normal"))
+        self.assertEqual(rows["pause:tx"][:4], ("FAIL", "pause:tx", "off", "on"))
+        self.assertEqual(rows["pause:rx"][0], "PASS")
+        # A pause value the NIC never reported still fails without a link.
+        facts = {"driver": "r8169"}
+        facts.update(nsc.parse_link(NO_LINK))
+        rows = rows_by_key(nsc.check(entry(std, "rtl8168-linux"), facts, "normal"))
+        self.assertEqual(rows["pause:rx"][:4], ("FAIL", "pause:rx", "off", "(absent)"))
+
     def test_the_pp_editing_pcs_rtl8125_against_its_entry(self):
         rows = rows_by_key(nsc.check(entry(load(), "rtl8125-linux"), rtl8125_facts(), "normal"))
         self.assertEqual([k for k, r in rows.items() if r[0] == "FAIL"], [])
@@ -1234,6 +1257,56 @@ class ThisPc(unittest.TestCase):
         rc, lines = self.main("--no-dante", "rgi0")
         self.assertEqual(rc, 0)
         self.assertIn("INFO  --no-dante rgi0: no such wired NIC", lines)
+
+    def test_a_nic_without_a_link_gets_no_pause_verdict(self):
+        # strih-pp's ixgbe enp5s0f0, down, 7.12.2026 (camera-box#1577):
+        # `ethtool -A ... autoneg off rx off tx off` stuck, but `ethtool -a`
+        # reads the last link's pause (hw->fc.current_mode) until a link.
+        forced_on = "Pause parameters for enp7s0:\nAutonegotiate:\toff\nRX:\t\ton\nTX:\t\ton\n"
+        self.link["enp7s0"] = NO_LINK.replace("enp6s0", "enp7s0")
+        self.pause["enp7s0"] = forced_on
+        rc, lines = self.main()
+        self.assertEqual(rc, 0, lines)
+        for key in ("pause:rx", "pause:tx"):
+            line = next(x for x in lines if x.startswith(f"INFO  enp7s0  {key}  "))
+            self.assertIn("  expected=off|not supported  actual=no link  (", line)
+            self.assertIn("applies at link up", line)
+        self.assertIn("3 wired NIC(s) checked for flow control and power saving, 0 FAIL", lines)
+        # A pause already off reads INFO too: no verdict without a link.
+        self.pause["enp7s0"] = PAUSE_ON.replace("RX:\t\ton", "RX:\t\toff")
+        rc, lines = self.main()
+        self.assertTrue(any(x.startswith("INFO  enp7s0  pause:rx  expected=off|not supported  actual=no link") for x in lines), lines)
+        # EEE stays judged on it, link or not.
+        self.eee["enp7s0"] = "EEE settings for enp7s0:\n\tEEE status: enabled - inactive\n"
+        rc, lines = self.main()
+        self.assertEqual(rc, 1)
+        self.assertTrue(any(x.startswith("FAIL  enp7s0  eee:status  ") for x in lines), lines)
+        # The same NIC with a link: the pause is judged.
+        self.link["enp7s0"] = STREAM_LINK
+        self.eee.pop("enp7s0")
+        self.pause["enp7s0"] = forced_on
+        rc, lines = self.main()
+        self.assertEqual(rc, 1)
+        self.assertTrue(any(x.startswith("FAIL  enp7s0  pause:rx  expected=off|not supported  actual=on") for x in lines), lines)
+
+    def test_no_link_keeps_an_unreadable_or_unsupported_pause_as_it_is(self):
+        # Not a link's value: no pause settings passes, an unread pause fails.
+        self.link["enp7s0"] = NO_LINK
+        self.pause["enp7s0"] = "netlink error: Operation not supported\n"
+        rc, lines = self.main()
+        self.assertIn("PASS  enp7s0  pause:rx  expected=off|not supported  actual=not supported", lines)
+        self.pause["enp7s0"] = ""
+        rc, lines = self.main()
+        self.assertEqual(rc, 1)
+        self.assertTrue(any(x.startswith("FAIL  enp7s0  pause:rx  expected=off|not supported  actual=(unreadable)") for x in lines), lines)
+
+    def test_the_entrys_own_pause_rows_without_a_link(self):
+        # rig0's entry (rtl8156b-linux) judges pause:rx/tx itself.
+        self.link["rig0"] = NO_LINK.replace("enp6s0", "rig0")
+        self.pause["rig0"] = PAUSE_ON.replace("enp7s0", "rig0").replace("TX:\t\toff", "TX:\t\ton")
+        rc, lines = self.main("rig0")
+        self.assertEqual(rc, 0, lines)
+        self.assertTrue(any(x.startswith("INFO  rig0  pause:tx  expected=off  actual=no link  (") for x in lines), lines)
 
     def test_an_unreadable_standard_exits_2(self):
         rc, lines = self.main(standard=os.path.join(self.root.name, "missing.json"))
