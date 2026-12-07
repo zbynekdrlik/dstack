@@ -444,3 +444,11 @@ fn far_mode_refuses_each_dante_only_flag() {
     assert_eq!(far_check(false, &["--rate"]), Ok(()));
     assert_eq!(far_check(true, &[]), Ok(()));
 }
+
+/// A far dsend's bridge plays into Dante at the same rate a Dante-mode dsend
+/// sends at (dstack #543: the bridge's 48 kHz default could not be
+/// subscribed to a 96 kHz receiver).
+#[test]
+fn the_far_bridge_s_dante_rate_is_dsend_s_network_rate() {
+    assert_eq!(dstack_far::bridge::DANTE_RATE, RATE);
+}

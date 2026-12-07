@@ -109,7 +109,12 @@ fn relay(sock: UdpSocket, bridge: SocketAddr, stop: Arc<AtomicBool>, dropped: Ar
 fn a_far_sender_s_tone_comes_out_of_the_bridge_s_dante_device_sample_exact() {
     let dir = tempfile::tempdir().unwrap();
     let place = Place::Ip(localhost());
-    let options = Options::new(dir.path().join("bridge.toml"));
+    // The receiver below runs at RATE: the bridge's Dante side is set to it
+    // (its default is the network's 96 kHz, dstack #543).
+    let options = Options {
+        dante_rate: RATE,
+        ..Options::new(dir.path().join("bridge.toml"))
+    };
     let bridge = Bridge::start_on(
         &place,
         SocketAddr::new(localhost().into(), 0),
