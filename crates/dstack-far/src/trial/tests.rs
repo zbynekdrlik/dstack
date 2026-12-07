@@ -453,6 +453,34 @@ fn a_new_run_forgets_the_old_run_s_asks() {
 }
 
 #[test]
+fn a_replaced_run_s_tail_stays_out_of_the_totals() {
+    let d = datagrams(2);
+    let mut t = trial();
+    let mut out = Vec::new();
+    t.on_datagram(T0, &d[0], sender());
+    t.on_datagram(T0 + PERIOD, &d[1], sender());
+    // The first run stops; 20 ms of its tail are released.
+    t.tick(T0 + PERIOD + 25 * MS, &mut out);
+    let first_tail = t.after_end();
+    assert_eq!(first_tail, 1920 + 32 - 64);
+    // A second run (stream 10) starts: the first run's tail stays a tail.
+    let mut p = Packets::new(10, RATE, FRAMES);
+    let mut other = Vec::new();
+    p.push(&vec![0.0; 2 * FRAMES * CHANNELS], |b| {
+        other.push(b.to_vec())
+    });
+    t.on_datagram(T0 + 30 * MS, &other[0], sender());
+    t.on_datagram(T0 + 30 * MS + PERIOD, &other[1], sender());
+    t.tick(T0 + 30 * MS + PERIOD + 15 * MS + 1, &mut out);
+    let second_tail = t.after_end();
+    assert_eq!(second_tail, 960 + 32 - 64);
+    assert_eq!(t.tails(), first_tail + second_tail);
+    assert_eq!(t.counts().concealed, first_tail + second_tail);
+    assert_eq!(t.settled().concealed, 0);
+    assert_eq!(t.totals(1)["concealed_after_end"], first_tail + second_tail);
+}
+
+#[test]
 fn the_sender_s_schedule_is_3000_datagrams_a_second_from_the_start() {
     assert_eq!(due_packets(0, 6000), 1);
     assert_eq!(due_packets(333_333, 6000), 1);

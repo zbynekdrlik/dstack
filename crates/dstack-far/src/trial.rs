@@ -341,6 +341,9 @@ pub struct Trial {
     /// The newest new datagram's end (its first frame past it): never a
     /// resend's, which re-sends an earlier one.
     new_end: Option<u64>,
+    /// The silent tails of the runs a newer run replaced (a tx started
+    /// again within one rx run): no loss either.
+    retired_tail: u64,
     second_from: Counts,
     pub other: u64,
     pub malformed: u64,
@@ -364,6 +367,7 @@ impl Trial {
             ranges: Vec::new(),
             scratch: vec![0.0; TAKE_CHUNK * CHANNELS],
             new_end: None,
+            retired_tail: 0,
             second_from: Counts::default(),
             other: 0,
             malformed: 0,
@@ -382,6 +386,7 @@ impl Trial {
             self.malformed += 1;
             return Taken::Malformed;
         };
+        let tail = self.after_end();
         let arrival = self.far.on_packet(now_ns, &head, pcm);
         if arrival == Arrival::Refused {
             return Taken::Audio(arrival);
@@ -389,7 +394,9 @@ impl Trial {
         self.reply_to = Some(src);
         let end = head.first + u64::from(head.frames);
         if arrival == Arrival::Started {
-            // A new run: its sequences start again, and so does its end.
+            // A new run: its sequences start again, and so does its end;
+            // the old run's tail stays a tail.
+            self.retired_tail += tail;
             self.replies.clear();
             self.new_end = Some(end);
         } else if !head.resend {
@@ -439,11 +446,17 @@ impl Trial {
         }
     }
 
+    /// Every run's silent tail: [`Trial::after_end`] and the tails of the
+    /// runs a newer one replaced.
+    pub fn tails(&self) -> u64 {
+        self.retired_tail + self.after_end()
+    }
+
     /// The counts up to the stream's end: [`Trial::counts`] less
-    /// [`Trial::after_end`] from the concealed.
+    /// [`Trial::tails`] from the concealed.
     pub fn settled(&self) -> Counts {
         let mut c = self.counts();
-        c.concealed = c.concealed.saturating_sub(self.after_end());
+        c.concealed = c.concealed.saturating_sub(self.tails());
         c
     }
 
@@ -472,7 +485,7 @@ impl Trial {
             "totals": true,
             "seconds": seconds,
             "counts": counts_json(&self.settled()),
-            "concealed_after_end": self.after_end(),
+            "concealed_after_end": self.tails(),
             "reply_ns": self.replies.run().json(),
             "nacks_sent": self.nacks,
             "unanswered": self.waiting(),

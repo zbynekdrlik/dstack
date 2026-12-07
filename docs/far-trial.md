@@ -54,8 +54,9 @@ dstack-far-trial rx --listen <ip:port> --from <ip> --buffer-ms <D>
   until it is idle (1 s), which the far buffer counts concealed. The frames
   released past the newest new datagram's end are `concealed_after_end`,
   out of the totals' `concealed`; once a newer datagram comes they are a
-  loss again (a silence inside the stream). The seconds' lines carry the
-  tail in their `concealed`.
+  loss again (a silence inside the stream). A tx started again within one rx
+  run is a new stream: the old one's tail stays in `concealed_after_end`.
+  The seconds' lines carry the tail in their `concealed`.
 
 The log goes to stderr (`RUST_LOG`, default `info`); exit 0 on a finished
 run, 1 on a failure, 2 on a usage error. Every run on a rig box goes through
