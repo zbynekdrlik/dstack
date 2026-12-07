@@ -247,9 +247,9 @@ def plan_pause(plan, rule, iface, no_dante, sysfs):
     def read_back():
         # The change targets off: every row must pass, on a --no-dante NIC
         # too (a negotiated pause after it is no success). INFO only for a
-        # NIC down before the set and still down now; the link is read
-        # first, so a link that comes up meanwhile shows its pause (DONE)
-        # or is still down (INFO), never a false FAIL.
+        # NIC down before the set and still down now. The link is read
+        # first: a link up by then shows its pause (DONE or FAIL); only one
+        # that comes up between the two reads can still read INFO.
         still_down = down and no_carrier()
         after, after_rows = read()
         if all(r[0] == "PASS" for r in after_rows):

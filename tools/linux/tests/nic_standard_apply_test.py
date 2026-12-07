@@ -379,6 +379,28 @@ class Apply(unittest.TestCase):
         )
         self.assertEqual(lines[-1], "1 change(s) made, 1 not read back, 0 FAIL")
 
+    def test_a_link_that_comes_up_during_the_set_is_strict(self):
+        # Down at the plan, up at the read-back: the link shows its pause,
+        # so a pause negotiated on again is a FAIL, not "applies at link up".
+        self.fake.link["enp7s0"] = texts.NO_LINK
+        self.fake.pause["enp7s0"] = ("off", "on", "on")
+        self.fake.renegotiates.add("enp7s0")
+        real = self.fake.execute
+
+        def link_up(args):
+            real(args)
+            self.fake.link["enp7s0"] = texts.STREAM_LINK
+
+        nsa.execute = link_up
+        rc, lines = self.main()
+        self.assertEqual(rc, 1, lines)
+        self.assertIn(
+            "FAIL  enp7s0  pause  before=autonegotiate off rx on tx on  after=autonegotiate on rx on tx on  "
+            "expected=autonegotiate off rx off tx off",
+            lines,
+        )
+        self.assertEqual(lines[-1], "1 change(s) made, 1 not read back, 0 FAIL")
+
     def test_an_unreadable_pause_after_a_set_without_a_carrier_fails(self):
         # No link excuses a value that cannot be read back at all.
         self.fake.link["enp7s0"] = texts.NO_LINK
@@ -389,7 +411,6 @@ class Apply(unittest.TestCase):
             real(args)
             self.fake.lost_pause.add("enp7s0")
 
-        self.fake.execute = lose
         nsa.execute = lose
         rc, lines = self.main()
         self.assertEqual(rc, 1, lines)
