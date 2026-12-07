@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.256
+
+- **The NIC standard says which rule wins on a keyword both name (#551, from songplayer#346).** An adapter entry that judges the same keyword on that NIC wins over the every-NIC rules (`eee`, `every_nic`), its `absent` included. Both checkers already worked this way; the file now states it in `fields.absent`, `fields.every_nic`, `fields.eee` and both rules' `scope`, so a consumer that reads only the JSON gives the checkers' verdict. The Realtek entries keep `absent: fail` for `*FlowControl`, `*EEE`, `EEE`, `AdvancedEEE`, `EnableGreenEthernet`, `EnableExtraPowerSaving`, `GigaLite` and `*SelectiveSuspend`: the 11.19 RTL8156B driver hides these keywords, so an unwritten one leaves the driver's default (conflict 10).
+  - The file is `version` 12, `schema` still `dstack-nic-standard/2`, no key added and no value changed: an older checker reads it with the same verdicts.
+- **No latency change** for any dlink app (no library code changed). Consumers: **songplayer** (songplayer#346) pins v0.6.256 and lets the entry win in its environment gate: on an RTL8156B, `rtl8125-rtl8168` or `rtl8153` NIC an entry keyword that the driver does not report FAILs, as in `nic-standard-check.ps1`. Nobody else has anything to port.
+
 ## 0.6.255
 
 - **Pause on a NIC with no carrier (#465, bug in v0.6.254, found on camera-box#1577).** ixgbe's `ethtool -a` reports the pause of the last link (`hw->fc.current_mode`, which takes a set pause only at link up), so on strih-pp's down ixgbe port v0.6.254's setter ran `ethtool -A <nic> autoneg off rx off tx off`, read back `RX: on / TX: on`, printed `FAIL` and exited 1, and the checker FAILed the port's pause.
