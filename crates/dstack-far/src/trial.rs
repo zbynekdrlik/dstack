@@ -4,9 +4,10 @@
 //! resend (A) run at Dante's shape between two hosts, to measure what a
 //! resend recovers before a fixed deadline on a real NIC.
 //!
-//! It reuses the far transport as it is: [`crate::send::Sender`] (its
-//! history and NACK answers) on the sending host, [`FarBuffer`] (its NACK
-//! timing and counters) on the receiving one. Only the shape differs from
+//! It reuses the far transport as it is: [`crate::send::Packets`] (the
+//! sender's history) and [`crate::send::answer`] (its NACK answers) on the
+//! sending host, [`FarBuffer`] (its NACK timing and counters) on the
+//! receiving one. Only the shape differs from
 //! the far mode: [`RATE`] 96 kHz, [`FRAMES`] 32 frames a datagram
 //! ([`PACKETS_PER_S`] 3000 a second, Dante's), stereo 16-bit, unicast.
 //!
@@ -27,6 +28,12 @@
 //! - **The totals end with the stream** ([`Trial::after_end`]): the frames
 //!   released past the newest new datagram's end are the stopped stream's
 //!   silent tail, not a loss, until a newer datagram comes.
+//! - **The sender answers a NACK the moment it comes** (`trial/run.rs`): a
+//!   thread of its own blocks in a read with no timeout, so the sender
+//!   wakes only when a datagram is due or a NACK arrives, never to look
+//!   (a production Windows PC has one timer CPU, `.claude/rules/
+//!   windows-waits.md`). It is woken to stop by a datagram to its own
+//!   address ([`wake_to`]).
 //! - **The receiver** ([`Trial`]) is pure on the caller's clock (ns): the
 //!   datagrams with the time they came, and a tick that releases the due
 //!   audio and gives the NACK due. Its glue (sockets, loops, the JSON
@@ -37,7 +44,7 @@
 //! time.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use crate::receive::{Arrival, Counters, Counts, Due, FarBuffer, Settings};
@@ -508,11 +515,25 @@ pub fn due_ns(k: u64) -> u64 {
     k * 1_000_000_000 / PACKETS_PER_S
 }
 
-/// A run of this many failed reads in a row ends the receiver's run (a
-/// socket that only fails; a refused NACK's error comes once a NACK).
+/// Where the sender's NACK reader is woken to stop: its socket's own
+/// address, at loopback when the socket is bound to the unspecified one
+/// (Windows refuses a send to 0.0.0.0).
+pub fn wake_to(local: SocketAddr) -> SocketAddr {
+    let ip = match local.ip() {
+        IpAddr::V4(a) if a.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
+        IpAddr::V6(a) if a.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
+        ip => ip,
+    };
+    SocketAddr::new(ip, local.port())
+}
+
+/// A run of this many failed reads in a row ends the receiver's run, or
+/// the sender's NACK reader (a socket that only fails; a refused NACK's
+/// error comes once a NACK).
 pub const MAX_READ_ERRORS: u64 = 1000;
 
-/// What the receiver does with a failed read, the `in_a_row`th in a row.
+/// What the receiver (or the sender's NACK reader) does with a failed
+/// read, the `in_a_row`th in a row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadFailure {
     /// The first of a run: logged.

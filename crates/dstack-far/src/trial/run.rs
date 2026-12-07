@@ -1,31 +1,33 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The trial's running sides (thin glue: the sockets, the loops and the
-//! JSON lines; every decision is the trial module's, each unit-tested).
-//! Proven by `tests/trial.rs` (loopback runs of the binary and of a relay
-//! that delays the NACKs) and left out of the mutation gate, which runs no
+//! The trial's running sides (thin glue: the sockets, the threads, the
+//! loops and the JSON lines; every decision is the trial module's or
+//! `send`'s, each unit-tested). Proven by `tests/trial.rs` (loopback runs
+//! of the binary and of a relay that delays the NACKs, and the sender's
+//! NACK reader alone) and left out of the mutation gate, which runs no
 //! socket loop.
 
 use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::cli::{Rx, Tx};
 use super::{
     Dropper, FRAMES, MAX_READ_ERRORS, PACKETS_PER_S, RATE, ReadFailure, Trial, due_ns, due_packets,
-    read_failure, settings,
+    read_failure, settings, wake_to,
 };
-use crate::send::Sender;
+use crate::send::{self, Packets, stream_id};
+use crate::wire;
 
-/// The sender's longest sleep between its looks for a NACK: its answer
-/// waits at most this (and the OS's timer slack, ~50 us on Linux) past
-/// the NACK's arrival. A socket read timeout cannot wait this short: on
-/// Linux it waits whole jiffies (a 300 us `SO_RCVTIMEO` took ~2 ms on
-/// dev1), which would also send the stream in bursts.
-pub const NACK_LOOK: Duration = Duration::from_micros(50);
 /// The sender answers NACKs this long after its last datagram.
 pub const TAIL: Duration = Duration::from_secs(1);
+/// [`NackReader::stop`] sends its wake again after this while the reader
+/// has not ended (a wake lost on the way), at most [`WAKE_TRIES`] times.
+const WAKE_AGAIN: Duration = Duration::from_millis(1);
+const WAKE_TRIES: u32 = 2000;
 /// The receiver's wait for a datagram before it releases and asks again.
 /// A datagram wakes it at once (its arrival time is exact); with nothing
 /// coming the wait is the socket's read timeout, whole jiffies on Linux
@@ -69,22 +71,139 @@ fn unspecified(to: SocketAddr) -> IpAddr {
     }
 }
 
+/// The sender's history, shared by its send thread and its NACK reader.
+fn lock(packets: &Mutex<Packets>) -> MutexGuard<'_, Packets> {
+    packets.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The sender's NACK reader: a thread of its own blocked in `recv_from`
+/// on the sender's socket with NO read timeout, so it wakes only when a
+/// datagram comes and answers a NACK at once from the shared history
+/// ([`send::answer`]). A sender that looked for NACKs between its sends
+/// woke ~20 000 times a second (a 50 us sleep), each a high-resolution
+/// timer, on Windows all on one CPU (`.claude/rules/windows-waits.md`).
+/// A blocking read with no timeout has none of a timed read's ends either
+/// (#454: on Windows a read ending on `SO_RCVTIMEO` can lose a datagram).
+pub struct NackReader {
+    socket: Arc<UdpSocket>,
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<io::Result<()>>,
+}
+
+impl NackReader {
+    /// Starts reading `socket` (a blocking one, read by nothing else) for
+    /// the NACKs of `bridge`, answering them from `packets`.
+    pub fn start(
+        socket: Arc<UdpSocket>,
+        packets: Arc<Mutex<Packets>>,
+        bridge: SocketAddr,
+    ) -> io::Result<NackReader> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = thread::Builder::new().name("trial-nacks".into()).spawn({
+            let (socket, stop) = (Arc::clone(&socket), Arc::clone(&stop));
+            move || read_nacks(&socket, &packets, bridge, &stop)
+        })?;
+        Ok(NackReader {
+            socket,
+            stop,
+            thread,
+        })
+    }
+
+    /// Stops the reader: sets its flag and sends a datagram to the
+    /// socket's own address ([`wake_to`]), which ends its read; again
+    /// every [`WAKE_AGAIN`] until the thread ended. Its error, if its
+    /// reads failed [`MAX_READ_ERRORS`] times in a row.
+    pub fn stop(self) -> io::Result<()> {
+        self.stop.store(true, Ordering::Release);
+        let wake = wake_to(self.socket.local_addr()?);
+        let mut tries = 0;
+        while !self.thread.is_finished() {
+            if tries == WAKE_TRIES {
+                return Err(io::Error::other(format!(
+                    "the NACK reader did not stop after {WAKE_TRIES} wakes"
+                )));
+            }
+            self.socket.send_to(&[0], wake)?;
+            tries += 1;
+            thread::sleep(WAKE_AGAIN);
+        }
+        self.thread
+            .join()
+            .map_err(|_| io::Error::other("the NACK reader panicked"))?
+    }
+}
+
+fn read_nacks(
+    socket: &UdpSocket,
+    packets: &Mutex<Packets>,
+    bridge: SocketAddr,
+    stop: &AtomicBool,
+) -> io::Result<()> {
+    let stats = lock(packets).stats();
+    let mut buf = vec![0u8; wire::MAX_DATAGRAM];
+    let mut failed_in_a_row = 0;
+    loop {
+        let read = socket.recv_from(&mut buf);
+        if stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        match read {
+            Ok((n, from)) => {
+                failed_in_a_row = 0;
+                send::answer(&mut lock(packets), &buf[..n], from, bridge, |b| {
+                    send::send_to(socket, b, bridge, &stats)
+                });
+            }
+            // A refused send's ICMP that some OSes return as a read error
+            // (the receiver went away): the next read goes on.
+            Err(e) => {
+                failed_in_a_row += 1;
+                match read_failure(failed_in_a_row) {
+                    ReadFailure::Warn => {
+                        tracing::warn!(error = %e, "trial tx: a NACK read failed");
+                    }
+                    ReadFailure::Quiet => {}
+                    ReadFailure::End => {
+                        return Err(io::Error::other(format!(
+                            "{MAX_READ_ERRORS} NACK reads failed in a row, the last: {e}"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Runs the sender (`tx`): `seconds` x [`PACKETS_PER_S`] datagrams of
-/// the tone on their own schedule, then [`TAIL`] of NACK answers. The
-/// totals line goes to `out`.
+/// the tone on their own schedule (the send thread sleeps until the next
+/// is due), its [`NackReader`] answering NACKs meanwhile and [`TAIL`]
+/// more. The totals line goes to `out`.
 pub fn run_tx(o: &Tx, out: &mut impl Write) -> io::Result<TxTotals> {
     let bind = SocketAddr::new(o.bind.unwrap_or_else(|| unspecified(o.to)), 0);
-    let mut s = Sender::with_frames(bind, o.to, RATE, FRAMES)?;
+    // Blocking (the reader's read waits in it); the sends are a datagram
+    // every 333 us, far below the send buffer.
+    let socket = UdpSocket::bind(bind)?;
+    // A receiver not yet listening must not end the NACK reads in a
+    // connection reset (Windows).
+    dstack::winsock::no_connreset(&socket)?;
+    let socket = Arc::new(socket);
+    let packets = Arc::new(Mutex::new(Packets::new(stream_id(), RATE, FRAMES)));
+    let (stats, stream) = {
+        let p = lock(&packets);
+        (p.stats(), p.stream())
+    };
     let total = o.seconds * PACKETS_PER_S;
     let mut dropper = Dropper::new(o.drop_every, total);
     tracing::info!(
         to = %o.to,
-        from = %s.local_addr()?,
-        stream = s.stream(),
+        from = %socket.local_addr()?,
+        stream,
         packets = total,
         drop_every = o.drop_every,
         "trial tx: sending"
     );
+    let reader = NackReader::start(Arc::clone(&socket), Arc::clone(&packets), o.to)?;
     let start = Instant::now();
     let mut made: u64 = 0;
     let mut buf: Vec<f32> = Vec::new();
@@ -100,29 +219,30 @@ pub fn run_tx(o: &Tx, out: &mut impl Write) -> io::Result<TxTotals> {
                 buf.push((LEVEL * ph.sin()) as f32);
                 buf.push((LEVEL * ph.cos()) as f32);
             }
-            s.send_dropping(&buf, || dropper.drop_next());
+            lock(&packets).push(&buf, |b| {
+                if !dropper.drop_next() {
+                    send::send_to(&socket, b, o.to, &stats);
+                }
+            });
             made = due;
-        } else {
-            s.serve_nacks();
         }
-        let wait =
-            Duration::from_nanos(due_ns(made).saturating_sub(start.elapsed().as_nanos() as u64));
-        std::thread::sleep(wait.min(NACK_LOOK));
+        if made < total {
+            let wait = due_ns(made).saturating_sub(start.elapsed().as_nanos() as u64);
+            if wait > 0 {
+                thread::sleep(Duration::from_nanos(wait));
+            }
+        }
     }
-    let tail = Instant::now();
-    while tail.elapsed() < TAIL {
-        s.serve_nacks();
-        std::thread::sleep(NACK_LOOK);
-    }
-    let st = s.stats();
-    let r = |c: &std::sync::atomic::AtomicU64| c.load(Ordering::Relaxed);
+    thread::sleep(TAIL);
+    reader.stop()?;
+    let r = |c: &AtomicU64| c.load(Ordering::Relaxed);
     let totals = TxTotals {
-        packets: r(&st.packets),
+        packets: r(&stats.packets),
         dropped: dropper.dropped(),
-        nacks: r(&st.nacks),
-        resent: r(&st.resent),
-        unavailable: r(&st.unavailable),
-        send_errors: r(&st.send_errors),
+        nacks: r(&stats.nacks),
+        resent: r(&stats.resent),
+        unavailable: r(&stats.unavailable),
+        send_errors: r(&stats.send_errors),
     };
     writeln!(out, "{}", totals.json())?;
     Ok(totals)
