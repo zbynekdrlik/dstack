@@ -229,3 +229,40 @@ fn the_reader_needs_both_rules_and_ignores_other_keys() {
         assert!(Standard::parse(&w.to_string()).is_err(), "{key}");
     }
 }
+
+/// The file itself says how an entry and the every-NIC rules meet on a
+/// keyword both name (dstack #551), as the checkers do: `every_nic` leaves
+/// the keyword to the entry (no row of its own), `eee` judges it beside the
+/// entry and either FAIL fails the NIC, and in both the entry's `absent`
+/// decides an absent keyword. A consumer that reads only the JSON
+/// (songplayer's gate) must get the checkers' verdict.
+#[test]
+fn the_file_states_how_an_entry_meets_the_every_nic_rules() {
+    let v: serde_json::Value = serde_json::from_str(FILE).unwrap();
+    let text = |at: &str, t: &serde_json::Value| -> String {
+        t.as_str()
+            .unwrap_or_else(|| panic!("{at} is no text"))
+            .to_string()
+    };
+    let decides = "the entry's absent decides";
+    let leaves = "leaves a keyword an adapter entry judges on that NIC to the entry";
+    let both = "judged by the rule and the entry, and either FAIL fails the NIC";
+    for (at, t, rule) in [
+        ("fields.every_nic", &v["fields"]["every_nic"], leaves),
+        ("every_nic.scope", &v["every_nic"]["scope"], leaves),
+        ("fields.eee", &v["fields"]["eee"], both),
+        ("eee.scope", &v["eee"]["scope"], both),
+    ] {
+        let t = text(at, t);
+        assert!(t.contains(rule), "{at} does not say {rule:?}: {t}");
+        assert!(t.contains(decides), "{at} does not say {decides:?}: {t}");
+    }
+    let absent = text("fields.absent", &v["fields"]["absent"]);
+    assert!(absent.contains(decides), "fields.absent: {absent}");
+    let evidence = text("every_nic.evidence", &v["every_nic"]["evidence"]);
+    assert!(
+        evidence.contains("Version 12 (dstack #551") && evidence.contains(decides),
+        "every_nic.evidence must record version 12: {evidence}"
+    );
+    assert!(v["version"].as_u64().unwrap() >= 12);
+}
