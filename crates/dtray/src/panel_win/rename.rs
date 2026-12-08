@@ -10,26 +10,39 @@
 //! writes the words to the sender's `<stem>.far.rename` and follows what
 //! dsend reports each tick ([`feed`]).
 //!
-//! One dialog at a time, a plain top-level window, DPI unaware (fixed
-//! pixels, Windows scales it), on the thread of the tray's message loop;
-//! outside the mutation gate, as the rest of `panel_win`.
+//! One dialog at a time, a plain top-level window. It is DPI unaware
+//! (fixed pixels, Windows scales it) with its own message font: `win.rs`
+//! opens it from the message loop ([`open`], after the panel queued it),
+//! never inside the per-monitor panel's message handling, whose DPI
+//! context the thread would take. The planned receivers sit in a
+//! read-only list that scrolls, so every receiver a re-route moves can be
+//! seen (up to 16). On the thread of the tray's message loop; outside the
+//! mutation gate, as the rest of `panel_win`.
 
 use std::cell::RefCell;
+use std::time::Instant;
 
 use dtray::far;
 use dtray::panel::rename::{Choice, RenameRow, Stage, choose, dialog_view, next_id};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{COLOR_BTNFACE, HFONT};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Controls::EM_SETREADONLY;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BS_PUSHBUTTON, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, EN_CHANGE,
-    ES_AUTOHSCROLL, GetWindowTextLengthW, GetWindowTextW, IDC_ARROW, IsDialogMessageW, LoadCursorW,
-    MSG, RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow,
-    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_SETFONT, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD,
-    WS_EX_TOPMOST, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    COLOR_BTNFACE, CreateFontIndirectW, DeleteObject, HFONT, HGDIOBJ,
 };
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Controls::{EM_SETREADONLY, EM_SETSEL};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetFocus, IsWindowEnabled, SetFocus,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AdjustWindowRectEx, BS_PUSHBUTTON, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
+    DestroyWindow, EN_CHANGE, ES_AUTOHSCROLL, ES_MULTILINE, ES_READONLY, GetWindowTextLengthW,
+    GetWindowTextW, IDC_ARROW, IsDialogMessageW, LoadCursorW, MSG, NONCLIENTMETRICSW,
+    RegisterClassW, SPI_GETNONCLIENTMETRICS, SW_SHOW, SendMessageW, SetForegroundWindow,
+    ShowWindow, SystemParametersInfoW, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_SETFONT, WNDCLASSW,
+    WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+};
+
+use super::{item, set_text, wide};
 
 /// The window's class.
 const CLASS: &str = "dtray-rename";
@@ -37,9 +50,14 @@ const CLASS: &str = "dtray-rename";
 const TEXT: u32 = 0x80;
 /// The client area, pixels.
 const W: i32 = 480;
-const H: i32 = 300;
+const H: i32 = 360;
+/// The window's styles (its outer size follows them, `AdjustWindowRectEx`).
+const STYLE: u32 = WS_CAPTION | WS_SYSMENU;
+const EX_STYLE: u32 = WS_EX_TOPMOST;
 
-// Control ids. Esc and the closing button are IDCANCEL (`IsDialogMessageW`).
+// Control ids. Enter is IDOK (1, Check when it is offered); Esc and the
+// closing button are IDCANCEL (2), as `IsDialogMessageW` sends them.
+const ID_OK: usize = 1;
 const ID_CLOSE: usize = 2;
 const ID_HEAD: usize = 100;
 const ID_NAME: usize = 101;
@@ -55,7 +73,11 @@ thread_local! {
 
 struct Dialog {
     hwnd: HWND,
+    /// Its own message font (deleted with the window).
+    font: HFONT,
     stage: Stage,
+    /// When the stage began (`dialog_view`'s wait for dsend to take it).
+    since: Instant,
     /// The sender's rename part as dsend last showed it (none: gone).
     row: Option<RenameRow>,
     sender: String,
@@ -65,21 +87,10 @@ struct Dialog {
     seed: u32,
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
-
-fn item(h: HWND, id: usize) -> HWND {
-    // SAFETY: plain call on our window.
-    unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::GetDlgItem(h, i32::try_from(id).unwrap_or(0))
+impl Dialog {
+    fn waited_ms(&self) -> u64 {
+        u64::try_from(self.since.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
-}
-
-fn set_text(c: HWND, text: &str) {
-    let t = wide(text);
-    // SAFETY: our control, a NUL-terminated string.
-    unsafe { SetWindowTextW(c, t.as_ptr()) };
 }
 
 fn text_of(c: HWND) -> String {
@@ -92,44 +103,78 @@ fn text_of(c: HWND) -> String {
     }
 }
 
-/// Opens the dialog for the far row `row` (or brings it up, now for that
-/// sender), its field holding the bridge's Dante name now.
-pub fn open(row: &RenameRow, font: HFONT) -> Result<(), String> {
-    let open = DIALOG.with(|d| d.borrow().as_ref().map(|d| d.hwnd));
-    if let Some(h) = open {
-        DIALOG.with(|d| {
-            if let Some(d) = d.borrow_mut().as_mut() {
-                if d.sender != row.sender {
-                    d.sender = row.sender.clone();
-                    d.stage = Stage::Edit;
-                    set_text(item(h, ID_NAME), row.dante_name.as_deref().unwrap_or(""));
-                }
-                d.row = Some(row.clone());
-            }
-        });
-        refresh();
-        // SAFETY: our window.
-        unsafe { SetForegroundWindow(h) };
-        return Ok(());
+/// The message font at the system's DPI (the dialog is DPI unaware).
+fn message_font() -> HFONT {
+    // SAFETY: plain data.
+    let mut m: NONCLIENTMETRICSW = unsafe { std::mem::zeroed() };
+    m.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
+    // SAFETY: a sized, writable structure.
+    let ok =
+        unsafe { SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, m.cbSize, (&raw mut m).cast(), 0) };
+    if ok == 0 {
+        return std::ptr::null_mut();
     }
-    let h = create(font)?;
-    let seed = u32::try_from(far::now_ms() / 1000).unwrap_or(u32::MAX);
-    DIALOG.with(|d| {
-        *d.borrow_mut() = Some(Dialog {
-            hwnd: h,
-            stage: Stage::Edit,
-            row: Some(row.clone()),
-            sender: row.sender.clone(),
-            last_id: None,
-            seed,
-        })
+    // SAFETY: the font the system returned.
+    unsafe { CreateFontIndirectW(&m.lfMessageFont) }
+}
+
+/// Opens the dialog for the far row `row` (or brings it up, now for that
+/// sender), its field holding the bridge's Dante name now. From the
+/// message loop only (module doc).
+pub fn open(row: &RenameRow) -> Result<(), String> {
+    let open = DIALOG.with(|d| {
+        let mut d = d.borrow_mut();
+        let d = d.as_mut()?;
+        let other = d.sender != row.sender;
+        if other {
+            d.sender = row.sender.clone();
+            d.stage = Stage::Edit;
+            d.since = Instant::now();
+        }
+        d.row = Some(row.clone());
+        Some((d.hwnd, other))
     });
-    set_text(item(h, ID_NAME), row.dante_name.as_deref().unwrap_or(""));
+    let h = match open {
+        Some((h, other)) => {
+            if other {
+                set_text(item(h, ID_NAME), row.dante_name.as_deref().unwrap_or(""));
+            }
+            h
+        }
+        None => {
+            let font = message_font();
+            let h = create(font).inspect_err(|_| {
+                if !font.is_null() {
+                    // SAFETY: the font made above, set on no control.
+                    unsafe { DeleteObject(font as HGDIOBJ) };
+                }
+            })?;
+            let seed = u32::try_from(far::now_ms() / 1000).unwrap_or(u32::MAX);
+            DIALOG.with(|d| {
+                *d.borrow_mut() = Some(Dialog {
+                    hwnd: h,
+                    font,
+                    stage: Stage::Edit,
+                    since: Instant::now(),
+                    row: Some(row.clone()),
+                    sender: row.sender.clone(),
+                    last_id: None,
+                    seed,
+                })
+            });
+            set_text(item(h, ID_NAME), row.dante_name.as_deref().unwrap_or(""));
+            // SAFETY: our window.
+            unsafe { ShowWindow(h, SW_SHOW) };
+            h
+        }
+    };
     refresh();
-    // SAFETY: our window.
+    let name = item(h, ID_NAME);
+    // SAFETY: our window and field: the name selected, ready to type over.
     unsafe {
-        ShowWindow(h, SW_SHOW);
         SetForegroundWindow(h);
+        SetFocus(name);
+        SendMessageW(name, EM_SETSEL, 0, -1);
     }
     Ok(())
 }
@@ -178,19 +223,26 @@ fn create(font: HFONT) -> Result<HWND, String> {
     // SAFETY: a filled class; registering twice fails harmlessly.
     unsafe { RegisterClassW(&wc) };
     let title = wide("dtray: rename the far bridge's Dante name");
-    // The outer size for the client area: a caption and thin borders.
-    let (ow, oh) = (W + 16, H + 39);
+    // The outer size for the client area, at this thread's DPI (unaware).
+    let mut outer = RECT {
+        left: 0,
+        top: 0,
+        right: W,
+        bottom: H,
+    };
+    // SAFETY: a valid RECT; the window's own styles.
+    unsafe { AdjustWindowRectEx(&mut outer, STYLE, 0, EX_STYLE) };
     // SAFETY: the class registered above; shown by `open`.
     let h = unsafe {
         CreateWindowExW(
-            WS_EX_TOPMOST,
+            EX_STYLE,
             class.as_ptr(),
             title.as_ptr(),
-            WS_CAPTION | WS_SYSMENU,
+            STYLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            ow,
-            oh,
+            outer.right - outer.left,
+            outer.bottom - outer.top,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinst,
@@ -220,7 +272,7 @@ fn create(font: HFONT) -> Result<HWND, String> {
             )
         };
         if !c.is_null() && !font.is_null() {
-            // SAFETY: our control and the panel's font.
+            // SAFETY: our control and the dialog's font.
             unsafe { SendMessageW(c, WM_SETFONT, font as WPARAM, 0) };
         }
     };
@@ -246,8 +298,17 @@ fn create(font: HFONT) -> Result<HWND, String> {
         100,
         26,
     );
-    ctl("STATIC", "", TEXT, ID_MESSAGE, 12, 88, W - 24, 56);
-    ctl("STATIC", "", TEXT, ID_RECEIVERS, 24, 146, W - 36, 96);
+    ctl("STATIC", "", TEXT, ID_MESSAGE, 12, 88, W - 24, 92);
+    ctl(
+        "EDIT",
+        "",
+        WS_BORDER | WS_VSCROLL | WS_TABSTOP | (ES_MULTILINE | ES_READONLY) as u32,
+        ID_RECEIVERS,
+        12,
+        184,
+        W - 24,
+        116,
+    );
     let y = H - 12 - 28;
     ctl(
         "BUTTON",
@@ -282,13 +343,14 @@ fn create(font: HFONT) -> Result<HWND, String> {
     Ok(h)
 }
 
-/// The dialog set to its view (`dialog_view` of its stage, row and name).
+/// The dialog set to its view (`dialog_view` of its stage, row, name and
+/// wait).
 fn refresh() {
     let Some((h, view, head)) = DIALOG.with(|d| {
         let d = d.try_borrow().ok()?;
         let d = d.as_ref()?;
         let typed = text_of(item(d.hwnd, ID_NAME));
-        let view = dialog_view(&d.stage, d.row.as_ref(), &typed);
+        let view = dialog_view(&d.stage, d.row.as_ref(), &typed, d.waited_ms());
         let now = d
             .row
             .as_ref()
@@ -310,7 +372,8 @@ fn refresh() {
     };
     set_if(ID_HEAD, &head);
     set_if(ID_MESSAGE, &view.message);
-    set_if(ID_RECEIVERS, &view.receivers);
+    // A multiline edit breaks lines at CR LF.
+    set_if(ID_RECEIVERS, &view.receivers.replace('\n', "\r\n"));
     set_if(ID_CLOSE, view.close);
     // SAFETY: our controls.
     unsafe {
@@ -323,6 +386,12 @@ fn refresh() {
             usize::from(!view.editable),
             0,
         );
+        // A button that held the focus and is no longer offered: the
+        // keyboard goes on from the closing button.
+        let focus = GetFocus();
+        if !focus.is_null() && IsWindowEnabled(focus) == 0 {
+            SetFocus(item(h, ID_CLOSE));
+        }
     }
 }
 
@@ -335,7 +404,7 @@ fn clicked(choice: Choice) -> Option<String> {
         let d = d.as_mut()?;
         let typed = text_of(item(d.hwnd, ID_NAME));
         let id = next_id(d.last_id, d.row.as_ref(), d.seed);
-        let (stage, words) = choose(&d.stage, choice, d.row.as_ref(), &typed, id)?;
+        let (stage, words) = choose(&d.stage, choice, d.row.as_ref(), &typed, id, d.waited_ms())?;
         let path = d.row.as_ref()?.request.clone();
         match far::write_pick(&path, &words) {
             Ok(()) => {
@@ -343,6 +412,7 @@ fn clicked(choice: Choice) -> Option<String> {
                     d.last_id = Some(id);
                 }
                 d.stage = stage;
+                d.since = Instant::now();
                 None
             }
             Err(e) => Some(format!("dtray: the rename request was not written: {e}")),
@@ -367,7 +437,8 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     refresh();
                     None
                 }
-                (ID_CHECK, 0) => clicked(Choice::Check),
+                // Enter: Check, when the view offers it (`choose` decides).
+                (ID_OK, 0) | (ID_CHECK, 0) => clicked(Choice::Check),
                 (ID_REROUTE, 0) => clicked(Choice::Reroute),
                 (ID_RENAME_ONLY, 0) => clicked(Choice::RenameOnly),
                 _ => None,
@@ -383,13 +454,18 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             0
         }
         WM_DESTROY => {
-            DIALOG.with(|d| {
-                if let Ok(mut d) = d.try_borrow_mut()
-                    && d.as_ref().is_some_and(|d| d.hwnd == h)
-                {
-                    *d = None;
+            let font = DIALOG.with(|d| {
+                let mut d = d.try_borrow_mut().ok()?;
+                if d.as_ref().is_some_and(|d| d.hwnd == h) {
+                    d.take().map(|d| d.font)
+                } else {
+                    None
                 }
             });
+            if let Some(f) = font.filter(|f| !f.is_null()) {
+                // SAFETY: the dialog's own font; its controls are going.
+                unsafe { DeleteObject(f as HGDIOBJ) };
+            }
             0
         }
         // SAFETY: the default handling.

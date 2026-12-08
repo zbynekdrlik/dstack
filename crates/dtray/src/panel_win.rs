@@ -147,6 +147,9 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     /// The clicks the tray carries out ([`commands`]).
     static COMMANDS: RefCell<Vec<Command>> = const { RefCell::new(Vec::new()) };
+    /// A far row's "Rename…" clicked: its dialog to open ([`take_rename`]).
+    static RENAME_ASKED: RefCell<Option<dtray::panel::rename::RenameRow>> =
+        const { RefCell::new(None) };
 }
 
 struct State {
@@ -219,6 +222,12 @@ pub fn visible() -> bool {
 /// (`Tray::act`).
 pub fn commands() -> Vec<Command> {
     COMMANDS.with(|c| std::mem::take(&mut *c.borrow_mut()))
+}
+
+/// The far row whose "Rename…" was clicked since the last call: the
+/// message loop opens its dialog ([`rename::open`]).
+pub fn take_rename() -> Option<dtray::panel::rename::RenameRow> {
+    RENAME_ASKED.with(|r| r.borrow_mut().take())
 }
 
 fn ask(cmd: Command) {
@@ -667,31 +676,25 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 hide();
             } else {
                 let mut failed = None;
-                let mut quit = false;
-                let mut rename = None;
-                let mut font = std::ptr::null_mut();
+                let mut hides = false;
                 with_state(|st| match pick::clicked(st, id, code) {
                     pick::Click::Ask(cmd) => {
-                        quit = cmd == Command::Quit;
+                        hides = cmd == Command::Quit;
                         ask(cmd);
                     }
                     pick::Click::Failed(err) => failed = Some(err),
                     pick::Click::Rename(row) => {
-                        rename = Some(row);
-                        font = st.font;
+                        // Opened by the message loop ([`take_rename`]),
+                        // never here: the thread is in the panel's
+                        // per-monitor DPI context while it handles this.
+                        hides = true;
+                        RENAME_ASKED.with(|r| *r.borrow_mut() = Some(*row));
                     }
                     pick::Click::None => {}
                 });
-                if quit {
+                // Once the state is free (a hide inside it does nothing).
+                if hides {
                     hide();
-                }
-                // The dialog opens once the state is free: the panel hides
-                // as the dialog takes the focus.
-                if let Some(row) = rename {
-                    hide();
-                    if let Err(err) = rename::open(&row, font) {
-                        failed = Some(format!("dtray: {err}"));
-                    }
                 }
                 if let Some(err) = failed {
                     crate::win::message(&err);

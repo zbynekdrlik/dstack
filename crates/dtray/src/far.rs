@@ -91,6 +91,9 @@ pub struct Sender {
     /// dstack #543, none before the first or from an older dsend).
     pub rename_plan: Option<Step>,
     pub rename: Option<Step>,
+    /// It takes rename requests: its status has the `rename_plan` key
+    /// (null before the first; a dsend older than v0.6.268 has none).
+    pub renames: bool,
 }
 
 /// The status of a file's `text`; `None` when it is no JSON object or has
@@ -120,6 +123,7 @@ pub fn parse(text: &str) -> Option<Sender> {
         output: obj.get("picker").and_then(|p| picker(p, &v)),
         rename_plan: rename::step_of(obj.get("rename_plan"), "planned"),
         rename: rename::step_of(obj.get("rename"), "renamed"),
+        renames: obj.contains_key("rename_plan"),
     })
 }
 
@@ -204,10 +208,13 @@ pub fn shown(s: &Sender, now_ms: u64) -> Shown {
 
 /// The rename part of sender `s` whose status file is `status`, at
 /// `now_ms`: its request file ([`rename_for`]), the bridge's Dante name
-/// and dsend's last plan and rename; none for a stopped sender (nothing
-/// would take a request).
+/// and dsend's last plan and rename; none when nothing would take a
+/// request: a stopped sender, one still in its start's wait (no outputs
+/// listed yet: a far start drops a request left from before), or a dsend
+/// that has no renames ([`Sender::renames`]).
 pub fn rename_row(s: &Sender, now_ms: u64, status: &Path) -> Option<RenameRow> {
-    (!stale(s.unix_ms, now_ms)).then(|| RenameRow {
+    let takes = s.renames && s.output.is_some() && !stale(s.unix_ms, now_ms);
+    takes.then(|| RenameRow {
         sender: s.name.clone(),
         request: rename_for(status),
         dante_name: s.dante_name.clone(),
@@ -220,12 +227,7 @@ pub fn rename_row(s: &Sender, now_ms: u64, status: &Path) -> Option<RenameRow> {
 /// [`rename::RENAME_SUFFIX`]; dsend's `far::rename_path` of the same state
 /// file).
 pub fn rename_for(status: &Path) -> PathBuf {
-    let name = status
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let stem = name.strip_suffix(SUFFIX).unwrap_or(&name);
-    status.with_file_name(format!("{stem}{}", rename::RENAME_SUFFIX))
+    beside(status, rename::RENAME_SUFFIX)
 }
 
 /// The line of a status file that cannot be read, named by `file` (its
@@ -246,12 +248,18 @@ pub fn unreadable(file: &str, why: &str) -> Shown {
 /// The pick file beside the status file `status` (its [`SUFFIX`] made
 /// [`PICK_SUFFIX`]; dsend's `far::pick_path` of the same state file).
 pub fn pick_for(status: &Path) -> PathBuf {
+    beside(status, PICK_SUFFIX)
+}
+
+/// The file beside the status file `status` whose [`SUFFIX`] is `suffix`
+/// instead.
+fn beside(status: &Path, suffix: &str) -> PathBuf {
     let name = status
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let stem = name.strip_suffix(SUFFIX).unwrap_or(&name);
-    status.with_file_name(format!("{stem}{PICK_SUFFIX}"))
+    status.with_file_name(format!("{stem}{suffix}"))
 }
 
 /// Writes the pick `words` ([`crate::output::pick_words`]) to `path`

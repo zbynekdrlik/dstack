@@ -155,9 +155,21 @@ pub struct DialogView {
     pub close: &'static str,
 }
 
+/// How long dsend may take to show a request it took, ms: it takes the
+/// file at its next wake (1 s) and dtray reads its status at its next tick
+/// (1 s). Past it with no step of the request shown, dsend did not take it
+/// (an older dsend without renames, or one restarting: a far start drops a
+/// request left from before), and the dialog says so.
+pub const TAKE_MS: u64 = 5_000;
+
 /// The dialog at `stage` for the row's status `row` (none: the sender is
-/// gone) with `typed` in the name field.
-pub fn dialog_view(stage: &Stage, row: Option<&RenameRow>, typed: &str) -> DialogView {
+/// gone) with `typed` in the name field, `waited_ms` since the stage began.
+pub fn dialog_view(
+    stage: &Stage,
+    row: Option<&RenameRow>,
+    typed: &str,
+    waited_ms: u64,
+) -> DialogView {
     let mut v = DialogView {
         message: String::new(),
         receivers: String::new(),
@@ -181,6 +193,10 @@ pub fn dialog_view(stage: &Stage, row: Option<&RenameRow>, typed: &str) -> Dialo
             match plan {
                 // The name changed after the plan: check it again.
                 _ if typed.trim() != name => edit_view(&mut v, row, typed),
+                None if waited_ms > TAKE_MS => {
+                    edit_view(&mut v, row, typed);
+                    v.message = NOT_TAKEN.to_string();
+                }
                 None => {
                     v.message = format!("Checking \"{name}\" with the bridge\u{2026}");
                 }
@@ -194,6 +210,7 @@ pub fn dialog_view(stage: &Stage, row: Option<&RenameRow>, typed: &str) -> Dialo
                 .as_ref()
                 .filter(|r| r.id == *id && r.asked == *name && r.reroute == *reroute);
             v.message = match done.map(|r| (r, r.state)) {
+                None if waited_ms > TAKE_MS => NOT_TAKEN.to_string(),
                 None | Some((_, StepState::Sending)) => {
                     format!("Renaming the bridge's Dante device to \"{name}\"\u{2026}")
                 }
@@ -202,11 +219,12 @@ pub fn dialog_view(stage: &Stage, row: Option<&RenameRow>, typed: &str) -> Dialo
                     let now = r.name.as_deref().unwrap_or(name);
                     let mut m = format!("Renamed to \"{now}\".");
                     if *reroute {
-                        m.push_str(if r.names.is_empty() {
-                            " No receiver was re-routed."
-                        } else {
-                            " Re-routed:"
+                        m.push_str(&match r.names.len() {
+                            0 => " No receiver was re-routed.".to_string(),
+                            n => format!(" Re-routed {}:", receivers_word(n)),
                         });
+                    } else {
+                        m.push_str(" No receiver was re-routed (rename only).");
                     }
                     if let Some(why) = &r.reason {
                         m.push_str(&format!(" ({why})"));
@@ -218,6 +236,19 @@ pub fn dialog_view(stage: &Stage, row: Option<&RenameRow>, typed: &str) -> Dialo
         }
     }
     v
+}
+
+/// The text of a request dsend did not take ([`TAKE_MS`]).
+const NOT_TAKEN: &str = "dsend did not take the request (a dsend older than v0.6.268 cannot \
+                         rename, or it was starting): check again, or update dsend.";
+
+/// `n` receivers as the dialog counts them: "1 receiver", "3 receivers".
+fn receivers_word(n: usize) -> String {
+    if n == 1 {
+        "1 receiver".to_string()
+    } else {
+        format!("{n} receivers")
+    }
 }
 
 /// The text of a sender gone while the dialog is open.
@@ -247,6 +278,8 @@ fn planned_view(v: &mut DialogView, row: &RenameRow, typed: &str, p: &Step) {
             v.message = format!("Checking \"{}\" with the bridge\u{2026}", p.asked);
         }
         StepState::Done => {
+            // Another name may still be typed (and checked again).
+            v.editable = true;
             v.rename_only = true;
             v.receivers = p.names.join("\n");
             v.message = match &p.reason {
@@ -265,8 +298,13 @@ fn planned_view(v: &mut DialogView, row: &RenameRow, typed: &str, p: &Step) {
                         )
                     } else {
                         format!(
-                            "Renaming to \"{}\" can re-route these receivers to the new name:",
-                            p.asked
+                            "Renaming to \"{}\" can re-route {} to the new name \
+                             (all of them, with \"Rename and re-route\"):",
+                            p.asked,
+                            match p.names.len() {
+                                1 => "this receiver".to_string(),
+                                n => format!("these {n} receivers"),
+                            }
                         )
                     }
                 }
@@ -274,7 +312,7 @@ fn planned_view(v: &mut DialogView, row: &RenameRow, typed: &str, p: &Step) {
         }
         StepState::Refused | StepState::NoAnswer => {
             edit_view(v, row, typed);
-            v.message = format!("Not renamed: {}", reason_of(p));
+            v.message = format!("Cannot rename: {}", reason_of(p));
         }
     }
 }
@@ -286,17 +324,18 @@ fn reason_of(s: &Step) -> String {
         .unwrap_or_else(|| "refused by the bridge".to_string())
 }
 
-/// The button `choice` clicked at `stage`: the request's words to write
-/// and the next stage; none when the view does not offer it. `id` is the
-/// id a new plan takes ([`next_id`]).
+/// The button `choice` clicked at `stage` (`waited_ms` since it began):
+/// the request's words to write and the next stage; none when the view
+/// does not offer it. `id` is the id a new plan takes ([`next_id`]).
 pub fn choose(
     stage: &Stage,
     choice: Choice,
     row: Option<&RenameRow>,
     typed: &str,
     id: u32,
+    waited_ms: u64,
 ) -> Option<(Stage, String)> {
-    let v = dialog_view(stage, row, typed);
+    let v = dialog_view(stage, row, typed, waited_ms);
     match choice {
         Choice::Check if v.check => {
             let name = typed.trim().to_string();
@@ -332,7 +371,10 @@ pub fn choose(
 
 /// The id a new plan takes: past every id dtray used (`last`) and dsend
 /// shows, and never under `seed` (the second of the dialog's start, so a
-/// restarted dtray never reuses an id of its earlier run).
+/// restarted dtray never reuses an id of its earlier run). A clock set back
+/// can reuse one: the bridge then answers from its kept answer of that id
+/// and name, a stale view at worst, and it re-routes only the receivers
+/// that kept plan listed.
 pub fn next_id(last: Option<u32>, row: Option<&RenameRow>, seed: u32) -> u32 {
     let shown = row
         .into_iter()

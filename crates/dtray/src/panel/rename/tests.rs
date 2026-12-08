@@ -105,21 +105,21 @@ fn dsend_s_steps_read_from_its_status() {
 #[test]
 fn the_name_is_checked_before_it_is_asked() {
     let r = row(None, None);
-    let v = dialog_view(&Stage::Edit, Some(&r), "nb-choir");
+    let v = dialog_view(&Stage::Edit, Some(&r), "nb-choir", 0);
     assert!(v.check && v.editable && !v.reroute && !v.rename_only);
     assert_eq!(v.close, "Cancel");
     assert!(v.message.contains("\"nb-choir\""), "{}", v.message);
     for bad in ["", "-x", "x-", "has space", &"a".repeat(32)] {
-        let v = dialog_view(&Stage::Edit, Some(&r), bad);
+        let v = dialog_view(&Stage::Edit, Some(&r), bad, 0);
         assert!(!v.check, "{bad:?}");
         assert!(v.editable);
     }
     assert!(
-        dialog_view(&Stage::Edit, Some(&r), "x y")
+        dialog_view(&Stage::Edit, Some(&r), "x y", 0)
             .message
             .contains("Not a Dante device name")
     );
-    let same = dialog_view(&Stage::Edit, Some(&r), "nb-dsend-bridge");
+    let same = dialog_view(&Stage::Edit, Some(&r), "nb-dsend-bridge", 0);
     assert!(!same.check);
     assert!(same.message.contains("already"), "{}", same.message);
 }
@@ -138,14 +138,14 @@ fn a_plan_the_host_made_offers_both_renames() {
         )),
         None,
     );
-    let v = dialog_view(&planning(9, "nb-choir"), Some(&r), "nb-choir");
+    let v = dialog_view(&planning(9, "nb-choir"), Some(&r), "nb-choir", 0);
     assert!(v.reroute && v.rename_only, "{v:?}");
-    assert!(!v.editable || v.check || !v.check);
+    assert!(v.editable && !v.check, "{v:?}");
     assert_eq!(v.receivers, "choir-speakers\nfoyer");
     assert_eq!(v.close, "Cancel");
     // No receiver to move: said so.
     let none = row(Some(step(9, "nb-choir", StepState::Done, &[], None)), None);
-    let v = dialog_view(&planning(9, "nb-choir"), Some(&none), "nb-choir");
+    let v = dialog_view(&planning(9, "nb-choir"), Some(&none), "nb-choir", 0);
     assert!(v.rename_only);
     assert!(v.message.contains("No receiver"), "{}", v.message);
 }
@@ -163,7 +163,7 @@ fn a_plan_without_the_host_offers_rename_only() {
             Some(step(9, "nb-choir", StepState::Done, &[], Some(reason))),
             None,
         );
-        let v = dialog_view(&planning(9, "nb-choir"), Some(&r), "nb-choir");
+        let v = dialog_view(&planning(9, "nb-choir"), Some(&r), "nb-choir", 0);
         assert!(!v.reroute, "{reason}");
         assert!(v.rename_only, "{reason}");
         assert!(v.message.contains(reason), "{}", v.message);
@@ -180,24 +180,24 @@ fn only_this_plan_s_answer_offers_a_rename() {
         Some(step(9, "nb-choir", StepState::Sending, &[], None)),
         None,
     );
-    let v = dialog_view(&ours, Some(&sending), "nb-choir");
+    let v = dialog_view(&ours, Some(&sending), "nb-choir", 0);
     assert!(!v.reroute && !v.rename_only && !v.check);
     assert!(v.message.contains("Checking"), "{}", v.message);
     for other in [
         step(8, "nb-choir", StepState::Done, &["a"], None),
         step(9, "nb-other", StepState::Done, &["a"], None),
     ] {
-        let v = dialog_view(&ours, Some(&row(Some(other), None)), "nb-choir");
+        let v = dialog_view(&ours, Some(&row(Some(other), None)), "nb-choir", 0);
         assert!(!v.reroute && !v.rename_only, "{v:?}");
     }
-    let v = dialog_view(&ours, Some(&row(None, None)), "nb-choir");
+    let v = dialog_view(&ours, Some(&row(None, None)), "nb-choir", 0);
     assert!(!v.reroute && !v.rename_only);
     for state in [StepState::Refused, StepState::NoAnswer] {
         let r = row(
             Some(step(9, "nb-choir", state, &[], Some("the name is taken"))),
             None,
         );
-        let v = dialog_view(&ours, Some(&r), "nb-choir");
+        let v = dialog_view(&ours, Some(&r), "nb-choir", 0);
         assert!(!v.reroute && !v.rename_only, "{state:?}");
         assert!(v.check && v.editable, "{state:?}: check again");
         assert!(v.message.contains("the name is taken"), "{}", v.message);
@@ -207,7 +207,7 @@ fn only_this_plan_s_answer_offers_a_rename() {
         Some(step(9, "nb-choir", StepState::Done, &["a"], None)),
         None,
     );
-    let v = dialog_view(&ours, Some(&done), "nb-choirs");
+    let v = dialog_view(&ours, Some(&done), "nb-choirs", 0);
     assert!(!v.reroute && !v.rename_only && v.check);
 }
 
@@ -223,7 +223,7 @@ fn the_rename_s_answer_shows() {
     let mut done = step(9, "nb-choir", StepState::Done, &["choir-speakers"], None);
     done.reroute = true;
     done.name = Some("nb-choir".into());
-    let v = dialog_view(&stage, Some(&row(None, Some(done.clone()))), "nb-choir");
+    let v = dialog_view(&stage, Some(&row(None, Some(done.clone()))), "nb-choir", 0);
     assert!(
         v.message.starts_with("Renamed to \"nb-choir\""),
         "{}",
@@ -235,7 +235,7 @@ fn the_rename_s_answer_shows() {
     let mut partial = done.clone();
     partial.names.clear();
     partial.reason = Some("the host is unreachable".into());
-    let v = dialog_view(&stage, Some(&row(None, Some(partial))), "nb-choir");
+    let v = dialog_view(&stage, Some(&row(None, Some(partial))), "nb-choir", 0);
     assert!(
         v.message.contains("the host is unreachable"),
         "{}",
@@ -245,7 +245,7 @@ fn the_rename_s_answer_shows() {
         state: StepState::Sending,
         ..done.clone()
     };
-    let v = dialog_view(&stage, Some(&row(None, Some(sending))), "nb-choir");
+    let v = dialog_view(&stage, Some(&row(None, Some(sending))), "nb-choir", 0);
     assert!(v.message.starts_with("Renaming"), "{}", v.message);
     assert_eq!(v.close, "Close");
     let refused = Step {
@@ -253,7 +253,7 @@ fn the_rename_s_answer_shows() {
         reason: Some("renamed less than 5 s ago".into()),
         ..done.clone()
     };
-    let v = dialog_view(&stage, Some(&row(None, Some(refused))), "nb-choir");
+    let v = dialog_view(&stage, Some(&row(None, Some(refused))), "nb-choir", 0);
     assert!(v.message.starts_with("Not renamed"), "{}", v.message);
     assert!(v.message.contains("5 s ago"));
     // Another rename's answer is not this one's.
@@ -261,7 +261,7 @@ fn the_rename_s_answer_shows() {
         reroute: false,
         ..done
     };
-    let v = dialog_view(&stage, Some(&row(None, Some(other))), "nb-choir");
+    let v = dialog_view(&stage, Some(&row(None, Some(other))), "nb-choir", 0);
     assert!(v.message.starts_with("Renaming"), "{}", v.message);
 }
 
@@ -269,7 +269,7 @@ fn the_rename_s_answer_shows() {
 #[test]
 fn a_gone_sender_offers_nothing() {
     for stage in [Stage::Edit, planning(9, "nb-choir")] {
-        let v = dialog_view(&stage, None, "nb-choir");
+        let v = dialog_view(&stage, None, "nb-choir", 0);
         assert!(!v.check && !v.reroute && !v.rename_only, "{stage:?}");
         assert!(v.message.contains("stopped"), "{}", v.message);
     }
@@ -282,19 +282,26 @@ fn a_gone_sender_offers_nothing() {
 fn only_the_reroute_button_writes_a_reroute() {
     let r = row(None, None);
     assert_eq!(
-        choose(&Stage::Edit, Choice::Check, Some(&r), "nb-choir", 12),
+        choose(&Stage::Edit, Choice::Check, Some(&r), "nb-choir", 12, 0),
         Some((planning(12, "nb-choir"), "plan 12 nb-choir".to_string()))
     );
     assert_eq!(
-        choose(&Stage::Edit, Choice::Check, Some(&r), "bad name", 12),
+        choose(&Stage::Edit, Choice::Check, Some(&r), "bad name", 12, 0),
         None
     );
     assert_eq!(
-        choose(&Stage::Edit, Choice::Reroute, Some(&r), "nb-choir", 12),
+        choose(&Stage::Edit, Choice::Reroute, Some(&r), "nb-choir", 12, 0),
         None
     );
     assert_eq!(
-        choose(&Stage::Edit, Choice::RenameOnly, Some(&r), "nb-choir", 12),
+        choose(
+            &Stage::Edit,
+            Choice::RenameOnly,
+            Some(&r),
+            "nb-choir",
+            12,
+            0
+        ),
         None
     );
     let made = row(
@@ -303,7 +310,7 @@ fn only_the_reroute_button_writes_a_reroute() {
     );
     let stage = planning(12, "nb-choir");
     assert_eq!(
-        choose(&stage, Choice::Reroute, Some(&made), "nb-choir", 13),
+        choose(&stage, Choice::Reroute, Some(&made), "nb-choir", 13, 0),
         Some((
             Stage::Renaming {
                 id: 12,
@@ -314,7 +321,7 @@ fn only_the_reroute_button_writes_a_reroute() {
         ))
     );
     assert_eq!(
-        choose(&stage, Choice::RenameOnly, Some(&made), "nb-choir", 13),
+        choose(&stage, Choice::RenameOnly, Some(&made), "nb-choir", 13, 0),
         Some((
             Stage::Renaming {
                 id: 12,
@@ -336,11 +343,11 @@ fn only_the_reroute_button_writes_a_reroute() {
         None,
     );
     assert_eq!(
-        choose(&stage, Choice::Reroute, Some(&down), "nb-choir", 13),
+        choose(&stage, Choice::Reroute, Some(&down), "nb-choir", 13, 0),
         None
     );
     assert_eq!(
-        choose(&stage, Choice::RenameOnly, Some(&down), "nb-choir", 13).map(|(_, w)| w),
+        choose(&stage, Choice::RenameOnly, Some(&down), "nb-choir", 13, 0).map(|(_, w)| w),
         Some("rename 12 nb-choir".to_string())
     );
     // Not answered yet: nothing.
@@ -349,7 +356,14 @@ fn only_the_reroute_button_writes_a_reroute() {
         None,
     );
     assert_eq!(
-        choose(&stage, Choice::RenameOnly, Some(&sending), "nb-choir", 13),
+        choose(
+            &stage,
+            Choice::RenameOnly,
+            Some(&sending),
+            "nb-choir",
+            13,
+            0
+        ),
         None
     );
     // A check again after a refusal takes a new id.
@@ -358,7 +372,7 @@ fn only_the_reroute_button_writes_a_reroute() {
         None,
     );
     assert_eq!(
-        choose(&stage, Choice::Check, Some(&refused), "nb-choir2", 13),
+        choose(&stage, Choice::Check, Some(&refused), "nb-choir2", 13, 0),
         Some((planning(13, "nb-choir2"), "plan 13 nb-choir2".to_string()))
     );
     // After the rename: nothing more.
@@ -368,11 +382,11 @@ fn only_the_reroute_button_writes_a_reroute() {
         reroute: false,
     };
     for c in [Choice::Check, Choice::Reroute, Choice::RenameOnly] {
-        assert_eq!(choose(&renaming, c, Some(&made), "nb-choir", 13), None);
+        assert_eq!(choose(&renaming, c, Some(&made), "nb-choir", 13, 0), None);
     }
     // The sender gone: nothing.
     assert_eq!(
-        choose(&Stage::Edit, Choice::Check, None, "nb-choir", 12),
+        choose(&Stage::Edit, Choice::Check, None, "nb-choir", 12, 0),
         None
     );
 }
@@ -394,4 +408,90 @@ fn a_new_plan_takes_an_id_never_used() {
     );
     assert_eq!(next_id(None, Some(&later), 1000), 3001);
     assert_eq!(next_id(Some(u32::MAX), None, 0), 0, "wraps");
+}
+
+/// The review's finding: the plan's message counts every receiver a
+/// re-route moves (the list may need scrolling), and the rename's answer
+/// says exactly what was re-routed.
+#[test]
+fn the_messages_count_what_a_re_route_moves() {
+    let names: Vec<String> = (1..=16).map(|i| format!("rx-{i}")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let r = row(
+        Some(step(9, "nb-choir", StepState::Done, &refs, None)),
+        None,
+    );
+    let v = dialog_view(&planning(9, "nb-choir"), Some(&r), "nb-choir", 0);
+    assert!(v.message.contains("these 16 receivers"), "{}", v.message);
+    assert_eq!(v.receivers.lines().count(), 16);
+    let one = row(
+        Some(step(9, "nb-choir", StepState::Done, &["a"], None)),
+        None,
+    );
+    let v = dialog_view(&planning(9, "nb-choir"), Some(&one), "nb-choir", 0);
+    assert!(
+        v.message.contains("re-route this receiver to"),
+        "{}",
+        v.message
+    );
+    let answer = |reroute: bool, names: &[&str]| {
+        let mut s = step(9, "nb-choir", StepState::Done, names, None);
+        s.reroute = reroute;
+        s.name = Some("nb-choir".into());
+        let stage = Stage::Renaming {
+            id: 9,
+            name: "nb-choir".into(),
+            reroute,
+        };
+        dialog_view(&stage, Some(&row(None, Some(s))), "nb-choir", 0).message
+    };
+    assert_eq!(
+        answer(true, &["a", "b"]),
+        "Renamed to \"nb-choir\". Re-routed 2 receivers:"
+    );
+    assert_eq!(
+        answer(true, &[]),
+        "Renamed to \"nb-choir\". No receiver was re-routed."
+    );
+    assert_eq!(
+        answer(false, &[]),
+        "Renamed to \"nb-choir\". No receiver was re-routed (rename only)."
+    );
+}
+
+/// The review's finding: a request dsend never shows (an older dsend, one
+/// starting) is said so after `TAKE_MS`, and the name can be checked
+/// again; before it the dialog waits.
+#[test]
+fn a_request_dsend_did_not_take_is_said_so() {
+    let stage = planning(9, "nb-choir");
+    let r = row(None, None);
+    let v = dialog_view(&stage, Some(&r), "nb-choir", TAKE_MS);
+    assert!(v.message.starts_with("Checking"), "{}", v.message);
+    assert!(!v.check);
+    let v = dialog_view(&stage, Some(&r), "nb-choir", TAKE_MS + 1);
+    assert!(v.message.contains("did not take"), "{}", v.message);
+    assert!(v.check && v.editable && !v.reroute && !v.rename_only);
+    // An answer of this plan wins over the wait.
+    let planned = row(
+        Some(step(9, "nb-choir", StepState::Done, &["a"], None)),
+        None,
+    );
+    assert!(dialog_view(&stage, Some(&planned), "nb-choir", 60_000).reroute);
+    let renaming = Stage::Renaming {
+        id: 9,
+        name: "nb-choir".into(),
+        reroute: true,
+    };
+    assert!(
+        dialog_view(&renaming, Some(&r), "nb-choir", TAKE_MS)
+            .message
+            .starts_with("Renaming")
+    );
+    assert!(
+        dialog_view(&renaming, Some(&r), "nb-choir", TAKE_MS + 1)
+            .message
+            .contains("did not take")
+    );
+    const _: () = assert!(TAKE_MS == 5_000);
 }

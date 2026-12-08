@@ -216,6 +216,13 @@ pub fn run() -> Result<(), String> {
                 }
             }
         }
+        // A far row's "Rename…": its dialog, opened from here (DPI
+        // unaware), never inside the panel's handling.
+        if let Some(row) = crate::panel_win::take_rename()
+            && let Err(err) = crate::panel_win::rename::open(&row)
+        {
+            message(&format!("dtray: {err}"));
+        }
         for cmd in crate::panel_win::commands() {
             match tray.act(cmd) {
                 None => {}

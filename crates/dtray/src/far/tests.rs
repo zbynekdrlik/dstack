@@ -73,6 +73,7 @@ fn the_fixture_reads_as_a_sender() {
                 names: vec!["choir-speakers".into()],
                 reason: None,
             }),
+            renames: true,
         }
     );
 }
@@ -162,6 +163,25 @@ fn a_running_sender_renames_through_its_file() {
     );
     assert!(rename_row(&s, WRITTEN + STALE_MS, status).is_some());
     assert_eq!(rename_row(&s, WRITTEN + STALE_MS + 1, status), None);
+    // The review's finding: nothing takes a request from a dsend without
+    // renames (no `rename_plan` key; null is a dsend that has them) or one
+    // still in its start's wait (no outputs listed).
+    let old = Sender {
+        renames: false,
+        ..s.clone()
+    };
+    assert_eq!(rename_row(&old, WRITTEN, status), None);
+    let waiting = Sender {
+        output: None,
+        ..s.clone()
+    };
+    assert_eq!(rename_row(&waiting, WRITTEN, status), None);
+    let null = parse(
+        r#"{"name": "a", "unix_ms": 7, "rename_plan": null, "picker": {"outputs": ["x"], "output": 0}}"#,
+    )
+    .unwrap();
+    assert!(null.renames && null.rename_plan.is_none());
+    assert!(rename_row(&null, 7, status).is_some());
 }
 
 #[test]
@@ -294,6 +314,7 @@ fn what_is_no_far_status_does_not_parse() {
             output: None,
             rename_plan: None,
             rename: None,
+            renames: false,
         }
     );
     let named = parse(r#"{"name": "a", "unix_ms": 7, "dante_name": "b"}"#).unwrap();
