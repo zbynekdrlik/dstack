@@ -352,8 +352,38 @@ fn another_route_is_named_in_its_errors_and_its_wait() {
         "{log}"
     );
     assert!(
-        log.contains("the address the PC sends to the far bridge from is there now"),
+        log.contains(
+            "the address the PC sends to the far bridge from is there now: the start goes on"
+        ),
         "{log}"
     );
     assert!(!log.contains("default route"), "{log}");
+}
+
+/// dstack #543: a place's wait logged as another owner's words (dsend's
+/// far mode makes no device), with the place kind's own "comes".
+#[test]
+fn a_place_wait_can_be_named_by_its_owner() {
+    let (calls, source) = scripted(appears_after(1));
+    let log = capture_at(tracing::Level::INFO, || {
+        let got = wait_for_interface_as(
+            "the interface the far stream is sent from",
+            &Place::Iface("eth9".into()),
+            source,
+            |_| {},
+        );
+        assert_eq!(got, Ok(if_addr("eth9", IP, MASK)));
+    });
+    assert_eq!(calls.get(), 2);
+    assert!(
+        log.contains(
+            "waiting for the interface the far stream is sent from to appear with an IPv4 address"
+        ),
+        "{log}"
+    );
+    assert!(
+        log.contains("the interface the far stream is sent from is there now: the start goes on"),
+        "{log}"
+    );
+    assert!(!log.contains("device"), "{log}");
 }

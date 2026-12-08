@@ -48,6 +48,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use dstack::daemon::Place;
 use dstack_endpoint::map;
 use dstack_endpoint::status::status_name;
 use dstack_far::send::{FRAMES, SendStats};
@@ -206,6 +207,15 @@ impl<F> Next<F> {
 /// address).
 pub fn route_for(bridge: SocketAddr) -> Result<Option<Ipv4Addr>, String> {
     dstack::host::route_to(bridge)
+}
+
+/// What a far start waiting for its `--ip` or `--iface` logs (#543: no
+/// Dante device here, so never "the device's address").
+pub fn place_words(place: &Place) -> &'static str {
+    match place {
+        Place::Ip(_) => "the address the far stream is sent from",
+        Place::Iface(_) => "the interface the far stream is sent from",
+    }
 }
 
 /// What the session says when the route to the bridge leaves from

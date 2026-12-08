@@ -24,13 +24,17 @@
 #      task was disabled enables it again.
 #   3. `dtray-cli --autostart on` (the HKCU Run entry), then starts dtray in
 #      this session.
-#   4. Picks dsend's arguments: --bridge, --output when -Output is given, and
-#      --iface <alias> when the bridge is reached through another interface
-#      than the default route (a VPN such as Tailscale): with it dsend waits
-#      at logon until that interface has its address, instead of binding the
-#      Wi-Fi address when it starts before the VPN is up (it keeps a held
-#      address: it would stay on the Wi-Fi address, which the bridge
-#      refuses).
+#   4. Picks dsend's arguments (read first, before step 1, so a bridge name
+#      that does not resolve stops nothing): --bridge, --output when -Output
+#      is given, and --iface <alias> when the bridge is reached through a
+#      virtual adapter (a VPN such as Tailscale, also a full tunnel that
+#      carries the default route) or another interface than the default
+#      route's: with it dsend waits at logon until that interface has its
+#      address, instead of binding the Wi-Fi address when it starts before
+#      the VPN is up (it keeps a held address: it would stay on the Wi-Fi
+#      address, which the bridge refuses). A VPN address (100.64.0.0/10)
+#      reached through a hardware interface, or no route at all, is a WARN:
+#      the VPN is down, run the setup again once it is up.
 #   5. Registers the `dsend-far` task: dsend.exe run directly (never through
 #      cmd: closing a cmd window killed dsend with 0xC000013A on 8.12.2026),
 #      as this user, Interactive (WASAPI loopback needs the user's audio
@@ -155,13 +159,32 @@ function Get-DsendName {
 }
 
 function Get-IfaceChoice {
-    # The interface dsend is pinned to: the bridge's route's, when it is
-    # not the default route's (a VPN); '' when they are the same or either
-    # is unknown (dsend then follows the route to the bridge by itself).
-    param([string]$BridgeAlias, [string]$DefaultAlias)
-    if ([string]::IsNullOrWhiteSpace($BridgeAlias) -or [string]::IsNullOrWhiteSpace($DefaultAlias)) { return '' }
-    if ($BridgeAlias -eq $DefaultAlias) { return '' }
+    # The interface dsend is pinned to: the bridge's route's, when it is a
+    # virtual adapter (a VPN such as Tailscale, also one that carries the
+    # default route: a full tunnel or an exit node) or not the default
+    # route's; '' for a bridge on the default route's hardware interface
+    # (the LAN: dsend follows the route to the bridge by itself) or with no
+    # route to it.
+    param([string]$BridgeAlias, [string]$DefaultAlias, [bool]$BridgeVirtual)
+    if ([string]::IsNullOrWhiteSpace($BridgeAlias)) { return '' }
+    if ($BridgeVirtual) { return $BridgeAlias }
+    if ([string]::IsNullOrWhiteSpace($DefaultAlias) -or $BridgeAlias -eq $DefaultAlias) { return '' }
     $BridgeAlias
+}
+
+function Get-RouteNote {
+    # A WARN about the route to the bridge, '' when there is none to say: no
+    # route at all, or a VPN address (100.64.0.0/10, Tailscale's) reached
+    # through a hardware interface (the VPN is down: nothing gets pinned).
+    param([string]$Address, [string]$BridgeAlias, [bool]$BridgeVirtual)
+    if ([string]::IsNullOrWhiteSpace($BridgeAlias)) {
+        return "no route to the bridge $Address now: is its network or VPN up? Run the setup again once it is"
+    }
+    $o = @($Address.Split('.') | ForEach-Object { [int]$_ })
+    if (-not $BridgeVirtual -and $o.Count -eq 4 -and $o[0] -eq 100 -and $o[1] -ge 64 -and $o[1] -le 127) {
+        return "the bridge $Address is a VPN address (100.64.0.0/10) but is reached through the hardware interface '$BridgeAlias': is the VPN down? Start it and run the setup again"
+    }
+    ''
 }
 
 function Format-DsendArguments {
@@ -235,6 +258,8 @@ function Test-DsendFarTaskShape {
         return "no watchdog trigger repeating every $($script:WatchdogMinutes) min without end (beside the logon trigger)"
     }
     $s = $Task.Settings
+    # An update registers over the task it disabled: the new one must be on.
+    if ([string]$s.Enabled -ne 'True') { return 'the task is disabled' }
     if ([string]$s.DisallowStartIfOnBatteries -ne 'False' -or [string]$s.StopIfGoingOnBatteries -ne 'False') {
         return 'the task does not run on battery'
     }
@@ -299,6 +324,16 @@ function Read-RouteAlias {
     $r = @(Find-NetRoute -RemoteIPAddress $Address -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceAlias })
     if ($r.Count -eq 0) { return '' }
     [string]$r[0].InterfaceAlias
+}
+
+function Read-AdapterVirtual {
+    # Whether the adapter $Alias is virtual (a VPN's: Wintun, WireGuard,
+    # TAP); $false for a hardware adapter or one Get-NetAdapter does not
+    # list.
+    param([string]$Alias)
+    $a = @(Get-NetAdapter -InterfaceAlias $Alias -ErrorAction SilentlyContinue)
+    if ($a.Count -eq 0) { return $false }
+    -not [bool]$a[0].HardwareInterface
 }
 
 function Resolve-BridgeAddress {
@@ -393,8 +428,22 @@ function Invoke-FarSetup {
     $t = Resolve-SetupTag -Tag $Tag -Default $script:DefaultTag
     [void](Format-DsendArguments -Bridge $Bridge -Output $Output)
     if ([string]::IsNullOrWhiteSpace($Folder)) { $Folder = Join-Path $env:LOCALAPPDATA 'Programs\dstack' }
-    New-Item -ItemType Directory -Path $Folder -Force | Out-Null
     Write-Step "dstack $t far setup: bridge $Bridge, folder $Folder"
+
+    # The route to the bridge, before anything is touched (a name that does
+    # not resolve fails here, with nothing stopped).
+    $address = Resolve-BridgeAddress ($Bridge -split ':')[0]
+    $viaBridge = Read-RouteAlias $address
+    $virtual = if ($viaBridge) { Read-AdapterVirtual $viaBridge } else { $false }
+    $viaDefault = Read-RouteAlias '192.0.2.1'
+    $kind = if ($virtual) { 'virtual' } else { 'hardware' }
+    Write-Step "the bridge ($address) is reached through '$viaBridge' ($kind), the default route through '$viaDefault'"
+    $note = Get-RouteNote -Address $address -BridgeAlias $viaBridge -BridgeVirtual $virtual
+    if ($note) { Write-Step "WARN: $note" }
+    $iface = Get-IfaceChoice -BridgeAlias $viaBridge -DefaultAlias $viaDefault -BridgeVirtual $virtual
+    if ($iface) { Write-Step "dsend gets --iface `"$iface`": at logon it waits for that interface's address" }
+    $arguments = Format-DsendArguments -Bridge $Bridge -Output $Output -Iface $iface
+    New-Item -ItemType Directory -Path $Folder -Force | Out-Null
 
     $registered = $false
     $script:TaskDisabled = $false
@@ -405,13 +454,6 @@ function Invoke-FarSetup {
         if ($auto.Exit -ne 0) { throw "dtray-cli --autostart on failed (exit $($auto.Exit)): $(@($auto.Lines) -join ' ')" }
         Start-Dtray -Folder $Folder
         Write-Step 'dtray: autostart on, started'
-
-        $address = Resolve-BridgeAddress ($Bridge -split ':')[0]
-        $viaBridge = Read-RouteAlias $address
-        $viaDefault = Read-RouteAlias '192.0.2.1'
-        $iface = Get-IfaceChoice -BridgeAlias $viaBridge -DefaultAlias $viaDefault
-        if ($iface) { Write-Step "the bridge ($address) is reached through '$iface', not the default route's '$viaDefault': dsend gets --iface" }
-        $arguments = Format-DsendArguments -Bridge $Bridge -Output $Output -Iface $iface
 
         $exe = Join-Path $Folder 'dsend.exe'
         $user = Get-CurrentUserId

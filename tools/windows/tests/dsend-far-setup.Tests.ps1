@@ -18,6 +18,10 @@
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\dsend-far-setup.ps1')
+# Two real readers, kept before the fakes below replace them: tested for
+# real on files in the temporary folder.
+$realReadFarStatus = ${function:Read-FarStatus}
+$realDtrayCli = ${function:Invoke-DtrayCli}
 
 $script:failed = 0
 $script:passed = 0
@@ -84,6 +88,7 @@ function Reset-Fake {
         Autostart = 0
         User      = 'NB1\user'
         Routes    = @{ '100.64.0.7' = 'Wi-Fi'; '192.0.2.1' = 'Wi-Fi' }
+        Virtual   = @{ 'Tailscale' = $true; 'Wi-Fi' = $false }
         Dns       = @{ 'bridge.lan' = '10.0.0.40' }
     }
     $script:Folder = Join-Path $script:Root ([guid]::NewGuid().ToString('N'))
@@ -140,6 +145,11 @@ function Read-RouteAlias {
     if ($script:Fake.Routes.ContainsKey($Address)) { return $script:Fake.Routes[$Address] }
     ''
 }
+function Read-AdapterVirtual {
+    param([string]$Alias)
+    Note 'Read-AdapterVirtual' $Alias
+    [bool]$script:Fake.Virtual[$Alias]
+}
 function Resolve-BridgeAddress {
     param([string]$BridgeHost)
     $ip = $null
@@ -162,8 +172,16 @@ function Start-ScheduledTask {
     $a = $script:Fake.Task.Actions[0]
     AddProcess 'dsend.exe' $a.Execute "`"$($a.Execute)`" $($a.Arguments)"
 }
-function Disable-ScheduledTask { [CmdletBinding()] param([string]$TaskName) Note 'Disable-ScheduledTask' $TaskName }
-function Enable-ScheduledTask { [CmdletBinding()] param([string]$TaskName) Note 'Enable-ScheduledTask' $TaskName }
+function Disable-ScheduledTask {
+    [CmdletBinding()] param([string]$TaskName)
+    Note 'Disable-ScheduledTask' $TaskName
+    $script:Fake.Task.Settings.Enabled = $false
+}
+function Enable-ScheduledTask {
+    [CmdletBinding()] param([string]$TaskName)
+    Note 'Enable-ScheduledTask' $TaskName
+    $script:Fake.Task.Settings.Enabled = $true
+}
 function Register-ScheduledTask {
     [CmdletBinding()] param([string]$TaskName, $Action, $Trigger, $Principal, $Settings, [switch]$Force)
     Note 'Register-ScheduledTask' $TaskName
@@ -188,6 +206,7 @@ function New-ScheduledTaskSettingsSet {
         [string]$MultipleInstances, [timespan]$ExecutionTimeLimit, [int]$RestartCount, [timespan]$RestartInterval)
     $limit = if ($ExecutionTimeLimit.TotalSeconds -eq 0) { 'PT0S' } else { 'PT{0}M' -f [int]$ExecutionTimeLimit.TotalMinutes }
     [pscustomobject]@{
+        Enabled                    = $true
         DisallowStartIfOnBatteries = -not $AllowStartIfOnBatteries
         StopIfGoingOnBatteries     = -not $DontStopIfGoingOnBatteries
         ExecutionTimeLimit         = $limit
@@ -238,11 +257,24 @@ Check 'dsend''s name is made as dstack_endpoint::cli::default_name makes it' {
     (Get-DsendName '__') -eq 'pc-dsend' -and
     (Get-DsendName ([string][char]0x00E9 + 'x')) -eq 'x-dsend'
 }
-Check 'dsend is pinned to the bridge''s interface only when it is not the default route''s' {
-    (Get-IfaceChoice -BridgeAlias 'Tailscale' -DefaultAlias 'Wi-Fi') -eq 'Tailscale' -and
-    (Get-IfaceChoice -BridgeAlias 'Wi-Fi' -DefaultAlias 'Wi-Fi') -eq '' -and
-    (Get-IfaceChoice -BridgeAlias '' -DefaultAlias 'Wi-Fi') -eq '' -and
-    (Get-IfaceChoice -BridgeAlias 'Tailscale' -DefaultAlias '') -eq ''
+Check 'dsend is pinned to the bridge''s interface when it is virtual (a VPN, a full tunnel too) or not the default route''s' {
+    (Get-IfaceChoice -BridgeAlias 'Tailscale' -DefaultAlias 'Wi-Fi' -BridgeVirtual $true) -eq 'Tailscale' -and
+    # A full tunnel (an exit node): the default route goes through the VPN too.
+    (Get-IfaceChoice -BridgeAlias 'Tailscale' -DefaultAlias 'Tailscale' -BridgeVirtual $true) -eq 'Tailscale' -and
+    (Get-IfaceChoice -BridgeAlias 'Tailscale' -DefaultAlias '' -BridgeVirtual $true) -eq 'Tailscale' -and
+    (Get-IfaceChoice -BridgeAlias 'Ethernet 2' -DefaultAlias 'Wi-Fi' -BridgeVirtual $false) -eq 'Ethernet 2' -and
+    (Get-IfaceChoice -BridgeAlias 'Wi-Fi' -DefaultAlias 'Wi-Fi' -BridgeVirtual $false) -eq '' -and
+    (Get-IfaceChoice -BridgeAlias 'Wi-Fi' -DefaultAlias '' -BridgeVirtual $false) -eq '' -and
+    (Get-IfaceChoice -BridgeAlias '' -DefaultAlias 'Wi-Fi' -BridgeVirtual $true) -eq ''
+}
+Check 'the route note: no route, or a VPN address through a hardware interface (the VPN down), is said' {
+    (Get-RouteNote -Address '100.64.0.7' -BridgeAlias 'Tailscale' -BridgeVirtual $true) -eq '' -and
+    (Get-RouteNote -Address '10.0.0.40' -BridgeAlias 'Wi-Fi' -BridgeVirtual $false) -eq '' -and
+    (Get-RouteNote -Address '100.64.0.7' -BridgeAlias 'Wi-Fi' -BridgeVirtual $false) -like '*VPN address*Wi-Fi*VPN down*' -and
+    (Get-RouteNote -Address '100.127.255.1' -BridgeAlias 'Wi-Fi' -BridgeVirtual $false) -like '*VPN down*' -and
+    (Get-RouteNote -Address '100.63.255.1' -BridgeAlias 'Wi-Fi' -BridgeVirtual $false) -eq '' -and
+    (Get-RouteNote -Address '100.128.0.1' -BridgeAlias 'Wi-Fi' -BridgeVirtual $false) -eq '' -and
+    (Get-RouteNote -Address '100.64.0.7' -BridgeAlias '' -BridgeVirtual $false) -like '*no route to the bridge 100.64.0.7*'
 }
 Check 'dsend''s arguments: the bridge, --iface when pinned, --output only when named (dsend''s own output is its fallback)' {
     (Format-DsendArguments -Bridge 'b.lan:4791' -Output '') -eq '--bridge b.lan:4791' -and
@@ -309,6 +341,7 @@ Check 'a task of another shape is named: action, user, logon, watchdog, battery,
     (& $bad { param($t) $t.Triggers = @($t.Triggers[0]) } '*watchdog*') -and
     (& $bad { param($t) $t.Triggers[1].Repetition.Interval = 'PT5M' } '*watchdog*') -and
     (& $bad { param($t) $t.Triggers[1].Repetition.Duration = 'P1D' } '*watchdog*') -and
+    (& $bad { param($t) $t.Settings.Enabled = $false } '*disabled*') -and
     (& $bad { param($t) $t.Settings.DisallowStartIfOnBatteries = $true } '*battery*') -and
     (& $bad { param($t) $t.Settings.StopIfGoingOnBatteries = $true } '*battery*') -and
     (& $bad { param($t) $t.Settings.ExecutionTimeLimit = 'PT72H' } '*time limit*') -and
@@ -386,18 +419,45 @@ Check '-Output names the capture in the task''s arguments' {
     [void](Run -Output 'Speakers')
     $script:Fake.Task.Actions[0].Arguments -eq '--bridge 100.64.0.7:4791 --output "Speakers"'
 }
-Check 'a bridge reached through a VPN pins dsend to that interface (it waits for it at logon); one on the default route''s interface does not' {
+Check 'a bridge reached through a VPN pins dsend to that interface (it waits for it at logon), a full tunnel too; one on the LAN does not' {
     Reset-Fake
     $script:Fake.Routes['100.64.0.7'] = 'Tailscale'
     $r = Run
     $vpn = $script:Fake.Task.Actions[0].Arguments
     Reset-Fake
+    $script:Fake.Routes['100.64.0.7'] = 'Tailscale'
+    $script:Fake.Routes['192.0.2.1'] = 'Tailscale'
+    [void](Run)
+    $full = $script:Fake.Task.Actions[0].Arguments
+    Reset-Fake
     $script:Fake.Routes['10.0.0.40'] = 'Wi-Fi'
-    [void](Run -Bridge 'bridge.lan:7000')
-    $r.Exit -eq 0 -and $vpn -eq '--bridge 100.64.0.7:4791 --iface "Tailscale"' -and
-    @($r.Lines | Where-Object { $_ -like "*reached through 'Tailscale', not the default route's 'Wi-Fi'*" }).Count -eq 1 -and
+    $lan = Run -Bridge 'bridge.lan:7000'
+    $r.Exit -eq 0 -and $vpn -eq '--bridge 100.64.0.7:4791 --iface "Tailscale"' -and $full -eq $vpn -and
+    ($r.Lines -contains "the bridge (100.64.0.7) is reached through 'Tailscale' (virtual), the default route through 'Wi-Fi'") -and
+    @($r.Lines | Where-Object { $_ -like 'dsend gets --iface "Tailscale"*' }).Count -eq 1 -and
     $script:Fake.Task.Actions[0].Arguments -eq '--bridge bridge.lan:7000' -and
+    ($lan.Lines -contains "the bridge (10.0.0.40) is reached through 'Wi-Fi' (hardware), the default route through 'Wi-Fi'") -and
+    @($lan.Lines | Where-Object { $_ -like 'WARN:*' }).Count -eq 0 -and
     @(Calls 'Read-RouteAlias 10.0.0.40').Count -eq 1 -and @(Calls 'Read-RouteAlias 192.0.2.1').Count -eq 1
+}
+Check 'a VPN address reached through Wi-Fi (the VPN down): a WARN, no pin' {
+    Reset-Fake
+    $r = Run
+    $r.Exit -eq 0 -and $script:Fake.Task.Actions[0].Arguments -eq '--bridge 100.64.0.7:4791' -and
+    @($r.Lines | Where-Object { $_ -like 'WARN: *VPN down*' }).Count -eq 1
+}
+Check 'a bridge name that does not resolve: the run throws before any download, nothing stopped' {
+    Reset-Fake
+    [void](Run)
+    $script:Fake.Calls.Clear()
+    (Throws { Run -Bridge 'nosuch.lan:4791' } '*nosuch.lan*') -and @(Calls 'Save-Url *').Count -eq 0 -and
+    @(Calls 'Stop-*').Count -eq 0 -and @(Calls 'Disable-*').Count -eq 0
+}
+Check 'an update registers the task enabled again (it was disabled for the update)' {
+    Reset-Fake
+    [void](Run)
+    $r = Run
+    $r.Exit -eq 0 -and @(Calls 'Disable-ScheduledTask dsend-far').Count -eq 1 -and $script:Fake.Task.Settings.Enabled -eq $true
 }
 Check 'a binary whose sha256 differs: nothing is installed, nothing stopped, the run throws' {
     Reset-Fake
@@ -408,7 +468,7 @@ Check 'a binary whose sha256 differs: nothing is installed, nothing stopped, the
 }
 Check 'a tag the release does not have: the run throws on the download' {
     Reset-Fake
-    (Throws { Invoke-FarSetup -Bridge 'b:1' -Tag 'v9.9.9' -Folder $script:Folder -ComputerName 'NB1' 6>$null } '*404*') -and
+    (Throws { Invoke-FarSetup -Bridge '100.64.0.7:4791' -Tag 'v9.9.9' -Folder $script:Folder -ComputerName 'NB1' 6>$null } '*404*') -and
     $null -eq $script:Fake.Task
 }
 Check 'dtray-cli of another version than the tag: the run throws before anything is stopped or installed' {
@@ -456,6 +516,27 @@ Check 'a far status that does not send (capturing, nothing sent): exit 1 with ds
     $script:Fake.Status = Status @{ state = 'warn'; line = 'Speakers (48000 Hz) to 100.64.0.7:4791: capturing, nothing sent, resent 0, unavailable 0, send errors 0' }
     $r = Run
     $r.Exit -eq 1 -and @($r.Lines | Where-Object { $_ -like 'FAIL: the far sender does not send: *capturing, nothing sent*' }).Count -eq 1
+}
+Check 'the real far status read: the file of that name in the state folder, or $null' {
+    $saved = $env:LOCALAPPDATA
+    try {
+        $env:LOCALAPPDATA = $script:Root
+        $dir = Join-Path (Join-Path $script:Root 'dstack') 'dsend'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir 'NB1-dsend.far.json') -Value $script:StatusJson -Encoding ASCII
+        $read = & $realReadFarStatus 'NB1-dsend'
+        $none = & $realReadFarStatus 'NB2-dsend'
+        $read.state -eq 'ok' -and $read.unix_ms -eq 1765000000123 -and $null -eq $none -and
+        (Get-ProofProblem $read 1765000001123) -eq ''
+    } finally { $env:LOCALAPPDATA = $saved }
+}
+Check 'the real dtray-cli call: no such file, or a file that does not run, throws' {
+    $dir = Join-Path $script:Root 'cli'
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    $missing = Throws { & $realDtrayCli -Folder $dir -Arguments @('--version') } '*no *dtray-cli.exe*'
+    Set-Content -LiteralPath (Join-Path $dir 'dtray-cli.exe') -Value 'not a program' -Encoding ASCII
+    $broken = Throws { & $realDtrayCli -Folder $dir -Arguments @('--version') } '*'
+    $missing -and $broken
 }
 Check 'a wrong bridge: the run throws before any download' {
     Reset-Fake

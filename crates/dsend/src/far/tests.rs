@@ -507,3 +507,17 @@ fn a_moved_route_to_the_bridge_is_said_while_the_address_is_held() {
         None
     );
 }
+
+/// dstack #543: a far start's `--ip`/`--iface` wait names the far stream,
+/// never a device (far mode makes none).
+#[test]
+fn a_far_place_s_wait_names_the_far_stream() {
+    assert_eq!(
+        place_words(&Place::Ip(Ipv4Addr::new(10, 0, 0, 5))),
+        "the address the far stream is sent from"
+    );
+    assert_eq!(
+        place_words(&Place::Iface("Tailscale".into())),
+        "the interface the far stream is sent from"
+    );
+}

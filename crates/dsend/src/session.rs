@@ -355,10 +355,15 @@ fn start_far_on(
     let to = bridge_addr(host, port, || waiting("the bridge's name"));
     let bind = match &o.place {
         Some(p) => {
-            let found = dstack::daemon::wait_for_interface(p, dstack::host::interfaces, |d| {
-                waiting("the address to send from");
-                std::thread::sleep(d);
-            })?;
+            let found = dstack::daemon::wait_for_interface_as(
+                far::place_words(p),
+                p,
+                dstack::host::interfaces,
+                |d| {
+                    waiting("the address to send from");
+                    std::thread::sleep(d);
+                },
+            )?;
             IpAddr::V4(found.ip)
         }
         None => {
