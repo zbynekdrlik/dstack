@@ -83,7 +83,8 @@ fn a_receiver_of_ours_gets_its_lost_packets_again_and_a_stranger_nothing() {
     let slot = flow(&tx, v4(&flow_rx), 32);
     // On an address of its own: the port check at the end must not meet
     // another test's socket that took the freed port on 127.0.0.1 (the lib
-    // run binds hundreds of OS-chosen ports there at once).
+    // run binds hundreds of OS-chosen ports there at once). A test's
+    // wildcard bind can still take it: narrowed, not gone.
     let server = ResendServer::start(Arc::clone(&tx), SERVER_IP, 0).unwrap();
     let to_server = SocketAddr::from((SERVER_IP, server.port()));
     let flow_port = v4(&flow_rx).port();

@@ -4,8 +4,9 @@
 //! receiver's half): the resent packets the endpoint queued, placed before
 //! the drain judges holes lost ([`Intake::take_resends`]), and the NACKs of
 //! a linked flow's open holes, sent after it ([`Intake::ask`]). Both run on
-//! whichever thread writes the rings (the pump, an app's pull, the RX
-//! thread), and only once a link had a target (the shared state exists):
+//! whichever thread writes the rings (the pump, an app's pull, or the RX
+//! thread of a `normal` device without an engine), and only once a link
+//! had a target (the shared state exists):
 //! with every link off they read one empty `OnceLock` and return. No
 //! allocation, no lock, no log.
 
@@ -160,7 +161,9 @@ enum Resent {
     /// In time, it filled nothing (the original came, or a resend did);
     /// or it came late for a hole never asked and given up.
     Duplicate,
-    /// It came after its asked hole was given up behind the playout point.
+    /// It came too late to play: past the playout point while its hole
+    /// was open or asked (held or given up), or behind a ring's read; its
+    /// hole stays, lost as a gap.
     TooLate,
     /// Not the flow's: from another source than the slot's flow's now (a
     /// flow changed while it was on its way), a multicast or empty slot, a
@@ -241,8 +244,12 @@ fn place_resent(
     // blocks late, so within the latency and step): too late, nothing
     // written (no ring count moves, nothing of it plays), and its hole
     // stays to be lost at the playout point, a gap as the audio was
-    // missing. The reader is this writer's own thread whenever a device
-    // asks (the pump, or the app's pull): no read can come between.
+    // missing. The check is exact when the reader is this writer's own
+    // thread (the pump, or the app's pull) and nothing else reads; with
+    // the RX thread as the writer (a daemon without an engine), or a
+    // ring also read by the checks or an Echo source, a read can come
+    // between: the writes' late count then still marks it too late, and
+    // the ring's `late` moves only in that window.
     let targets = || {
         lane.targets
             .iter()
@@ -252,8 +259,11 @@ fn place_resent(
     if targets().any(|(_, ring)| ring.read_end() > pos) {
         return Resent::TooLate;
     }
-    for (s, ring) in targets() {
-        ring.write_at(pos, &frames[s][..nframes]);
+    let late = targets()
+        .map(|(s, ring)| ring.write_at(pos, &frames[s][..nframes]).late)
+        .fold(0, usize::max);
+    if late != 0 {
+        return Resent::TooLate;
     }
     let (_, lost) = lane.holes.fill(pos, end);
     count_lost(stats, lost);
