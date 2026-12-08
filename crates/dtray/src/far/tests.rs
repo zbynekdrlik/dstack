@@ -51,6 +51,7 @@ fn the_fixture_reads_as_a_sender() {
             ),
             state: Some(AppState::Ok),
             unix_ms: WRITTEN,
+            dante_name: Some("nb-dsend-bridge".into()),
         }
     );
 }
@@ -62,13 +63,13 @@ fn a_fresh_status_shows_its_line_in_its_state_s_colour() {
     assert_eq!(shown_at.colour, Colour::Green);
     assert_eq!(
         shown_at.whole,
-        "nb-dsend: far to bridge.lan:7000; Speakers (Realtek(R) Audio) (48000 Hz) to bridge.lan:7000: capturing, resent 3, unavailable 0, send errors 0"
+        "nb-dsend: far to bridge.lan:7000 (Dante \"nb-dsend-bridge\"); Speakers (Realtek(R) Audio) (48000 Hz) to bridge.lan:7000: capturing, resent 3, unavailable 0, send errors 0"
     );
     // The menu's part is cut to 64 units, the panel's whole.
     assert_eq!(
         shown_at.line,
         format!(
-            "nb-dsend: far to bridge.lan:7000; {}",
+            "nb-dsend: far to bridge.lan:7000 (Dante \"nb-dsend-bridge\"); {}",
             model::app_line(s.line.as_deref().unwrap())
         )
     );
@@ -84,8 +85,36 @@ fn a_fresh_status_shows_its_line_in_its_state_s_colour() {
         },
         WRITTEN,
     );
-    assert_eq!(bare.line, "nb-dsend: far to bridge.lan:7000");
+    assert_eq!(
+        bare.line,
+        "nb-dsend: far to bridge.lan:7000 (Dante \"nb-dsend-bridge\")"
+    );
     assert_eq!(bare.whole, bare.line);
+    // No name from the bridge yet: the line says nothing of it.
+    let unnamed = shown(
+        &Sender {
+            dante_name: None,
+            ..fixture()
+        },
+        WRITTEN,
+    );
+    assert!(
+        unnamed
+            .whole
+            .starts_with("nb-dsend: far to bridge.lan:7000; Speakers"),
+        "{}",
+        unnamed.whole
+    );
+    // A name with a control character is shown flat.
+    let odd = shown(
+        &Sender {
+            dante_name: Some("a\nb".into()),
+            line: None,
+            ..fixture()
+        },
+        WRITTEN,
+    );
+    assert_eq!(odd.line, "nb-dsend: far to bridge.lan:7000 (Dante \"a b\")");
 }
 
 #[test]
@@ -121,8 +150,13 @@ fn what_is_no_far_status_does_not_parse() {
             line: None,
             state: None,
             unix_ms: 7,
+            dante_name: None,
         }
     );
+    let named = parse(r#"{"name": "a", "unix_ms": 7, "dante_name": "b"}"#).unwrap();
+    assert_eq!(named.dante_name.as_deref(), Some("b"));
+    let blank = parse(r#"{"name": "a", "unix_ms": 7, "dante_name": " "}"#).unwrap();
+    assert_eq!(blank.dante_name, None);
 }
 
 #[test]
@@ -145,7 +179,11 @@ fn the_folder_s_status_files_are_read_in_name_order() {
         ("nb-dsend: far sender stopped (10 s ago)", Colour::Red)
     );
     // Written 1 s before: its line, green.
-    assert!(lines[1].0.starts_with("nb-dsend: far to bridge.lan:7000; "));
+    assert!(
+        lines[1]
+            .0
+            .starts_with("nb-dsend: far to bridge.lan:7000 (Dante \"nb-dsend-bridge\"); ")
+    );
     assert_eq!(lines[1].1, Colour::Green);
     assert_eq!(
         lines[2],

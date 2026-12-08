@@ -332,6 +332,9 @@ pub struct FarView<'a> {
     pub overflows: u64,
     /// When this status was made, unix ms (dtray judges its age).
     pub unix_ms: u64,
+    /// The Dante name the bridge gives this sender, once it sent one
+    /// ([`Far::dante_name`], dstack #543).
+    pub dante_name: Option<&'a str>,
 }
 
 /// The status's `state`: `warn` while the start waits or the capture

@@ -150,6 +150,13 @@ impl Far {
         }
     }
 
+    /// The Dante name the bridge gives this sender, the last one it sent
+    /// over the run's streams (dstack #543); `None` before the first (an
+    /// older bridge sends none).
+    pub fn dante_name(&self) -> Option<String> {
+        None
+    }
+
     /// Whether the thread ended by itself (a panic).
     pub fn ended(&self) -> bool {
         self.thread.as_ref().is_none_or(JoinHandle::is_finished)

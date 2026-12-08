@@ -430,6 +430,7 @@ fn write_waiting(name: &str, bridge: &str, status: &Path, what: &str) {
         waiting: Some(what),
         overflows: 0,
         unix_ms: far::unix_ms_now(),
+        dante_name: None,
     });
     if let Err(e) = far::write_status(status, &text) {
         tracing::debug!(file = %status.display(), "dsend: the far status: {e}");
@@ -695,6 +696,7 @@ impl Session {
             waiting: None,
             overflows: s.fifo.overflows(),
             unix_ms: far::unix_ms_now(),
+            dante_name: None,
         })
     }
 

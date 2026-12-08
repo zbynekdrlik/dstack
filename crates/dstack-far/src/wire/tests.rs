@@ -151,3 +151,66 @@ fn samples_round_and_clamp() {
     assert_eq!(from_i16(-32767), -1.0);
     assert!((from_i16(16384) - 0.500_015).abs() < 1e-6);
 }
+
+/// dstack #543: the bridge tells the sender its Dante name.
+#[test]
+fn a_name_has_the_documented_layout_and_reads_back() {
+    let mut out = vec![9; 3];
+    write_name(&mut out, "zbynek-nb-bridge");
+    // Read with offsets of its own, not with `parse`.
+    assert_eq!(&out[0..4], b"DSFR");
+    assert_eq!(out[4..8], [1, 3, 16, 0]);
+    assert_eq!(&out[8..], b"zbynek-nb-bridge");
+    assert_eq!(out.len(), NAME_HEAD + 16);
+    assert_eq!(parse(&out), Ok(Packet::Name("zbynek-nb-bridge")));
+}
+
+#[test]
+fn a_long_name_is_cut_at_a_character_s_edge() {
+    let mut out = Vec::new();
+    write_name(&mut out, &"a".repeat(MAX_NAME + 7));
+    assert_eq!(out[6] as usize, MAX_NAME);
+    assert_eq!(parse(&out), Ok(Packet::Name(&"a".repeat(MAX_NAME))));
+    // A two-byte character across the bound is left out whole.
+    let edge = format!("{}é", "b".repeat(MAX_NAME - 1));
+    write_name(&mut out, &edge);
+    assert_eq!(out[6] as usize, MAX_NAME - 1);
+    assert_eq!(parse(&out), Ok(Packet::Name(&"b".repeat(MAX_NAME - 1))));
+    // One that ends on the bound stays.
+    let fits = format!("{}é", "c".repeat(MAX_NAME - 2));
+    write_name(&mut out, &fits);
+    assert_eq!(parse(&out), Ok(Packet::Name(fits.as_str())));
+}
+
+#[test]
+fn every_name_refusal_fails_one_check() {
+    let mut good = Vec::new();
+    write_name(&mut good, "nb-bridge");
+    assert!(parse(&good).is_ok());
+    let with = |at: usize, v: u8| {
+        let mut b = good.clone();
+        b[at] = v;
+        parse(&b).map(|_| ())
+    };
+    // The length byte off the bytes that follow, either way.
+    assert_eq!(with(6, 8), Err(WireError::Malformed));
+    assert_eq!(with(6, 10), Err(WireError::Malformed));
+    // Not UTF-8.
+    assert_eq!(with(8, 0xff), Err(WireError::Malformed));
+    // No name.
+    let mut empty = good[..NAME_HEAD].to_vec();
+    empty[6] = 0;
+    assert_eq!(parse(&empty), Err(WireError::Malformed));
+    // Shorter than the head.
+    assert_eq!(parse(&good[..NAME_HEAD - 1]), Err(WireError::Malformed));
+    // Past the bound, though the length matches.
+    let mut long = good[..NAME_HEAD].to_vec();
+    long[6] = (MAX_NAME + 1) as u8;
+    long.extend(std::iter::repeat_n(b'x', MAX_NAME + 1));
+    assert_eq!(parse(&long), Err(WireError::Malformed));
+    long.truncate(NAME_HEAD + MAX_NAME);
+    long[6] = MAX_NAME as u8;
+    assert!(parse(&long).is_ok());
+    // Another kind past NAME is still refused.
+    assert_eq!(with(5, 4), Err(WireError::Malformed));
+}

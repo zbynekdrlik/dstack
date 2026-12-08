@@ -125,6 +125,7 @@ fn view<'a>() -> FarView<'a> {
         waiting: None,
         overflows: 7,
         unix_ms: 1_765_000_000_123,
+        dante_name: Some("nb-bridge"),
     }
 }
 
@@ -235,6 +236,7 @@ fn the_status_json_carries_every_field() {
             "send_errors": 0,
             "overflows": 7,
             "unix_ms": 1_765_000_000_123u64,
+            "dante_name": "nb-bridge",
         })
     );
     let none = FarView {
@@ -247,6 +249,13 @@ fn the_status_json_carries_every_field() {
     assert_eq!(v["to"], serde_json::Value::Null);
     assert_eq!(v["from"], serde_json::Value::Null);
     assert_eq!(v["state"], "warn");
+    // No name from the bridge yet (or an older bridge): null.
+    let unnamed = FarView {
+        dante_name: None,
+        ..view()
+    };
+    let v: serde_json::Value = serde_json::from_str(&status_json(&unnamed)).unwrap();
+    assert_eq!(v["dante_name"], serde_json::Value::Null);
 }
 
 /// dtray reads the far status from this fixture (`dtray::far`): every key

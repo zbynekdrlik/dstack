@@ -54,6 +54,8 @@ pub const APP_BUFFER_NS: u64 = 40_000_000;
 pub const RESCHEDULE_NS: i64 = 10 * RELEASE_NS as i64;
 /// The device's TX channels.
 pub const TX_NAMES: [&str; CHANNELS] = ["L", "R"];
+/// The bridge's Dante name goes to its sender this often (dstack #543).
+pub const NAME_EVERY_NS: i64 = 1_000_000_000;
 /// A warning that could repeat comes at most this often.
 pub const WARN_EVERY_NS: i64 = 60_000_000_000;
 
@@ -244,6 +246,20 @@ pub fn warn_due(last_ns: &mut Option<i64>, now_ns: i64) -> bool {
         *last_ns = Some(now_ns);
     }
     due
+}
+
+/// Where the bridge's NAME datagram goes at `now_ns` ([`NAME_EVERY_NS`],
+/// dstack #543): to the address the sender's audio last came from
+/// (`reply`), once a second, and at once when that address moved; `last`
+/// is the last one sent (then now's). `None` when not due or no audio
+/// came yet.
+pub fn name_due(
+    last: &mut Option<(i64, SocketAddr)>,
+    now_ns: i64,
+    reply: Option<SocketAddr>,
+) -> Option<SocketAddr> {
+    let _ = (last, now_ns, reply);
+    None
 }
 
 /// What the threads share.

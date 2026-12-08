@@ -241,6 +241,7 @@ fn dsend_s_far_thread_carries_the_capture_into_the_bridge_s_dante_device_sample_
     judging.store(false, Ordering::Relaxed);
     let after = bridge.status();
     let sent = far.reading();
+    let named = far.dante_name();
     let first_stream = sent.stream;
 
     // A new capture (a reopen after a stall): a new stream, which the
@@ -272,6 +273,7 @@ fn dsend_s_far_thread_carries_the_capture_into_the_bridge_s_dante_device_sample_
     }
     let rebound = bridge.status().far.counts.restarts - restarts_before;
     let after_move = far.reading();
+    let named_after_move = far.dante_name();
     assert!(!far.ended());
 
     stop.store(true, Ordering::Relaxed);
@@ -335,4 +337,8 @@ fn dsend_s_far_thread_carries_the_capture_into_the_bridge_s_dante_device_sample_
     assert_eq!(rebound, 1, "the bridge's restarts after the move");
     assert_eq!(after_move.streams, 3, "{after_move:?}");
     assert_eq!(after_move.from.map(|a| a.ip()), Some(IpAddr::V4(moved)));
+    // The bridge told the sender its Dante name (dstack #543), and a new
+    // stream keeps it until the bridge sends it again.
+    assert_eq!(named.as_deref(), Some("far-dsend-bridge"));
+    assert_eq!(named_after_move.as_deref(), Some("far-dsend-bridge"));
 }

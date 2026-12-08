@@ -10,7 +10,7 @@
 
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::wire::{self, Audio, CHANNELS, Packet, Range};
@@ -46,11 +46,20 @@ pub struct SendStats {
     pub nacks: AtomicU64,
     /// Sends that failed.
     pub send_errors: AtomicU64,
+    /// The Dante name the bridge last sent ([`wire::KIND_NAME`], dstack
+    /// #543).
+    name: Mutex<Option<String>>,
 }
 
 impl SendStats {
     fn add(c: &AtomicU64, n: u64) {
         c.fetch_add(n, Ordering::Relaxed);
+    }
+
+    /// The Dante name the bridge gave this sender's stream, once it sent
+    /// one (an older bridge never does).
+    pub fn dante_name(&self) -> Option<String> {
+        None
     }
 
     /// The counts as JSON (for a status).

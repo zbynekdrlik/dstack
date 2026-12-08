@@ -75,6 +75,9 @@ pub struct Sender {
     pub state: Option<AppState>,
     /// When dsend wrote it, unix ms.
     pub unix_ms: u64,
+    /// The Dante name the bridge gives the sender (`dante_name`, dstack
+    /// #543; none before the bridge sent it, or from an older bridge).
+    pub dante_name: Option<String>,
 }
 
 /// The status of a file's `text`; `None` when it is no JSON object or has
@@ -98,6 +101,7 @@ pub fn parse(text: &str) -> Option<Sender> {
             .filter(|l| !l.is_empty()),
         state,
         unix_ms: obj.get("unix_ms").and_then(Value::as_u64)?,
+        dante_name: None,
     })
 }
 
