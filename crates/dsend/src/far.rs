@@ -28,9 +28,9 @@
 //!   way: `rename <id> <name>` in `<state stem>.far.rename`
 //!   ([`rename_path`], [`rename_of`]), taken at the next wake; a name that
 //!   is no Dante device name is refused here ([`name_refusal`]), a good
-//!   one is asked of the bridge until its answer comes
-//!   ([`dstack_far::rename::Asking`], through [`Far::rename`]) and the
-//!   status shows where it stands ([`RenameShown`], dstack #543,
+//!   one is asked of the bridge until its answer comes (through
+//!   [`Far::rename`]) and the status shows where it stands
+//!   ([`RenameShown`]); every decision is [`Renamer`]'s (dstack #543,
 //!   dcontroller#217).
 //! - The UDP socket binds the address the PC sends to the bridge from
 //!   ([`route_for`], #543; `--ip` or `--iface` name another), so it works
@@ -66,7 +66,9 @@ use dstack_far::rename::{RenameRequest, RenameResult};
 use dstack_far::send::{FRAMES, SendStats};
 use dstack_far::wire::CHANNELS;
 
+mod rename;
 mod run;
+pub use rename::{Follow, Renamer, Took};
 pub use run::{Far, Feed, Reading, resolve};
 
 /// The far thread's wake: one datagram of [`FRAMES`] frames at 48 kHz.

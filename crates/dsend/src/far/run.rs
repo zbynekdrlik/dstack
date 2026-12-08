@@ -194,6 +194,16 @@ impl Far {
             .or_else(|| g.renamed_before.clone())
     }
 
+    /// Forgets the bridge's last answer to a rename over the run's streams
+    /// (a new request starts, [`super::Took::Asked`]).
+    pub fn forget_rename(&self) {
+        let mut g = lock(&self.sending);
+        g.renamed_before = None;
+        if let Some(s) = g.current.as_deref() {
+            s.forget_rename();
+        }
+    }
+
     /// Whether the thread ended by itself (a panic).
     pub fn ended(&self) -> bool {
         self.thread.as_ref().is_none_or(JoinHandle::is_finished)

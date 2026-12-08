@@ -18,7 +18,7 @@ use dlink::{Clock, Link, Map, Place, Stopped};
 use super::{
     BridgeStatus, Options, Release, Shared, Taken, name_due, next_release, player_for, warn_due,
 };
-use crate::rename::{Decision, HOST_FAILED, RenameHost, RenameRequest, RenameResult, Renames};
+use crate::rename::{Decision, RenameHost, RenameRequest, RenameResult, Renames};
 use crate::wire::{self, CHANNELS};
 
 /// The stream reader's wait for a datagram.
@@ -96,7 +96,7 @@ impl Bridge {
             clock,
         )
         .map_err(|e| format!("far bridge: the Dante device {name} did not start: {e}"))?;
-        let renaming = Renaming::start(options.rename.clone())?;
+        let renaming = Renaming::start(options.rename.clone(), &socket)?;
         let shared = Arc::new(Shared::new(options.far, stats));
         let release = Release::new(Arc::clone(&shared), switch, fifo, options, buffer, now());
         let mut bridge = Bridge {
@@ -201,43 +201,67 @@ impl Drop for Bridge {
     }
 }
 
-/// A request handed to the host, and where its answer goes.
-type Ask = (RenameRequest, SocketAddr);
-/// The host's answer, and where it goes.
-type Answer = (RenameResult, SocketAddr);
+/// A request handed to the host, where its answer goes, and the device's
+/// name before it (a failed host's answer carries it).
+type Ask = (RenameRequest, SocketAddr, String);
+/// The host's answer to a request, sent already, for the reader's kept
+/// answers.
+type Answered = (RenameRequest, RenameResult);
 
 /// The reader's renames (the module doc of `bridge`): the decisions
 /// ([`Renames`]) and, with a host, the channels to and from its thread.
 struct Renaming {
     renames: Renames,
-    host: Option<(SyncSender<Ask>, Receiver<Answer>)>,
+    host: Option<(SyncSender<Ask>, Receiver<Answered>)>,
     out: Vec<u8>,
+}
+
+/// A buffer for one RENAMED datagram.
+fn renamed_buffer() -> Vec<u8> {
+    Vec::with_capacity(wire::RENAMED_HEAD + wire::MAX_NAME + wire::MAX_REASON)
+}
+
+/// Sends the answer `r` to `to` on `socket` (through `out`), logged.
+fn send_answer(socket: &UdpSocket, out: &mut Vec<u8>, r: &RenameResult, to: SocketAddr) {
+    tracing::info!(id = r.id, ok = r.ok, name = ?r.name, reason = ?r.reason, to = %to, "far bridge: a rename answered");
+    wire::write_renamed(out, r.id, r.ok, &r.name, r.reason.as_deref());
+    if let Err(e) = socket.send_to(out, to) {
+        tracing::warn!(id = r.id, "far bridge: a rename's answer not sent: {e}");
+    }
 }
 
 impl Renaming {
     /// With `host`, its `dstack-far-rename` thread: it calls the host for
-    /// each request handed to it and hands the answer back. It is never
-    /// joined (a host held in its rename must not hold the bridge's stop):
-    /// it ends after its call once the reader has dropped its channel.
-    fn start(host: Option<RenameHost>) -> Result<Renaming, String> {
+    /// each request handed to it, sends the answer the moment the host
+    /// returns (on its own handle of the stream's `socket`, so a host that
+    /// restarts the bridge right after cannot lose it), and hands it back
+    /// to the reader for retries. It is never joined (a host held in its
+    /// rename must not hold the bridge's stop): it ends after its call once
+    /// the reader has dropped its channel.
+    fn start(host: Option<RenameHost>, socket: &UdpSocket) -> Result<Renaming, String> {
         let mut r = Renaming {
             renames: Renames::default(),
             host: None,
-            out: Vec::with_capacity(wire::RENAMED_HEAD + wire::MAX_NAME + wire::MAX_REASON),
+            out: renamed_buffer(),
         };
         let Some(host) = host else {
             return Ok(r);
         };
+        let socket = socket
+            .try_clone()
+            .map_err(|e| format!("far bridge: the rename thread's socket: {e}"))?;
         // One at a time: `Renames` hands the host one request until it
         // answered.
         let (asks, asked) = mpsc::sync_channel::<Ask>(1);
-        let (answers, answered) = mpsc::channel::<Answer>();
+        let (answers, answered) = mpsc::channel::<Answered>();
         std::thread::Builder::new()
             .name("dstack-far-rename".into())
             .spawn(move || {
-                while let Ok((req, to)) = asked.recv() {
-                    let answer = host.call(&req);
-                    if answers.send((answer, to)).is_err() {
+                let mut out = renamed_buffer();
+                while let Ok((req, to, name_now)) = asked.recv() {
+                    let answer = host.call(&req, &name_now);
+                    send_answer(&socket, &mut out, &answer, to);
+                    if answers.send((req, answer)).is_err() {
                         break;
                     }
                 }
@@ -258,51 +282,48 @@ impl Renaming {
         from: SocketAddr,
         name_now: &str,
     ) {
-        tracing::info!(id = req.id, name = %req.name, from = %from, now = name_now, "far bridge: the sender asks to rename the Dante device");
+        // The name is the network's, not checked yet: Debug, so a control
+        // character never reaches the log as such.
+        tracing::info!(id = req.id, name = ?req.name, from = %from, now = name_now, "far bridge: the sender asks to rename the Dante device");
         match self
             .renames
             .on_request(now_ns, req, self.host.is_some(), name_now)
         {
-            Decision::Answer(r) => self.send(socket, &r, from),
+            Decision::Answer(r) => send_answer(socket, &mut self.out, &r, from),
             Decision::Running => {
                 tracing::debug!("far bridge: that rename is still with the host");
             }
             Decision::Ask(req) => {
-                let id = req.id;
-                let handed = self
-                    .host
-                    .as_ref()
-                    .is_some_and(|(asks, _)| asks.try_send((req, from)).is_ok());
-                if handed {
-                    tracing::info!(id, "far bridge: the rename handed to the host");
-                } else {
-                    tracing::warn!(id, "far bridge: the rename host's thread is gone");
-                    let r = RenameResult::refused(id, name_now, HOST_FAILED);
-                    self.renames.answered(r.clone());
-                    self.send(socket, &r, from);
+                let refused = match &self.host {
+                    Some((asks, _)) => {
+                        asks.try_send((req, from, name_now.to_string()))
+                            .err()
+                            .map(|e| match e {
+                                mpsc::TrySendError::Full((r, ..))
+                                | mpsc::TrySendError::Disconnected((r, ..)) => r,
+                            })
+                    }
+                    None => Some(req),
+                };
+                match refused {
+                    None => tracing::info!("far bridge: the rename handed to the host"),
+                    Some(req) => {
+                        tracing::warn!(id = req.id, "far bridge: the rename host's thread is gone");
+                        let r = self.renames.not_handed(req, name_now);
+                        send_answer(socket, &mut self.out, &r, from);
+                    }
                 }
             }
         }
     }
 
-    /// The host's answers that came: kept for retries and sent.
-    fn answers(&mut self, socket: &UdpSocket) {
-        let mut came = Vec::new();
+    /// The host's answers that came (sent already by its thread): kept for
+    /// retries.
+    fn answers(&mut self) {
         if let Some((_, answered)) = &self.host {
-            came.extend(answered.try_iter());
-        }
-        for (r, to) in came {
-            self.renames.answered(r.clone());
-            self.send(socket, &r, to);
-        }
-    }
-
-    /// Sends the answer `r` to `to`, logged.
-    fn send(&mut self, socket: &UdpSocket, r: &RenameResult, to: SocketAddr) {
-        tracing::info!(id = r.id, ok = r.ok, name = %r.name, reason = r.reason.as_deref().unwrap_or("-"), to = %to, "far bridge: a rename answered");
-        wire::write_renamed(&mut self.out, r.id, r.ok, &r.name, r.reason.as_deref());
-        if let Err(e) = socket.send_to(&self.out, to) {
-            tracing::warn!(id = r.id, "far bridge: a rename's answer not sent: {e}");
+            for (req, r) in answered.try_iter() {
+                self.renames.answered(req, r);
+            }
         }
     }
 }
@@ -359,7 +380,7 @@ fn read_stream(
                 Err(e) => tracing::debug!("far bridge: a NACK not sent: {e}"),
             }
         }
-        renaming.answers(socket);
+        renaming.answers();
         if let Some(to) = name_due(&mut name_sent, now(), reply)
             && shared.streaming()
             && let Some(name) = device_name()

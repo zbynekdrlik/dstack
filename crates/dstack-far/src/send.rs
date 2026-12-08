@@ -97,6 +97,15 @@ impl SendStats {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(r);
     }
 
+    /// Forgets the bridge's last answer (a new request starts: an answer
+    /// to an earlier one, of the same id, must not be read as its).
+    pub fn forget_rename(&self) {
+        *self
+            .renamed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
     /// The counts as JSON (for a status).
     pub fn json(&self) -> serde_json::Value {
         let r = |c: &AtomicU64| c.load(Ordering::Relaxed);

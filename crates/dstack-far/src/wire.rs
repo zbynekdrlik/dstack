@@ -289,10 +289,11 @@ pub fn parse(b: &[u8]) -> Result<Packet<'_>, WireError> {
             })
         }
         KIND_NAME => {
-            if b.len() < NAME_HEAD {
+            // No comparison to mutate: a head alone is refused as an empty
+            // name below anyway.
+            let Some(name) = b.get(NAME_HEAD..) else {
                 return Err(WireError::Malformed);
-            }
-            let name = &b[NAME_HEAD..];
+            };
             if name.is_empty() || name.len() > MAX_NAME || name.len() != usize::from(b[6]) {
                 return Err(WireError::Malformed);
             }
@@ -301,10 +302,11 @@ pub fn parse(b: &[u8]) -> Result<Packet<'_>, WireError> {
                 .map_err(|_| WireError::Malformed)
         }
         KIND_RENAME => {
-            if b.len() < RENAME_HEAD {
+            // No comparison to mutate: a head alone is refused as an empty
+            // name below anyway.
+            let Some(name) = b.get(RENAME_HEAD..) else {
                 return Err(WireError::Malformed);
-            }
-            let name = &b[RENAME_HEAD..];
+            };
             if name.is_empty() || name.len() > MAX_NAME || name.len() != usize::from(b[6]) {
                 return Err(WireError::Malformed);
             }

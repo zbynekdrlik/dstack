@@ -388,6 +388,11 @@ fn the_bridge_s_rename_answer_is_kept_and_no_nack() {
     wire::write_rename(&mut ask, 6, "band");
     assert!(!answer(&mut p, &ask, bridge, bridge, |_| sent += 1));
     assert_eq!(p.stats().rename_result().map(|r| r.id), Some(5));
+    // A new request forgets it; the next answer is kept again.
+    p.stats().forget_rename();
+    assert_eq!(p.stats().rename_result(), None);
+    answer(&mut p, &answered, bridge, bridge, |_| sent += 1);
+    assert_eq!(p.stats().rename_result().map(|r| r.id), Some(5));
 }
 
 #[test]

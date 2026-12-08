@@ -140,11 +140,9 @@ struct FarSink {
     rename_file: PathBuf,
     /// A rename request that could not be taken (logged once until one is).
     rename_failed: bool,
-    /// The rename request in flight, asked again until its answer comes.
-    asking: Option<dstack_far::rename::Asking>,
-    /// dtray's last rename request and where it stands (the status's
-    /// `rename`).
-    rename: Option<far::RenameShown>,
+    /// dtray's rename requests: the one in flight and the last one shown
+    /// (the status's `rename`).
+    renamer: far::Renamer,
 }
 
 /// A running dsend (module doc).

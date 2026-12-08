@@ -311,6 +311,20 @@ fn dsend_writes_every_key_dtray_s_fixture_holds() {
     };
     assert_eq!(keys(&fixture), keys(&ours));
     assert_eq!(fixture["version"], ours["version"]);
+    // The objects inside too (dstack #543): `picker`, and `rename` as dsend
+    // writes it once a request was made.
+    assert_eq!(keys(&fixture["picker"]), keys(&ours["picker"]));
+    let asked = RenameShown {
+        id: 7,
+        asked: "nb-choir".into(),
+        state: RenameState::Sending,
+    };
+    let renamed: serde_json::Value = serde_json::from_str(&status_json(&FarView {
+        rename: Some(&asked),
+        ..view()
+    }))
+    .unwrap();
+    assert_eq!(keys(&fixture["rename"]), keys(&renamed["rename"]));
 }
 
 #[test]

@@ -81,7 +81,7 @@ fn a_request_goes_to_the_host_once_and_its_retries_get_its_answer() {
         r.on_request(S, req(5, "choir"), true, "nb-bridge"),
         Decision::Running
     );
-    r.answered(ok(5, "choir"));
+    r.answered(req(5, "choir"), ok(5, "choir"));
     // A retry after: the same answer again, never the host again.
     assert_eq!(
         r.on_request(2 * S, req(5, "choir"), true, "choir"),
@@ -98,7 +98,7 @@ fn another_request_while_the_host_runs_one_is_refused() {
         Decision::Answer(RenameResult::refused(6, "nb-bridge", BUSY))
     );
     // Its retry gets that refusal (kept), even once the host is free.
-    r.answered(ok(5, "choir"));
+    r.answered(req(5, "choir"), ok(5, "choir"));
     assert_eq!(
         r.on_request(11 * S, req(6, "band"), true, "choir"),
         Decision::Answer(RenameResult::refused(6, "nb-bridge", BUSY))
@@ -106,19 +106,66 @@ fn another_request_while_the_host_runs_one_is_refused() {
 }
 
 /// The rate limit: a new request reaches the host at most once in
-/// RENAME_EVERY_NS.
+/// RENAME_EVERY_NS (counted from a time past 0, so the limit's arithmetic
+/// is pinned, not only its comparison).
 #[test]
 fn a_new_request_within_the_limit_is_refused_and_after_it_goes() {
     let mut r = Renames::default();
-    r.on_request(0, req(1, "choir"), true, "nb-bridge");
-    r.answered(ok(1, "choir"));
+    let t0 = 10 * S;
+    r.on_request(t0, req(1, "choir"), true, "nb-bridge");
+    r.answered(req(1, "choir"), ok(1, "choir"));
     assert_eq!(
-        r.on_request(RENAME_EVERY_NS - 1, req(2, "band"), true, "choir"),
+        r.on_request(t0 + RENAME_EVERY_NS - 1, req(2, "band"), true, "choir"),
         Decision::Answer(RenameResult::refused(2, "choir", TOO_SOON))
     );
     assert_eq!(
-        r.on_request(RENAME_EVERY_NS, req(3, "band"), true, "choir"),
+        r.on_request(t0 + RENAME_EVERY_NS, req(3, "band"), true, "choir"),
         Decision::Ask(req(3, "band"))
+    );
+}
+
+/// dstack #543 review: an id reused for another name is a new request,
+/// never the kept answer of the old name; while the host runs it, the
+/// same id with another name is another request (busy).
+#[test]
+fn a_kept_answer_is_its_request_s_id_and_name() {
+    let mut r = Renames::default();
+    r.on_request(0, req(5, "choir"), true, "nb-bridge");
+    assert_eq!(
+        r.on_request(S, req(5, "band"), true, "nb-bridge"),
+        Decision::Answer(RenameResult::refused(5, "nb-bridge", BUSY))
+    );
+    r.answered(req(5, "choir"), ok(5, "choir"));
+    assert_eq!(
+        r.on_request(10 * S, req(5, "organ"), true, "choir"),
+        Decision::Ask(req(5, "organ"))
+    );
+    // The old name's answer is still its own.
+    assert_eq!(
+        r.on_request(11 * S, req(5, "choir"), true, "choir"),
+        Decision::Answer(ok(5, "choir"))
+    );
+}
+
+/// A request the host's thread could not take is answered as a failed
+/// host, kept, and no longer running.
+#[test]
+fn a_request_not_handed_to_the_host_is_a_failure_and_frees_the_host() {
+    let mut r = Renames::default();
+    assert_eq!(
+        r.on_request(0, req(5, "choir"), true, "nb-bridge"),
+        Decision::Ask(req(5, "choir"))
+    );
+    let failed = RenameResult::refused(5, "nb-bridge", HOST_FAILED);
+    assert_eq!(r.not_handed(req(5, "choir"), "nb-bridge"), failed);
+    assert_eq!(
+        r.on_request(S, req(5, "choir"), true, "nb-bridge"),
+        Decision::Answer(failed)
+    );
+    // No longer running: after the limit another one goes to the host.
+    assert_eq!(
+        r.on_request(RENAME_EVERY_NS, req(6, "band"), true, "nb-bridge"),
+        Decision::Ask(req(6, "band"))
     );
 }
 
@@ -126,14 +173,17 @@ fn a_new_request_within_the_limit_is_refused_and_after_it_goes() {
 fn only_the_last_answers_are_kept() {
     let mut r = Renames::default();
     for id in 0..ANSWERS_KEPT as u32 + 1 {
-        r.answered(RenameResult::refused(id, "nb-bridge", TOO_SOON));
+        r.answered(
+            req(id, "x"),
+            RenameResult::refused(id, "nb-bridge", TOO_SOON),
+        );
     }
     // The first fell out: asked again it is a new request.
     assert_eq!(
-        r.on_request(0, req(0, "choir"), true, "nb-bridge"),
-        Decision::Ask(req(0, "choir"))
+        r.on_request(0, req(0, "x"), true, "nb-bridge"),
+        Decision::Ask(req(0, "x"))
     );
-    r.answered(ok(0, "choir"));
+    r.answered(req(0, "x"), ok(0, "x"));
     // The newest are kept.
     assert_eq!(
         r.on_request(S, req(ANSWERS_KEPT as u32, "x"), true, "choir"),
@@ -149,7 +199,9 @@ fn only_the_last_answers_are_kept() {
 fn an_answer_of_another_id_leaves_the_running_one_running() {
     let mut r = Renames::default();
     r.on_request(0, req(5, "choir"), true, "nb-bridge");
-    r.answered(RenameResult::refused(9, "nb-bridge", BUSY));
+    r.answered(req(9, "band"), RenameResult::refused(9, "nb-bridge", BUSY));
+    // Nor does another name's answer of the same id.
+    r.answered(req(5, "band"), RenameResult::refused(5, "nb-bridge", BUSY));
     assert_eq!(
         r.on_request(S, req(5, "choir"), true, "nb-bridge"),
         Decision::Running
@@ -165,7 +217,7 @@ fn the_host_s_answer_carries_the_request_s_id_and_a_panic_is_a_failure() {
         reason: Some("moved 2 receivers".into()),
     });
     assert_eq!(
-        host.call(&req(42, "choir")),
+        host.call(&req(42, "choir"), "nb-bridge"),
         RenameResult {
             id: 42,
             ok: true,
@@ -175,8 +227,8 @@ fn the_host_s_answer_carries_the_request_s_id_and_a_panic_is_a_failure() {
     );
     let panics = RenameHost::new(|_: &RenameRequest| panic!("the host broke"));
     assert_eq!(
-        panics.call(&req(43, "choir")),
-        RenameResult::refused(43, "", HOST_FAILED)
+        panics.call(&req(43, "choir"), "nb-bridge"),
+        RenameResult::refused(43, "nb-bridge", HOST_FAILED)
     );
     assert_eq!(format!("{host:?}"), "RenameHost");
 }

@@ -9,8 +9,9 @@
 //! a reason). dstack-far never renames anything itself.
 //!
 //! - [`Renames`]: the bridge's decision per request, before the host: a
-//!   retry of an id already answered gets that answer again, a retry of
-//!   the id the host is running gets nothing, a bridge with no host
+//!   retry of a request already answered (its id AND name) gets that
+//!   answer again, a retry of the request the host is running gets
+//!   nothing, a bridge with no host
 //!   answers [`NOT_SUPPORTED`], a name that is not a Dante device name
 //!   ([`dstack::device::valid_device_name`]) is refused, as is a new
 //!   request while another runs or within [`RENAME_EVERY_NS`] of the last
@@ -22,6 +23,21 @@
 //!
 //! Both are pure (the caller's clock, no socket); the bridge's reader and
 //! host thread (`bridge/run.rs`) and dsend's far session apply them.
+//!
+//! - **The id is the asker's and must be new for each request** (dtray's:
+//!   a number it never reused, such as the time in ms): an answer is
+//!   matched to its request by the id. The bridge keys its kept answers
+//!   by id and name, so a reused id with another name is a new request
+//!   there; an asker that reuses an id for the same name gets the kept
+//!   answer.
+//! - **Trust:** a request is taken only from the bridge's configured
+//!   sender address (the same filter as the stream and its NACKs), the
+//!   wire's only check (version 1 has no authentication). It is the first
+//!   datagram on this path that changes state: whoever can send from the
+//!   sender's address can ask a rename. The host applies its own policy
+//!   (names it refuses, a log of who asked) on top.
+//! - **The host's time:** an asker gives up after [`ASK_TIMEOUT_NS`]; a
+//!   host that takes longer renames while the asker shows no answer.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -30,8 +46,10 @@ use std::sync::Arc;
 pub const RENAME_EVERY_NS: i64 = 5_000_000_000;
 /// The answers a bridge keeps for retries of their ids.
 pub const ANSWERS_KEPT: usize = 8;
-/// The sender asks again this often until the answer comes.
-pub const ASK_EVERY_NS: i64 = 1_000_000_000;
+/// The sender asks again this often until the answer comes: a little
+/// under dsend's 1 s wake, so each wake asks again (a wake a few ms early
+/// must not skip one).
+pub const ASK_EVERY_NS: i64 = 900_000_000;
 /// The sender gives a request up this long after its first ask.
 pub const ASK_TIMEOUT_NS: i64 = 20_000_000_000;
 
@@ -87,8 +105,10 @@ type HostFn = dyn Fn(&RenameRequest) -> RenameResult + Send + Sync;
 
 /// The host's rename handler, cloneable with the bridge's options: called
 /// on the bridge's own thread (never the stream's reader), one request at
-/// a time; it may block for as long as the rename takes. The bridge sends
-/// its `ok`, `name` and `reason` back with the request's id.
+/// a time; it may block for as long as the rename takes, under
+/// [`ASK_TIMEOUT_NS`] (the asker gives up then). The bridge sends its
+/// `ok`, `name` and `reason` back with the request's id the moment it
+/// returns, from that thread.
 #[derive(Clone)]
 pub struct RenameHost(Arc<HostFn>);
 
@@ -105,8 +125,9 @@ impl RenameHost {
     }
 
     /// The host's answer to `req`, with `req`'s id; a host that panics
-    /// answers [`HOST_FAILED`] (the device's name unknown: empty).
-    pub fn call(&self, req: &RenameRequest) -> RenameResult {
+    /// answers [`HOST_FAILED`] with the device's name before the call
+    /// (`name_now`), and its panic is logged.
+    pub fn call(&self, req: &RenameRequest, name_now: &str) -> RenameResult {
         // The host is another project's code: a panic in it must not end
         // the bridge's rename thread (later requests would read "still
         // running" for ever).
@@ -115,7 +136,15 @@ impl RenameHost {
                 id: req.id,
                 ..answer
             },
-            Err(_) => RenameResult::refused(req.id, "", HOST_FAILED),
+            Err(panic) => {
+                let why = panic
+                    .downcast_ref::<&str>()
+                    .map(|s| (*s).to_string())
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "no message".to_string());
+                tracing::error!(id = req.id, "far bridge: the rename host panicked: {why}");
+                RenameResult::refused(req.id, name_now, HOST_FAILED)
+            }
         }
     }
 }
@@ -127,15 +156,15 @@ pub enum Decision {
     Ask(RenameRequest),
     /// Send this answer now.
     Answer(RenameResult),
-    /// The host is running this id: its answer comes when it is done.
+    /// The host is running this request: its answer comes when it is done.
     Running,
 }
 
 /// The bridge's renames (module doc).
 #[derive(Debug, Default)]
 pub struct Renames {
-    running: Option<u32>,
-    answered: VecDeque<RenameResult>,
+    running: Option<RenameRequest>,
+    answered: VecDeque<(RenameRequest, RenameResult)>,
     last_ask_ns: Option<i64>,
 }
 
@@ -149,10 +178,10 @@ impl Renames {
         hosted: bool,
         name_now: &str,
     ) -> Decision {
-        if let Some(a) = self.answered.iter().find(|a| a.id == req.id) {
+        if let Some((_, a)) = self.answered.iter().find(|(asked, _)| *asked == req) {
             return Decision::Answer(a.clone());
         }
-        if self.running == Some(req.id) {
+        if self.running.as_ref() == Some(&req) {
             return Decision::Running;
         }
         let refusal = if !hosted {
@@ -171,29 +200,38 @@ impl Renames {
         };
         if let Some(why) = refusal {
             let r = RenameResult::refused(req.id, name_now, why);
-            self.keep(r.clone());
+            self.keep(req, r.clone());
             return Decision::Answer(r);
         }
-        self.running = Some(req.id);
+        self.running = Some(req.clone());
         self.last_ask_ns = Some(now_ns);
         Decision::Ask(req)
     }
 
-    /// The host answered (or the bridge did for it): kept for retries, and
-    /// its id no longer running.
-    pub fn answered(&mut self, result: RenameResult) {
-        if self.running == Some(result.id) {
+    /// The host answered `req` with `result`: kept for its retries, and no
+    /// longer running.
+    pub fn answered(&mut self, req: RenameRequest, result: RenameResult) {
+        if self.running.as_ref() == Some(&req) {
             self.running = None;
         }
-        self.keep(result);
+        self.keep(req, result);
     }
 
-    /// Keeps `result` among the last [`ANSWERS_KEPT`].
-    fn keep(&mut self, result: RenameResult) {
+    /// `req` ([`Decision::Ask`]) could not be handed to the host (its
+    /// thread is gone): answered [`HOST_FAILED`], the device still
+    /// `name_now`, as if the host had.
+    pub fn not_handed(&mut self, req: RenameRequest, name_now: &str) -> RenameResult {
+        let r = RenameResult::refused(req.id, name_now, HOST_FAILED);
+        self.answered(req, r.clone());
+        r
+    }
+
+    /// Keeps `req`'s `result` among the last [`ANSWERS_KEPT`].
+    fn keep(&mut self, req: RenameRequest, result: RenameResult) {
         if self.answered.len() == ANSWERS_KEPT {
             self.answered.pop_front();
         }
-        self.answered.push_back(result);
+        self.answered.push_back((req, result));
     }
 }
 
