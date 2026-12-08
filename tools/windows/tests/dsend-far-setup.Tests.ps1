@@ -44,7 +44,7 @@ function Throws {
 }
 
 # ------------------------------------------------------------ the fakes
-$script:Tag = 'v0.6.264'
+$script:Tag = 'v0.6.263'
 $script:Root = Join-Path ([IO.Path]::GetTempPath()) ("dsend-far-setup-test-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $script:Root | Out-Null
 $script:StatusJson = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '..\..\..\crates\dtray\src\far\sender.far.json')
@@ -66,7 +66,7 @@ function Status {
 }
 
 function Reset-Fake {
-    param([string]$Version = '0.6.264')
+    param([string]$Version = '0.6.263')
     $release = @{}
     foreach ($bin in 'dsend', 'dtray', 'dtray-cli') {
         $name = "$bin-$($script:Tag)-windows-x86_64.exe"
@@ -226,19 +226,19 @@ Check 'the bridge is host:port' {
     (Test-BridgeArg 'a"b:4791') -like '*host:port*'
 }
 Check 'the tag: -Tag, else the release''s own, else an error; only vX.Y.Z' {
-    (Resolve-SetupTag -Tag 'v0.6.270' -Default 'v0.6.264') -eq 'v0.6.270' -and
-    (Resolve-SetupTag -Tag '' -Default 'v0.6.264') -eq 'v0.6.264' -and
+    (Resolve-SetupTag -Tag 'v0.6.270' -Default 'v0.6.263') -eq 'v0.6.270' -and
+    (Resolve-SetupTag -Tag '' -Default 'v0.6.263') -eq 'v0.6.263' -and
     (Throws { Resolve-SetupTag -Tag '' -Default ('__DSTACK' + '_TAG__') } '*-Tag*') -and
-    (Throws { Resolve-SetupTag -Tag 'latest' -Default 'v0.6.264' } '*vX.Y.Z*') -and
-    (Throws { Resolve-SetupTag -Tag '0.6.264' -Default '' } '*vX.Y.Z*')
+    (Throws { Resolve-SetupTag -Tag 'latest' -Default 'v0.6.263' } '*vX.Y.Z*') -and
+    (Throws { Resolve-SetupTag -Tag '0.6.263' -Default '' } '*vX.Y.Z*')
 }
 Check 'the repo copy carries no tag; the release job writes it in' {
     $script:DefaultTag -eq ('__DSTACK' + '_TAG__')
 }
 Check 'the asset names and URLs are the release''s' {
-    (Get-AssetName -Bin 'dtray-cli' -Tag 'v0.6.264') -eq 'dtray-cli-v0.6.264-windows-x86_64.exe' -and
-    (Get-AssetUrl -Tag 'v0.6.264' -Name 'dsend-v0.6.264-windows-x86_64.exe') -eq
-        'https://github.com/zbynekdrlik/dstack/releases/download/v0.6.264/dsend-v0.6.264-windows-x86_64.exe'
+    (Get-AssetName -Bin 'dtray-cli' -Tag 'v0.6.263') -eq 'dtray-cli-v0.6.263-windows-x86_64.exe' -and
+    (Get-AssetUrl -Tag 'v0.6.263' -Name 'dsend-v0.6.263-windows-x86_64.exe') -eq
+        'https://github.com/zbynekdrlik/dstack/releases/download/v0.6.263/dsend-v0.6.263-windows-x86_64.exe'
 }
 Check 'a sha256 line is read only when it names the file' {
     $h = 'ab' * 32
@@ -473,7 +473,7 @@ Check 'a tag the release does not have: the run throws on the download' {
 }
 Check 'dtray-cli of another version than the tag: the run throws before anything is stopped or installed' {
     Reset-Fake -Version '0.6.263'
-    (Throws { Run } '*0.6.263*v0.6.264*') -and $null -eq $script:Fake.Task -and @(Calls 'Stop-*').Count -eq 0 -and
+    (Throws { Run } '*0.6.263*v0.6.263*') -and $null -eq $script:Fake.Task -and @(Calls 'Stop-*').Count -eq 0 -and
     -not (Test-Path (Join-Path $script:Folder 'dsend.exe'))
 }
 Check 'an update that fails after the old task was disabled enables it again' {
