@@ -202,7 +202,8 @@ fn a_reroute_takes_exactly_its_plan_s_receivers() {
         r.on_request(0, rename(10, "choir", true), "nb-bridge"),
         Decision::Run(Job::Rename {
             req: rename_req(10, "choir", true),
-            receivers: Some(rx(&["rx-a", "rx-b"]))
+            receivers: Some(rx(&["rx-a", "rx-b"])),
+            plan_reason: None
         })
     );
     // Without re-route: no plan needed, nothing re-routed.
@@ -211,7 +212,8 @@ fn a_reroute_takes_exactly_its_plan_s_receivers() {
         r.on_request(0, rename(12, "choir", false), "nb-bridge"),
         Decision::Run(Job::Rename {
             req: rename_req(12, "choir", false),
-            receivers: None
+            receivers: None,
+            plan_reason: None
         })
     );
 }
@@ -234,7 +236,8 @@ fn a_plan_with_the_host_down_is_kept_with_no_receivers_and_a_refused_one_not() {
         r.on_request(0, rename(1, "choir", true), "nb-bridge"),
         Decision::Run(Job::Rename {
             req: rename_req(1, "choir", true),
-            receivers: Some(Vec::new())
+            receivers: Some(Vec::new()),
+            plan_reason: Some(HOST_DOWN.into())
         })
     );
     let mut r = Renames::default();
@@ -527,7 +530,8 @@ fn a_plan_too_old_or_made_under_another_name_re_routes_nothing() {
         r.on_request(t0 + PLAN_KEEP_NS - 1, ask, "nb-bridge"),
         Decision::Run(Job::Rename {
             req: rename_req(3, "choir", true),
-            receivers: Some(rx(&["rx-a"]))
+            receivers: Some(rx(&["rx-a"])),
+            plan_reason: None
         })
     );
 }
@@ -606,6 +610,8 @@ struct Fake {
     arc: Option<Result<(), String>>,
     host: Option<Result<Vec<String>, String>>,
     stopped: bool,
+    /// The bridge stops as the rename is made.
+    stop_after_rename: bool,
     calls: Vec<String>,
 }
 
@@ -616,6 +622,7 @@ impl Effects for Fake {
     }
     fn rename(&mut self, name: &str) -> Result<(), String> {
         self.calls.push(format!("rename {name}"));
+        self.stopped |= self.stop_after_rename;
         self.arc.clone().unwrap_or(Ok(()))
     }
     fn plan(&mut self, old: &str, new: &str) -> Option<Result<Vec<String>, String>> {
@@ -648,6 +655,7 @@ fn job_rename(name: &str, receivers: Option<&[&str]>) -> Job {
     Job::Rename {
         req: rename_req(2, name, receivers.is_some()),
         receivers: receivers.map(rx),
+        plan_reason: None,
     }
 }
 
@@ -775,4 +783,70 @@ fn a_rename_step_renames_then_re_routes_only_what_it_was_given() {
     let a = run_job(&job_rename("choir", Some(&["rx-a"])), "nb-bridge", &mut fx);
     assert_eq!(fx.calls, ["taken choir"]);
     assert!(matches!(a, Answer::Rename(RenameResult { ok: false, .. })));
+}
+
+/// dstack #543 review round 2: a step that waited behind a held one past
+/// the sender's timeout is not run.
+#[test]
+fn a_step_handed_too_long_ago_is_not_run() {
+    let t0 = 10 * S;
+    assert!(!expired(t0, t0 + ASK_TIMEOUT_NS - 1));
+    assert!(expired(t0, t0 + ASK_TIMEOUT_NS));
+}
+
+/// A rename with re-route whose plan had no receivers says why nothing was
+/// re-routed (the plan's reason).
+#[test]
+fn a_re_route_of_a_plan_with_no_receivers_says_why() {
+    let mut r = Renames::default();
+    r.on_request(0, plan(1, "choir"), "nb-bridge");
+    let down = Answer::Plan(PlanResult {
+        id: 1,
+        ok: true,
+        name: "nb-bridge".into(),
+        receivers: Vec::new(),
+        reason: Some(HOST_DOWN.into()),
+    });
+    r.answered(0, plan(1, "choir"), down);
+    let Decision::Run(job) = r.on_request(0, rename(1, "choir", true), "nb-bridge") else {
+        panic!("runs");
+    };
+    let mut fx = Fake::default();
+    let Answer::Rename(made) = run_job(&job, "nb-bridge", &mut fx) else {
+        panic!("a rename");
+    };
+    assert_eq!(fx.calls, ["taken choir", "rename choir"]);
+    assert_eq!(
+        (made.ok, made.reason),
+        (
+            true,
+            Some(format!("renamed; nothing re-routed: {HOST_DOWN}"))
+        )
+    );
+    // Without the re-route asked, nothing is said.
+    let mut r = Renames::default();
+    let Decision::Run(job) = r.on_request(0, rename(2, "choir", false), "nb-bridge") else {
+        panic!("runs");
+    };
+    let Answer::Rename(made) = run_job(&job, "nb-bridge", &mut Fake::default()) else {
+        panic!("a rename");
+    };
+    assert_eq!(made.reason, None);
+}
+
+/// The bridge stopped between the rename and the re-route: the host is
+/// not called, the answer says renamed and why nothing was re-routed.
+#[test]
+fn a_stop_after_the_rename_re_routes_nothing() {
+    let mut fx = Fake {
+        host: Some(Ok(rx(&["rx-a"]))),
+        stop_after_rename: true,
+        ..Fake::default()
+    };
+    let a = run_job(&job_rename("choir", Some(&["rx-a"])), "nb-bridge", &mut fx);
+    assert_eq!(fx.calls, ["taken choir", "rename choir"]);
+    assert!(
+        matches!(a, Answer::Rename(RenameResult { ok: true, ref rerouted, ref reason, .. })
+        if rerouted.is_empty() && reason.as_deref() == Some(&format!("renamed; {HOST_DOWN}: {STOPPED}") as &str))
+    );
 }

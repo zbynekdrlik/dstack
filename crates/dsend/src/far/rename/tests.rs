@@ -407,3 +407,43 @@ fn a_step_replaced_by_the_other_kind_shows_it() {
     );
     assert_eq!(r.rename().unwrap().state, StepState::Sending);
 }
+
+/// A rename given up still shows its late answer after a plan of another
+/// name was asked meanwhile (the other kind does not clear it).
+#[test]
+fn a_late_rename_answer_is_shown_after_a_new_plan() {
+    let mut r = Renamer::default();
+    r.take("rename 7 choir", 0);
+    r.follow(0, None, None);
+    r.follow(ASK_TIMEOUT_NS, None, None);
+    r.take("plan 8 band", ASK_TIMEOUT_NS + S);
+    // The plan's step runs; once it is answered, the late rename shows.
+    let p = planned(8, &[], None);
+    assert_eq!(
+        r.follow(ASK_TIMEOUT_NS + S, Some(&p), None),
+        Follow::Planned(p.clone())
+    );
+    let late = renamed(7, "choir", &[]);
+    assert_eq!(
+        r.follow(ASK_TIMEOUT_NS + 2 * S, Some(&p), Some(&late)),
+        Follow::Renamed(late)
+    );
+    // A new rename clears it.
+    let mut r = Renamer::default();
+    r.take("rename 7 choir", 0);
+    r.follow(0, None, None);
+    r.follow(ASK_TIMEOUT_NS, None, None);
+    r.take("rename 9 band", ASK_TIMEOUT_NS + S);
+    r.take("plan 10 band", ASK_TIMEOUT_NS + S);
+    assert_eq!(
+        r.follow(
+            ASK_TIMEOUT_NS + 2 * S,
+            None,
+            Some(&renamed(7, "choir", &[]))
+        ),
+        Follow::Send {
+            req: plan_req(10, "band"),
+            first: true
+        }
+    );
+}

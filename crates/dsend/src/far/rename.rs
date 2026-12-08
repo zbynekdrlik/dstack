@@ -301,7 +301,15 @@ impl Renamer {
             Err(e) => return Took::NoRequest(e),
         };
         let replaced = self.asking.take().map(|(r, _)| r);
-        (self.passing, self.given_up) = (None, None);
+        self.passing = None;
+        // A step of the other kind given up still shows its late answer.
+        if self
+            .given_up
+            .as_ref()
+            .is_some_and(|g| std::mem::discriminant(g) == std::mem::discriminant(&req))
+        {
+            self.given_up = None;
+        }
         if let Some(old) = &replaced
             && let Some(shown) = self.slot(old)
         {

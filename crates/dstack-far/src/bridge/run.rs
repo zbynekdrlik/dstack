@@ -22,7 +22,8 @@ use super::{
     BridgeStatus, Options, Release, Shared, Taken, name_due, next_release, player_for, warn_due,
 };
 use crate::rename::{
-    Answer, Ask, Decision, Effects, Job, RenameHost, Renames, STEP_FAILED, run_job, taken_of,
+    Answer, Ask, Decision, Effects, Job, NOT_RUN, RenameHost, Renames, STEP_FAILED, expired,
+    run_job, taken_of,
 };
 use crate::wire::{self, CHANNELS};
 
@@ -220,6 +221,8 @@ impl Drop for Bridge {
 /// answer on (one per job, so an idle thread holds no handle of the
 /// port).
 struct Handed {
+    /// When it was handed (the app's clock).
+    handed_ns: i64,
     ask: Ask,
     job: Job,
     to: SocketAddr,
@@ -391,7 +394,12 @@ impl Renaming {
                 let mut device = device;
                 let mut out = answer_buffer();
                 while let Ok(h) = todo.recv() {
-                    let answer = run_caught(&mut device, &h);
+                    let answer = if expired(h.handed_ns, now()) {
+                        tracing::warn!(ask = ?h.ask, "far bridge: a rename step not run: it waited behind a held one");
+                        h.ask.refused(&h.name_now, NOT_RUN)
+                    } else {
+                        run_caught(&mut device, &h)
+                    };
                     // Handed back first, then sent: the sender's next
                     // request (its rename right after the plan's answer)
                     // finds this one done, never still running.
@@ -441,6 +449,7 @@ impl Renaming {
                     .and_then(|socket| {
                         self.jobs
                             .send(Handed {
+                                handed_ns: now_ns,
                                 ask: ask.clone(),
                                 job,
                                 to: from,

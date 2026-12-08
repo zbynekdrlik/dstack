@@ -96,6 +96,8 @@ pub const TOO_MANY: &str = "the host would re-route more receivers than a plan c
 pub const STEP_FAILED: &str = "the bridge's rename step failed";
 /// The bridge stopped during the step.
 pub const STOPPED: &str = "the bridge stopped";
+/// A step that waited behind a held one past the sender's timeout.
+pub const NOT_RUN: &str = "not run: the bridge's rename thread was held past 20 s";
 /// The bridge has no host to plan or re-route.
 pub const NO_HOST: &str = "the bridge has no host to re-route receivers";
 /// The host could not plan or re-route (unreachable, or its error).
@@ -231,6 +233,9 @@ pub enum Job {
     Rename {
         req: RenameRequest,
         receivers: Option<Vec<String>>,
+        /// Why the plan had no receivers (the host down, none, a list too
+        /// long): the answer says nothing was re-routed.
+        plan_reason: Option<String>,
     },
 }
 
@@ -325,6 +330,8 @@ struct Plan {
     /// The device's name when it was planned.
     from: String,
     receivers: Vec<String>,
+    /// Why it has no receivers, when it says.
+    reason: Option<String>,
     at_ns: i64,
 }
 
@@ -384,6 +391,10 @@ impl Renames {
         let job = match &ask {
             Ask::Plan(r) => Job::Plan(r.clone()),
             Ask::Rename(r) => Job::Rename {
+                plan_reason: r
+                    .reroute
+                    .then(|| self.plan_of(id, name).and_then(|p| p.reason.clone()))
+                    .flatten(),
                 req: r.clone(),
                 receivers: r.reroute.then(|| {
                     self.plan_of(id, name)
@@ -436,6 +447,7 @@ impl Renames {
                     name: name.to_string(),
                     from: p.name.clone(),
                     receivers: p.receivers.clone(),
+                    reason: p.reason.clone(),
                     at_ns: now_ns,
                 });
             }
@@ -627,7 +639,11 @@ pub fn run_job(job: &Job, name_now: &str, fx: &mut impl Effects) -> Answer {
             };
             Answer::Plan(plan_answer(req, name_now, refusal, host))
         }
-        Job::Rename { req, receivers } => {
+        Job::Rename {
+            req,
+            receivers,
+            plan_reason,
+        } => {
             if let Some(why) = name_check(fx, &req.name, name_now) {
                 return Answer::Rename(rename_failed(req, name_now, why));
             }
@@ -650,9 +666,24 @@ pub fn run_job(job: &Job, name_now: &str, fx: &mut impl Effects) -> Answer {
                     fx.reroute(name_now, &req.name, rs)
                 }
             });
-            Answer::Rename(renamed(req, reroute))
+            let mut made = renamed(req, reroute);
+            if let Some(why) = plan_reason
+                && made.reason.is_none()
+                && made.rerouted.is_empty()
+            {
+                made.reason = Some(format!("renamed; nothing re-routed: {why}"));
+            }
+            Answer::Rename(made)
         }
     }
+}
+
+/// Whether a step handed to the rename thread at `handed_ns` is too old to
+/// run at `now_ns` (it waited behind a held step past the sender's
+/// [`ASK_TIMEOUT_NS`]: the sender gave up and its checks are old): it is
+/// answered [`NOT_RUN`] with no effect.
+pub fn expired(handed_ns: i64, now_ns: i64) -> bool {
+    now_ns - handed_ns >= ASK_TIMEOUT_NS
 }
 
 /// What the sender does now ([`Asking::step`]).
