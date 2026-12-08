@@ -363,3 +363,90 @@ fn a_change_on_an_output_with_one_hardware_control_names_dsend_s_gain() {
         );
     }
 }
+
+/// dstack #565: each look keeps the level read (dB and mute) for dsend's
+/// status, whoever applies it; a failed read keeps the last one.
+#[test]
+fn a_look_keeps_the_level_for_the_status() {
+    let g = Gain::default();
+    assert_eq!(g.heard(), None, "nothing read yet");
+    let ep = Fake::new(NONE, 0.5, -10.0, false);
+    let mut follow = Follow::new(NONE);
+    follow.look(&ep, &g);
+    assert_eq!(
+        g.heard(),
+        Some(Heard {
+            db: -10.0,
+            muted: false
+        })
+    );
+    ep.set(0.5, -10.0, true);
+    follow.look(&ep, &g);
+    assert_eq!(
+        g.heard(),
+        Some(Heard {
+            db: -10.0,
+            muted: true
+        })
+    );
+    // 0 dB unmuted is a level read, never "nothing read".
+    ep.set(1.0, 0.0, false);
+    follow.look(&ep, &g);
+    assert_eq!(
+        g.heard(),
+        Some(Heard {
+            db: 0.0,
+            muted: false
+        })
+    );
+    ep.set(0.25, -20.5, true);
+    let hw = Follow::new(BOTH).look(&ep, &g);
+    assert!(hw.is_some());
+    assert_eq!(
+        g.heard(),
+        Some(Heard {
+            db: -20.5,
+            muted: true
+        })
+    );
+    ep.fail("gone");
+    follow.look(&ep, &g);
+    assert_eq!(
+        g.heard(),
+        Some(Heard {
+            db: -20.5,
+            muted: true
+        }),
+        "a failed read keeps the last level"
+    );
+    // The gain is apart from the level kept.
+    assert!(near(g.get(), 0.0));
+}
+
+/// dstack #565: the status's `volume` key is the level in dB (one
+/// decimal) and the mute; null before a read or with no level.
+#[test]
+fn the_status_shows_the_level_in_db_and_the_mute() {
+    assert_eq!(status(None), serde_json::Value::Null);
+    assert_eq!(
+        status(Some(Heard {
+            db: -10.04,
+            muted: false
+        })),
+        serde_json::json!({"db": -10.0, "muted": false})
+    );
+    assert_eq!(
+        status(Some(Heard {
+            db: -6.46,
+            muted: true
+        })),
+        serde_json::json!({"db": -6.5, "muted": true})
+    );
+    assert_eq!(
+        status(Some(Heard {
+            db: f32::NAN,
+            muted: true
+        })),
+        serde_json::Value::Null
+    );
+}

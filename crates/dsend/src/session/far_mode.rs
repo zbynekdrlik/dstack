@@ -174,6 +174,7 @@ fn write_waiting(name: &str, bridge: &str, status: &Path, what: &str) {
         dante_name: None,
         outputs: &[],
         current: None,
+        volume: None,
     });
     if let Err(e) = far::write_status(status, &text) {
         tracing::debug!(file = %status.display(), "dsend: the far status: {e}");
@@ -355,6 +356,7 @@ impl Session {
             dante_name: f.dante_name.as_deref(),
             outputs: &s.names,
             current: Some(self.current),
+            volume: None,
         })
     }
 }

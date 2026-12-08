@@ -519,3 +519,64 @@ fn a_pick_stays_shown_until_the_app_reports_it() {
     assert_eq!(shown_selection(Some(1), Some((1, 10))), (Some(1), false));
     assert_eq!(shown_selection(None, Some((2, 10))), (Some(2), true));
 }
+
+/// dstack #565 (the owner's call 3): dsend's row says what it CAPTURES in
+/// Dante mode too (its app part holds `capturing`), as the far row does;
+/// dlisten's says what it plays on.
+#[test]
+fn dsend_s_row_says_captures_in_dante_mode_too() {
+    let dsend = dlisten(&format!(
+        r#"{{"line":"x","state":"ok","capturing":true,"outputs":{OUTPUTS},"output":1}}"#
+    ));
+    let o = output_row(&dsend).unwrap();
+    assert_eq!(o.plays, "Captures: Headphones (Realtek(R) Audio)");
+    assert_eq!(o.warning, None);
+    let none = dlisten(r#"{"line":"x","state":"warn","capturing":false,"outputs":["A"]}"#);
+    let o = output_row(&none).unwrap();
+    assert_eq!(o.plays, "Captures: nothing");
+    assert_eq!(
+        o.warning.as_deref(),
+        Some("Captures nothing: no output is open")
+    );
+    // dlisten keeps its word.
+    let plays = output_row(&dlisten(&format!(
+        r#"{{"line":"x","state":"ok","outputs":{OUTPUTS},"output":0}}"#
+    )))
+    .unwrap();
+    assert_eq!(plays.plays, "Plays on: Speakers (Realtek(R) Audio)");
+}
+
+/// dstack #565 (the owner's call 2): dsend's `volume` (level in dB and
+/// mute) shows read only on its row, with where to change it; an app
+/// without the key (dlisten, an older dsend) shows none.
+#[test]
+fn dsend_s_volume_shows_read_only_in_db_and_mute() {
+    let v = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    assert_eq!(
+        volume_text(Some(&v(r#"{"db":-10.04,"muted":false}"#))).as_deref(),
+        Some("Volume: -10.0 dB (the captured output's Windows volume; change it in Windows)")
+    );
+    assert_eq!(
+        volume_text(Some(&v(r#"{"db":0,"muted":true}"#))).as_deref(),
+        Some("Volume: muted (0.0 dB) (the captured output's Windows volume; change it in Windows)")
+    );
+    assert_eq!(volume_text(Some(&v("null"))), None, "not read yet");
+    assert_eq!(volume_text(None), None);
+    assert_eq!(
+        volume_text(Some(&v(r#"{"muted":false}"#))),
+        None,
+        "no level"
+    );
+    assert_eq!(volume_text(Some(&v(r#"{"db":-3.0}"#))), None, "no mute");
+    let dsend = dlisten(&format!(
+        r#"{{"line":"x","state":"ok","capturing":true,"outputs":{OUTPUTS},"output":0,"volume":{{"db":-6.5,"muted":false}}}}"#
+    ));
+    assert_eq!(
+        output_row(&dsend).unwrap().volume.as_deref(),
+        Some("Volume: -6.5 dB (the captured output's Windows volume; change it in Windows)")
+    );
+    let old = dlisten(&format!(
+        r#"{{"line":"x","state":"ok","capturing":true,"outputs":{OUTPUTS},"output":0}}"#
+    ));
+    assert_eq!(output_row(&old).unwrap().volume, None);
+}

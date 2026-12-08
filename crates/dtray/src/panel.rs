@@ -144,6 +144,15 @@ pub struct Row {
     /// A far dsend's row: the pick file its picker writes (dstack #543;
     /// a device's pick goes to its status port instead).
     pub pick: Option<PathBuf>,
+    /// A device's Latency picker (dstack #565, [`content`]; none for an
+    /// expected device not running and a far sender).
+    pub latency: Option<LatencyRow>,
+    /// The row is a dasio instance's device: it carries the "dasio
+    /// settings…" button (dstack #565, [`content`]).
+    pub settings: bool,
+    // The far row's rename dialog (dstack #543, shape v3, dcontroller#217)
+    // takes its place here once that lane's wire (dsend's rename request)
+    // is on dev: a field naming the request file, as `pick` does.
 }
 
 /// An app's output part of its row.
@@ -158,6 +167,9 @@ pub struct OutputRow {
     pub choices: Vec<OutputChoice>,
     /// The item of the output playing, an index into `choices`.
     pub selected: Option<usize>,
+    /// The captured output's Windows volume, read only (dsend's `volume`
+    /// key, dstack #565: [`volume_text`]); none for an app without it.
+    pub volume: Option<String>,
 }
 
 /// The panel's rows: one per reading (`view` is [`crate::model::Tracker`]'s
@@ -200,6 +212,8 @@ pub fn rows(readings: &[Reading], view: &View, far: &[far::Shown]) -> Vec<Row> {
             line,
             output,
             pick,
+            latency: None,
+            settings: false,
         });
     }
     out
@@ -266,6 +280,7 @@ pub fn output_part(app: &Value) -> Option<OutputRow> {
         warning,
         choices,
         selected,
+        volume: None,
     })
 }
 
@@ -320,6 +335,21 @@ pub fn colour_word(c: Colour) -> &'static str {
         Colour::Red => "error",
     }
 }
+
+/// The text of dsend's `volume` key (dstack #565: `{"db": <level>,
+/// "muted": <bool>}`, the captured output's Windows volume), read only.
+pub fn volume_text(volume: Option<&Value>) -> Option<String> {
+    let _ = volume;
+    None
+}
+
+mod content;
+
+pub use content::{
+    Button, Command, Content, ContentShape, Input, LatencyRow, QUIT_NOTE, RowShape, SignIn,
+    SwitchRow, content, content_shape, latency_command, sign_in, sign_in_command, switch_command,
+    toggles,
+};
 
 #[cfg(test)]
 mod tests;

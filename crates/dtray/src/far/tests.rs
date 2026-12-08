@@ -75,6 +75,10 @@ fn picker() -> OutputRow {
             choice(1, "Speakers (dsend)", false),
         ],
         selected: Some(0),
+        // dstack #565: the far file's top-level `volume`.
+        volume: Some(
+            "Volume: -12.0 dB (the captured output's Windows volume; change it in Windows)".into(),
+        ),
     }
 }
 
@@ -93,6 +97,28 @@ fn a_running_sender_offers_its_outputs() {
     assert_eq!(loose.output, None);
     let none = parse(r#"{"name": "a", "unix_ms": 7}"#).unwrap();
     assert_eq!(none.output, None);
+}
+
+/// dstack #565: the far file's `volume` (dsend's level in dB and mute)
+/// reaches the row's picker read only; none before dsend read it.
+#[test]
+fn a_far_sender_s_volume_reaches_its_picker() {
+    let with = |volume: &str| {
+        parse(&format!(
+            r#"{{"name": "a", "unix_ms": 7, "volume": {volume}, "picker": {{"outputs": ["x"], "output": 0}}}}"#
+        ))
+        .unwrap()
+        .output
+        .unwrap()
+        .volume
+    };
+    assert_eq!(
+        with(r#"{"db": -3.0, "muted": true}"#).as_deref(),
+        Some(
+            "Volume: muted (-3.0 dB) (the captured output's Windows volume; change it in Windows)"
+        )
+    );
+    assert_eq!(with("null"), None);
 }
 
 #[test]

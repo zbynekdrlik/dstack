@@ -345,6 +345,9 @@ pub struct FarView<'a> {
     /// #543; none while the start waits).
     pub outputs: &'a [String],
     pub current: Option<usize>,
+    /// The captured output's volume last read (dstack #565,
+    /// [`crate::volume::Gain::heard`]); none while the start waits.
+    pub volume: Option<crate::volume::Heard>,
 }
 
 /// The status's `state`: `warn` while the start waits or the capture
@@ -411,7 +414,8 @@ pub fn line(v: &FarView<'_>) -> String {
 /// (dtray's Output picker, the shape of an app status's part: `outputs`
 /// by the names a status shows, `output` the index of the one captured,
 /// null while the start waits; `output` beside it stays the captured
-/// output's name).
+/// output's name), and `volume` (the captured output's level in dB and
+/// mute, [`crate::volume::status`], dstack #565; null before a read).
 pub fn status_json(v: &FarView<'_>) -> String {
     let c = &v.counts;
     let addr = |a: Option<SocketAddr>| a.map(|a| a.to_string());

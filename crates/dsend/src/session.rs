@@ -486,6 +486,7 @@ impl Session {
                 in_rate: s.in_rate,
                 outputs: &s.names,
                 current: s.current,
+                volume: None,
             })
         });
         let (shown, events) = (Arc::clone(&self.shown), Mutex::new(events));
