@@ -486,7 +486,10 @@ impl Server {
             ResendStats::add(&self.stats.refused, 1);
             return refused;
         };
-        if lease.asker != from || lease.dest != flow.dest || now_ns >= lease.until_ns {
+        // `on_datagram` ended every lease past its time or of a flow that
+        // moved before this NACK (`expire`), so a held lease is live and
+        // this flow's: only its asker is left to check.
+        if lease.asker != from {
             ResendStats::add(&self.stats.refused, 1);
             return refused;
         }

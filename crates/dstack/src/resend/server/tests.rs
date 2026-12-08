@@ -170,6 +170,7 @@ fn a_hello_from_the_flow_s_receiver_grants_a_lease() {
     );
     let c = rig.counts();
     assert_eq!((c.hellos, c.granted, c.no_flow), (1, 1, 0));
+    assert_eq!(c.send_errors, 0, "a WELCOME sent is no send error");
 }
 
 #[test]
@@ -324,6 +325,7 @@ fn a_nack_is_answered_with_the_kept_packets_byte_for_byte() {
     assert_eq!(got, [packet(105 * 32), packet(108 * 32), packet(109 * 32)]);
     let c = rig.counts();
     assert_eq!((c.nacks, c.resent, c.unavailable, c.refused), (1, 3, 1, 0));
+    assert_eq!(c.send_errors, 0, "a RESEND sent is no send error");
 }
 
 #[test]
