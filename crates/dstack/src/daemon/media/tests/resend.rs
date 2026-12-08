@@ -206,9 +206,15 @@ async fn a_serving_normal_device_takes_a_link_switched_at_run_time() {
     let mut device = device_with(dir.path(), true, port);
     device.cfg.timing = crate::device::TimingProfile::Normal;
     let latency = device.cfg.latency_ns;
+    let started = crate::stream::wake::unix_ms_now();
     let media = media_on(&device, Arc::new(Unready));
+    let ended = crate::stream::wake::unix_ms_now();
     let threads = media.spawn_threads().unwrap();
     let links = &media.resend_links;
+    assert!(
+        (started..=ended).contains(&links.started_unix_ms()),
+        "the counters' base is the device's start"
+    );
     assert_eq!(
         (links.ability(), links.serves(), links.port()),
         (Ability::Asks, true, port)

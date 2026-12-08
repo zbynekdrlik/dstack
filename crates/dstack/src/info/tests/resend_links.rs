@@ -593,11 +593,20 @@ fn both_replies_go_through_the_share_relay_and_nothing_else_of_their_opcode() {
     start[1] = 0xfe;
     let mut bad = switched.clone();
     bad[HEADER_LEN + 2] = 9;
+    // Framed whole with the state opcode, a body that does not read (the
+    // review's finding: each opcode's body is checked by its own reader).
+    let mut bad_state = state.clone();
+    bad_state[HEADER_LEN + 1] = 9;
+    // Each opcode with the other's body.
+    let mut crossed = state.clone();
+    crossed[24..32].copy_from_slice(&SWITCH_REPLY_OPCODE);
     for p in [
         &state[..state.len() - 1],
         &lies[..],
         &start[..],
         &bad[..],
+        &bad_state[..],
+        &crossed[..],
         &switched[..40],
     ] {
         assert!(!share::is_resend_reply(p) && !share::is_direct_reply(p));
@@ -849,4 +858,55 @@ async fn the_client_reads_every_page_and_switches_a_link() {
         (Name::new("Test-Device"), Some(Name::new("DSG")))
     );
     task.abort();
+}
+
+/// Against a stand-in device (127.0.39.6:8700) whose every page says
+/// `more` (the same slot each time, or none), the client stops: a read that
+/// does not move past its last slot, or still has more at its page bound,
+/// is refused, never a silent partial state (the review's finding).
+#[test]
+fn the_client_refuses_pages_that_never_end() {
+    let ip = Ipv4Addr::new(127, 0, 39, 6);
+    let device = std::net::UdpSocket::bind((ip, REQUEST_PORT)).unwrap();
+    device
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .unwrap();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    // 0: the same slot 1 every page; 1: a new slot every page, always
+    // more; 2: an empty page that says more.
+    let mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let shape = Arc::clone(&mode);
+    let stand_in = std::thread::spawn(move || {
+        let mut buf = [0u8; 2048];
+        while !stopped.load(Ordering::Relaxed) {
+            let Ok((n, from)) = device.recv_from(&mut buf) else {
+                continue;
+            };
+            let d = &buf[..n];
+            let mut page = full(0);
+            page.tag = tag_of(d);
+            page.after = after_of(d);
+            page.more = true;
+            page.slots = match shape.load(Ordering::Relaxed) {
+                0 => vec![entry(1)],
+                1 => vec![entry(u8::try_from(after_of(d)).unwrap() + 1)],
+                _ => Vec::new(),
+            };
+            let reply = packet(STATE_REPLY_OPCODE, &state_body(&page));
+            device.send_to(&reply, from).unwrap();
+        }
+    });
+    let s = client::unicast_socket(Ipv4Addr::LOCALHOST).unwrap();
+    let id = identity().device_id;
+    for k in 0..3u8 {
+        mode.store(k, Ordering::Relaxed);
+        let read = client::resend_state(&s, ip, id, BOUND);
+        assert!(
+            matches!(read, Err(client::InfoError::Malformed { .. })),
+            "shape {k}: {read:?}"
+        );
+    }
+    stop.store(true, Ordering::Relaxed);
+    stand_in.join().unwrap();
 }

@@ -468,3 +468,44 @@ fn a_lease_of_another_target_or_ended_reads_no_time_left() {
     asking.set_lease(2, Some(other), now + 2_000_000_000);
     assert_eq!(state_of(&links, &m, &media.rx).slots[0].lease_left_ms, 0);
 }
+
+/// The reply's `linked` and `links_total` are the links in effect (the
+/// manager's), as the state read says (the review's finding): a
+/// `low_latency` device whose state file names the source has none on; a
+/// state file naming one source twice counts it once.
+#[test]
+fn a_switch_reads_back_the_links_in_effect() {
+    let dir = tempfile::tempdir().unwrap();
+    let (device, manager, _) = rig(dir.path());
+    device.lock().unwrap().state.resend_from = names(&["stream-snd"]);
+    let low = Links::new(TimingProfile::LowLatency, 1);
+    let s = switch(
+        &low,
+        &device,
+        &manager,
+        &ask(1, Some("stream-snd")),
+        asker(),
+    )
+    .unwrap();
+    assert_eq!(
+        (s.outcome, s.linked, s.links_total),
+        (Outcome::LowLatency, false, 0)
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (device, manager, links) = rig(dir.path());
+    let twice = names(&["Stream-Snd", "stream-snd"]);
+    device.lock().unwrap().state.resend_from = twice.clone();
+    manager.lock().unwrap().set_resend_from(&twice);
+    let s = switch(
+        &links,
+        &device,
+        &manager,
+        &ask(1, Some("stream-snd")),
+        asker(),
+    )
+    .unwrap();
+    assert_eq!(
+        (s.outcome, s.linked, s.links_total),
+        (Outcome::Unchanged, true, 1)
+    );
+}
