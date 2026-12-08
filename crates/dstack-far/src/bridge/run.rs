@@ -22,8 +22,7 @@ use super::{
     BridgeStatus, Options, Release, Shared, Taken, name_due, next_release, player_for, warn_due,
 };
 use crate::rename::{
-    Answer, Ask, Decision, Job, RENAME_FAILED, RenameHost, Renames, needs_check, plan_answer,
-    rename_failed, renamed, taken_reason,
+    Answer, Ask, Decision, Effects, Job, RenameHost, Renames, STEP_FAILED, run_job, taken_of,
 };
 use crate::wire::{self, CHANNELS};
 
@@ -117,6 +116,7 @@ impl Bridge {
                 arc_port: options.ports.map_or(dstack::arc::PORT, |p| p.arc),
                 requests: Arc::clone(&l.media().requests),
                 host: options.host.clone(),
+                shared: Arc::clone(&bridge.shared),
             })?,
             None => return Err("far bridge: no device".to_string()),
         };
@@ -266,88 +266,105 @@ fn send_answer(socket: &UdpSocket, out: &mut Vec<u8>, answer: &Answer, to: Socke
 /// mDNS query of its ARC record from our address `ip`
 /// ([`Instances`], its own socket, dropped after), any answer within
 /// [`TAKEN_WAIT`] is another device's.
-fn name_taken(ip: Ipv4Addr, name: &str) -> Result<bool, String> {
+fn name_taken(ip: Ipv4Addr, name: &str, stop: &AtomicBool) -> Result<bool, String> {
     let mut ask = Instances::new();
     ask.start(ip)
         .map_err(|e| format!("the mDNS query's socket on {ip}: {e}"))?;
     let end = Instant::now() + TAKEN_WAIT;
-    while !end.saturating_duration_since(Instant::now()).is_zero() {
-        if ask.record(name, ARC_SERVICE).is_some() {
-            return Ok(true);
+    let mut heard = false;
+    while !heard
+        && !stop.load(Ordering::Relaxed)
+        && !end.saturating_duration_since(Instant::now()).is_zero()
+    {
+        heard = ask.record(name, ARC_SERVICE).is_some();
+        if !heard {
+            std::thread::sleep(TAKEN_LOOK);
         }
-        std::thread::sleep(TAKEN_LOOK);
     }
-    Ok(false)
+    taken_of(heard, ask.send_errors())
 }
 
 /// Renames the device at `ip` (its ARC on `arc_port`) `name` through its
 /// own ARC (0x1001): the ARC server renames, saves, announces and tells
-/// the subscribe manager, as for Dante Controller.
-fn arc_rename(ip: Ipv4Addr, arc_port: u16, requests: &Requests, name: &str) -> Result<(), String> {
-    let (seq, stop) = (AtomicU16::new(1), AtomicBool::new(false));
+/// the subscribe manager, as for Dante Controller. Nothing is sent once
+/// `stop` is set.
+fn arc_rename(
+    ip: Ipv4Addr,
+    arc_port: u16,
+    requests: &Requests,
+    name: &str,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let seq = AtomicU16::new(1);
     let mut arc = dstack::arc::client::Udp::open(
         ip,
         SocketAddrV4::new(ip, arc_port),
         &seq,
         ARC_WAIT,
         requests,
-        &stop,
+        stop,
     )
     .map_err(|e| format!("the device's ARC: {e}"))?;
     dstack::arc::control::rename_device(&mut arc, name).map_err(|e| format!("{e:?}"))
 }
 
-/// Where the rename thread works: the device's address, its ARC port, the
-/// device's request counts, the host.
+/// Where the rename thread works ([`Effects`]): the device's address, its
+/// ARC port, the device's request counts, the host, and the bridge's stop.
 struct Device {
     ip: Ipv4Addr,
     arc_port: u16,
     requests: Arc<Requests>,
     host: Option<RenameHost>,
+    shared: Arc<Shared>,
 }
 
-impl Device {
-    /// Why `name` cannot be had (taken, or the network not asked), `None`
-    /// when it can or is ours in other case.
-    fn check(&self, name: &str, name_now: &str) -> Option<String> {
-        if !needs_check(name, name_now) {
-            return None;
-        }
-        taken_reason(name_taken(self.ip, name))
+impl Effects for Device {
+    fn taken(&mut self, name: &str) -> Result<bool, String> {
+        name_taken(self.ip, name, &self.shared.stop)
     }
 
-    /// The rename thread's work on `job`, the device named `name_now`.
-    fn run(&self, job: &Job, name_now: &str) -> Answer {
-        match job {
-            Job::Plan(req) => {
-                let refusal = self.check(&req.name, name_now);
-                let host = match (&refusal, &self.host) {
-                    (None, Some(h)) => Some(h.plan(name_now, &req.name)),
-                    _ => None,
-                };
-                Answer::Plan(plan_answer(req, name_now, refusal, host))
-            }
-            Job::Rename { req, receivers } => {
-                if let Some(why) = self.check(&req.name, name_now) {
-                    return Answer::Rename(rename_failed(req, name_now, why));
-                }
-                if let Err(e) = arc_rename(self.ip, self.arc_port, &self.requests, &req.name) {
-                    return Answer::Rename(rename_failed(
-                        req,
-                        name_now,
-                        format!("{RENAME_FAILED}: {e}"),
-                    ));
-                }
-                tracing::info!(old = name_now, new = %req.name, "far bridge: the Dante device renamed for its sender");
-                let reroute = receivers.as_ref().map(|rs| match &self.host {
-                    None => None,
-                    Some(_) if rs.is_empty() => Some(Ok(Vec::new())),
-                    Some(h) => Some(h.reroute(name_now, &req.name, rs)),
-                });
-                Answer::Rename(renamed(req, reroute))
-            }
+    fn rename(&mut self, name: &str) -> Result<(), String> {
+        let r = arc_rename(
+            self.ip,
+            self.arc_port,
+            &self.requests,
+            name,
+            &self.shared.stop,
+        );
+        if r.is_ok() {
+            tracing::info!(new = %name, "far bridge: the Dante device renamed for its sender");
         }
+        r
     }
+
+    fn plan(&mut self, old: &str, new: &str) -> Option<Result<Vec<String>, String>> {
+        self.host.as_ref().map(|h| h.plan(old, new))
+    }
+
+    fn reroute(
+        &mut self,
+        old: &str,
+        new: &str,
+        receivers: &[String],
+    ) -> Option<Result<Vec<String>, String>> {
+        self.host.as_ref().map(|h| h.reroute(old, new, receivers))
+    }
+
+    fn stopped(&self) -> bool {
+        self.shared.stop.load(Ordering::Relaxed)
+    }
+}
+
+/// The step `h` on `device`; a panic outside the host (which `RenameHost`
+/// catches itself) is answered [`STEP_FAILED`], logged.
+fn run_caught(device: &mut Device, h: &Handed) -> Answer {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_job(&h.job, &h.name_now, device)
+    }))
+    .unwrap_or_else(|_| {
+        tracing::error!(ask = ?h.ask, "far bridge: a rename step panicked");
+        h.ask.refused(&h.name_now, STEP_FAILED)
+    })
 }
 
 /// The reader's renames (the module doc of `bridge`): the decisions
@@ -371,14 +388,18 @@ impl Renaming {
         std::thread::Builder::new()
             .name("dstack-far-rename".into())
             .spawn(move || {
+                let mut device = device;
                 let mut out = answer_buffer();
                 while let Ok(h) = todo.recv() {
-                    let answer = device.run(&h.job, &h.name_now);
+                    let answer = run_caught(&mut device, &h);
                     // Handed back first, then sent: the sender's next
                     // request (its rename right after the plan's answer)
                     // finds this one done, never still running.
                     let gone = finished.send((h.ask, answer.clone())).is_err();
-                    send_answer(&h.socket, &mut out, &answer, h.to);
+                    // A stopped bridge's sender gets nothing more from it.
+                    if !gone {
+                        send_answer(&h.socket, &mut out, &answer, h.to);
+                    }
                     drop(h.socket);
                     if gone {
                         break;

@@ -212,15 +212,79 @@ pub enum Follow {
     Planned(PlanResult),
     /// The rename's answer came (shown now).
     Renamed(RenameResult),
-    /// Given up after the asker's timeout (shown as no answer).
+    /// The bridge refused for now (busy, too soon): asked again.
+    Passing { req: Request, reason: String },
+    /// Given up after the asker's timeout (shown as no answer, or the last
+    /// passing refusal).
     GaveUp { req: Request, sends: u32 },
 }
 
-/// dsend's renames (module doc): the request in flight and the last plan
-/// and rename shown.
+/// An answer heard, either step's, as the status shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Heard {
+    id: u32,
+    ok: bool,
+    name: String,
+    names: Vec<String>,
+    reason: Option<String>,
+}
+
+impl Heard {
+    /// The answer of `req`'s kind among the bridge's last ones.
+    fn of(
+        req: &Request,
+        plan: Option<&PlanResult>,
+        rename: Option<&RenameResult>,
+    ) -> Option<Heard> {
+        match req {
+            Request::Plan { .. } => plan.map(|p| Heard {
+                id: p.id,
+                ok: p.ok,
+                name: p.name.clone(),
+                names: p.receivers.clone(),
+                reason: p.reason.clone(),
+            }),
+            Request::Rename { .. } => rename.map(|r| Heard {
+                id: r.id,
+                ok: r.ok,
+                name: r.name.clone(),
+                names: r.rerouted.clone(),
+                reason: r.reason.clone(),
+            }),
+        }
+    }
+
+    /// A refusal that passes (the bridge runs another step, or renamed
+    /// less than 5 s ago): asked again, never final.
+    fn passing(&self) -> bool {
+        !self.ok
+            && matches!(
+                self.reason.as_deref(),
+                Some(dstack_far::rename::BUSY | dstack_far::rename::TOO_SOON)
+            )
+    }
+
+    fn state(self) -> StepState {
+        StepState::Answered {
+            ok: self.ok,
+            name: self.name,
+            names: self.names,
+            reason: self.reason,
+        }
+    }
+}
+
+/// A replaced request's step, shown so.
+pub const REPLACED: &str = "replaced by a newer request";
+
+/// dsend's renames (module doc): the request in flight, the last plan and
+/// rename shown, a passing refusal of the one in flight (asked again), and
+/// the step last given up (its late answer is still shown).
 #[derive(Debug, Default)]
 pub struct Renamer {
     asking: Option<(Request, Asking)>,
+    passing: Option<Heard>,
+    given_up: Option<Request>,
     plan: Option<StepShown>,
     rename: Option<StepShown>,
 }
@@ -228,14 +292,23 @@ pub struct Renamer {
 impl Renamer {
     /// dtray's request `words` at `now_ns`: a request replaces the one in
     /// flight (dtray's dialog shows only its latest; a step the bridge
-    /// runs already still finishes there); a name that is no Dante device
-    /// name is refused here.
+    /// runs already still finishes there, and a replaced step of the other
+    /// kind shows [`REPLACED`]); a name that is no Dante device name is
+    /// refused here.
     pub fn take(&mut self, words: &str, now_ns: i64) -> Took {
         let req = match request_of(words) {
             Ok(r) => r,
             Err(e) => return Took::NoRequest(e),
         };
         let replaced = self.asking.take().map(|(r, _)| r);
+        (self.passing, self.given_up) = (None, None);
+        if let Some(old) = &replaced
+            && let Some(shown) = self.slot(old)
+        {
+            shown.state = StepState::Refused {
+                reason: REPLACED.to_string(),
+            };
+        }
         let (id, name) = req.id_name();
         let refusal = name_refusal(name);
         let state = match refusal {
@@ -264,7 +337,9 @@ impl Renamer {
     }
 
     /// The request in flight at `now_ns`, the bridge's last answers
-    /// `plan` and `rename` (of any request).
+    /// `plan` and `rename` (of any request). A passing refusal (busy, too
+    /// soon) is asked again until the 20 s are over; a step given up still
+    /// shows its answer when it comes late.
     pub fn follow(
         &mut self,
         now_ns: i64,
@@ -272,42 +347,75 @@ impl Renamer {
         rename: Option<&RenameResult>,
     ) -> Follow {
         let Some((req, a)) = &mut self.asking else {
-            return Follow::Nothing;
+            return self.late(plan, rename);
         };
-        let heard = match req {
-            Request::Plan { .. } => plan.map(|p| p.id),
-            Request::Rename { .. } => rename.map(|r| r.id),
-        };
-        let step = a.step(now_ns, heard);
+        let heard = Heard::of(req, plan, rename)
+            .filter(|h| h.id == req.id_name().0 && Some(h) != self.passing.as_ref());
+        let step = a.step(now_ns, heard.as_ref().map(|h| h.id));
         let (req, sends) = (req.clone(), a.sends());
-        match step {
-            AskStep::Wait => Follow::Nothing,
-            AskStep::Send => Follow::Send {
+        match (step, heard) {
+            (AskStep::Wait, _) => Follow::Nothing,
+            (AskStep::Send, _) => Follow::Send {
                 req,
                 first: sends == 1,
             },
-            AskStep::Answered => {
-                self.asking = None;
-                match (plan, rename) {
-                    (Some(p), _) if matches!(req, Request::Plan { .. }) => {
-                        self.show(&req, p.ok, &p.name, &p.receivers, &p.reason);
-                        Follow::Planned(p.clone())
-                    }
-                    (_, Some(r)) => {
-                        self.show(&req, r.ok, &r.name, &r.rerouted, &r.reason);
-                        Follow::Renamed(r.clone())
-                    }
-                    // `heard` came from the answer of the request's kind.
-                    _ => Follow::Nothing,
-                }
+            (AskStep::Answered, Some(h)) if h.passing() => {
+                let reason = h.reason.clone().unwrap_or_default();
+                self.passing = Some(h);
+                Follow::Passing { req, reason }
             }
-            AskStep::NoAnswer => {
+            (AskStep::Answered, Some(h)) => {
+                (self.asking, self.passing) = (None, None);
+                self.answer(&req, h, plan, rename)
+            }
+            // `step` answers only with `heard`.
+            (AskStep::Answered, None) => Follow::Nothing,
+            (AskStep::NoAnswer, _) => {
                 self.asking = None;
+                // The last passing refusal says more than "no answer".
+                let state = self
+                    .passing
+                    .take()
+                    .map_or(StepState::NoAnswer, Heard::state);
                 if let Some(shown) = self.slot(&req) {
-                    shown.state = StepState::NoAnswer;
+                    shown.state = state;
                 }
+                self.given_up = Some(req.clone());
                 Follow::GaveUp { req, sends }
             }
+        }
+    }
+
+    /// The step given up's answer, when it comes late.
+    fn late(&mut self, plan: Option<&PlanResult>, rename: Option<&RenameResult>) -> Follow {
+        let Some(req) = self.given_up.clone() else {
+            return Follow::Nothing;
+        };
+        match Heard::of(&req, plan, rename).filter(|h| h.id == req.id_name().0 && !h.passing()) {
+            Some(h) => {
+                self.given_up = None;
+                self.answer(&req, h, plan, rename)
+            }
+            None => Follow::Nothing,
+        }
+    }
+
+    /// `req`'s answer `h` shown, and the answer as it came.
+    fn answer(
+        &mut self,
+        req: &Request,
+        h: Heard,
+        plan: Option<&PlanResult>,
+        rename: Option<&RenameResult>,
+    ) -> Follow {
+        if let Some(shown) = self.slot(req) {
+            shown.state = h.state();
+        }
+        match (req, plan, rename) {
+            (Request::Plan { .. }, Some(p), _) => Follow::Planned(p.clone()),
+            (Request::Rename { .. }, _, Some(r)) => Follow::Renamed(r.clone()),
+            // `h` came from the answer of `req`'s kind.
+            _ => Follow::Nothing,
         }
     }
 
@@ -319,25 +427,6 @@ impl Renamer {
     /// The last rename and where it stands (the status's `rename`).
     pub fn rename(&self) -> Option<&StepShown> {
         self.rename.as_ref()
-    }
-
-    /// `req`'s answer shown.
-    fn show(
-        &mut self,
-        req: &Request,
-        ok: bool,
-        name: &str,
-        names: &[String],
-        reason: &Option<String>,
-    ) {
-        if let Some(shown) = self.slot(req) {
-            shown.state = StepState::Answered {
-                ok,
-                name: name.to_string(),
-                names: names.to_vec(),
-                reason: reason.clone(),
-            };
-        }
     }
 
     /// Where `req`'s kind is shown.

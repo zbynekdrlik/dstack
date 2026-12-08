@@ -298,3 +298,112 @@ fn a_refusal_shows_its_reason() {
         serde_json::json!({"id": 1, "asked": "a", "state": "sending", "name": null, "receivers": [], "reason": null})
     );
 }
+
+/// dstack #543 review: busy and too soon pass at the bridge; dsend asks
+/// again (within the 20 s) and shows the real answer once it comes.
+#[test]
+fn a_passing_refusal_is_asked_again_and_the_real_answer_shown() {
+    let mut r = Renamer::default();
+    r.take("plan 7 choir", 0);
+    r.follow(0, None, None);
+    let busy = PlanResult {
+        id: 7,
+        ok: false,
+        name: "nb-bridge".into(),
+        receivers: Vec::new(),
+        reason: Some(dstack_far::rename::BUSY.into()),
+    };
+    assert_eq!(
+        r.follow(S / 2, Some(&busy), None),
+        Follow::Passing {
+            req: plan_req(7, "choir"),
+            reason: dstack_far::rename::BUSY.into()
+        }
+    );
+    assert_eq!(r.plan().unwrap().state, StepState::Sending, "still asked");
+    // The same refusal still heard is no answer: sent again on time.
+    assert_eq!(r.follow(S / 2 + 1, Some(&busy), None), Follow::Nothing);
+    assert!(matches!(
+        r.follow(S, Some(&busy), None),
+        Follow::Send { first: false, .. }
+    ));
+    let p = planned(7, &["rx-1"], None);
+    assert_eq!(r.follow(2 * S, Some(&p), None), Follow::Planned(p));
+    assert!(matches!(
+        r.plan().unwrap().state,
+        StepState::Answered { ok: true, .. }
+    ));
+}
+
+#[test]
+fn a_step_given_up_after_passing_refusals_shows_the_last_one() {
+    let mut r = Renamer::default();
+    r.take("rename 7 choir", 0);
+    r.follow(0, None, None);
+    let soon = RenameResult {
+        id: 7,
+        ok: false,
+        name: "nb-bridge".into(),
+        rerouted: Vec::new(),
+        reason: Some(dstack_far::rename::TOO_SOON.into()),
+    };
+    r.follow(S, None, Some(&soon));
+    assert!(matches!(
+        r.follow(ASK_TIMEOUT_NS, None, Some(&soon)),
+        Follow::GaveUp { .. }
+    ));
+    assert_eq!(
+        r.rename().unwrap().rename_json()["reason"],
+        dstack_far::rename::TOO_SOON
+    );
+}
+
+/// A step given up still shows its answer when it comes late (a host
+/// that held the step past 20 s renamed the device).
+#[test]
+fn a_late_answer_of_a_step_given_up_is_shown() {
+    let mut r = Renamer::default();
+    r.take("rename 7 choir", 0);
+    r.follow(0, None, None);
+    r.follow(ASK_TIMEOUT_NS, None, None);
+    assert_eq!(r.rename().unwrap().state, StepState::NoAnswer);
+    // Another id's answer is not its.
+    assert_eq!(
+        r.follow(ASK_TIMEOUT_NS + S, None, Some(&renamed(6, "x", &[]))),
+        Follow::Nothing
+    );
+    let late = renamed(7, "choir", &[]);
+    assert_eq!(
+        r.follow(ASK_TIMEOUT_NS + 2 * S, None, Some(&late)),
+        Follow::Renamed(late)
+    );
+    assert!(matches!(
+        r.rename().unwrap().state,
+        StepState::Answered { ok: true, .. }
+    ));
+    // Once.
+    assert_eq!(
+        r.follow(
+            ASK_TIMEOUT_NS + 3 * S,
+            None,
+            Some(&renamed(7, "choir", &[]))
+        ),
+        Follow::Nothing
+    );
+}
+
+/// A request of the other kind replaces the step in flight: that step
+/// shows it was replaced, never "sending" for ever.
+#[test]
+fn a_step_replaced_by_the_other_kind_shows_it() {
+    let mut r = Renamer::default();
+    r.take("plan 7 choir", 0);
+    r.take("rename 7 choir", S);
+    assert_eq!(
+        r.plan().unwrap().state,
+        StepState::Refused {
+            reason: REPLACED.into()
+        }
+    );
+    assert_eq!(r.rename().unwrap().state, StepState::Sending);
+}

@@ -65,8 +65,8 @@ use dstack_far::wire::CHANNELS;
 mod rename;
 mod run;
 pub use rename::{
-    Follow, REFUSED, RENAME_EXTENSION, Renamer, Request, StepShown, StepState, Took, name_refusal,
-    rename_path, request_of,
+    Follow, REFUSED, RENAME_EXTENSION, REPLACED, Renamer, Request, StepShown, StepState, Took,
+    name_refusal, rename_path, request_of,
 };
 pub use run::{Far, Feed, Reading, resolve};
 

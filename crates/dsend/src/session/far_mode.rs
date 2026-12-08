@@ -319,6 +319,9 @@ impl Session {
             far::Follow::Renamed(r) => {
                 tracing::warn!(id = r.id, name = %r.name, reason = r.reason.as_deref().unwrap_or("-"), "dsend: the far bridge refused the rename");
             }
+            far::Follow::Passing { req, reason } => {
+                tracing::info!(request = ?req, "dsend: the far bridge refused the rename step for now ({reason}): asked again");
+            }
             far::Follow::GaveUp { req, sends } => {
                 tracing::warn!(request = ?req, sends, "dsend: the rename step given up: {}", dstack_far::rename::NO_ANSWER);
             }

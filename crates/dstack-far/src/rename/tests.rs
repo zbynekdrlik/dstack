@@ -110,8 +110,18 @@ fn the_name_the_device_has_is_answered_ok_at_once() {
         Decision::Answer(planned(1, &[]))
     );
     assert_eq!(
-        r.on_request(0, rename(1, "nb-bridge", true), "nb-bridge"),
+        r.on_request(0, rename(1, "nb-bridge", false), "nb-bridge"),
         Decision::Answer(renamed_ok(1, "nb-bridge"))
+    );
+    // A re-route to the name it has re-routes nothing, and says so (the
+    // receivers are dcontroller's to re-route then).
+    let mut said = renamed_ok(1, "nb-bridge");
+    if let Answer::Rename(r) = &mut said {
+        r.reason = Some(ALREADY_NAMED.into());
+    }
+    assert_eq!(
+        r.on_request(0, rename(1, "nb-bridge", true), "nb-bridge"),
+        Decision::Answer(said)
     );
     assert!(!r.running());
     assert!(matches!(
@@ -484,4 +494,285 @@ fn a_sender_s_answer_ends_its_asking() {
     // An answer even past the timeout is the answer.
     let mut late = Asking::new(4, 0);
     assert_eq!(late.step(ASK_TIMEOUT_NS + 5, Some(4)), AskStep::Answered);
+}
+
+/// dstack #543 review: a plan's re-route holds only while the device has
+/// the name it had when planned, and for PLAN_KEEP_NS: the user confirmed
+/// the receivers as they were then.
+#[test]
+fn a_plan_too_old_or_made_under_another_name_re_routes_nothing() {
+    let t0 = 10 * S;
+    let keep = |r: &mut Renames| {
+        r.on_request(t0, plan(3, "choir"), "nb-bridge");
+        r.answered(t0, plan(3, "choir"), planned(3, &["rx-a"]));
+    };
+    let ask = rename(3, "choir", true);
+    // Renamed since (Dante Controller): stale.
+    let mut r = Renames::default();
+    keep(&mut r);
+    assert_eq!(
+        r.on_request(t0 + S, ask.clone(), "dc-name"),
+        Decision::Answer(ask.refused("dc-name", PLAN_STALE))
+    );
+    // Too old: stale; just in time: runs.
+    let mut r = Renames::default();
+    keep(&mut r);
+    assert_eq!(
+        r.on_request(t0 + PLAN_KEEP_NS, ask.clone(), "nb-bridge"),
+        Decision::Answer(ask.refused("nb-bridge", PLAN_STALE))
+    );
+    let mut r = Renames::default();
+    keep(&mut r);
+    assert_eq!(
+        r.on_request(t0 + PLAN_KEEP_NS - 1, ask, "nb-bridge"),
+        Decision::Run(Job::Rename {
+            req: rename_req(3, "choir", true),
+            receivers: Some(rx(&["rx-a"]))
+        })
+    );
+}
+
+/// A step the thread never answers is no longer waited for after
+/// RUNNING_LIMIT_NS (a hung host, a dead thread): the next request runs.
+#[test]
+fn a_step_unanswered_past_its_limit_is_no_longer_waited_for() {
+    let mut r = Renames::default();
+    let t0 = 10 * S;
+    r.on_request(t0, plan(1, "choir"), "nb-bridge");
+    let next = plan(2, "band");
+    assert_eq!(
+        r.on_request(t0 + RUNNING_LIMIT_NS - 1, next.clone(), "nb-bridge"),
+        Decision::Answer(next.refused("nb-bridge", BUSY))
+    );
+    assert!(matches!(
+        r.on_request(t0 + RUNNING_LIMIT_NS, next, "nb-bridge"),
+        Decision::Run(Job::Plan(_))
+    ));
+    // Its own retry while it runs is still nothing.
+    assert_eq!(
+        r.on_request(t0 + 3 * RUNNING_LIMIT_NS, plan(2, "band"), "nb-bridge"),
+        Decision::Running
+    );
+}
+
+/// A plan the wire cannot carry whole is no plan to re-route (the user
+/// would confirm a cut list); a re-route of more than an answer shows
+/// says so.
+#[test]
+fn a_host_list_that_does_not_fit_the_wire_is_never_re_routed() {
+    let max = crate::wire::MAX_NAMES;
+    let list = |n: usize| (0..n).map(|i| format!("rx-{i}")).collect::<Vec<_>>();
+    assert!(carried(&list(max)));
+    assert!(!carried(&list(max + 1)));
+    assert!(carried(&["a".repeat(crate::wire::MAX_NAME)]));
+    assert!(!carried(&["a".repeat(crate::wire::MAX_NAME + 1)]));
+    assert!(!carried(&[String::new()]));
+    let req = PlanRequest {
+        id: 1,
+        name: "choir".into(),
+    };
+    let p = plan_answer(&req, "nb-bridge", None, Some(Ok(list(max + 1))));
+    assert_eq!(
+        (p.ok, p.receivers.len(), p.reason.as_deref()),
+        (true, 0, Some(TOO_MANY))
+    );
+    assert_eq!(
+        plan_answer(&req, "nb-bridge", None, Some(Ok(list(max)))).receivers,
+        list(max)
+    );
+    let made = renamed(&rename_req(2, "choir", true), Some(Some(Ok(list(max + 1)))));
+    assert!(made.ok && made.rerouted.is_empty());
+    assert!(
+        made.reason
+            .as_deref()
+            .is_some_and(|r| r.contains(&format!("{} receivers", max + 1))),
+        "{made:?}"
+    );
+}
+
+#[test]
+fn a_name_is_free_only_when_its_query_went_out_and_nothing_answered() {
+    assert_eq!(taken_of(true, 0), Ok(true));
+    assert_eq!(taken_of(true, 3), Ok(true), "a record heard is heard");
+    assert_eq!(taken_of(false, 0), Ok(false));
+    assert!(taken_of(false, 1).is_err(), "never sent: not checked");
+}
+
+/// The test's world for `run_job`: what each effect answers, and every
+/// call it got.
+#[derive(Default)]
+struct Fake {
+    taken: Option<Result<bool, String>>,
+    arc: Option<Result<(), String>>,
+    host: Option<Result<Vec<String>, String>>,
+    stopped: bool,
+    calls: Vec<String>,
+}
+
+impl Effects for Fake {
+    fn taken(&mut self, name: &str) -> Result<bool, String> {
+        self.calls.push(format!("taken {name}"));
+        self.taken.clone().unwrap_or(Ok(false))
+    }
+    fn rename(&mut self, name: &str) -> Result<(), String> {
+        self.calls.push(format!("rename {name}"));
+        self.arc.clone().unwrap_or(Ok(()))
+    }
+    fn plan(&mut self, old: &str, new: &str) -> Option<Result<Vec<String>, String>> {
+        self.calls.push(format!("plan {old} {new}"));
+        self.host.clone()
+    }
+    fn reroute(
+        &mut self,
+        old: &str,
+        new: &str,
+        receivers: &[String],
+    ) -> Option<Result<Vec<String>, String>> {
+        self.calls
+            .push(format!("reroute {old} {new} {}", receivers.join(",")));
+        self.host.clone()
+    }
+    fn stopped(&self) -> bool {
+        self.stopped
+    }
+}
+
+fn job_plan(name: &str) -> Job {
+    Job::Plan(PlanRequest {
+        id: 1,
+        name: name.into(),
+    })
+}
+
+fn job_rename(name: &str, receivers: Option<&[&str]>) -> Job {
+    Job::Rename {
+        req: rename_req(2, name, receivers.is_some()),
+        receivers: receivers.map(rx),
+    }
+}
+
+#[test]
+fn a_plan_step_asks_the_host_only_for_a_free_name() {
+    let mut fx = Fake {
+        host: Some(Ok(rx(&["rx-a"]))),
+        ..Fake::default()
+    };
+    let a = run_job(&job_plan("choir"), "nb-bridge", &mut fx);
+    assert_eq!(fx.calls, ["taken choir", "plan nb-bridge choir"]);
+    assert!(
+        matches!(a, Answer::Plan(PlanResult { ok: true, ref receivers, .. }) if *receivers == rx(&["rx-a"]))
+    );
+    // Taken: the host is never asked.
+    let mut fx = Fake {
+        taken: Some(Ok(true)),
+        host: Some(Ok(rx(&["rx-a"]))),
+        ..Fake::default()
+    };
+    let a = run_job(&job_plan("choir"), "nb-bridge", &mut fx);
+    assert_eq!(fx.calls, ["taken choir"]);
+    assert!(matches!(a, Answer::Plan(PlanResult { ok: false, .. })));
+    // Our own name in other case: not asked of the network.
+    let mut fx = Fake::default();
+    run_job(&job_plan("NB-Bridge"), "nb-bridge", &mut fx);
+    assert_eq!(fx.calls, ["plan nb-bridge NB-Bridge"]);
+    // A stopped bridge plans nothing more.
+    let mut fx = Fake {
+        stopped: true,
+        ..Fake::default()
+    };
+    let a = run_job(&job_plan("choir"), "nb-bridge", &mut fx);
+    assert_eq!(fx.calls, ["taken choir"]);
+    assert!(
+        matches!(a, Answer::Plan(PlanResult { ok: false, ref reason, .. }) if reason.as_deref() == Some(STOPPED))
+    );
+}
+
+#[test]
+fn a_rename_step_renames_then_re_routes_only_what_it_was_given() {
+    let mut fx = Fake {
+        host: Some(Ok(rx(&["rx-a"]))),
+        ..Fake::default()
+    };
+    let a = run_job(&job_rename("choir", Some(&["rx-a"])), "nb-bridge", &mut fx);
+    assert_eq!(
+        fx.calls,
+        [
+            "taken choir",
+            "rename choir",
+            "reroute nb-bridge choir rx-a"
+        ]
+    );
+    assert_eq!(
+        a,
+        Answer::Rename(RenameResult {
+            id: 2,
+            ok: true,
+            name: "choir".into(),
+            rerouted: rx(&["rx-a"]),
+            reason: None,
+        })
+    );
+    // No re-route asked: the host is never called.
+    let mut fx = Fake {
+        host: Some(Ok(rx(&["rx-a"]))),
+        ..Fake::default()
+    };
+    run_job(&job_rename("choir", None), "nb-bridge", &mut fx);
+    assert_eq!(fx.calls, ["taken choir", "rename choir"]);
+    // Asked with no receivers (a plan with the host down): nothing to call.
+    let mut fx = Fake::default();
+    let a = run_job(&job_rename("choir", Some(&[])), "nb-bridge", &mut fx);
+    assert_eq!(fx.calls, ["taken choir", "rename choir"]);
+    assert!(matches!(
+        a,
+        Answer::Rename(RenameResult {
+            ok: true,
+            reason: None,
+            ..
+        })
+    ));
+    // Taken, or the ARC refused: nothing re-routed.
+    let mut fx = Fake {
+        taken: Some(Ok(true)),
+        ..Fake::default()
+    };
+    let a = run_job(&job_rename("choir", Some(&["rx-a"])), "nb-bridge", &mut fx);
+    assert_eq!(fx.calls, ["taken choir"]);
+    assert!(
+        matches!(a, Answer::Rename(RenameResult { ok: false, ref name, .. }) if name == "nb-bridge")
+    );
+    let mut fx = Fake {
+        arc: Some(Err("timeout".into())),
+        ..Fake::default()
+    };
+    let a = run_job(&job_rename("choir", Some(&["rx-a"])), "nb-bridge", &mut fx);
+    assert_eq!(fx.calls, ["taken choir", "rename choir"]);
+    assert!(
+        matches!(a, Answer::Rename(RenameResult { ok: false, ref reason, .. })
+        if reason.as_deref() == Some(&format!("{RENAME_FAILED}: timeout") as &str))
+    );
+    // The host down after the rename: renamed, nothing re-routed, why.
+    let mut fx = Fake {
+        host: Some(Err("gone".into())),
+        ..Fake::default()
+    };
+    let a = run_job(&job_rename("choir", Some(&["rx-a"])), "nb-bridge", &mut fx);
+    assert!(
+        matches!(a, Answer::Rename(RenameResult { ok: true, ref rerouted, .. }) if rerouted.is_empty())
+    );
+    // No host at all.
+    let mut fx = Fake::default();
+    let a = run_job(&job_rename("choir", Some(&["rx-a"])), "nb-bridge", &mut fx);
+    assert!(
+        matches!(a, Answer::Rename(RenameResult { ok: true, ref reason, .. })
+        if reason.as_deref() == Some(&format!("renamed; {NO_HOST}") as &str))
+    );
+    // A stopped bridge renames nothing.
+    let mut fx = Fake {
+        stopped: true,
+        ..Fake::default()
+    };
+    let a = run_job(&job_rename("choir", Some(&["rx-a"])), "nb-bridge", &mut fx);
+    assert_eq!(fx.calls, ["taken choir"]);
+    assert!(matches!(a, Answer::Rename(RenameResult { ok: false, .. })));
 }

@@ -59,6 +59,13 @@ pub const ANSWERS_KEPT: usize = 8;
 pub const ASK_EVERY_NS: i64 = 900_000_000;
 /// The sender gives a request up this long after its first ask.
 pub const ASK_TIMEOUT_NS: i64 = 20_000_000_000;
+/// A plan is kept for its rename's re-route this long (the user's
+/// confirmation is of the receivers as they were then).
+pub const PLAN_KEEP_NS: i64 = 60_000_000_000;
+/// A step the rename thread has not answered this long is no longer
+/// waited for (a host that hangs, a thread that died): the next request
+/// is decided anew.
+pub const RUNNING_LIMIT_NS: i64 = ASK_TIMEOUT_NS + 10_000_000_000;
 
 /// A name that is not a Dante device name.
 pub const NOT_A_NAME: &str =
@@ -75,6 +82,20 @@ pub const NOT_CHECKED: &str = "the network could not be asked whether the name i
 pub const RENAME_FAILED: &str = "the device did not take the name";
 /// A re-route asked with no plan of that id and name kept.
 pub const NO_PLAN: &str = "no plan of this request: ask the plan first";
+/// A re-route whose plan is older than [`PLAN_KEEP_NS`], or made while the
+/// device had another name.
+pub const PLAN_STALE: &str =
+    "the plan is too old or the device was renamed since: ask the plan again";
+/// A re-route asked for the name the device has already.
+pub const ALREADY_NAMED: &str =
+    "the device has this name already: nothing re-routed (re-route the receivers in dcontroller)";
+/// The host's plan cannot be carried whole (more receivers than a plan
+/// carries, or a name too long).
+pub const TOO_MANY: &str = "the host would re-route more receivers than a plan carries (16), or a receiver's name is over 63 bytes: re-route them in dcontroller";
+/// The rename thread's step failed (a panic outside the host).
+pub const STEP_FAILED: &str = "the bridge's rename step failed";
+/// The bridge stopped during the step.
+pub const STOPPED: &str = "the bridge stopped";
 /// The bridge has no host to plan or re-route.
 pub const NO_HOST: &str = "the bridge has no host to re-route receivers";
 /// The host could not plan or re-route (unreachable, or its error).
@@ -82,7 +103,8 @@ pub const HOST_DOWN: &str = "the host is unreachable";
 /// The bridge's rename thread is gone.
 pub const THREAD_GONE: &str = "the bridge's rename thread is gone";
 /// The sender's give-up after [`ASK_TIMEOUT_NS`].
-pub const NO_ANSWER: &str = "no answer from the bridge in 20 s (an older bridge cannot rename)";
+pub const NO_ANSWER: &str =
+    "no answer from the bridge in 20 s (an older bridge cannot rename, or its host held the step)";
 
 /// A sender's plan: what renaming the bridge's device `name` would do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,7 +254,9 @@ pub trait Host: Send + Sync {
     /// when the host cannot tell (unreachable).
     fn plan(&self, old: &str, new: &str) -> Result<Vec<String>, String>;
     /// Re-routes exactly `receivers` from `old` to `new` (the device is
-    /// renamed already): those re-routed, or an error.
+    /// renamed already): those re-routed, or an error. Only a subscription
+    /// that still points at `old` moves (the user confirmed the plan's
+    /// list; a receiver re-patched since is the user's new choice).
     fn reroute(&self, old: &str, new: &str, receivers: &[String]) -> Result<Vec<String>, String>;
 }
 
@@ -286,11 +310,22 @@ fn caught(f: impl FnOnce() -> Result<Vec<String>, String>) -> Result<Vec<String>
 /// The bridge's renames (module doc).
 #[derive(Debug, Default)]
 pub struct Renames {
-    running: Option<Ask>,
+    /// The step the thread runs, and since when.
+    running: Option<(Ask, i64)>,
     answered: VecDeque<(Ask, Answer)>,
-    /// The plans answered ok: id, name, the receivers.
-    plans: VecDeque<(u32, String, Vec<String>)>,
+    plans: VecDeque<Plan>,
     last_rename_ns: Option<i64>,
+}
+
+/// A plan answered ok, kept for its rename's re-route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Plan {
+    id: u32,
+    name: String,
+    /// The device's name when it was planned.
+    from: String,
+    receivers: Vec<String>,
+    at_ns: i64,
 }
 
 impl Renames {
@@ -300,14 +335,25 @@ impl Renames {
         if let Some((_, a)) = self.answered.iter().find(|(asked, _)| *asked == ask) {
             return Decision::Answer(a.clone());
         }
-        if self.running.as_ref() == Some(&ask) {
-            return Decision::Running;
+        if let Some((running, since)) = &self.running {
+            if *running == ask {
+                return Decision::Running;
+            }
+            if now_ns - since >= RUNNING_LIMIT_NS {
+                tracing::warn!(step = ?running, "far bridge: a rename step unanswered past its limit is no longer waited for");
+                self.running = None;
+            }
         }
         let (id, name) = ask.id_name();
         let refusal = if !dstack::device::valid_device_name(name) {
             Some(NOT_A_NAME)
         } else if name == name_now {
-            let a = ask.named_already();
+            let mut a = ask.named_already();
+            if let (Answer::Rename(r), Ask::Rename(req)) = (&mut a, &ask)
+                && req.reroute
+            {
+                r.reason = Some(ALREADY_NAMED.to_string());
+            }
             self.keep(ask, a.clone());
             return Decision::Answer(a);
         } else if self.running.is_some() {
@@ -322,7 +368,7 @@ impl Renames {
                 {
                     Some(TOO_SOON)
                 }
-                Ask::Rename(r) if r.reroute && self.plan_of(id, name).is_none() => Some(NO_PLAN),
+                Ask::Rename(r) if r.reroute => self.plan_refusal(now_ns, id, name, name_now),
                 Ask::Rename(_) => None,
             }
         };
@@ -339,13 +385,32 @@ impl Renames {
             Ask::Plan(r) => Job::Plan(r.clone()),
             Ask::Rename(r) => Job::Rename {
                 req: r.clone(),
-                receivers: r
-                    .reroute
-                    .then(|| self.plan_of(id, name).unwrap_or_default()),
+                receivers: r.reroute.then(|| {
+                    self.plan_of(id, name)
+                        .map(|p| p.receivers.clone())
+                        .unwrap_or_default()
+                }),
             },
         };
-        self.running = Some(ask);
+        self.running = Some((ask, now_ns));
         Decision::Run(job)
+    }
+
+    /// Why a re-route of `id` and `name` cannot go (no plan, or one too old
+    /// or made under another name than `name_now`); `None` when its plan
+    /// holds.
+    fn plan_refusal(
+        &self,
+        now_ns: i64,
+        id: u32,
+        name: &str,
+        name_now: &str,
+    ) -> Option<&'static str> {
+        match self.plan_of(id, name) {
+            None => Some(NO_PLAN),
+            Some(p) if p.from != name_now || now_ns - p.at_ns >= PLAN_KEEP_NS => Some(PLAN_STALE),
+            Some(_) => None,
+        }
     }
 
     /// Whether the rename thread runs a request.
@@ -357,7 +422,7 @@ impl Renames {
     /// for its retries, no longer running; a plan answered ok is kept for
     /// its rename, a rename made starts the rate limit.
     pub fn answered(&mut self, now_ns: i64, ask: Ask, answer: Answer) {
-        if self.running.as_ref() == Some(&ask) {
+        if self.running.as_ref().is_some_and(|(r, _)| *r == ask) {
             self.running = None;
         }
         match &answer {
@@ -366,8 +431,13 @@ impl Renames {
                     self.plans.pop_front();
                 }
                 let (id, name) = ask.id_name();
-                self.plans
-                    .push_back((id, name.to_string(), p.receivers.clone()));
+                self.plans.push_back(Plan {
+                    id,
+                    name: name.to_string(),
+                    from: p.name.clone(),
+                    receivers: p.receivers.clone(),
+                    at_ns: now_ns,
+                });
             }
             Answer::Rename(r) if r.ok => self.last_rename_ns = Some(now_ns),
             _ => {}
@@ -384,12 +454,12 @@ impl Renames {
         a
     }
 
-    /// The receivers the plan of `id` and `name` returned.
-    fn plan_of(&self, id: u32, name: &str) -> Option<Vec<String>> {
+    /// The plan of `id` and `name`, the newest.
+    fn plan_of(&self, id: u32, name: &str) -> Option<&Plan> {
         self.plans
             .iter()
-            .find(|(i, n, _)| *i == id && n == name)
-            .map(|(_, _, r)| r.clone())
+            .rev()
+            .find(|p| p.id == id && p.name == name)
     }
 
     /// Keeps `ask`'s `answer` among the last [`ANSWERS_KEPT`].
@@ -432,6 +502,7 @@ pub fn plan_answer(
         (Some(why), _) => (false, Vec::new(), Some(why)),
         (None, None) => (true, Vec::new(), Some(NO_HOST.to_string())),
         (None, Some(Err(e))) => (true, Vec::new(), Some(format!("{HOST_DOWN}: {e}"))),
+        (None, Some(Ok(r))) if !carried(&r) => (true, Vec::new(), Some(TOO_MANY.to_string())),
         (None, Some(Ok(r))) => (true, r, None),
     };
     PlanResult {
@@ -441,6 +512,16 @@ pub fn plan_answer(
         receivers,
         reason,
     }
+}
+
+/// Whether a list of receivers goes on the wire whole: at most
+/// [`crate::wire::MAX_NAMES`] names, each 1 to [`crate::wire::MAX_NAME`]
+/// bytes (a plan that is cut would re-route receivers the user never saw).
+pub fn carried(receivers: &[String]) -> bool {
+    receivers.len() <= crate::wire::MAX_NAMES
+        && receivers
+            .iter()
+            .all(|r| (1..=crate::wire::MAX_NAME).contains(&r.len()))
 }
 
 /// The rename `req` not made: `why` (the name's check, or the ARC's
@@ -466,6 +547,13 @@ pub fn renamed(
         None => (Vec::new(), None),
         Some(None) => (Vec::new(), Some(format!("renamed; {NO_HOST}"))),
         Some(Some(Err(e))) => (Vec::new(), Some(format!("renamed; {HOST_DOWN}: {e}"))),
+        Some(Some(Ok(r))) if !carried(&r) => {
+            let more = format!(
+                "renamed; the host re-routed {} receivers, more than an answer shows",
+                r.len()
+            );
+            (Vec::new(), Some(more))
+        }
         Some(Some(Ok(r))) => (r, None),
     };
     RenameResult {
@@ -474,6 +562,96 @@ pub fn renamed(
         name: req.name.clone(),
         rerouted,
         reason,
+    }
+}
+
+/// Whether another device has the name, after the network's query:
+/// `heard` its record; with nothing heard and `send_errors` > 0 the query
+/// never went out, so the name was NOT checked (an error, never "free").
+pub fn taken_of(heard: bool, send_errors: u64) -> Result<bool, String> {
+    if heard {
+        return Ok(true);
+    }
+    if send_errors > 0 {
+        return Err(format!(
+            "its query could not be sent ({send_errors} send errors)"
+        ));
+    }
+    Ok(false)
+}
+
+/// What the rename thread does to the world ([`run_job`]): the bridge's
+/// `bridge/run.rs` (the network, the device's ARC, the host), a test's
+/// fakes.
+pub trait Effects {
+    /// Whether another device on the network has `name` (an error: not
+    /// asked).
+    fn taken(&mut self, name: &str) -> Result<bool, String>;
+    /// Renames the device `name`.
+    fn rename(&mut self, name: &str) -> Result<(), String>;
+    /// The host's plan; `None`: no host.
+    fn plan(&mut self, old: &str, new: &str) -> Option<Result<Vec<String>, String>>;
+    /// The host's re-route of exactly `receivers`; `None`: no host.
+    fn reroute(
+        &mut self,
+        old: &str,
+        new: &str,
+        receivers: &[String],
+    ) -> Option<Result<Vec<String>, String>>;
+    /// The bridge stopped: nothing more is changed.
+    fn stopped(&self) -> bool;
+}
+
+/// Why `name` cannot be had (taken, or not checked); `None` when it can or
+/// is the device's own `name_now` in other case (not asked).
+fn name_check(fx: &mut impl Effects, name: &str, name_now: &str) -> Option<String> {
+    if !needs_check(name, name_now) {
+        return None;
+    }
+    taken_reason(fx.taken(name))
+}
+
+/// The rename thread's step `job`, the device named `name_now`: a plan
+/// checks the name and asks the host's plan; a rename checks the name,
+/// renames the device, then (asked, with receivers) the host re-routes
+/// them. Nothing is renamed or re-routed after the bridge stopped, or
+/// after a check refused.
+pub fn run_job(job: &Job, name_now: &str, fx: &mut impl Effects) -> Answer {
+    match job {
+        Job::Plan(req) => {
+            let refusal = name_check(fx, &req.name, name_now)
+                .or_else(|| fx.stopped().then(|| STOPPED.to_string()));
+            let host = match refusal {
+                None => fx.plan(name_now, &req.name),
+                Some(_) => None,
+            };
+            Answer::Plan(plan_answer(req, name_now, refusal, host))
+        }
+        Job::Rename { req, receivers } => {
+            if let Some(why) = name_check(fx, &req.name, name_now) {
+                return Answer::Rename(rename_failed(req, name_now, why));
+            }
+            if fx.stopped() {
+                return Answer::Rename(rename_failed(req, name_now, STOPPED.to_string()));
+            }
+            if let Err(e) = fx.rename(&req.name) {
+                return Answer::Rename(rename_failed(
+                    req,
+                    name_now,
+                    format!("{RENAME_FAILED}: {e}"),
+                ));
+            }
+            let reroute = receivers.as_ref().map(|rs| {
+                if rs.is_empty() {
+                    Some(Ok(Vec::new()))
+                } else if fx.stopped() {
+                    Some(Err(STOPPED.to_string()))
+                } else {
+                    fx.reroute(name_now, &req.name, rs)
+                }
+            });
+            Answer::Rename(renamed(req, reroute))
+        }
     }
 }
 
