@@ -70,6 +70,43 @@ fn a_linux_entry_never_answers_a_windows_lookup() {
     assert_eq!(std.windows_entry(r"PCI\VEN_10EC&DEV_8168"), None);
 }
 
+/// The Linux entries matched by kernel driver (version 14, #465: the rig's
+/// 10G NICs) parse with the rest of the real file, and a Windows lookup
+/// never finds them: they carry no hardware id.
+#[test]
+fn the_driver_matched_linux_entries_parse_and_stay_linux_only() {
+    let std = embedded().expect("the embedded standard parses");
+    assert!(std.version >= 14, "version {}", std.version);
+    for id in ["atlantic-linux", "ixgbe-linux"] {
+        let e = std
+            .adapters
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap_or_else(|| panic!("{id} missing"));
+        assert_eq!(e.os, "linux", "{id}");
+        assert!(e.matches.hardware_id.is_empty(), "{id}");
+        assert_eq!(e.driver.status, "settled", "{id}");
+    }
+    let v: serde_json::Value = serde_json::from_str(FILE).unwrap();
+    let drivers: Vec<&str> = v["adapters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["match"]["driver"].as_array())
+        .flatten()
+        .filter_map(|d| d.as_str())
+        .collect();
+    assert_eq!(drivers, ["atlantic", "ixgbe"]);
+    for h in [
+        r"PCI\VEN_8086&DEV_10FB",
+        r"PCI\VEN_1D6A&DEV_04C0",
+        "atlantic",
+        "ixgbe",
+    ] {
+        assert_eq!(std.windows_entry(h), None, "{h}");
+    }
+}
+
 /// The checkers' version order: number by number, zero-padded.
 #[test]
 fn versions_compare_number_by_number_padded_with_zeros() {

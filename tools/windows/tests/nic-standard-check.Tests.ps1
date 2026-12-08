@@ -108,6 +108,19 @@ Check 'an unknown key, a wrong type or the wrong driver names are refused' {
     (Refused { param($s) (& $bits $s).expected = [string][char]0x00B2 }) -and
     (Refused { param($s) (& $bits $s).expected = ('1' * 19) })
 }
+# Version 14 (#465, camera-box's 10G read of 8.12.2026): a Linux entry may
+# match by kernel driver (atlantic, ixgbe); a Windows entry never.
+Check 'a Linux entry may match by driver, a Windows entry never' {
+    $linux = { param($s) @($s.adapters) | Where-Object { $_.id -eq 'rtl8168-linux' } }
+    $atlantic = { param($s) @($s.adapters) | Where-Object { $_.id -eq 'atlantic-linux' } }
+    $ring = @((Entry 'ixgbe-linux').values)
+    (-not (Refused { param($s) (& $linux $s).match | Add-Member -NotePropertyName driver -NotePropertyValue @('r8169') })) -and
+    (Refused { param($s) $s.adapters[0].match | Add-Member -NotePropertyName driver -NotePropertyValue @('rtucx22x64') }) -and
+    (Refused { param($s) (& $atlantic $s).match.driver = @() }) -and
+    (Refused { param($s) (& $atlantic $s).match.driver = 7 }) -and
+    $std.version -ge 14 -and @((Entry 'atlantic-linux').match.driver) -contains 'atlantic' -and
+    $ring.Count -eq 1 -and $ring[0].key -eq 'ring:rx' -and $ring[0].expected -eq '8192' -and $ring[0].status -eq 'open'
+}
 Check 'a one-item list and an empty list in the file stay lists' {
     $s = $standardText | ConvertFrom-Json
     $files = Get-NicList (@($s.adapters) | Where-Object { $_.id -eq 'realtek-vlan-windows' }).driver 'allowed'

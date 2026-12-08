@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Checks a Linux PC's Realtek NICs against dstack's NIC standard (dstack #465).
+"""Checks a Linux PC's NICs against dstack's NIC standard (dstack #465).
 
-The standard is `docs/nic-standard.json` (by path or URL; the default is the
-file on dstack's main branch, a project pins a tag's copy instead). For every
-Realtek NIC that is up, it finds the standard's entry for the chip (by its USB
-or PCI id), reads the driver and the values with `ethtool` and sysfs, and
-prints one line per value:
+The standard is `docs/nic-standard.json` (by path or URL; default: the file on
+dstack's main branch, a project pins a tag's copy). For every NIC that is up
+and has an entry (a Realtek chip's by its USB or PCI id, or any vendor's by its
+kernel driver: atlantic, ixgbe, version 14; the id wins), it reads the driver
+and the values with `ethtool` and sysfs and prints one line per value:
 
     PASS  rig0  ring:rx  expected=4096  actual=4096
     FAIL  rig0  pause:tx  expected=off  actual=on  (dstack #425)
@@ -14,14 +14,13 @@ prints one line per value:
 PASS and FAIL judge a value; INFO prints a value the standard does not decide
 yet (status `report`, or a driver version under an open question); SKIP is a
 value of another profile or a NIC that is down. A Realtek NIC without an entry
-FAILs: a new chip is measured and added before it carries production traffic.
-So does an interface named on the command line that is missing or no Realtek.
-A NIC with no carrier (ethtool's "Link detected: no", a cable-less or down
-port) gets no speed, duplex or read pause verdict (a live link's values): they
-read INFO "no link" (ixgbe's `ethtool -a` shows the last link's pause until a
-link is up), every other value, EEE included, is judged. Wireless NICs (a
-`wireless` or `phy80211` node, or the PCI class 0x0280, such as the Realtek
-WiFi 10ec:b852) are out of the wired scan.
+FAILs (a new chip is measured and added first), as does a named interface that
+is missing or neither Realtek nor driver-matched; another vendor's NIC without
+an entry gets the every-NIC rules only. A NIC with no carrier ("Link detected:
+no") gets no speed, duplex or read pause verdict: INFO "no link" (ixgbe's
+`ethtool -a` shows the last link's pause until a link is up); every other
+value, EEE included, is judged. Wireless NICs (a `wireless` or `phy80211`
+node, or PCI class 0x0280, such as the Realtek WiFi 10ec:b852) are out.
 
 First, whatever the vendor, it checks the standard's vendor-independent rule
 `eee` on EVERY wired physical NIC, up or down, with or without an entry and
@@ -30,26 +29,23 @@ a serious failure): `ethtool --show-eee` "enabled - active"/"- inactive" FAIL
 (naming the NIC, its driver and the key), "disabled" and "not supported" pass.
 Then, on the same NICs, the rule `every_nic` (songplayer#346, version 10):
 `ethtool -a` RX and TX must read off ("not supported", ethtool's answer for a
-driver without pause settings, passes). A key the NIC's own Realtek entry
-judges in this run is left to the entry, so no NIC is reported twice for it.
+driver without pause settings, passes). A key the NIC's own entry judges in
+this run is left to the entry, so no NIC is reported twice for it.
 The pause rule binds every NIC that carries a Dante leg (version 11,
 ROZHODNUTÉ on camera-box#1577): a NIC named with `--no-dante IFACE` may
 autonegotiate pause ("Autonegotiate: on" with RX or TX on reads INFO, here and
 in its entry's own pause rows); a forced pause ("Autonegotiate: off") FAILs.
 
-The exit status is 1 when anything FAILs, 2 when the standard cannot be read
-or is malformed, else 0. It only reads: no `ethtool -s/-K/-G/-C/-A/--set-eee`.
+Exit 1 when anything FAILs, 2 when the standard cannot be read or is
+malformed, else 0. It only reads: no `ethtool -s/-K/-G/-C/-A/--set-eee`.
 
     python3 -I nic-standard-check.py [--standard PATH|URL] [--profile normal|low_latency] [--all]
         [--no-dante IFACE ...] [IFACE ...]
 
 `--profile low_latency` adds the values only the lowest-latency hosts need
 (iemmixer gen3, dasio); `--all` also checks NICs that are down; IFACEs limit
-the run to those interfaces.
-
-The judging (validate, holds, judge_value, judge_driver) is the same as the
-PowerShell checker's (tools/windows/nic-standard-check.ps1), and works on
-Windows facts too (registry keywords, matched without regard to case).
+the run to those interfaces. The judging (validate, holds, judge_value,
+judge_driver) is the PowerShell checker's too, and works on Windows facts.
 """
 
 import argparse
@@ -69,7 +65,8 @@ REALTEK_PCI = "10ec"
 STATUSES = ("settled", "open", "report")
 COMPARES = ("equals", "bits", "contains")
 PROFILES = ("normal", "low_latency")
-MATCH_KEYS = {"windows": ("hardware_id",), "linux": ("usb", "pci")}
+# A Linux entry may match any vendor's NIC by its kernel driver (version 14).
+MATCH_KEYS = {"windows": ("hardware_id",), "linux": ("usb", "pci", "driver")}
 
 
 class StandardError(Exception):
@@ -327,13 +324,14 @@ def load_standard(source):
     return validate(std)
 
 
-def find_entry(std, os_name, bus, ident):
+def find_entry(std, os_name, bus, ident, driver=None):
     """The entry for a NIC (`bus` usb or pci, `ident` vendor:product in
-    lowercase hex), or None."""
-    for entry in std["adapters"]:
-        if entry["os"] == os_name and ident in entry["match"].get(bus, []):
+    lowercase hex), else the one naming its kernel `driver`, or None."""
+    entries = [e for e in std["adapters"] if e["os"] == os_name]
+    for entry in entries:
+        if ident in entry["match"].get(bus, []):
             return entry
-    return None
+    return next((e for e in entries if driver and driver in e["match"].get("driver", [])), None)
 
 
 # ------------------------------------------------------- ethtool's output
@@ -796,9 +794,8 @@ def run(args, with_stderr=False):
     return r.stdout
 
 
-# PCI class 0x0280 ("network controller, other", not Ethernet's 0x0200): the
-# class of the WiFi cards (the Realtek RTL8852BE 10ec:b852, Intel's CNVi).
-# Every wired NIC read in the fleet (20.11.2026) is 0x020000.
+# PCI class 0x0280 ("network controller, other"): the WiFi cards' (RTL8852BE
+# 10ec:b852, Intel's CNVi); every wired NIC in the fleet reads 0x020000.
 PCI_CLASS_WIRELESS = "0x0280"
 
 
@@ -856,24 +853,26 @@ def entry_keys(entry, profile):
 
 
 def realtek_plan(std, ifaces, include_down, sysfs=SYSFS_NET):
-    """What the Realtek pass does with each interface, decided once for it
-    and for the every-NIC rule's skip sets: (iface, ids, state, verdict,
-    entry), verdict `none` (no Realtek NIC: a FAIL when named), `down`
-    (skipped), `entry` (judged with `entry`) or `no-entry` (a FAIL).
+    """What the entry pass does with each interface (a Realtek NIC, or one
+    an entry matches by its driver), decided once for it and for the
+    every-NIC rule's skip sets: (iface, ids, state, verdict, entry), verdict
+    `none` (neither: a FAIL when named), `down` (skipped), `entry` (judged
+    with `entry`) or `no-entry` (a Realtek chip without one: a FAIL).
     `ifaces` are the named ones, else every interface."""
     named = bool(ifaces)
     plan = []
     for iface in ifaces or sorted(os.listdir(sysfs)):
         ids = nic_ids(iface, sysfs)
         # A Realtek WiFi (10ec:b852) is out of the wired scan.
-        if ids is None or ids[1].split(":")[0] not in (REALTEK_USB, REALTEK_PCI) or is_wireless(iface, sysfs):
+        entry = None if ids is None else find_entry(std, "linux", *ids, nic_driver(iface, sysfs))
+        realtek = ids is not None and ids[1].split(":")[0] in (REALTEK_USB, REALTEK_PCI)
+        if not (realtek or entry) or is_wireless(iface, sysfs):
             plan.append((iface, ids, None, "none", None))
             continue
         state = _read(os.path.join(sysfs, iface, "operstate"))
         if state != "up" and not include_down and not named:
             plan.append((iface, ids, state, "down", None))
             continue
-        entry = find_entry(std, "linux", *ids)
         plan.append((iface, ids, state, "entry" if entry else "no-entry", entry))
     return plan
 
@@ -927,7 +926,7 @@ def read_facts(iface, ids, sysfs=SYSFS_NET, quirks_path=USBCORE_QUIRKS):
 
 
 def main(argv=None, sysfs=SYSFS_NET, quirks_path=USBCORE_QUIRKS):
-    ap = argparse.ArgumentParser(description="Check this PC's Realtek NICs against dstack's NIC standard (read-only).")
+    ap = argparse.ArgumentParser(description="Check this PC's NICs against dstack's NIC standard (read-only).")
     ap.add_argument("--standard", default=DEFAULT_STANDARD, help="the standard's path or URL")
     ap.add_argument("--profile", choices=PROFILES, default="normal")
     ap.add_argument("--all", action="store_true", help="also check NICs that are down")
@@ -991,7 +990,7 @@ def main(argv=None, sysfs=SYSFS_NET, quirks_path=USBCORE_QUIRKS):
                 row = no_dante_pause(rule, row, facts)
             print(format_row(iface, row))
             failed += row[0] == "FAIL"
-    print(f"{checked} Realtek NIC(s) checked, {failed} FAIL")
+    print(f"{checked} Realtek or driver-matched NIC(s) checked, {failed} FAIL")
     return 1 if failed or eee_failed or every_failed else 0
 
 
