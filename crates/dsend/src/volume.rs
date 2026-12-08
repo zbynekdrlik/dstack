@@ -23,8 +23,11 @@
 //! - [`push_scaled`]: the capture callback's push with the gain, ramped
 //!   over one packet from the last gain to the new one, so a change never
 //!   clicks.
+//! - [`Heard`], [`status`]: the level last read (dB and mute), which
+//!   dsend's status carries as `volume` for dtray to show read only
+//!   (dstack #565), in Dante and far mode alike.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use dstack_endpoint::fifo::Fifo;
 
@@ -72,25 +75,77 @@ pub fn gain(level: Level, hw: Hardware) -> f32 {
 }
 
 /// The gain the capture callback reads, lock-free (an `f32`'s bits); 1
-/// until the first look.
+/// until the first look. It also keeps the level last read for the
+/// status ([`Gain::heard`], dstack #565).
 #[derive(Debug)]
-pub struct Gain(AtomicU32);
+pub struct Gain {
+    gain: AtomicU32,
+    /// The level last read, packed ([`Gain::heard`]); 0 before the first.
+    heard: AtomicU64,
+}
 
 impl Default for Gain {
     fn default() -> Self {
-        Gain(AtomicU32::new(1.0f32.to_bits()))
+        Gain {
+            gain: AtomicU32::new(1.0f32.to_bits()),
+            heard: AtomicU64::new(0),
+        }
     }
 }
 
 impl Gain {
     /// The gain now.
     pub fn get(&self) -> f32 {
-        f32::from_bits(self.0.load(Ordering::Relaxed))
+        f32::from_bits(self.gain.load(Ordering::Relaxed))
     }
 
     /// Sets the gain.
     pub fn set(&self, g: f32) {
-        self.0.store(g.to_bits(), Ordering::Relaxed);
+        self.gain.store(g.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The level last read ([`Follow::look`]); none before the first read.
+    pub fn heard(&self) -> Option<Heard> {
+        let word = self.heard.load(Ordering::Relaxed);
+        (word != 0).then(|| Heard {
+            db: f32::from_bits(word as u32),
+            muted: word & HEARD_MUTED != 0,
+        })
+    }
+
+    /// Keeps `level` for [`Gain::heard`]: one word, so a reader never sees
+    /// a level and a mute of two reads.
+    fn hear(&self, level: Level) {
+        let muted = if level.muted { HEARD_MUTED } else { 0 };
+        let word = muted + HEARD_KNOWN + u64::from(level.db.to_bits());
+        self.heard.store(word, Ordering::Relaxed);
+    }
+}
+
+/// [`Gain::heard`]'s word: a level was read (never 0 then, 0 dB unmuted
+/// included).
+const HEARD_KNOWN: u64 = 1 << 40;
+/// [`Gain::heard`]'s word: muted. The level's `f32` bits are the low 32.
+const HEARD_MUTED: u64 = 1 << 32;
+
+/// The captured output's volume as dsend's status shows it (dstack #565):
+/// its level in dB (Windows' own curve, what dsend applies on a hardware
+/// volume) and its mute.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Heard {
+    pub db: f32,
+    pub muted: bool,
+}
+
+/// The status's `volume` key for `heard`: `{"db": <level, one decimal>,
+/// "muted": <bool>}`; null before the first read (or with no level).
+pub fn status(heard: Option<Heard>) -> serde_json::Value {
+    match heard {
+        Some(h) if h.db.is_finite() => serde_json::json!({
+            "db": (f64::from(h.db) * 10.0).round() / 10.0 + 0.0,
+            "muted": h.muted,
+        }),
+        _ => serde_json::Value::Null,
     }
 }
 
@@ -217,6 +272,7 @@ impl Follow {
             }
         };
         self.error = None;
+        gain.hear(level);
         let before = self.last.replace(level);
         if before == Some(level) {
             return None;

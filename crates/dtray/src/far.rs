@@ -26,6 +26,7 @@ use serde_json::Value;
 use tracing::warn;
 
 use crate::model::{self, AppState, Colour};
+use crate::panel::rename::{self, RenameRow, Step};
 use crate::panel::{self, OutputRow};
 
 /// dsend's folder under the user's state folder (`dstack/dsend`).
@@ -86,6 +87,13 @@ pub struct Sender {
     /// Its output picker: what it captures and the outputs it offers
     /// (`outputs`, `output`; none before it lists them, dstack #543).
     pub output: Option<OutputRow>,
+    /// dsend's last rename plan and rename (`rename_plan`, `rename`;
+    /// dstack #543, none before the first or from an older dsend).
+    pub rename_plan: Option<Step>,
+    pub rename: Option<Step>,
+    /// It takes rename requests: its status has the `rename_plan` key
+    /// (null before the first; a dsend older than v0.6.268 has none).
+    pub renames: bool,
 }
 
 /// The status of a file's `text`; `None` when it is no JSON object or has
@@ -112,18 +120,20 @@ pub fn parse(text: &str) -> Option<Sender> {
         dante_name: text_of("dante_name")
             .map(model::app_flat)
             .filter(|n| !n.trim().is_empty()),
-        output: obj.get("picker").and_then(picker),
+        output: obj.get("picker").and_then(|p| picker(p, &v)),
+        rename_plan: rename::step_of(obj.get("rename_plan"), "planned"),
+        rename: rename::step_of(obj.get("rename"), "renamed"),
+        renames: obj.contains_key("rename_plan"),
     })
 }
 
 /// A far status's `picker` (the shape of an app status's part) as the
 /// panel's picker: none when it lists no output; dsend CAPTURES the output
-/// it names, so the row says so.
-fn picker(part: &Value) -> Option<OutputRow> {
-    let mut row = panel::output_part(part).filter(|o| !o.choices.is_empty())?;
-    if let Some(rest) = row.plays.strip_prefix("Plays on:") {
-        row.plays = format!("Captures:{rest}");
-    }
+/// it names, so the row says so. The captured output's volume is the
+/// status's own `volume` (`whole`, dstack #565).
+fn picker(part: &Value, whole: &Value) -> Option<OutputRow> {
+    let mut row = panel::output_part_as(part, true).filter(|o| !o.choices.is_empty())?;
+    row.volume = panel::volume_text(whole.get("volume"));
     Some(row)
 }
 
@@ -140,6 +150,8 @@ pub struct Shown {
     /// Where a pick goes ([`pick_for`] of its status file; set by
     /// [`read`]).
     pub pick: Option<PathBuf>,
+    /// A running sender's rename part ([`rename_row`]; set by [`read`]).
+    pub rename: Option<RenameRow>,
 }
 
 /// Whether a status written at `unix_ms` is a stopped sender's at
@@ -163,6 +175,7 @@ pub fn shown(s: &Sender, now_ms: u64) -> Shown {
             colour: Colour::Red,
             output: None,
             pick: None,
+            rename: None,
         };
     }
     let colour = match s.state {
@@ -189,7 +202,32 @@ pub fn shown(s: &Sender, now_ms: u64) -> Shown {
         colour,
         output: s.output.clone(),
         pick: None,
+        rename: None,
     }
+}
+
+/// The rename part of sender `s` whose status file is `status`, at
+/// `now_ms`: its request file ([`rename_for`]), the bridge's Dante name
+/// and dsend's last plan and rename; none when nothing would take a
+/// request: a stopped sender, one still in its start's wait (no outputs
+/// listed yet: a far start drops a request left from before), or a dsend
+/// that has no renames ([`Sender::renames`]).
+pub fn rename_row(s: &Sender, now_ms: u64, status: &Path) -> Option<RenameRow> {
+    let takes = s.renames && s.output.is_some() && !stale(s.unix_ms, now_ms);
+    takes.then(|| RenameRow {
+        sender: s.name.clone(),
+        request: rename_for(status),
+        dante_name: s.dante_name.clone(),
+        plan: s.rename_plan.clone(),
+        rename: s.rename.clone(),
+    })
+}
+
+/// The rename file beside the status file `status` (its [`SUFFIX`] made
+/// [`rename::RENAME_SUFFIX`]; dsend's `far::rename_path` of the same state
+/// file).
+pub fn rename_for(status: &Path) -> PathBuf {
+    beside(status, rename::RENAME_SUFFIX)
 }
 
 /// The line of a status file that cannot be read, named by `file` (its
@@ -203,18 +241,25 @@ pub fn unreadable(file: &str, why: &str) -> Shown {
         colour: Colour::Red,
         output: None,
         pick: None,
+        rename: None,
     }
 }
 
 /// The pick file beside the status file `status` (its [`SUFFIX`] made
 /// [`PICK_SUFFIX`]; dsend's `far::pick_path` of the same state file).
 pub fn pick_for(status: &Path) -> PathBuf {
+    beside(status, PICK_SUFFIX)
+}
+
+/// The file beside the status file `status` whose [`SUFFIX`] is `suffix`
+/// instead.
+fn beside(status: &Path, suffix: &str) -> PathBuf {
     let name = status
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let stem = name.strip_suffix(SUFFIX).unwrap_or(&name);
-    status.with_file_name(format!("{stem}{PICK_SUFFIX}"))
+    status.with_file_name(format!("{stem}{suffix}"))
 }
 
 /// Writes the pick `words` ([`crate::output::pick_words`]) to `path`
@@ -263,8 +308,10 @@ pub fn read(dir: &Path, now_ms: u64) -> Vec<Shown> {
                 || unreadable(name, "not a far status"),
                 |s| {
                     let mut seen = shown(&s, now_ms);
-                    // A running sender's picker writes beside its status.
+                    // A running sender's picker writes beside its status,
+                    // and so does its rename dialog.
                     seen.pick = seen.output.is_some().then(|| pick_for(path));
+                    seen.rename = rename_row(&s, now_ms, path);
                     seen
                 },
             ),

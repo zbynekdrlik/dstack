@@ -23,6 +23,9 @@ pub struct AppView<'a> {
     pub outputs: &'a [String],
     /// The one captured.
     pub current: usize,
+    /// The captured output's volume last read (dstack #565,
+    /// [`crate::volume::Gain::heard`]); the status's `volume`.
+    pub volume: Option<crate::volume::Heard>,
 }
 
 /// Whether the capture runs: its FIFO's frames grew since the last
@@ -81,8 +84,10 @@ pub fn short_line(v: &AppView<'_>) -> String {
 /// The app part of the device's status for dtray: one JSON object with
 /// dtray's `line` ([`short_line`]) and `state` (warn while priming, on new
 /// underruns, or while the capture stopped), the numbers (`in_rate` the
-/// captured output's, `out_rate` the network's), and the outputs dtray's
-/// Output menu offers ([`with_outputs`]: `outputs`, `output`).
+/// captured output's, `out_rate` the network's), the captured output's
+/// volume (`volume`, [`crate::volume::status`], dstack #565), and the
+/// outputs dtray's Output menu offers ([`with_outputs`]: `outputs`,
+/// `output`).
 pub fn app_status(v: &AppView<'_>) -> String {
     let s = v.snap;
     let state = if v.capturing {
@@ -93,6 +98,8 @@ pub fn app_status(v: &AppView<'_>) -> String {
     let base = serde_json::json!({
         "line": short_line(v),
         "state": state,
+        // dtray also reads this key's presence as "an app that captures
+        // its output" (its row says "Captures:", dstack #565): keep it.
         "capturing": v.capturing,
         "depth_ms": (s.depth_ms * 10.0).round() / 10.0,
         "ppm": (s.ppm * 10.0).round() / 10.0,
@@ -101,6 +108,7 @@ pub fn app_status(v: &AppView<'_>) -> String {
         "played": s.played,
         "in_rate": v.in_rate,
         "out_rate": s.out_rate,
+        "volume": crate::volume::status(v.volume),
     });
     with_outputs(&base, v.outputs, v.current)
 }
@@ -144,6 +152,7 @@ mod tests {
             in_rate: 44_100,
             outputs,
             current: 1,
+            volume: None,
         }
     }
 
@@ -169,6 +178,38 @@ mod tests {
         assert_eq!(j["out_rate"], 48_000);
         assert_eq!(j["output"], 1);
         assert_eq!(j["outputs"], serde_json::json!(["Speakers", "HDMI 2"]));
+    }
+
+    /// dstack #565: the status carries the captured output's volume (level
+    /// in dB and mute) for dtray to show read only; null before a read.
+    #[test]
+    fn the_app_status_carries_the_captured_output_s_volume() {
+        let outs = vec!["Speakers".to_string()];
+        let s = snap();
+        let with = |volume| {
+            let v = AppView {
+                current: 0,
+                volume,
+                ..view(&s, &outs)
+            };
+            let j: serde_json::Value = serde_json::from_str(&app_status(&v)).unwrap();
+            j["volume"].clone()
+        };
+        let heard = crate::volume::Heard {
+            db: -6.5,
+            muted: true,
+        };
+        assert_eq!(
+            with(Some(heard)),
+            serde_json::json!({"db": -6.5, "muted": true})
+        );
+        let j: serde_json::Value = serde_json::from_str(&app_status(&AppView {
+            current: 0,
+            ..view(&s, &outs)
+        }))
+        .unwrap();
+        assert!(j.as_object().unwrap().contains_key("volume"), "{j}");
+        assert_eq!(with(None), serde_json::Value::Null);
     }
 
     #[test]
