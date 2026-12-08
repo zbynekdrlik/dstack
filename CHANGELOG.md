@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.265
+
+- (in progress, #543)
+
 ## 0.6.264
 
 - **New: a dstack receiver asks its linked flows' lost packets again (#524, the receiver's half; owner approval of 8.12.2026: A with a fixed +10 ms reserve).** A dlink RX device on the `normal` profile whose link to a source device is on asks that source (a dstack device serving resends, v0.6.261) for each packet of the flow it missed, and plays the resent copy when it comes before the packet's playout point. Nothing changes for a link that is off, and every link is off by default.
