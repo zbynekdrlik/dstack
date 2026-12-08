@@ -81,6 +81,8 @@ except ConnectionRefusedError:
     print("refused")
 except (TimeoutError, PermissionError):
     print("dropped")
+except OSError as e:
+    print(f"error {e.errno} {e.strerror}")
 PY
 unshare --net sleep 120 &
 peer=$!
@@ -98,9 +100,11 @@ nsenter -t "$peer" -n ip addr add 203.0.113.2/24 dev tl1
 nsenter -t "$peer" -n ip link set tl1 up
 nft -D dante_leg=tl0 -f "$rules"
 python3 "$dir/listen.py" "$dir/here.ready" 203.0.113.1 22 8092 8897 8898 8899 &
-here=$!
+listen_here=$!
 nsenter -t "$peer" -n python3 "$dir/listen.py" "$dir/peer.ready" 203.0.113.2 22 8092 8898 &
-there=$!
+listen_peer=$!
+# A failed check below leaves no process or veth behind.
+trap 'ip link del tl0 2>/dev/null || true; kill "$listen_here" "$listen_peer" "$peer" 2>/dev/null || true' EXIT
 for _ in $(seq 100); do
     [ -e "$dir/here.ready" ] && [ -e "$dir/peer.ready" ] && break
     sleep 0.05
@@ -122,11 +126,14 @@ for port in 22 8092; do
 done
 got="$(python3 "$dir/connect.py" 203.0.113.1 203.0.113.2 8898)"
 [ "$got" = "dropped" ] || fail "TCP out to 8898 on the leg: $got, not dropped"
-kill "$here" "$there" "$peer" 2>/dev/null || true
-wait "$here" 2>/dev/null || true
-wait "$there" 2>/dev/null || true
-wait "$peer" 2>/dev/null || true
+# The veth goes first: once the peer namespace's last process ends, the
+# kernel removes its end, and tl0 with it, in the background.
+trap - EXIT
 ip link del tl0
+kill "$listen_here" "$listen_peer" "$peer" 2>/dev/null || true
+wait "$listen_here" 2>/dev/null || true
+wait "$listen_peer" 2>/dev/null || true
+wait "$peer" 2>/dev/null || true
 rm -r "$dir"
 
 echo "dante-leg.nft: TCP in to 22, 8092 and 8898 only, out to 22 and 8092 only"
