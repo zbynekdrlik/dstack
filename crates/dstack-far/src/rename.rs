@@ -64,8 +64,10 @@ pub const ASK_TIMEOUT_NS: i64 = 20_000_000_000;
 pub const PLAN_KEEP_NS: i64 = 60_000_000_000;
 /// A step the rename thread has not answered this long is no longer
 /// waited for (a host that hangs, a thread that died): the next request
-/// is decided anew.
-pub const RUNNING_LIMIT_NS: i64 = ASK_TIMEOUT_NS + 10_000_000_000;
+/// is decided anew: 10 s past the sender's timeout. A literal, not a sum
+/// (the sum's `-` mutant keeps every test's relation and survives).
+pub const RUNNING_LIMIT_NS: i64 = 30_000_000_000;
+const _: () = assert!(RUNNING_LIMIT_NS > ASK_TIMEOUT_NS);
 
 /// A name that is not a Dante device name.
 pub const NOT_A_NAME: &str =

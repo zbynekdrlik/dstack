@@ -319,13 +319,16 @@ fn only_the_last_answers_and_plans_are_kept() {
         r.on_request(S, plan(last, "x"), "nb-bridge"),
         Decision::Answer(planned(last, &["rx"]))
     );
-    assert!(matches!(
-        r.on_request(S, rename(last, "x", true), "nb-bridge"),
+    // Every plan but the first is kept: the second one's rename re-routes
+    // (a store that kept only its newest plan would refuse it).
+    assert_eq!(
+        r.on_request(S, rename(1, "x", true), "nb-bridge"),
         Decision::Run(Job::Rename {
-            receivers: Some(_),
-            ..
+            req: rename_req(1, "x", true),
+            receivers: Some(rx(&["rx"])),
+            plan_reason: None
         })
-    ));
+    );
     // The first plan's answer fell out too: asked again it is a new
     // request (busy now), never its old answer.
     let first = plan(0, "x");
