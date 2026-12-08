@@ -3,38 +3,49 @@
 //! The tray itself, the same on Windows and Linux: thin glue over the
 //! library and `tray-icon`. Each [`Tray::tick`] (once a second, from the
 //! OS's event loop: `win.rs`, `linux.rs`) refreshes discovery, reads every
-//! local device and the expected ones, and shows [`Tracker`]'s view. The
-//! menu: a submenu per device (its line; inside, its latency values,
-//! [`dtray::latency::choices`], the configured one checked: choosing one
-//! writes it with [`control::set_latency`] through [`dtray::arc::call`]),
-//! a line per expected device not running, and, for an app that offers outputs (dstack #139: dlisten), its Output
-//! list, the one in use checked: choosing one sends `app output <n>` to the
-//! device ([`probe::ask`], [`output::request`]); a submenu per switch
-//! of the PC's switch file (dstack #210, [`dtray::switches`]: its current
-//! source, read every settings round; choosing a source subscribes the
-//! receiver's listed RX channels and reads them back, an error in a box),
-//! or the file's error; Copy status (every device's
-//! JSON, to the clipboard by the OS's glue), Exit (the tray only; the
-//! devices are other processes and keep running). The decisions (when to
-//! read settings, when to build the menu again, whether a choice writes)
-//! are [`dtray::menu`]'s.
+//! local device and the expected ones, and shows [`Tracker`]'s view: the
+//! icon's colour and its tooltip.
+//!
+//! What a click shows differs by OS:
+//!
+//! - **Windows** (dstack #565, owner 8.12.2026: one click model): the icon
+//!   has no native menu. Both mouse buttons open the panel
+//!   (`panel_win.rs`), which shows [`Tray::content`] ([`dtray::panel::content`]:
+//!   every device with its latency and output pickers, the switches, the
+//!   dasio settings button, start at sign-in, Copy status, Quit) and hands
+//!   its clicks back as [`Command`]s to [`Tray::act`].
+//! - **Linux** (`tray/menu.rs`): AppIndicator shows only a menu on a click,
+//!   never a window, so the native menu stays: a submenu per device (its
+//!   latency values, an app's Output list), a line per expected device not
+//!   running, a submenu per switch, Copy status, Exit.
+//!
+//! Both write through the same methods: a latency with
+//! [`control::set_latency`] through [`dtray::arc::call`], a switch's
+//! source with [`switches::set_live`]. The decisions (when to read
+//! settings, whether a choice writes) are [`dtray::menu`]'s and
+//! [`dtray::panel`]'s.
 
 use std::net::SocketAddrV4;
 
 use dstack::arc::control;
-use tray_icon::menu::{
-    CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
-};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use dtray::arc;
 use dtray::discover::{self, Local, Reading, Scanner};
-use dtray::menu::{self, Known, Shape};
-use dtray::model::{self, Colour, Tracker, View};
+use dtray::menu::Known;
+use dtray::model::{Colour, Tracker, View};
 use dtray::switches::{self, Current, Switch};
-use dtray::{expected, far, icon, output, probe};
+use dtray::{expected, far, icon};
+#[cfg(windows)]
+use dtray::{
+    menu, model,
+    panel::{self, Command, Content, SignIn},
+};
 
-/// What a menu click asks of the OS's glue.
+#[cfg(target_os = "linux")]
+mod menu_linux;
+
+/// What a click asks of the OS's glue.
 pub enum Action {
     /// End the tray.
     Exit,
@@ -45,39 +56,10 @@ pub enum Action {
     /// Open the dasio settings window (Windows, dstack #246).
     #[cfg(windows)]
     Settings,
-}
-
-/// The menu's fixed items.
-struct Fixed {
-    version: MenuItem,
-    /// "dasio settings…", when the PC has a dasio instance (Windows).
-    settings: Option<MenuItem>,
-    copy: MenuItem,
-    exit: MenuItem,
-}
-
-/// The menu's items that change between builds.
-#[derive(Default)]
-struct Built {
-    /// Each device's submenu, in the readings' order.
-    devices: Vec<Submenu>,
-    /// Each expected device not running.
-    missing: Vec<MenuItem>,
-    /// Each latency item: the device's ARC and the value.
-    choices: Vec<(MenuId, SocketAddrV4, u32)>,
-    /// Each output item: the device's ARC and the request choosing it.
-    outputs: Vec<(MenuId, SocketAddrV4, usize, String)>,
-    /// Each switch's source item: the switch's and the source's index.
-    switches: Vec<(MenuId, usize, usize)>,
-}
-
-impl Built {
-    fn counts(&self) -> menu::Counts {
-        menu::Counts {
-            devices: self.devices.len(),
-            missing: self.missing.len(),
-        }
-    }
+    /// Set (`true`) or remove the user's start at sign-in (Windows,
+    /// dstack #565).
+    #[cfg(windows)]
+    SignIn(bool),
 }
 
 /// One tick's input: the devices, their readings and the expected names.
@@ -89,31 +71,29 @@ struct Tick {
     far: Vec<far::Shown>,
 }
 
-/// The switches' part of the menu: each switch's item, or the switch
-/// file's error.
+/// The switches' part: each switch's item, or the switch file's error.
 type SwitchPart = Result<Vec<switches::Item>, String>;
 
-/// The tray icon, its menu and what they show.
+/// The tray icon and what it shows.
 pub struct Tray {
-    fixed: Fixed,
     scanner: Scanner,
     tracker: Tracker,
     known: Known,
     ticks: u32,
     now: Tick,
-    shapes: Vec<Shape>,
-    built: Built,
     shown: View,
-    /// A latency item was clicked: it checked itself, so the next tick
-    /// builds the menu again from what the device reads.
-    forced: bool,
     /// The switch file as last read, each switch's current source and
     /// the tick of that read.
     switch_file: Result<Vec<Switch>, String>,
     currents: Vec<Current>,
     switch_read: Option<u32>,
-    /// The switches' part as built.
-    switch_part: SwitchPart,
+    /// The native menu (Linux).
+    #[cfg(target_os = "linux")]
+    menu: menu_linux::Menu,
+    /// The device names of the PC's dasio instances, `None` without one
+    /// (the panel's "dasio settings…" button, Windows).
+    #[cfg(windows)]
+    dasio: Option<Vec<String>>,
     icon: TrayIcon,
 }
 
@@ -121,55 +101,47 @@ impl Tray {
     /// The first tick and the icon. Must run on the thread of the OS's
     /// event loop (GTK's on Linux, after `gtk::init`).
     pub fn start() -> Result<Tray, String> {
-        let fixed = Fixed {
-            version: MenuItem::new(format!("dstack {}", env!("CARGO_PKG_VERSION")), false, None),
-            settings: (cfg!(windows) && !dtray::dasio::instances(&dtray::dasio::root()).is_empty())
-                .then(|| MenuItem::new("dasio settings…", true, None)),
-            copy: MenuItem::new("Copy status", true, None),
-            exit: MenuItem::new("Exit (the devices keep running)", true, None),
-        };
         let mut scanner = Scanner::new();
         let mut tracker = Tracker::default();
         let mut known = Known::default();
         let now = tick(&mut scanner);
         read_settings(&now.devices, &mut known, 0);
         let first = tracker.update_all(&now.readings, &now.expected, &now.far);
-        let shapes = menu::shapes_of(&now.devices, &known, &now.readings);
         // The switches are read from the first tick on: discovery has only
         // just started.
         let switch_file = switches::load(&switches::path());
-        let switch_part = part(&switch_file, &[]);
-        let (first_menu, built) = build(&fixed, &first, &shapes, now.readings.len(), &switch_part)?;
-        // On Windows a left click opens the panel (dstack #507,
-        // `panel_win.rs`); the right click keeps the menu.
-        let icon = TrayIconBuilder::new()
-            .with_menu_on_left_click(!cfg!(windows))
-            .with_menu(Box::new(first_menu))
+        let builder = TrayIconBuilder::new()
             .with_tooltip(&first.tooltip)
-            .with_icon(tray_icon(first.colour)?)
-            .build()
-            .map_err(|e| format!("the tray icon: {e}"))?;
+            .with_icon(tray_icon(first.colour)?);
+        #[cfg(target_os = "linux")]
+        let (menu, builder) = {
+            let (menu, native) =
+                menu_linux::Menu::first(&first, &now, &known, &part(&switch_file, &[]))?;
+            (menu, builder.with_menu(Box::new(native)))
+        };
+        // On Windows no menu: both buttons open the panel (dstack #565),
+        // and tray-icon then shows no popup on the right button.
+        let icon = builder.build().map_err(|e| format!("the tray icon: {e}"))?;
         Ok(Tray {
-            fixed,
             scanner,
             tracker,
             known,
             ticks: 0,
             now,
-            shapes,
-            built,
             shown: first,
-            forced: false,
             switch_file,
             currents: Vec::new(),
             switch_read: None,
-            switch_part,
+            #[cfg(target_os = "linux")]
+            menu,
+            #[cfg(windows)]
+            dasio: dasio_names(),
             icon,
         })
     }
 
-    /// One tick: the devices read again and the icon, tooltip and menu
-    /// set to the new view.
+    /// One tick: the devices read again and the icon, tooltip (and on
+    /// Linux the menu) set to the new view.
     pub fn tick(&mut self) -> Result<(), String> {
         self.now = tick(&mut self.scanner);
         self.ticks = self.ticks.wrapping_add(1);
@@ -177,31 +149,11 @@ impl Tray {
         if switches::due(self.switch_read, self.ticks) {
             self.read_switches();
         }
-        let new_part = part(&self.switch_file, &self.currents);
         let v = self
             .tracker
             .update_all(&self.now.readings, &self.now.expected, &self.now.far);
-        let new_shapes = menu::shapes_of(&self.now.devices, &self.known, &self.now.readings);
-        let devices = self.now.readings.len();
-        if new_part != self.switch_part
-            || menu::needs_rebuild(
-                self.forced,
-                self.built.counts(),
-                &self.shapes,
-                &new_shapes,
-                devices,
-                v.lines.len(),
-            )
-        {
-            let (m, b) = build(&self.fixed, &v, &new_shapes, devices, &new_part)?;
-            self.built = b;
-            self.shapes = new_shapes;
-            self.switch_part = new_part;
-            self.forced = false;
-            self.icon.set_menu(Some(Box::new(m)));
-        } else {
-            set_texts(&self.built, &v.lines, devices);
-        }
+        #[cfg(target_os = "linux")]
+        self.refresh_menu(&v)?;
         if v.colour != self.shown.colour {
             self.icon
                 .set_icon(Some(tray_icon(v.colour)?))
@@ -230,24 +182,80 @@ impl Tray {
         self.switch_read = Some(self.ticks);
     }
 
+    /// Writes the latency `ns` to the device at `arc` and keeps the
+    /// settings it reads back; the error's text when it failed.
+    fn write_latency(&mut self, arc: SocketAddrV4, ns: u32) -> Result<(), String> {
+        let s = arc::call(arc, |c| {
+            control::set_latency(c, ns).map_err(|e| e.to_string())
+        })
+        .map_err(|err| format!("dtray: {}", dtray::menu::write_failed(ns, &err)))?;
+        self.known.record(arc, Some(s), self.ticks);
+        Ok(())
+    }
+
+    /// Chooses source `j` on switch `i` of the switch file: shown at once
+    /// when it reads back on it; else the receiver is read again on the
+    /// next tick and the error's text returned.
+    fn choose_switch(&mut self, i: usize, j: usize) -> Result<(), String> {
+        let Ok(all) = &self.switch_file else {
+            return Ok(());
+        };
+        let Some((sw, wanted)) = all.get(i).and_then(|sw| Some((sw, sw.sources.get(j)?))) else {
+            return Ok(());
+        };
+        match switches::set_live(&self.scanner, sw, wanted) {
+            Ok(_) => {
+                if let Some(c) = self.currents.get_mut(i) {
+                    *c = Current::Source(j);
+                }
+                Ok(())
+            }
+            Err(err) => {
+                self.switch_read = None;
+                Err(format!("dtray: {err}"))
+            }
+        }
+    }
+
     /// The local devices and their readings of the last tick (the
-    /// settings window's status line, Windows).
+    /// settings window's status line, the panel's pick, Windows).
     #[cfg(windows)]
     pub fn last_tick(&self) -> (&[Local], &[Reading]) {
         (&self.now.devices, &self.now.readings)
     }
 
-    /// The view of the last tick (the panel's rows, Windows).
+    /// The panel's content of the last tick (Windows, dstack #565), with
+    /// the start at sign-in as the OS reads it.
     #[cfg(windows)]
-    pub fn view(&self) -> &View {
-        &self.shown
+    pub fn content(&self, sign_in: &SignIn) -> Content {
+        let shapes = menu::shapes_of(&self.now.devices, &self.known, &self.now.readings);
+        let switches = part(&self.switch_file, &self.currents);
+        panel::content(&panel::Input {
+            readings: &self.now.readings,
+            view: &self.shown,
+            far: &self.now.far,
+            shapes: &shapes,
+            switches: &switches,
+            dasio: self.dasio.as_deref(),
+            sign_in,
+            version: env!("CARGO_PKG_VERSION"),
+        })
     }
 
-    /// dsend's far senders of the last tick (the panel's far rows and
-    /// their pickers, Windows, dstack #543).
+    /// A click on the panel (Windows, dstack #565): a latency or a switch
+    /// is written here; the rest is left to the OS's glue.
     #[cfg(windows)]
-    pub fn far(&self) -> &[far::Shown] {
-        &self.now.far
+    pub fn act(&mut self, cmd: Command) -> Option<Action> {
+        match cmd {
+            Command::Latency { arc, ns } => self.write_latency(arc, ns).err().map(Action::Error),
+            Command::Switch { switch, source } => {
+                self.choose_switch(switch, source).err().map(Action::Error)
+            }
+            Command::Settings => Some(Action::Settings),
+            Command::SignIn(on) => Some(Action::SignIn(on)),
+            Command::Copy => Some(Action::Copy(model::copy_json(&self.now.readings))),
+            Command::Quit => Some(Action::Exit),
+        }
     }
 
     /// The icon's position and size in screen pixels, as the shell gives
@@ -263,113 +271,20 @@ impl Tray {
             )
         })
     }
-
-    /// The menu clicks since the last call, handled: a latency choice is
-    /// written here; Exit, Copy status and a failed write are left to the
-    /// OS's glue.
-    pub fn menu_events(&mut self) -> Vec<Action> {
-        let mut out = Vec::new();
-        while let Ok(e) = MenuEvent::receiver().try_recv() {
-            if e.id == *self.fixed.exit.id() {
-                // Clicks after Exit write nothing.
-                out.push(Action::Exit);
-                break;
-            } else if self
-                .fixed
-                .settings
-                .as_ref()
-                .is_some_and(|s| e.id == *s.id())
-            {
-                #[cfg(windows)]
-                out.push(Action::Settings);
-            } else if e.id == *self.fixed.copy.id() {
-                out.push(Action::Copy(model::copy_json(&self.now.readings)));
-            } else if let Some(&(_, arc, ns)) =
-                self.built.choices.iter().find(|(id, _, _)| *id == e.id)
-            {
-                self.forced = true;
-                if !menu::write_needed(&self.shapes, arc, ns) {
-                    continue;
-                }
-                match arc::call(arc, |c| {
-                    control::set_latency(c, ns).map_err(|e| e.to_string())
-                }) {
-                    Ok(s) => self.known.record(arc, Some(s), self.ticks),
-                    Err(err) => out.push(Action::Error(format!(
-                        "dtray: {}",
-                        menu::write_failed(ns, &err)
-                    ))),
-                }
-            } else if let Some((_, arc, index, request)) =
-                self.built.outputs.iter().find(|(id, _, _, _)| *id == e.id)
-            {
-                let (arc, index) = (*arc, *index);
-                // The item checked itself: the next tick builds the menu
-                // from what the app reports.
-                self.forced = true;
-                if !menu::output_needed(&self.shapes, arc, index) {
-                    continue;
-                }
-                let Some(port) = self
-                    .now
-                    .devices
-                    .iter()
-                    .find(|d| d.arc == arc)
-                    .map(|d| d.port)
-                else {
-                    continue;
-                };
-                if let Err(err) = probe::ask(port, request) {
-                    out.push(Action::Error(format!(
-                        "dtray: the output was not chosen: {err}"
-                    )));
-                }
-            } else if let Some(&(_, i, j)) =
-                self.built.switches.iter().find(|(id, _, _)| *id == e.id)
-            {
-                // The item checked itself: the next tick builds the menu
-                // from what the receiver reads.
-                self.forced = true;
-                let Ok(all) = &self.switch_file else {
-                    continue;
-                };
-                let Some((sw, wanted)) = all.get(i).and_then(|sw| Some((sw, sw.sources.get(j)?)))
-                else {
-                    continue;
-                };
-                match switches::set_live(&self.scanner, sw, wanted) {
-                    // It read back on the source chosen: shown at once.
-                    Ok(_) => {
-                        if let Some(c) = self.currents.get_mut(i) {
-                            *c = Current::Source(j);
-                        }
-                    }
-                    // Read the receiver again on the next tick.
-                    Err(err) => {
-                        self.switch_read = None;
-                        out.push(Action::Error(format!("dtray: {err}")));
-                    }
-                }
-            }
-        }
-        out
-    }
 }
 
-/// The view's lines into the built menu's items, where they changed:
-/// the first `devices` into the device submenus, the rest into the
-/// missing lines (their counts match: [`menu::needs_rebuild`]).
-fn set_texts(built: &Built, lines: &[String], devices: usize) {
-    for (sub, text) in built.devices.iter().zip(lines) {
-        if sub.text() != *text {
-            sub.set_text(text);
-        }
-    }
-    for (item, text) in built.missing.iter().zip(lines.iter().skip(devices)) {
-        if item.text() != *text {
-            item.set_text(text);
-        }
-    }
+/// The device names of the PC's dasio instances (each config's `name`;
+/// an unreadable config names none), `None` when it has no instance.
+#[cfg(windows)]
+fn dasio_names() -> Option<Vec<String>> {
+    let all = dtray::dasio::instances(&dtray::dasio::root());
+    (!all.is_empty()).then(|| {
+        all.iter()
+            .filter_map(|i| std::fs::read_to_string(i.config()).ok())
+            .filter_map(|text| dtray::dasio::Fields::read(&text).ok())
+            .map(|f| f.name)
+            .collect()
+    })
 }
 
 /// Discovery kept in step with the PC's addresses (a failure is tried
@@ -406,91 +321,6 @@ fn part(file: &Result<Vec<Switch>, String>, currents: &[Current]) -> SwitchPart 
     file.as_ref()
         .map(|all| switches::items(all, currents))
         .map_err(Clone::clone)
-}
-
-/// The menu: the version, a submenu per device (its line, its latency
-/// values), a line per expected device not running, a submenu per switch
-/// (or the switch file's error), Copy status, Exit. `devices` is how many
-/// of the view's lines are devices'.
-fn build(
-    fixed: &Fixed,
-    v: &View,
-    shapes: &[Shape],
-    devices: usize,
-    switch_part: &SwitchPart,
-) -> Result<(Menu, Built), String> {
-    let menu = Menu::new();
-    let e = |r: Result<(), tray_icon::menu::Error>| r.map_err(|e| format!("the menu: {e}"));
-    e(menu.append(&fixed.version))?;
-    e(menu.append(&PredefinedMenuItem::separator()))?;
-    let mut built = Built::default();
-    if v.lines.is_empty() {
-        e(menu.append(&MenuItem::new("No dstack device on this PC", false, None)))?;
-    }
-    for (text, shape) in v.lines.iter().take(devices).zip(shapes) {
-        let sub = Submenu::new(text, true);
-        if shape.choices.is_empty() {
-            e(sub.append(&MenuItem::new("Latency: not known", false, None)))?;
-        } else {
-            e(sub.append(&MenuItem::new("Latency", false, None)))?;
-        }
-        for c in &shape.choices {
-            let item = CheckMenuItem::new(&c.label, true, c.checked, None);
-            built.choices.push((item.id().clone(), shape.arc, c.ns));
-            e(sub.append(&item))?;
-        }
-        if !shape.outputs.is_empty() {
-            e(sub.append(&PredefinedMenuItem::separator()))?;
-            e(sub.append(&MenuItem::new("Output", false, None)))?;
-        }
-        for o in &shape.outputs {
-            let item = CheckMenuItem::new(&o.label, true, o.checked, None);
-            built.outputs.push((
-                item.id().clone(),
-                shape.arc,
-                o.index,
-                output::request(o.index, &o.name),
-            ));
-            e(sub.append(&item))?;
-        }
-        e(menu.append(&sub))?;
-        built.devices.push(sub);
-    }
-    for text in v.lines.iter().skip(devices) {
-        let item = MenuItem::new(text, false, None);
-        e(menu.append(&item))?;
-        built.missing.push(item);
-    }
-    match switch_part {
-        Ok(items) if items.is_empty() => {}
-        Ok(items) => {
-            e(menu.append(&PredefinedMenuItem::separator()))?;
-            for (i, item) in items.iter().enumerate() {
-                let sub = Submenu::new(&item.text, true);
-                for (j, (label, checked)) in item.sources.iter().enumerate() {
-                    let it = CheckMenuItem::new(label, true, *checked, None);
-                    built.switches.push((it.id().clone(), i, j));
-                    e(sub.append(&it))?;
-                }
-                if let Some(note) = &item.note {
-                    e(sub.append(&PredefinedMenuItem::separator()))?;
-                    e(sub.append(&MenuItem::new(note, false, None)))?;
-                }
-                e(menu.append(&sub))?;
-            }
-        }
-        Err(why) => {
-            e(menu.append(&PredefinedMenuItem::separator()))?;
-            e(menu.append(&MenuItem::new(format!("Switch file: {why}"), false, None)))?;
-        }
-    }
-    e(menu.append(&PredefinedMenuItem::separator()))?;
-    if let Some(settings) = &fixed.settings {
-        e(menu.append(settings))?;
-    }
-    e(menu.append(&fixed.copy))?;
-    e(menu.append(&fixed.exit))?;
-    Ok((menu, built))
 }
 
 /// The icon in the view's colour ([`icon::rgba`]).

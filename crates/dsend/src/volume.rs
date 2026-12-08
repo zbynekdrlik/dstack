@@ -106,15 +106,27 @@ impl Gain {
 
     /// The level last read ([`Follow::look`]); none before the first read.
     pub fn heard(&self) -> Option<Heard> {
-        let _ = self.heard.load(Ordering::Relaxed);
-        None
+        let word = self.heard.load(Ordering::Relaxed);
+        (word != 0).then(|| Heard {
+            db: f32::from_bits(word as u32),
+            muted: word & HEARD_MUTED != 0,
+        })
     }
 
-    /// Keeps `level` for [`Gain::heard`].
+    /// Keeps `level` for [`Gain::heard`]: one word, so a reader never sees
+    /// a level and a mute of two reads.
     fn hear(&self, level: Level) {
-        let _ = level;
+        let muted = if level.muted { HEARD_MUTED } else { 0 };
+        let word = HEARD_KNOWN + muted + u64::from(level.db.to_bits());
+        self.heard.store(word, Ordering::Relaxed);
     }
 }
+
+/// [`Gain::heard`]'s word: a level was read (never 0 then, 0 dB unmuted
+/// included).
+const HEARD_KNOWN: u64 = 1 << 40;
+/// [`Gain::heard`]'s word: muted. The level's `f32` bits are the low 32.
+const HEARD_MUTED: u64 = 1 << 32;
 
 /// The captured output's volume as dsend's status shows it (dstack #565):
 /// its level in dB (Windows' own curve, what dsend applies on a hardware
@@ -128,8 +140,13 @@ pub struct Heard {
 /// The status's `volume` key for `heard`: `{"db": <level, one decimal>,
 /// "muted": <bool>}`; null before the first read (or with no level).
 pub fn status(heard: Option<Heard>) -> serde_json::Value {
-    let _ = heard;
-    serde_json::Value::Null
+    match heard {
+        Some(h) if h.db.is_finite() => serde_json::json!({
+            "db": (f64::from(h.db) * 10.0).round() / 10.0,
+            "muted": h.muted,
+        }),
+        _ => serde_json::Value::Null,
+    }
 }
 
 /// The gain the last packet ended on (the capture callback's own).

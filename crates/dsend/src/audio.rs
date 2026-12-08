@@ -45,6 +45,17 @@ pub struct Capturing {
     _capture: cpal::Stream,
     _keep_alive: cpal::Stream,
     _volume: Option<Watch>,
+    /// The gain the capture applies and the level last read (the status's
+    /// `volume`, dstack #565).
+    gain: Arc<Gain>,
+}
+
+impl Capturing {
+    /// The capture's gain, with the output's volume last read
+    /// ([`Gain::heard`]).
+    pub fn gain(&self) -> Arc<Gain> {
+        Arc::clone(&self.gain)
+    }
 }
 
 /// Opens and starts the loopback capture of `device` at its mix `config`
@@ -97,6 +108,7 @@ pub fn start(
         _capture: capture,
         _keep_alive: keep_alive,
         _volume: volume,
+        gain,
     })
 }
 

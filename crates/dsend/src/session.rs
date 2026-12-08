@@ -33,6 +33,7 @@ use dsend::cli::{self, Options};
 use dsend::far::{self, Far, Feed};
 use dsend::source::{self, Switch, TX_CHANNELS};
 use dsend::status::{self, AppView};
+use dsend::volume::Gain;
 use dstack_endpoint::fifo::Fifo;
 use dstack_endpoint::host;
 use dstack_endpoint::outputs::{self, Output, Refind};
@@ -85,6 +86,9 @@ struct Shown {
     /// The FIFO's `arrived` at the status's last reading (0 for a new
     /// FIFO), for [`status::capturing`].
     seen: u64,
+    /// The capture's gain: the output's volume last read, the status's
+    /// `volume` (dstack #565).
+    gain: Arc<Gain>,
 }
 
 /// What sends the capture: a Dante device, or the far thread (module
@@ -346,6 +350,7 @@ impl Session {
             fifo,
             in_rate,
             seen: 0,
+            gain: capturing.gain(),
         }));
         let session = Session {
             sink,
@@ -395,6 +400,7 @@ impl Session {
                 (o.capturing, o.fifo, o.in_rate, o.channels)
             }
         };
+        let gain = capturing.gain();
         self.capturing = Some(capturing);
         self.failed.store(false, Ordering::Relaxed);
         (self.arrived, self.stalled, self.since_open) = (0, 0, 0);
@@ -405,6 +411,7 @@ impl Session {
             s.fifo = fifo;
             s.in_rate = in_rate;
             s.seen = 0;
+            s.gain = gain;
         }
         tracing::info!(
             output = %self.outputs[index].name,
@@ -486,7 +493,7 @@ impl Session {
                 in_rate: s.in_rate,
                 outputs: &s.names,
                 current: s.current,
-                volume: None,
+                volume: s.gain.heard(),
             })
         });
         let (shown, events) = (Arc::clone(&self.shown), Mutex::new(events));

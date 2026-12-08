@@ -1,62 +1,66 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! dtray's panel on Windows (dstack #507): the window a left click on the
-//! tray icon opens (the right click keeps the menu). Thin Win32 glue over
-//! [`dtray::panel`], which decides where the window goes ([`place`]: next
-//! to the icon, inside the work area of the icon's monitor, a scroll bar
-//! when the content is taller) and what each row shows ([`rows`]: a
-//! device's name, colour and line; an app's output, its warning and its
-//! one Output picker). A pick sends `app output <n> <name>` to the device
-//! ([`output::request`], as the menu's Output items do); the app saves it.
+//! dtray's panel on Windows (dstack #507, one click model #565): the window
+//! either mouse button on the tray icon opens; the icon has no native menu.
+//! Thin Win32 glue over [`dtray::panel`], which decides where the window
+//! goes ([`panel::place`]: next to the icon, inside the work area of the
+//! icon's monitor, a scroll bar when the content is taller) and everything
+//! it shows ([`panel::content`]: the summary and version, a row per device
+//! with its line, its Output picker (`Plays on` / `Captures`), dsend's
+//! volume, its Latency picker and a dasio instance's "dasio settings…"
+//! button; the Switches section; start at sign-in, Copy status and Quit
+//! dtray).
+//!
+//! An Output pick sends `app output <n> <name>` to the device
+//! ([`dtray::output::request`]) or writes a far dsend's pick file
+//! (`pick.rs`); every other click becomes a [`Command`] ([`commands`]),
+//! which the tray carries out (`Tray::act`: the latency write, the
+//! switch's subscriptions, the dasio settings window, the Run value, the
+//! clipboard, the end).
 //!
 //! The window is per-monitor DPI aware (v2) on its own: it is created, and
 //! every call that reads or sets its geometry runs, under that thread
-//! context ([`Pmv2`]), while the rest of dtray (the icon, the menu, the
-//! dasio settings window with its fixed layout) stays as it was. It is a
-//! flyout: it opens in front of every window and stays topmost while
-//! open ([`bring_up`]), and hides when it loses the focus, on Esc, and on
-//! a second click.
+//! context ([`Pmv2`]), while the rest of dtray (the icon, the dasio
+//! settings window with its fixed layout) stays as it was. It is a flyout:
+//! it opens in front of every window and stays topmost while open
+//! ([`bring_up`]), and hides when it loses the focus, on Esc, and on a
+//! second click.
 //! On the thread of the tray's message loop; outside the mutation gate,
 //! as `win.rs`.
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
+mod build;
+mod layout;
 mod pick;
 
-use pick::picked;
-
-use dtray::discover::{Local, Reading};
-use dtray::far;
-use dtray::model::{Colour, View};
-use dtray::panel::{self, Placement, Rect, Row, place, rows, scaled, scroll_to, text_width};
+use dtray::discover::Local;
+use dtray::model::Colour;
+use dtray::panel::{self, Command, Content, ContentShape, Rect, scaled, scroll_to};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::Graphics::Gdi::{
-    COLOR_WINDOW, COLOR_WINDOWTEXT, CreateFontIndirectW, DT_CALCRECT, DT_EDITCONTROL,
-    DT_EXPANDTABS, DT_NOPREFIX, DT_WORDBREAK, DeleteObject, DrawTextW, GetDC, GetMonitorInfoW,
-    GetSysColor, GetSysColorBrush, HDC, HFONT, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromRect, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
-    RedrawWindow, ReleaseDC, SelectObject, SetBkColor, SetTextColor,
+    COLOR_WINDOW, COLOR_WINDOWTEXT, CreateFontIndirectW, GetSysColor, GetSysColorBrush, HDC, HFONT,
+    RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, SetBkColor,
+    SetTextColor,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::SetScrollInfo;
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
-    GetSystemMetricsForDpi, SetThreadDpiAwarenessContext, SystemParametersInfoForDpi,
+    SetThreadDpiAwarenessContext, SystemParametersInfoForDpi,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CB_ADDSTRING, CB_GETDROPPEDSTATE, CB_SETCURSEL, CBN_SELENDOK, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetDlgCtrlID,
-    GetScrollInfo, GetWindowRect, HWND_TOPMOST, IDC_ARROW, IsChild, IsDialogMessageW,
-    IsWindowVisible, LoadCursorW, MSG, MoveWindow, NONCLIENTMETRICSW, RegisterClassW, SB_BOTTOM,
-    SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLINFO,
-    SIF_ALL, SIF_PAGE, SIF_POS, SIF_RANGE, SM_CXVSCROLL, SPI_GETNONCLIENTMETRICS, SW_HIDE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW,
+    CB_GETDROPPEDSTATE, CreateWindowExW, DefWindowProcW, GetCursorPos, GetDlgCtrlID, GetScrollInfo,
+    HWND_TOPMOST, IDC_ARROW, IsChild, IsDialogMessageW, IsWindowVisible, LoadCursorW, MSG,
+    NONCLIENTMETRICSW, RegisterClassW, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
+    SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE,
+    SPI_GETNONCLIENTMETRICS, SW_HIDE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW,
     SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, WA_INACTIVE, WM_ACTIVATE,
     WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_MOUSEWHEEL, WM_SETFONT, WM_VSCROLL, WNDCLASSW,
-    WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    WS_VSCROLL,
 };
 
 /// The window's class.
@@ -78,16 +82,32 @@ const MARGIN: i32 = 12;
 const ROW_GAP: i32 = 14;
 /// Between the panel and the icon, DIPs.
 const GAP: i32 = 8;
-/// The picker's label's width, DIPs.
-const LABEL: i32 = 56;
+/// A picker's label's width, DIPs ("Latency:").
+const LABEL: i32 = 64;
+/// A button's height, and a footer button's width, DIPs.
+const BUTTON_H: i32 = 26;
+const BUTTON_W: i32 = 128;
 /// A wheel notch's scroll, DIPs.
 const WHEEL: i32 = 48;
 /// A click on the icon that comes this soon after the panel hid itself
 /// (that click took its focus) only closes it.
 const REOPEN: Duration = Duration::from_millis(300);
 
-// Control ids: the header, then each row's from ROW + 10 x its index.
+// Control ids. The header's:
 const ID_HEADER: usize = 100;
+const ID_VERSION: usize = 101;
+const ID_EMPTY: usize = 102;
+// The Switches section's head and the switch file's error:
+const ID_SW_HEAD: usize = 200;
+const ID_SW_ERR: usize = 201;
+// The footer's:
+const ID_SIGN_IN: usize = 300;
+const ID_SIGN_NOTE: usize = 301;
+const ID_FOOT_SETTINGS: usize = 302;
+const ID_COPY: usize = 303;
+const ID_QUIT: usize = 304;
+const ID_QUIT_NOTE: usize = 305;
+// Each row's, from ROW + ROW_IDS x its index:
 const ROW: usize = 1000;
 const TITLE: usize = 0;
 const LINE: usize = 1;
@@ -95,14 +115,36 @@ const PLAYS: usize = 2;
 const WARN: usize = 3;
 const LABEL_ID: usize = 4;
 const PICK: usize = 5;
+const VOLUME: usize = 6;
+const LAT_LABEL: usize = 7;
+const LAT_PICK: usize = 8;
+const SETTINGS: usize = 9;
+// Id 10 of a row is kept free for a far row's rename button (dstack #543's
+// rename dialog, shape v3, dcontroller#217), built once that lane's wire
+// (dsend's rename request) is on dev; 11 is spare.
 /// The ids a row takes.
-const ROW_IDS: usize = 10;
+const ROW_IDS: usize = 12;
+// Each switch's, from SWITCH + SW_IDS x its index (WM_COMMAND's id is 16
+// bits: room for thousands of rows and switches below 65536):
+const SWITCH: usize = 40_000;
+const SW_TEXT: usize = 0;
+const SW_PICK: usize = 1;
+const SW_NOTE: usize = 2;
+const SW_IDS: usize = 4;
 
-const HEADER: &str = "Each device on this PC. Choose where an app plays with its Output; \
-                      right-click the icon for latency, switches and settings.";
+/// The label beside a device's Output picker.
+const OUTPUT_LABEL: &str = "Output:";
+/// The label beside a device's Latency picker, and its text while the
+/// device's settings are not read.
+const LATENCY_LABEL: &str = "Latency:";
+const LATENCY_UNKNOWN: &str = "Latency: not known";
+const SETTINGS_TEXT: &str = "dasio settings\u{2026}";
+const SIGN_IN_TEXT: &str = "Start dtray at sign-in";
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    /// The clicks the tray carries out ([`commands`]).
+    static COMMANDS: RefCell<Vec<Command>> = const { RefCell::new(Vec::new()) };
 }
 
 struct State {
@@ -110,20 +152,20 @@ struct State {
     font: HFONT,
     bold: HFONT,
     dpi: u32,
-    /// The rows shown and the shape their controls were built for.
-    rows: Vec<Row>,
-    shape: Vec<(String, Option<Vec<String>>)>,
-    /// The devices of the rows (a pick's port).
+    /// What the panel shows and the shape its controls were built for.
+    content: Content,
+    shape: Option<ContentShape>,
+    /// The devices of the rows (an Output pick's port).
     devices: Vec<Local>,
     /// The icon's rectangle the panel was placed at (physical pixels).
     anchor: Rect,
     /// The content's height and the scroll position, physical pixels.
-    content: i32,
+    content_h: i32,
     pos: i32,
     /// When the panel last hid itself on losing the focus.
     hidden_at: Option<Instant>,
-    /// The last pick not reported yet: its row's name, item and time
-    /// (`panel::shown_selection`, dstack #543).
+    /// The last Output pick not reported yet: its row's name, item and
+    /// time (`panel::shown_selection`, dstack #543).
     pending: Option<(String, usize, Instant)>,
 }
 
@@ -165,21 +207,30 @@ fn hwnd() -> Option<HWND> {
     STATE.with(|s| s.try_borrow().ok()?.as_ref().map(|st| st.hwnd))
 }
 
-fn visible() -> bool {
+/// Whether the panel shows (the tray reads its content only then).
+pub fn visible() -> bool {
     // SAFETY: our own window.
     hwnd().is_some_and(|h| unsafe { IsWindowVisible(h) } != 0)
 }
 
-/// A left click on the icon: opens the panel next to `icon` (the icon's
-/// rectangle as the tray reads it, `None` unknown), or closes it when it
-/// is open. `devices`, `readings`, `view` and `far` are the tray's last
-/// tick.
+/// The clicks since the last call, for the tray to carry out
+/// (`Tray::act`).
+pub fn commands() -> Vec<Command> {
+    COMMANDS.with(|c| std::mem::take(&mut *c.borrow_mut()))
+}
+
+fn ask(cmd: Command) {
+    COMMANDS.with(|c| c.borrow_mut().push(cmd));
+}
+
+/// A click on the icon, either button (`panel::toggles`): opens the panel
+/// next to `icon` (the icon's rectangle as the tray reads it, `None`
+/// unknown), or closes it when it is open. `content` and `devices` are
+/// the tray's last tick.
 pub fn toggle(
     icon: impl FnOnce() -> Option<(i32, i32, u32, u32)>,
+    content: impl FnOnce() -> Content,
     devices: &[Local],
-    readings: &[Reading],
-    view: &View,
-    far: &[far::Shown],
 ) -> Result<(), String> {
     let _dpi = Pmv2::enter();
     if visible() {
@@ -200,12 +251,13 @@ pub fn toggle(
     if hwnd().is_none() {
         create(anchor)?;
     }
+    let content = content();
     with_state(|st| {
         st.anchor = anchor;
         st.pos = 0;
         st.hidden_at = None;
         st.devices = devices.to_vec();
-        update(st, rows(readings, view, far));
+        build::update(st, content);
     });
     if let Some(h) = hwnd() {
         bring_up(h);
@@ -254,32 +306,44 @@ fn bring_up(h: HWND) {
     }
 }
 
-/// The tray's tick: the rows again while the panel shows.
-pub fn feed(devices: &[Local], readings: &[Reading], view: &View, far: &[far::Shown]) {
+/// The tray's tick while the panel shows: its content again.
+pub fn feed(content: Content, devices: &[Local]) {
     if !visible() {
         return;
     }
     let _dpi = Pmv2::enter();
     with_state(|st| {
-        // An open Output list stays as it is until it closes: a new
-        // layout or a rebuilt row would close it under the user's pick.
+        // An open list stays as it is until it closes: a new layout or a
+        // rebuilt row would close it under the user's pick.
         if any_dropped(st) {
             return;
         }
         st.devices = devices.to_vec();
-        update(st, rows(readings, view, far));
+        build::update(st, content);
     });
 }
 
-/// Whether a row's Output list is open.
+/// Every picker's id (Output, Latency and the switches').
+fn pickers(c: &Content) -> Vec<usize> {
+    let rows = c.rows.iter().enumerate().flat_map(|(i, r)| {
+        let base = ROW + i * ROW_IDS;
+        let out = r.output.as_ref().map(|_| base + PICK);
+        let lat = r
+            .latency
+            .as_ref()
+            .filter(|l| !l.choices.is_empty())
+            .map(|_| base + LAT_PICK);
+        out.into_iter().chain(lat)
+    });
+    let switches = (0..c.switches.len()).map(|j| SWITCH + j * SW_IDS + SW_PICK);
+    rows.chain(switches).collect()
+}
+
+/// Whether a picker's list is open.
 fn any_dropped(st: &State) -> bool {
-    st.rows.iter().enumerate().any(|(i, r)| {
-        r.output.is_some() && {
-            let pick = item(st.hwnd, ROW + i * ROW_IDS + PICK);
-            // SAFETY: our combobox.
-            let dropped = unsafe { SendMessageW(pick, CB_GETDROPPEDSTATE, 0, 0) };
-            dropped != 0
-        }
+    pickers(&st.content).into_iter().any(|id| {
+        // SAFETY: our combobox.
+        unsafe { SendMessageW(item(st.hwnd, id), CB_GETDROPPEDSTATE, 0, 0) != 0 }
     })
 }
 
@@ -287,9 +351,9 @@ fn any_dropped(st: &State) -> bool {
 /// its own and is handled.
 ///
 /// The wheel over the panel or one of its controls scrolls the panel: a
-/// closed Output picker never takes it (Windows sends the wheel to the
-/// control under the cursor, and the picker would change its item). An
-/// open list (not a child of the panel) still scrolls itself.
+/// closed picker never takes it (Windows sends the wheel to the control
+/// under the cursor, and the picker would change its item). An open list
+/// (not a child of the panel) still scrolls itself.
 pub fn dialog_message(msg: &MSG) -> bool {
     let Some(h) = hwnd().filter(|_| visible()) else {
         return false;
@@ -387,18 +451,26 @@ fn create(anchor: Rect) -> Result<(), String> {
             font,
             bold,
             dpi,
-            rows: Vec::new(),
-            shape: Vec::new(),
+            content: Content {
+                colour: Colour::Grey,
+                summary: String::new(),
+                version: String::new(),
+                empty: None,
+                rows: Vec::new(),
+                switches: Vec::new(),
+                switch_error: None,
+                footer_settings: false,
+                sign_in: panel::sign_in(false, false),
+            },
+            shape: None,
             devices: Vec::new(),
             anchor,
-            content: 0,
+            content_h: 0,
             pos: 0,
             hidden_at: None,
             pending: None,
         })
     });
-    let header = child(h, "STATIC", HEADER, TEXT, ID_HEADER);
-    set_font(header, font);
     Ok(())
 }
 
@@ -474,367 +546,6 @@ fn set_text(c: HWND, text: &str) {
     unsafe { SetWindowTextW(c, t.as_ptr()) };
 }
 
-fn title_of(r: &Row) -> String {
-    format!(
-        "\u{25CF} {}  \u{2014}  {}",
-        r.name,
-        panel::colour_word(r.colour)
-    )
-}
-
-/// The panel set to `new`: its controls built again when the shape
-/// changed, else their texts set; then laid out and placed.
-fn update(st: &mut State, new: Vec<Row>) {
-    let h = st.hwnd;
-    let shape = panel::shape(&new);
-    if shape != st.shape {
-        for i in 0..st.rows.len() {
-            for k in 0..ROW_IDS {
-                let c = item(h, ROW + i * ROW_IDS + k);
-                if !c.is_null() {
-                    // SAFETY: our child.
-                    unsafe { DestroyWindow(c) };
-                }
-            }
-        }
-        for (i, r) in new.iter().enumerate() {
-            let base = ROW + i * ROW_IDS;
-            set_font(
-                child(h, "STATIC", &title_of(r), TEXT, base + TITLE),
-                st.bold,
-            );
-            set_font(child(h, "STATIC", &r.line, TEXT, base + LINE), st.font);
-            if let Some(o) = &r.output {
-                set_font(child(h, "STATIC", &o.plays, TEXT, base + PLAYS), st.bold);
-                let w = o.warning.as_deref().unwrap_or("");
-                set_font(child(h, "STATIC", w, TEXT, base + WARN), st.bold);
-                set_font(
-                    child(h, "STATIC", "Output:", TEXT, base + LABEL_ID),
-                    st.font,
-                );
-                let pick = child(
-                    h,
-                    "COMBOBOX",
-                    "",
-                    (CBS_DROPDOWNLIST | CBS_HASSTRINGS) as u32 | WS_TABSTOP | WS_VSCROLL,
-                    base + PICK,
-                );
-                set_font(pick, st.font);
-                // Sized once: the field's width and, as a drop-down list's
-                // height, the field and 8 items. `layout` only moves it (a
-                // resize closes an open list).
-                let d = |dips: i32| scaled(dips, st.dpi);
-                // SAFETY: our combobox.
-                unsafe {
-                    MoveWindow(
-                        pick,
-                        0,
-                        0,
-                        (inner_width(st) - d(LABEL)).max(1),
-                        d(30 + 8 * 20),
-                        0,
-                    )
-                };
-                for c in &o.choices {
-                    let t = wide(&c.label);
-                    // SAFETY: our combobox, a NUL-terminated string.
-                    unsafe { SendMessageW(pick, CB_ADDSTRING, 0, t.as_ptr() as LPARAM) };
-                }
-            }
-        }
-        st.shape = shape;
-    } else {
-        for (i, r) in new.iter().enumerate() {
-            let base = ROW + i * ROW_IDS;
-            set_text(item(h, base + TITLE), &title_of(r));
-            set_text(item(h, base + LINE), &r.line);
-            if let Some(o) = &r.output {
-                set_text(item(h, base + PLAYS), &o.plays);
-                set_text(item(h, base + WARN), o.warning.as_deref().unwrap_or(""));
-            }
-        }
-    }
-    for (i, r) in new.iter().enumerate() {
-        let Some(o) = &r.output else { continue };
-        let pick = item(h, ROW + i * ROW_IDS + PICK);
-        // SAFETY: our combobox.
-        let dropped = unsafe { SendMessageW(pick, CB_GETDROPPEDSTATE, 0, 0) } != 0;
-        if !dropped {
-            let held = st
-                .pending
-                .as_ref()
-                .filter(|(name, _, _)| *name == r.name)
-                .map(|(_, item, at)| (*item, at.elapsed().as_millis() as u64));
-            let (sel, keep) = panel::shown_selection(o.selected, held);
-            if held.is_some() && !keep {
-                st.pending = None;
-            }
-            let sel = sel.unwrap_or(usize::MAX);
-            // SAFETY: our combobox; usize::MAX is -1, no selection.
-            unsafe { SendMessageW(pick, CB_SETCURSEL, sel, 0) };
-        }
-    }
-    st.rows = new;
-    layout(st);
-}
-
-/// The panel at a new `dpi`: its fonts made again and its controls built
-/// again in them (`update` destroys the old rows' controls by `st.rows`'
-/// count), then laid out.
-fn rescale(st: &mut State, dpi: u32) {
-    let dpi = dpi.max(96);
-    if dpi == st.dpi {
-        return;
-    }
-    // The new fonts first, set on every control, the old ones deleted
-    // after: no control ever holds a deleted font.
-    let old = [st.font, st.bold];
-    st.dpi = dpi;
-    (st.font, st.bold) = fonts(dpi);
-    st.shape.clear();
-    set_font(item(st.hwnd, ID_HEADER), st.font);
-    let rows = st.rows.clone();
-    update(st, rows);
-    for f in old {
-        if !f.is_null() {
-            // SAFETY: a font this panel made, no longer set on a control.
-            unsafe { DeleteObject(f as HGDIOBJ) };
-        }
-    }
-}
-
-/// The text's height at `width` pixels in `font`, wrapped.
-fn text_height(h: HWND, font: HFONT, text: &str, width: i32) -> i32 {
-    if text.is_empty() {
-        return 0;
-    }
-    let t: Vec<u16> = text.encode_utf16().collect();
-    let mut r = RECT {
-        left: 0,
-        top: 0,
-        right: width,
-        bottom: 0,
-    };
-    // SAFETY: our window's DC, released below; the font is ours.
-    unsafe {
-        let dc = GetDC(h);
-        let old = SelectObject(dc, font as HGDIOBJ);
-        DrawTextW(
-            dc,
-            t.as_ptr(),
-            i32::try_from(t.len()).unwrap_or(i32::MAX),
-            &mut r,
-            DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL | DT_EXPANDTABS,
-        );
-        SelectObject(dc, old);
-        ReleaseDC(h, dc);
-    }
-    r.bottom - r.top
-}
-
-/// The window's borders, pixels.
-const BORDER: i32 = 2;
-
-/// The width the panel's texts (and the picker beside its label) wrap in:
-/// the window's width inside the icon's work area, less the scroll bar,
-/// the borders and the margins (`panel::text_width`): a work area narrower
-/// than the panel narrows it (dstack #507).
-fn inner_width(st: &State) -> i32 {
-    let d = |dips: i32| scaled(dips, st.dpi);
-    // SAFETY: plain call.
-    let bar = unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, st.dpi) };
-    let chrome = bar + BORDER;
-    text_width(work_area(st.anchor), d(WIDTH) + chrome, chrome, d(MARGIN))
-}
-
-/// Every control moved to its place at the scroll position, the window
-/// placed next to the icon inside the work area and the scroll bar set.
-fn layout(st: &mut State) {
-    let h = st.hwnd;
-    let d = |dips: i32| scaled(dips, st.dpi);
-    // SAFETY: plain call.
-    let bar = unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, st.dpi) };
-    let border = BORDER;
-    let anchor = st.anchor;
-    let work = work_area(anchor);
-    let inner = inner_width(st);
-    // The content, laid out from the top (y) at scroll 0.
-    let mut places: Vec<Place> = Vec::new();
-    let mut y = d(MARGIN);
-    let header = item(h, ID_HEADER);
-    let hh = text_height(h, st.font, HEADER, inner);
-    put(&mut places, header, d(MARGIN), inner, hh, &mut y);
-    for (i, r) in st.rows.iter().enumerate() {
-        let base = ROW + i * ROW_IDS;
-        y += d(ROW_GAP);
-        let th = text_height(h, st.bold, &title_of(r), inner);
-        put(
-            &mut places,
-            item(h, base + TITLE),
-            d(MARGIN),
-            inner,
-            th,
-            &mut y,
-        );
-        let lh = text_height(h, st.font, &r.line, inner);
-        put(
-            &mut places,
-            item(h, base + LINE),
-            d(MARGIN),
-            inner,
-            lh,
-            &mut y,
-        );
-        if let Some(o) = &r.output {
-            y += d(4);
-            let ph = text_height(h, st.bold, &o.plays, inner);
-            put(
-                &mut places,
-                item(h, base + PLAYS),
-                d(MARGIN),
-                inner,
-                ph,
-                &mut y,
-            );
-            let w = o.warning.as_deref().unwrap_or("");
-            let wh = text_height(h, st.bold, w, inner);
-            put(
-                &mut places,
-                item(h, base + WARN),
-                d(MARGIN),
-                inner,
-                wh,
-                &mut y,
-            );
-            y += d(4);
-            let pick = item(h, base + PICK);
-            let mut pr = RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            };
-            // SAFETY: our combobox; its window is its closed field.
-            unsafe { GetWindowRect(pick, &mut pr) };
-            let field = (pr.bottom - pr.top).max(d(22));
-            let label_h = text_height(h, st.font, "Output:", d(LABEL));
-            places.push((
-                item(h, base + LABEL_ID),
-                d(MARGIN),
-                y + (field - label_h) / 2,
-                d(LABEL),
-                label_h,
-            ));
-            // Moved only: its size was set when it was made.
-            places.push((pick, d(MARGIN) + d(LABEL), y, 0, 0));
-            y += field;
-        }
-    }
-    y += d(MARGIN);
-    st.content = y;
-    // The window: the content's width and height plus the scroll bar's
-    // room and the borders.
-    let Placement { rect, .. } = place(work, anchor, d(WIDTH) + bar + border, y + border, d(GAP));
-    // SAFETY: our window, physical pixels (per-monitor context).
-    unsafe {
-        SetWindowPos(
-            h,
-            HWND_TOPMOST,
-            rect.left,
-            rect.top,
-            rect.width(),
-            rect.height(),
-            SWP_NOACTIVATE,
-        )
-    };
-    // Moved onto a monitor of another DPI: laid out again in its pixels
-    // (once: the next placement is on the same monitor).
-    // SAFETY: our window.
-    let now = unsafe { GetDpiForWindow(h) };
-    if now != 0 && now.max(96) != st.dpi {
-        rescale(st, now);
-        return;
-    }
-    let mut client = RECT {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    };
-    // SAFETY: our window.
-    unsafe { GetClientRect(h, &mut client) };
-    let page = client.bottom - client.top;
-    st.pos = scroll_to(st.pos, 0, y, page);
-    let si = SCROLLINFO {
-        cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
-        fMask: SIF_ALL,
-        nMin: 0,
-        nMax: (y - 1).max(0),
-        nPage: u32::try_from(page.max(0)).unwrap_or(0),
-        nPos: st.pos,
-        nTrackPos: 0,
-    };
-    // SAFETY: our window, a filled structure.
-    unsafe { SetScrollInfo(h, SB_VERT, &si, 1) };
-    for (c, x, cy, w, ch) in places {
-        if c.is_null() {
-            continue;
-        }
-        if w == 0 && ch == 0 {
-            // SAFETY: our child, moved and never sized (a combobox).
-            unsafe {
-                SetWindowPos(
-                    c,
-                    std::ptr::null_mut(),
-                    x,
-                    cy - st.pos,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            };
-        } else {
-            // SAFETY: our child.
-            unsafe { MoveWindow(c, x, cy - st.pos, w, ch, 1) };
-        }
-    }
-}
-
-/// A control's place at `y`, the next one under it.
-type Place = (HWND, i32, i32, i32, i32);
-
-fn put(places: &mut Vec<Place>, c: HWND, x: i32, w: i32, height: i32, y: &mut i32) {
-    places.push((c, x, *y, w, height));
-    *y += height;
-}
-
-/// The work area of the monitor holding `anchor` (the nearest one).
-fn work_area(anchor: Rect) -> Rect {
-    let r = RECT {
-        left: anchor.left,
-        top: anchor.top,
-        right: anchor.right,
-        bottom: anchor.bottom,
-    };
-    // SAFETY: a valid RECT.
-    let mon = unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST) };
-    let mut mi: MONITORINFO = {
-        // SAFETY: plain data.
-        unsafe { std::mem::zeroed() }
-    };
-    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-    // SAFETY: a monitor handle and a sized structure.
-    if unsafe { GetMonitorInfoW(mon, &mut mi) } == 0 {
-        return Rect {
-            left: anchor.left - 400,
-            top: anchor.top - 400,
-            right: anchor.right,
-            bottom: anchor.bottom,
-        };
-    }
-    rect_of(mi.rcWork)
-}
-
 fn hide() {
     with_state(|st| {
         st.hidden_at = Some(Instant::now());
@@ -858,7 +569,7 @@ fn with_state(f: impl FnOnce(&mut State)) -> bool {
     })
 }
 
-/// The scroll moved to `pos` (clamped), the controls with it.
+/// The scroll moved by `by` pixels (clamped), the controls with it.
 fn scroll(st: &mut State, by: i32) {
     let mut si = SCROLLINFO {
         cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
@@ -872,11 +583,27 @@ fn scroll(st: &mut State, by: i32) {
     // SAFETY: our window, a sized structure.
     unsafe { GetScrollInfo(st.hwnd, SB_VERT, &mut si) };
     let page = i32::try_from(si.nPage).unwrap_or(i32::MAX);
-    let to = scroll_to(st.pos, by, st.content, page);
+    let to = scroll_to(st.pos, by, st.content_h, page);
     if to != st.pos {
         st.pos = to;
-        layout(st);
+        layout::layout(st);
     }
+}
+
+/// The scroll bar set for content `content_h` high in a page `page` high
+/// at `pos`.
+fn set_scroll(h: HWND, content_h: i32, page: i32, pos: i32) {
+    let si = SCROLLINFO {
+        cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+        fMask: windows_sys::Win32::UI::WindowsAndMessaging::SIF_ALL,
+        nMin: 0,
+        nMax: (content_h - 1).max(0),
+        nPage: u32::try_from(page.max(0)).unwrap_or(0),
+        nPos: pos,
+        nTrackPos: 0,
+    };
+    // SAFETY: our window, a filled structure.
+    unsafe { SetScrollInfo(h, SB_VERT, &si, 1) };
 }
 
 fn colour_ref(c: Colour) -> u32 {
@@ -886,6 +613,27 @@ fn colour_ref(c: Colour) -> u32 {
         Colour::Green => 0x0037_7F1A,
         Colour::Orange => 0x0000_6CC4,
         Colour::Red => 0x0000_00C0,
+    }
+}
+
+/// A static's text colour: a row's title in its row's colour, the header
+/// in the worst state's, a warning and the switch file's error in red,
+/// a note in grey; `None` for the window's text colour.
+fn static_colour(st: &State, id: usize) -> Option<u32> {
+    match id {
+        ID_HEADER => return Some(colour_ref(st.content.colour)),
+        ID_SW_ERR => return Some(colour_ref(Colour::Red)),
+        ID_VERSION | ID_SIGN_NOTE | ID_QUIT_NOTE => return Some(colour_ref(Colour::Grey)),
+        _ => {}
+    }
+    if id >= SWITCH {
+        return ((id - SWITCH) % SW_IDS == SW_NOTE).then(|| colour_ref(Colour::Grey));
+    }
+    let row = id.checked_sub(ROW)? / ROW_IDS;
+    match id.checked_sub(ROW)? % ROW_IDS {
+        TITLE => st.content.rows.get(row).map(|r| colour_ref(r.colour)),
+        WARN => Some(colour_ref(Colour::Red)),
+        _ => None,
     }
 }
 
@@ -900,13 +648,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let id = usize::try_from(unsafe { GetDlgCtrlID(lp as HWND) }).unwrap_or(0);
             let colour = STATE.with(|s| {
                 let s = s.try_borrow().ok()?;
-                let st = s.as_ref()?;
-                let row = id.checked_sub(ROW)? / ROW_IDS;
-                match id.checked_sub(ROW)? % ROW_IDS {
-                    TITLE => st.rows.get(row).map(|r| colour_ref(r.colour)),
-                    WARN => Some(colour_ref(Colour::Red)),
-                    _ => None,
-                }
+                static_colour(s.as_ref()?, id)
             });
             let dc = wp as HDC;
             // SAFETY: the DC the system gave for this child.
@@ -921,14 +663,20 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let code = (wp >> 16) as u32;
             if id == IDCANCEL_ID && code == 0 {
                 hide();
-            } else if code == CBN_SELENDOK && id >= ROW && (id - ROW) % ROW_IDS == PICK {
-                // Only a pick the user accepted (a click on an item, Enter
-                // in the open list), never each item the arrow keys pass in
-                // the open list (CBN_SELCHANGE): that would move the app's
-                // output at every step.
-                let row = (id - ROW) / ROW_IDS;
+            } else {
                 let mut failed = None;
-                with_state(|st| failed = picked(st, row));
+                let mut quit = false;
+                with_state(|st| match pick::clicked(st, id, code) {
+                    pick::Click::Ask(cmd) => {
+                        quit = cmd == Command::Quit;
+                        ask(cmd);
+                    }
+                    pick::Click::Failed(err) => failed = Some(err),
+                    pick::Click::None => {}
+                });
+                if quit {
+                    hide();
+                }
                 if let Some(err) = failed {
                     crate::win::message(&err);
                 }
@@ -946,8 +694,8 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     SB_LINEDOWN => line,
                     SB_PAGEUP => -page,
                     SB_PAGEDOWN => page,
-                    SB_TOP => -st.content,
-                    SB_BOTTOM => st.content,
+                    SB_TOP => -st.content_h,
+                    SB_BOTTOM => st.content_h,
                     SB_THUMBTRACK => track - st.pos,
                     _ => 0,
                 };
@@ -964,7 +712,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             // Sent while `layout` moves the window onto another monitor
             // (the state is then held, and `layout` checks the DPI itself).
             let dpi = (wp & 0xffff) as u32;
-            with_state(|st| rescale(st, dpi));
+            with_state(|st| build::rescale(st, dpi));
             0
         }
         // SAFETY: the default handling.

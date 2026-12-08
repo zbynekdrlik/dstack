@@ -105,18 +105,62 @@ pub struct Input<'a> {
     pub version: &'a str,
 }
 
+/// The text of a PC with no row.
+const EMPTY: &str = "No dstack device on this PC";
+
+/// The note of a machine entry (dasio's installer writes it, for every
+/// user; the panel never changes it).
+const MACHINE_NOTE: &str = "Started at every user's sign-in by dasio's installer (a machine \
+                            entry, read only here)";
+
 /// The panel's content for `input` (module doc).
 pub fn content(input: &Input<'_>) -> Content {
+    let mut rows = rows(input.readings, input.view, input.far);
+    for (i, row) in rows.iter_mut().enumerate() {
+        // Only a device (a reading) has an ARC; the rows after the
+        // readings are expected devices and far senders.
+        if i < input.readings.len()
+            && let Some(shape) = input.shapes.get(i)
+        {
+            row.latency = Some(LatencyRow {
+                arc: shape.arc,
+                selected: shape.choices.iter().position(|c| c.checked),
+                choices: shape.choices.clone(),
+            });
+        }
+        row.settings = input.dasio.is_some_and(|names| {
+            i < input.readings.len() && names.iter().any(|n| n.eq_ignore_ascii_case(&row.name))
+        });
+    }
+    let footer_settings = input.dasio.is_some() && !rows.iter().any(|r| r.settings);
+    let (switches, switch_error) = match input.switches {
+        Ok(items) => (items.iter().map(switch_row).collect(), None),
+        Err(why) => (Vec::new(), Some(format!("Switch file: {why}"))),
+    };
     Content {
         colour: input.view.colour,
-        summary: String::new(),
-        version: String::new(),
-        empty: None,
-        rows: rows(input.readings, input.view, input.far),
-        switches: Vec::new(),
-        switch_error: None,
-        footer_settings: false,
+        summary: input.view.tooltip.clone(),
+        version: format!("dtray v{}", input.version),
+        empty: rows.is_empty().then(|| EMPTY.to_string()),
+        rows,
+        switches,
+        switch_error,
+        footer_settings,
         sign_in: input.sign_in.clone(),
+    }
+}
+
+/// A switch's menu item as its picker.
+fn switch_row(item: &Item) -> SwitchRow {
+    SwitchRow {
+        text: item.text.clone(),
+        sources: item
+            .sources
+            .iter()
+            .map(|(label, _)| label.clone())
+            .collect(),
+        selected: item.sources.iter().position(|(_, on)| *on),
+        note: item.note.clone(),
     }
 }
 
@@ -124,11 +168,18 @@ pub fn content(input: &Input<'_>) -> Content {
 /// installer) is shown checked and read only with its owner; otherwise
 /// the user's own entry (`user`), which the panel switches.
 pub fn sign_in(user: bool, machine: bool) -> SignIn {
-    let _ = machine;
-    SignIn {
-        checked: user,
-        enabled: true,
-        note: None,
+    if machine {
+        SignIn {
+            checked: true,
+            enabled: false,
+            note: Some(MACHINE_NOTE.to_string()),
+        }
+    } else {
+        SignIn {
+            checked: user,
+            enabled: true,
+            note: None,
+        }
     }
 }
 
@@ -152,22 +203,28 @@ pub enum Command {
 /// A pick of item `item` on `row`'s Latency picker: the write, none for
 /// its configured value or no such item.
 pub fn latency_command(row: &Row, item: usize) -> Option<Command> {
-    let _ = (row, item);
-    None
+    let l = row.latency.as_ref()?;
+    let c = l.choices.get(item)?;
+    (!c.checked).then_some(Command::Latency {
+        arc: l.arc,
+        ns: c.ns,
+    })
 }
 
 /// A pick of item `item` on switch `switch`'s picker: the source, none
 /// for the current one or no such item.
 pub fn switch_command(rows: &[SwitchRow], switch: usize, item: usize) -> Option<Command> {
-    let _ = (rows, switch, item);
-    None
+    let sw = rows.get(switch)?;
+    (item < sw.sources.len() && sw.selected != Some(item)).then_some(Command::Switch {
+        switch,
+        source: item,
+    })
 }
 
 /// The checkbox clicked to `checked`: the change, none when it is read
 /// only or already so.
 pub fn sign_in_command(s: &SignIn, checked: bool) -> Option<Command> {
-    let _ = (s, checked);
-    None
+    (s.enabled && checked != s.checked).then_some(Command::SignIn(checked))
 }
 
 /// A mouse button on the tray icon.
@@ -181,7 +238,7 @@ pub enum Button {
 /// Whether a click opens or closes the panel: the left or the right
 /// button let go (one surface for both, dstack #565).
 pub fn toggles(button: Button, up: bool) -> bool {
-    button == Button::Left && up
+    up && button != Button::Middle
 }
 
 /// One row's part of the controls ([`content_shape`]).
@@ -207,11 +264,22 @@ pub struct ContentShape {
 
 /// [`ContentShape`] of `c`.
 pub fn content_shape(c: &Content) -> ContentShape {
-    let _ = c;
     ContentShape {
-        rows: Vec::new(),
-        switches: Vec::new(),
-        footer_settings: false,
+        rows: super::shape(&c.rows)
+            .into_iter()
+            .zip(&c.rows)
+            .map(|((name, output), r)| RowShape {
+                name,
+                output,
+                latency: r
+                    .latency
+                    .as_ref()
+                    .map(|l| l.choices.iter().map(|c| c.label.clone()).collect()),
+                settings: r.settings,
+            })
+            .collect(),
+        switches: c.switches.iter().map(|s| s.sources.clone()).collect(),
+        footer_settings: c.footer_settings,
     }
 }
 

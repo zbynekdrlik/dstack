@@ -227,8 +227,18 @@ pub fn output_row(status: &str) -> Option<OutputRow> {
 }
 
 /// [`output_row`] of an object holding `outputs` (an app's status part,
-/// or a far dsend's status file, dstack #543).
+/// or a far dsend's status file, dstack #543). An app that captures its
+/// output (dsend: its part holds `capturing`, in Dante and far mode) says
+/// so: `Captures: <output>` (dstack #565, the owner's call 3).
 pub fn output_part(app: &Value) -> Option<OutputRow> {
+    output_part_as(app, app.get("capturing").is_some())
+}
+
+/// [`output_part`] with its word given: `capture` for an app that
+/// captures the output (`Captures:`, `Captures nothing`), else one that
+/// plays on it (`Plays on:`, `Plays nothing`). Its `volume` is the
+/// object's own ([`volume_text`]).
+pub fn output_part_as(app: &Value, capture: bool) -> Option<OutputRow> {
     let list = app.get("outputs")?.as_array()?;
     // The raw texts decide (dlisten matches whole names); the shown ones
     // are cut for display ([`app_line`]).
@@ -246,6 +256,11 @@ pub fn output_part(app: &Value) -> Option<OutputRow> {
         .filter(|t| !t.trim().is_empty());
     let choices = output::choices_of(app);
     let selected = choices.iter().position(|c| c.checked);
+    let (on, nothing) = if capture {
+        ("Captures", "Captures nothing")
+    } else {
+        ("Plays on", "Plays nothing")
+    };
     let waiting = raw("waiting_for");
     let pinned = raw("pinned");
     let warning = match (playing, waiting, pinned) {
@@ -264,7 +279,7 @@ pub fn output_part(app: &Value) -> Option<OutputRow> {
             p.map(|p| format!(" (a restart plays on \"{}\")", app_line(p)))
                 .unwrap_or_default()
         )),
-        (None, None, _) => Some("Plays nothing: no output is open".to_string()),
+        (None, None, _) => Some(format!("{nothing}: no output is open")),
         (Some(name), None, Some(p)) if !holds(name, p) => {
             let p = app_line(p);
             Some(format!(
@@ -274,13 +289,13 @@ pub fn output_part(app: &Value) -> Option<OutputRow> {
         _ => None,
     };
     let playing = playing.map(app_line);
-    let plays = format!("Plays on: {}", playing.as_deref().unwrap_or("nothing"));
+    let plays = format!("{on}: {}", playing.as_deref().unwrap_or("nothing"));
     Some(OutputRow {
         plays,
         warning,
         choices,
         selected,
-        volume: None,
+        volume: volume_text(app.get("volume")),
     })
 }
 
@@ -339,8 +354,17 @@ pub fn colour_word(c: Colour) -> &'static str {
 /// The text of dsend's `volume` key (dstack #565: `{"db": <level>,
 /// "muted": <bool>}`, the captured output's Windows volume), read only.
 pub fn volume_text(volume: Option<&Value>) -> Option<String> {
-    let _ = volume;
-    None
+    let v = volume?;
+    let db = v.get("db")?.as_f64()?;
+    let muted = v.get("muted")?.as_bool()?;
+    let level = if muted {
+        format!("muted ({db:.1} dB)")
+    } else {
+        format!("{db:.1} dB")
+    };
+    Some(format!(
+        "Volume: {level} (the captured output's Windows volume; change it in Windows)"
+    ))
 }
 
 mod content;

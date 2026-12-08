@@ -356,7 +356,7 @@ impl Session {
             dante_name: f.dante_name.as_deref(),
             outputs: &s.names,
             current: Some(self.current),
-            volume: None,
+            volume: s.gain.heard(),
         })
     }
 }

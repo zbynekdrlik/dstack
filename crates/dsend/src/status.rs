@@ -106,6 +106,7 @@ pub fn app_status(v: &AppView<'_>) -> String {
         "played": s.played,
         "in_rate": v.in_rate,
         "out_rate": s.out_rate,
+        "volume": crate::volume::status(v.volume),
     });
     with_outputs(&base, v.outputs, v.current)
 }

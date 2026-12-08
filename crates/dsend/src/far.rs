@@ -440,6 +440,7 @@ pub fn status_json(v: &FarView<'_>) -> String {
         "overflows": v.overflows,
         "unix_ms": v.unix_ms,
         "dante_name": v.dante_name,
+        "volume": crate::volume::status(v.volume),
         "picker": {
             "outputs": v.outputs.iter().map(|o| status_name(o)).collect::<Vec<_>>(),
             "output": v.current,

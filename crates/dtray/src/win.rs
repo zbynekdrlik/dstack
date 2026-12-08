@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The tray on Windows: the OS's glue around [`Tray`] (the icon and menu,
-//! shared with Linux). A thread timer wakes the message loop once a second
-//! for [`Tray::tick`]; the menu's clicks are handled after each message,
-//! and a left click on the icon opens the panel (`panel_win.rs`, dstack
-//! #507).
+//! The tray on Windows: the OS's glue around [`Tray`] (the icon, shared
+//! with Linux). A thread timer wakes the message loop once a second for
+//! [`Tray::tick`]; a click on the icon with either button opens the panel
+//! (`panel_win.rs`, dstack #507 and the one click model #565:
+//! [`dtray::panel::toggles`]), and the panel's clicks are carried out
+//! after each message ([`Tray::act`]).
 //! One tray a desktop session (the named mutex [`MUTEX`]). Copy status goes
 //! to the Windows clipboard; an error shows in a message box.
 //!
@@ -21,7 +22,8 @@ use windows_sys::Win32::System::DataExchange::{
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ, RRF_RT_ANY, RegDeleteKeyValueW,
+    RegGetValueW, RegSetKeyValueW,
 };
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -30,6 +32,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+
+use dtray::panel::{self, Button, SignIn};
 
 use crate::tray::{Action, Tray};
 
@@ -106,6 +110,45 @@ pub fn autostart(on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `root`'s Run key holds dtray's value [`dtray::RUN_VALUE_NAME`]
+/// (any type).
+fn run_value_set(root: HKEY) -> bool {
+    let (key, name) = (wide(RUN_KEY), wide(dtray::RUN_VALUE_NAME));
+    // SAFETY: valid NUL-terminated strings; no buffer: only whether it is
+    // there.
+    let r = unsafe {
+        RegGetValueW(
+            root,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_ANY,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    r == ERROR_SUCCESS
+}
+
+/// The start at sign-in as the panel shows it (dstack #565): the user's
+/// Run value (this program's `--autostart`), and the machine's (dasio's
+/// installer, read only) read now.
+fn sign_in() -> SignIn {
+    panel::sign_in(
+        run_value_set(HKEY_CURRENT_USER),
+        run_value_set(HKEY_LOCAL_MACHINE),
+    )
+}
+
+/// A tray-icon button as the panel's decision names it.
+fn button_of(b: MouseButton) -> Button {
+    match b {
+        MouseButton::Left => Button::Left,
+        MouseButton::Right => Button::Right,
+        MouseButton::Middle => Button::Middle,
+    }
+}
+
 /// Runs the tray until Exit; a second start in the session leaves at once.
 pub fn run() -> Result<(), String> {
     let name = wide(MUTEX);
@@ -138,7 +181,9 @@ pub fn run() -> Result<(), String> {
             tray.tick()?;
             let (devices, readings) = tray.last_tick();
             crate::settings_win::feed(devices, readings);
-            crate::panel_win::feed(devices, readings, tray.view(), tray.far());
+            if crate::panel_win::visible() {
+                crate::panel_win::feed(tray.content(&sign_in()), devices);
+            }
         } else if !crate::settings_win::dialog_message(&msg)
             && !crate::panel_win::dialog_message(&msg)
         {
@@ -148,42 +193,48 @@ pub fn run() -> Result<(), String> {
                 DispatchMessageW(&msg);
             }
         }
-        // A left click on the icon: the panel (dstack #507).
+        // A click on the icon, either button: the panel (dstack #507,
+        // #565: the icon has no menu, so the right button shows none).
         while let Ok(e) = TrayIconEvent::receiver().try_recv() {
             if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
+                button,
+                button_state,
                 ..
             } = e
+                && panel::toggles(button_of(button), button_state == MouseButtonState::Up)
             {
-                let (devices, readings) = tray.last_tick();
+                let (devices, _) = tray.last_tick();
                 let shown = crate::panel_win::toggle(
                     || tray.icon_rect(),
+                    || tray.content(&sign_in()),
                     devices,
-                    readings,
-                    tray.view(),
-                    tray.far(),
                 );
                 if let Err(err) = shown {
                     message(&format!("dtray: {err}"));
                 }
             }
         }
-        for action in tray.menu_events() {
-            match action {
-                Action::Exit if crate::settings_win::applying() => {
-                    message("dtray: a dasio settings apply is running; exit when it has ended.");
+        for cmd in crate::panel_win::commands() {
+            match tray.act(cmd) {
+                None => {}
+                Some(Action::Exit) if crate::settings_win::applying() => {
+                    message("dtray: a dasio settings apply is running; quit when it has ended.");
                 }
-                Action::Exit => return Ok(()),
-                Action::Copy(text) => {
+                Some(Action::Exit) => return Ok(()),
+                Some(Action::Copy(text)) => {
                     if let Err(err) = copy(&text) {
                         message(&format!("dtray: {err}"));
                     }
                 }
-                Action::Error(err) => message(&err),
-                Action::Settings => {
+                Some(Action::Error(err)) => message(&err),
+                Some(Action::Settings) => {
                     let (devices, readings) = tray.last_tick();
                     if let Err(err) = crate::settings_win::open(devices, readings) {
+                        message(&format!("dtray: {err}"));
+                    }
+                }
+                Some(Action::SignIn(on)) => {
+                    if let Err(err) = autostart(on) {
                         message(&format!("dtray: {err}"));
                     }
                 }

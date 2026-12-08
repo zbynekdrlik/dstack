@@ -112,18 +112,17 @@ pub fn parse(text: &str) -> Option<Sender> {
         dante_name: text_of("dante_name")
             .map(model::app_flat)
             .filter(|n| !n.trim().is_empty()),
-        output: obj.get("picker").and_then(picker),
+        output: obj.get("picker").and_then(|p| picker(p, &v)),
     })
 }
 
 /// A far status's `picker` (the shape of an app status's part) as the
 /// panel's picker: none when it lists no output; dsend CAPTURES the output
-/// it names, so the row says so.
-fn picker(part: &Value) -> Option<OutputRow> {
-    let mut row = panel::output_part(part).filter(|o| !o.choices.is_empty())?;
-    if let Some(rest) = row.plays.strip_prefix("Plays on:") {
-        row.plays = format!("Captures:{rest}");
-    }
+/// it names, so the row says so. The captured output's volume is the
+/// status's own `volume` (`whole`, dstack #565).
+fn picker(part: &Value, whole: &Value) -> Option<OutputRow> {
+    let mut row = panel::output_part_as(part, true).filter(|o| !o.choices.is_empty())?;
+    row.volume = panel::volume_text(whole.get("volume"));
     Some(row)
 }
 
