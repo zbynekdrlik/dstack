@@ -20,9 +20,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::{
     ID_COPY, ID_EMPTY, ID_FOOT_SETTINGS, ID_HEADER, ID_QUIT, ID_QUIT_NOTE, ID_SIGN_IN,
     ID_SIGN_NOTE, ID_SW_ERR, ID_SW_HEAD, ID_VERSION, LABEL, LABEL_ID, LAT_LABEL, LAT_PICK,
-    LATENCY_LABEL, LATENCY_UNKNOWN, LINE, OUTPUT_LABEL, PICK, PLAYS, ROW, ROW_IDS, SETTINGS,
-    SETTINGS_TEXT, SIGN_IN_TEXT, SW_IDS, SW_NOTE, SW_PICK, SW_TEXT, SWITCH, State, TEXT, TITLE,
-    VOLUME, WARN, child, fonts, item, layout, set_font, set_text, wide,
+    LATENCY_LABEL, LATENCY_UNKNOWN, LINE, OUTPUT_LABEL, PICK, PLAYS, RENAME, RENAME_TEXT, ROW,
+    ROW_IDS, SETTINGS, SETTINGS_TEXT, SIGN_IN_TEXT, SW_IDS, SW_NOTE, SW_PICK, SW_TEXT, SWITCH,
+    State, TEXT, TITLE, VOLUME, WARN, child, fonts, item, layout, set_font, set_text, wide,
 };
 
 /// The header and footer ids (every one, built or not).
@@ -157,6 +157,9 @@ fn create(st: &State, c: &Content) {
         }
         if r.settings {
             button(st, base + SETTINGS, SETTINGS_TEXT, BS_PUSHBUTTON as u32);
+        }
+        if r.rename.is_some() {
+            button(st, base + RENAME, RENAME_TEXT, BS_PUSHBUTTON as u32);
         }
     }
     for (j, s) in c.switches.iter().enumerate() {

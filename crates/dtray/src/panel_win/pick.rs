@@ -19,8 +19,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{
-    ID_COPY, ID_FOOT_SETTINGS, ID_QUIT, ID_SIGN_IN, LAT_PICK, PICK, ROW, ROW_IDS, SETTINGS, SW_IDS,
-    SW_PICK, SWITCH, State, item,
+    ID_COPY, ID_FOOT_SETTINGS, ID_QUIT, ID_SIGN_IN, LAT_PICK, PICK, RENAME, ROW, ROW_IDS, SETTINGS,
+    SW_IDS, SW_PICK, SWITCH, State, item,
 };
 
 /// What a click asks.
@@ -29,6 +29,8 @@ pub(super) enum Click {
     Ask(Command),
     /// It failed here: the error's text.
     Failed(String),
+    /// Open the rename dialog for this far row (dstack #543).
+    Rename(Box<dtray::panel::rename::RenameRow>),
     /// Nothing (the item already chosen, a notification of no interest).
     None,
 }
@@ -82,6 +84,12 @@ pub(super) fn clicked(st: &mut State, id: usize, code: u32) -> Click {
         _ if (ROW..SWITCH).contains(&id) && (id - ROW) % ROW_IDS == SETTINGS => {
             Click::Ask(Command::Settings)
         }
+        _ if (ROW..SWITCH).contains(&id) && (id - ROW) % ROW_IDS == RENAME => st
+            .content
+            .rows
+            .get((id - ROW) / ROW_IDS)
+            .and_then(|r| r.rename.clone())
+            .map_or(Click::None, |r| Click::Rename(Box::new(r))),
         _ => Click::None,
     }
 }

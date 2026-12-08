@@ -22,7 +22,7 @@ use super::build::{rescale, title_of};
 use super::{
     BUTTON_H, BUTTON_W, GAP, ID_COPY, ID_EMPTY, ID_FOOT_SETTINGS, ID_HEADER, ID_QUIT, ID_QUIT_NOTE,
     ID_SIGN_IN, ID_SIGN_NOTE, ID_SW_ERR, ID_SW_HEAD, ID_VERSION, LABEL, LABEL_ID, LAT_LABEL,
-    LAT_PICK, LATENCY_LABEL, LATENCY_UNKNOWN, LINE, MARGIN, OUTPUT_LABEL, PICK, PLAYS, ROW,
+    LAT_PICK, LATENCY_LABEL, LATENCY_UNKNOWN, LINE, MARGIN, OUTPUT_LABEL, PICK, PLAYS, RENAME, ROW,
     ROW_GAP, ROW_IDS, SETTINGS, SW_IDS, SW_NOTE, SW_PICK, SW_TEXT, SWITCH, State, TITLE, VOLUME,
     WARN, WIDTH, item, rect_of, set_scroll,
 };
@@ -222,6 +222,10 @@ pub(super) fn layout(st: &mut State) {
         if r.settings {
             f.gap(6);
             f.buttons(&[base + SETTINGS]);
+        }
+        if r.rename.is_some() {
+            f.gap(6);
+            f.buttons(&[base + RENAME]);
         }
     }
     if !c.switches.is_empty() || c.switch_error.is_some() {

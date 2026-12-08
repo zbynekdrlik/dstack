@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 mod build;
 mod layout;
 mod pick;
+pub mod rename;
 
 use dtray::discover::Local;
 use dtray::model::Colour;
@@ -119,10 +120,10 @@ const VOLUME: usize = 6;
 const LAT_LABEL: usize = 7;
 const LAT_PICK: usize = 8;
 const SETTINGS: usize = 9;
-// Id 10 of a row is kept free for a far row's rename button (dstack #543's
-// rename dialog, shape v3, dcontroller#217), built once that lane's wire
-// (dsend's rename request) is on dev; 11 is spare.
-/// The ids a row takes.
+/// A far row's "Rename…" button (dstack #543's rename dialog, shape v3,
+/// dcontroller#217: `panel_win/rename.rs`).
+const RENAME: usize = 10;
+/// The ids a row takes (11 is spare).
 const ROW_IDS: usize = 12;
 // Each switch's, from SWITCH + SW_IDS x its index (WM_COMMAND's id is 16
 // bits: room for thousands of rows and switches below 65536):
@@ -140,6 +141,7 @@ const LATENCY_LABEL: &str = "Latency:";
 const LATENCY_UNKNOWN: &str = "Latency: not known";
 const SETTINGS_TEXT: &str = "dasio settings\u{2026}";
 const SIGN_IN_TEXT: &str = "Start dtray at sign-in";
+const RENAME_TEXT: &str = "Rename\u{2026}";
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
@@ -666,16 +668,30 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             } else {
                 let mut failed = None;
                 let mut quit = false;
+                let mut rename = None;
+                let mut font = std::ptr::null_mut();
                 with_state(|st| match pick::clicked(st, id, code) {
                     pick::Click::Ask(cmd) => {
                         quit = cmd == Command::Quit;
                         ask(cmd);
                     }
                     pick::Click::Failed(err) => failed = Some(err),
+                    pick::Click::Rename(row) => {
+                        rename = Some(row);
+                        font = st.font;
+                    }
                     pick::Click::None => {}
                 });
                 if quit {
                     hide();
+                }
+                // The dialog opens once the state is free: the panel hides
+                // as the dialog takes the focus.
+                if let Some(row) = rename {
+                    hide();
+                    if let Err(err) = rename::open(&row, font) {
+                        failed = Some(format!("dtray: {err}"));
+                    }
                 }
                 if let Some(err) = failed {
                     crate::win::message(&err);

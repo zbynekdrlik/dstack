@@ -224,6 +224,13 @@ impl Tray {
         (&self.now.devices, &self.now.readings)
     }
 
+    /// dsend's far senders of the last tick (the rename dialog's sender,
+    /// Windows, dstack #543).
+    #[cfg(windows)]
+    pub fn far(&self) -> &[far::Shown] {
+        &self.now.far
+    }
+
     /// The panel's content of the last tick (Windows, dstack #565), with
     /// the start at sign-in as the OS reads it.
     #[cfg(windows)]

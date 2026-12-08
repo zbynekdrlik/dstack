@@ -14,12 +14,12 @@
 //!
 //! - [`dialog_view`]: what the dialog shows at a [`Stage`] for the row's
 //!   status and the name typed: the message, the planned receivers, and
-//!   which buttons it offers. [Rename and re-route] only after a plan of
+//!   which buttons it offers. "Rename and re-route" only after a plan of
 //!   that very name that the host could make (no reason): a plan whose
 //!   reason says why the host could not plan (unreachable, none, too many)
-//!   offers only [Rename only] and [Cancel].
+//!   offers only "Rename only" and "Cancel".
 //! - [`choose`]: what a button writes, and the next stage. A re-route is
-//!   written ONLY by the [Rename and re-route] button and only when the
+//!   written ONLY by the "Rename and re-route" button and only when the
 //!   view offers it (the owner's ruling: no re-route without the user's
 //!   click).
 
@@ -65,8 +65,38 @@ pub struct Step {
 /// "renamed", its list `rerouted`): none for null, a missing key or a
 /// shape it does not know.
 pub fn step_of(v: Option<&Value>, done: &str) -> Option<Step> {
-    let _ = (v, done);
-    None
+    let v = v?.as_object()?;
+    let text = |k: &str| v.get(k).and_then(Value::as_str);
+    let state = match text("state")? {
+        "sending" => StepState::Sending,
+        "refused" => StepState::Refused,
+        "no answer" => StepState::NoAnswer,
+        s if s == done => StepState::Done,
+        _ => return None,
+    };
+    let list = if done == "renamed" {
+        "rerouted"
+    } else {
+        "receivers"
+    };
+    Some(Step {
+        id: u32::try_from(v.get("id")?.as_u64()?).ok()?,
+        asked: text("asked")?.to_string(),
+        reroute: v.get("reroute").and_then(Value::as_bool).unwrap_or(false),
+        state,
+        name: text("name").map(str::to_string),
+        names: v
+            .get(list)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        reason: text("reason").map(str::to_string),
+    })
 }
 
 /// A far row's rename part: where its requests go and what dsend shows.
@@ -128,8 +158,7 @@ pub struct DialogView {
 /// The dialog at `stage` for the row's status `row` (none: the sender is
 /// gone) with `typed` in the name field.
 pub fn dialog_view(stage: &Stage, row: Option<&RenameRow>, typed: &str) -> DialogView {
-    let _ = (stage, row, typed);
-    DialogView {
+    let mut v = DialogView {
         message: String::new(),
         receivers: String::new(),
         check: false,
@@ -137,7 +166,124 @@ pub fn dialog_view(stage: &Stage, row: Option<&RenameRow>, typed: &str) -> Dialo
         rename_only: false,
         editable: false,
         close: "Cancel",
+    };
+    let Some(row) = row else {
+        v.message = GONE.to_string();
+        return v;
+    };
+    match stage {
+        Stage::Edit => edit_view(&mut v, row, typed),
+        Stage::Planning { id, name } => {
+            let plan = row
+                .plan
+                .as_ref()
+                .filter(|p| p.id == *id && p.asked == *name);
+            match plan {
+                // The name changed after the plan: check it again.
+                _ if typed.trim() != name => edit_view(&mut v, row, typed),
+                None => {
+                    v.message = format!("Checking \"{name}\" with the bridge\u{2026}");
+                }
+                Some(p) => planned_view(&mut v, row, typed, p),
+            }
+        }
+        Stage::Renaming { id, name, reroute } => {
+            v.close = "Close";
+            let done = row
+                .rename
+                .as_ref()
+                .filter(|r| r.id == *id && r.asked == *name && r.reroute == *reroute);
+            v.message = match done.map(|r| (r, r.state)) {
+                None | Some((_, StepState::Sending)) => {
+                    format!("Renaming the bridge's Dante device to \"{name}\"\u{2026}")
+                }
+                Some((r, StepState::Done)) => {
+                    v.receivers = r.names.join("\n");
+                    let now = r.name.as_deref().unwrap_or(name);
+                    let mut m = format!("Renamed to \"{now}\".");
+                    if *reroute {
+                        m.push_str(if r.names.is_empty() {
+                            " No receiver was re-routed."
+                        } else {
+                            " Re-routed:"
+                        });
+                    }
+                    if let Some(why) = &r.reason {
+                        m.push_str(&format!(" ({why})"));
+                    }
+                    m
+                }
+                Some((r, _)) => format!("Not renamed: {}", reason_of(r)),
+            };
+        }
     }
+    v
+}
+
+/// The text of a sender gone while the dialog is open.
+const GONE: &str =
+    "The far sender stopped (or its status cannot be read): nothing can be renamed now.";
+
+/// The name field's view: may `typed` be checked?
+fn edit_view(v: &mut DialogView, row: &RenameRow, typed: &str) {
+    v.editable = true;
+    let name = typed.trim();
+    v.message = if name.is_empty() {
+        "Type the bridge's new Dante name.".to_string()
+    } else if !dstack::device::valid_device_name(name) {
+        "Not a Dante device name: 1 to 31 letters, digits or '-', no '-' at either end.".to_string()
+    } else if row.dante_name.as_deref() == Some(name) {
+        format!("\"{name}\" is the bridge's name already.")
+    } else {
+        v.check = true;
+        format!("Check what renaming the bridge's Dante device to \"{name}\" would do.")
+    };
+}
+
+/// The view once this plan's answer `p` came.
+fn planned_view(v: &mut DialogView, row: &RenameRow, typed: &str, p: &Step) {
+    match p.state {
+        StepState::Sending => {
+            v.message = format!("Checking \"{}\" with the bridge\u{2026}", p.asked);
+        }
+        StepState::Done => {
+            v.rename_only = true;
+            v.receivers = p.names.join("\n");
+            v.message = match &p.reason {
+                // The host could not plan: only a rename without re-route.
+                Some(why) => format!(
+                    "The bridge can be renamed \"{}\", but its receivers cannot be \
+                     re-routed now ({why}): rename only, then re-route them in dcontroller.",
+                    p.asked
+                ),
+                None => {
+                    v.reroute = true;
+                    if p.names.is_empty() {
+                        format!(
+                            "No receiver follows the old name: renaming to \"{}\" moves nothing.",
+                            p.asked
+                        )
+                    } else {
+                        format!(
+                            "Renaming to \"{}\" can re-route these receivers to the new name:",
+                            p.asked
+                        )
+                    }
+                }
+            };
+        }
+        StepState::Refused | StepState::NoAnswer => {
+            edit_view(v, row, typed);
+            v.message = format!("Not renamed: {}", reason_of(p));
+        }
+    }
+}
+
+/// A refused or unanswered step's reason, or a word for none.
+fn reason_of(s: &Step) -> String {
+    s.reason
+        .clone()
+        .unwrap_or_else(|| "refused by the bridge".to_string())
 }
 
 /// The button `choice` clicked at `stage`: the request's words to write
@@ -150,16 +296,52 @@ pub fn choose(
     typed: &str,
     id: u32,
 ) -> Option<(Stage, String)> {
-    let _ = (stage, choice, row, typed, id);
-    None
+    let v = dialog_view(stage, row, typed);
+    match choice {
+        Choice::Check if v.check => {
+            let name = typed.trim().to_string();
+            let words = format!("plan {id} {name}");
+            Some((Stage::Planning { id, name }, words))
+        }
+        Choice::Reroute | Choice::RenameOnly => {
+            let Stage::Planning { id, name } = stage else {
+                return None;
+            };
+            let reroute = choice == Choice::Reroute;
+            let offered = if reroute { v.reroute } else { v.rename_only };
+            if !offered {
+                return None;
+            }
+            let words = if reroute {
+                format!("rename {id} {name} reroute")
+            } else {
+                format!("rename {id} {name}")
+            };
+            Some((
+                Stage::Renaming {
+                    id: *id,
+                    name: name.clone(),
+                    reroute,
+                },
+                words,
+            ))
+        }
+        Choice::Check => None,
+    }
 }
 
 /// The id a new plan takes: past every id dtray used (`last`) and dsend
 /// shows, and never under `seed` (the second of the dialog's start, so a
 /// restarted dtray never reuses an id of its earlier run).
 pub fn next_id(last: Option<u32>, row: Option<&RenameRow>, seed: u32) -> u32 {
-    let _ = (last, row);
-    seed
+    let shown = row
+        .into_iter()
+        .flat_map(|r| r.plan.iter().chain(r.rename.iter()))
+        .map(|s| s.id);
+    last.into_iter()
+        .chain(shown)
+        .map(|i| i.wrapping_add(1))
+        .fold(seed, u32::max)
 }
 
 #[cfg(test)]

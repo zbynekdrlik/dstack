@@ -207,16 +207,25 @@ pub fn shown(s: &Sender, now_ms: u64) -> Shown {
 /// and dsend's last plan and rename; none for a stopped sender (nothing
 /// would take a request).
 pub fn rename_row(s: &Sender, now_ms: u64, status: &Path) -> Option<RenameRow> {
-    let _ = (s, now_ms, status);
-    None
+    (!stale(s.unix_ms, now_ms)).then(|| RenameRow {
+        sender: s.name.clone(),
+        request: rename_for(status),
+        dante_name: s.dante_name.clone(),
+        plan: s.rename_plan.clone(),
+        rename: s.rename.clone(),
+    })
 }
 
 /// The rename file beside the status file `status` (its [`SUFFIX`] made
 /// [`rename::RENAME_SUFFIX`]; dsend's `far::rename_path` of the same state
 /// file).
 pub fn rename_for(status: &Path) -> PathBuf {
-    let _ = status;
-    PathBuf::new()
+    let name = status
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stem = name.strip_suffix(SUFFIX).unwrap_or(&name);
+    status.with_file_name(format!("{stem}{}", rename::RENAME_SUFFIX))
 }
 
 /// The line of a status file that cannot be read, named by `file` (its

@@ -184,8 +184,10 @@ pub fn run() -> Result<(), String> {
             if crate::panel_win::visible() {
                 crate::panel_win::feed(tray.content(&sign_in()), devices);
             }
+            crate::panel_win::rename::feed(tray.far());
         } else if !crate::settings_win::dialog_message(&msg)
             && !crate::panel_win::dialog_message(&msg)
+            && !crate::panel_win::rename::dialog_message(&msg)
         {
             // SAFETY: a message GetMessageW filled.
             unsafe {
