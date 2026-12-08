@@ -271,6 +271,7 @@ fn the_status_json_carries_every_field() {
             "overflows": 7,
             "unix_ms": 1_765_000_000_123u64,
             "dante_name": "nb-bridge",
+            "volume": {"db": -12.0, "muted": false},
             "picker": { "outputs": [], "output": 0 },
         })
     );
