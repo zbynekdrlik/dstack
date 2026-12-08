@@ -349,6 +349,7 @@ fn start_far_on(
 ) -> Result<Started, String> {
     let (host, port) = cli::bridge_parts(bridge)?;
     let waiting = |what: &str| write_waiting(name, bridge, status, what);
+    let to = bridge_addr(host, port, || waiting("the bridge's name"));
     let bind = match &o.place {
         Some(p) => {
             let found = dstack::daemon::wait_for_interface(p, dstack::host::interfaces, |d| {
@@ -358,15 +359,17 @@ fn start_far_on(
             IpAddr::V4(found.ip)
         }
         None => {
-            let ip = dstack::daemon::wait_for_route(dstack::host::default_route, |d| {
-                waiting("the default route");
-                std::thread::sleep(d);
-            })?;
+            let ip = dstack::daemon::wait_for_route(
+                || far::route_for(to),
+                |d| {
+                    waiting("the default route");
+                    std::thread::sleep(d);
+                },
+            )?;
             tracing::info!(%ip, "dsend: no --ip or --iface, so the far stream goes from the default route's address");
             IpAddr::V4(ip)
         }
     };
-    let to = bridge_addr(host, port, || waiting("the bridge's name"));
     let opened = open(first.device, first.failed, |_, _| Ok(()))?;
     tracing::info!(output = %first.output, "dsend: the output captured");
     let far = Far::start(
@@ -591,7 +594,7 @@ impl Session {
                 // Looked up only once the address is gone.
                 let found = match (held, &f.place) {
                     (true, _) => None,
-                    (false, None) => dstack::host::default_route()?,
+                    (false, None) => far::route_for(f.to)?,
                     (false, Some(p)) => dstack::daemon::find_interface(p, &addrs)?.map(|a| a.ip),
                 };
                 Ok(far::rebind_to(from, held, found))

@@ -197,6 +197,13 @@ impl<F> Next<F> {
     }
 }
 
+/// The address the far stream to `bridge` goes from when no `--ip` or
+/// `--iface` names one (`None` while there is no route).
+pub fn route_for(bridge: SocketAddr) -> Result<Option<Ipv4Addr>, String> {
+    let _ = bridge;
+    dstack::host::default_route()
+}
+
 /// The first IPv4 address of `found` (a looked-up `--bridge`): the stream
 /// is sent from an IPv4 address, so an IPv6 one cannot be reached.
 pub fn first_v4(found: impl IntoIterator<Item = SocketAddr>) -> Option<SocketAddr> {
