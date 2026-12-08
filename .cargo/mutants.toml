@@ -77,6 +77,9 @@ exclude_globs = [
   "crates/dsend/src/run.rs",
   "crates/dsend/src/audio.rs",
   "crates/dsend/src/session.rs",
+  # The far run's glue, split from session.rs (dstack #543): the same
+  # Windows-only binary glue; its decisions are dsend::far's.
+  "crates/dsend/src/session/**",
   # The captured output's volume read (dstack #543): IAudioEndpointVolume
   # glue, Windows only; its decisions are dsend::volume's (gain, Follow,
   # push_scaled: each tested with a fake endpoint).
