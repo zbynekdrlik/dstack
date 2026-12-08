@@ -27,7 +27,8 @@
 //! NAME (the bridge to the sender, dstack #543: the Dante name of the
 //! bridge's device for this sender, which dtray shows), [`NAME_HEAD`]
 //! bytes and the name: 0..4 magic, 4 version, 5 [`KIND_NAME`], 6 the
-//! name's length in bytes (1 to [`MAX_NAME`]), 7 0, then the name, UTF-8.
+//! name's length in bytes (1 to [`MAX_NAME`]), 7 0 (a reader ignores it),
+//! then the name, UTF-8.
 //! A sender before it refuses the kind ([`WireError::Malformed`]) and
 //! ignores it.
 

@@ -281,3 +281,17 @@ fn the_log_names_what_windows_applies() {
     );
     assert_eq!(g.get(), 1.0);
 }
+
+/// dstack #543 (review): a capture opened on a muted or attenuated output
+/// starts at its gain, never ramped down from full level.
+#[test]
+fn a_ramp_starts_at_the_gain_read_before_the_capture() {
+    let fifo = Fifo::new(2, 16);
+    let mut muted = Ramp::at(0.0);
+    push_scaled(&fifo, &packet(4), 2, f64::from, 0.0, &mut muted);
+    assert_eq!(all(&fifo), [0.0; 8]);
+    let mut half = Ramp::at(0.5);
+    push_scaled(&fifo, &packet(4), 2, f64::from, 0.5, &mut half);
+    let got = all(&fifo);
+    assert_eq!(&got[..4], [f64::from(0.8f32) * 0.5; 4]);
+}

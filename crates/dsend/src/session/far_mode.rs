@@ -108,8 +108,14 @@ fn start_far_on(
     };
     // A pick dtray left for an earlier run chose from that run's list.
     let pick = far::pick_path(state);
-    if let Err(e) = far::remove_status(&pick) {
-        tracing::warn!(file = %pick.display(), "dsend: an old output pick from dtray: {e}");
+    match far::take_pick(&pick) {
+        Ok(None) => {}
+        Ok(Some(old)) => {
+            tracing::info!(pick = %old.trim(), "dsend: dtray's output pick from an earlier run dropped");
+        }
+        Err(e) => {
+            tracing::warn!(file = %pick.display(), "dsend: an old output pick from dtray: {e}");
+        }
     }
     let opened = open(first.device, first.failed, |_, _| Ok(()))?;
     tracing::info!(output = %first.output, "dsend: the output captured");
@@ -225,15 +231,13 @@ impl Session {
         let Sink::Far(f) = &mut self.sink else {
             return;
         };
-        let heard = f.far.dante_name();
-        if heard.is_some() && heard != f.dante_name {
+        if let Some(was) = far::name_heard(&mut f.dante_name, f.far.dante_name()) {
             tracing::info!(
-                name = heard.as_deref().unwrap_or("-"),
-                was = f.dante_name.as_deref().unwrap_or("-"),
+                name = f.dante_name.as_deref().unwrap_or("-"),
+                was = was.as_deref().unwrap_or("-"),
                 bridge = %f.to,
                 "dsend: the far bridge names this sender on Dante"
             );
-            f.dante_name = heard;
         }
     }
 

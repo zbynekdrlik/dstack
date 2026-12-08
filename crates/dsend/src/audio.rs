@@ -110,7 +110,9 @@ fn capture<T: SizedSample + Send + 'static>(
 where
     f32: FromSample<T>,
 {
-    let mut ramp = Ramp::default();
+    // The first packet at the gain read before the stream (no ramp from
+    // full level on a muted output).
+    let mut ramp = Ramp::at(gain.get());
     let channels = usize::from(config.channels());
     let rate = config.sample_rate();
     let frames = capture_buffer_frames(rate);

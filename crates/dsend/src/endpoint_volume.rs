@@ -15,7 +15,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use cpal::traits::DeviceTrait;
@@ -81,18 +80,17 @@ fn open(id: &str) -> Result<Wasapi, String> {
     }
 }
 
-/// A running read of one output's volume: dropping it stops the thread.
+/// A running read of one output's volume: dropping it tells the thread to
+/// end at its next look and never waits for it (a COM call held by a hung
+/// driver must not hold dsend's main thread, which drops a capture when it
+/// switches or reopens the output). The thread holds only the gain.
 pub struct Watch {
     stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
     }
 }
 
@@ -117,18 +115,13 @@ pub fn watch(device: &cpal::Device, gain: &Arc<Gain>) -> Option<Watch> {
             .name("dsend-volume".into())
             .spawn(move || run(&id, &gain, &stop, &ready))
     };
-    let thread = match thread {
-        Ok(t) => t,
-        Err(e) => {
-            tracing::warn!("dsend: the captured output's volume is not followed (its thread: {e})");
-            return None;
-        }
-    };
+    // The handle is dropped: the thread is detached (see `Watch`).
+    if let Err(e) = thread {
+        tracing::warn!("dsend: the captured output's volume is not followed (its thread: {e})");
+        return None;
+    }
     let _ = first.recv_timeout(FIRST_WAIT);
-    Some(Watch {
-        stop,
-        thread: Some(thread),
-    })
+    Some(Watch { stop })
 }
 
 /// The thread: COM in, the output's volume opened, read every [`LOOK`]

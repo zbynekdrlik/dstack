@@ -381,3 +381,17 @@ fn the_name_goes_to_the_sender_once_a_second() {
     assert_eq!(name_due(&mut last, t + 1, Some(b)), None);
     assert_eq!(last, Some((t, b)));
 }
+
+/// dstack #543 (review): the name goes only while a stream is there,
+/// never to a sender that left.
+#[test]
+fn a_stream_is_there_only_once_its_audio_came() {
+    let s = shared();
+    assert!(!s.streaming());
+    let from = SocketAddr::new(sender(), 40_000);
+    assert_eq!(
+        s.on_datagram(0, &audio(0, 48_000), from, sender()),
+        Taken::Audio
+    );
+    assert!(s.streaming());
+}

@@ -249,8 +249,7 @@ fn the_status_json_carries_every_field() {
             "overflows": 7,
             "unix_ms": 1_765_000_000_123u64,
             "dante_name": "nb-bridge",
-            "outputs": [],
-            "output": 0,
+            "picker": { "outputs": [], "output": 0 },
         })
     );
     // The picker's list, by the names a status shows; while the start
@@ -263,17 +262,20 @@ fn the_status_json_carries_every_field() {
     };
     let v: serde_json::Value = serde_json::from_str(&status_json(&with)).unwrap();
     assert_eq!(
-        v["outputs"],
+        v["picker"]["outputs"],
         serde_json::json!(["Speakers (Realtek)", "Speakers (dsend)"])
     );
-    assert_eq!(v["output"], 1);
+    assert_eq!(v["picker"]["output"], 1);
+    // The captured output's name stays beside it.
+    assert_eq!(v["output"], "Speakers (Realtek)");
     let waiting = FarView {
         outputs: &[],
         current: None,
         ..view()
     };
     let v: serde_json::Value = serde_json::from_str(&status_json(&waiting)).unwrap();
-    assert_eq!(v["output"], serde_json::Value::Null);
+    assert_eq!(v["picker"]["output"], serde_json::Value::Null);
+    assert_eq!(v["picker"]["outputs"], serde_json::json!([]));
     let none = FarView {
         to: None,
         from: None,
@@ -336,9 +338,36 @@ fn a_pick_is_taken_once() {
     );
     assert!(!path.exists(), "taken: removed");
     assert_eq!(take_pick(&path).unwrap(), None);
+    // A take that was cut short (its file left): the next pick is taken
+    // over it, and the left one alone is no pick.
+    let taking = taking_path(&path);
+    assert_eq!(taking, dir.path().join("nb-dsend.far.pick.taking"));
+    std::fs::write(&taking, "output 0 old").unwrap();
+    assert_eq!(take_pick(&path).unwrap(), None);
+    std::fs::write(&path, "output 1 new").unwrap();
+    assert_eq!(take_pick(&path).unwrap().as_deref(), Some("output 1 new"));
+    assert!(!taking.exists() && !path.exists());
     // A folder in its place cannot be read: an error, never a pick.
     std::fs::create_dir(&path).unwrap();
     assert!(take_pick(&path).is_err());
+}
+
+/// dstack #543: the bridge's Dante name is logged when it first comes and
+/// when it changes, never while it stays or is not heard.
+#[test]
+fn a_new_dante_name_replaces_the_shown_one() {
+    let mut shown = None;
+    assert_eq!(name_heard(&mut shown, None), None);
+    assert_eq!(name_heard(&mut shown, Some("a".into())), Some(None));
+    assert_eq!(shown.as_deref(), Some("a"));
+    assert_eq!(name_heard(&mut shown, Some("a".into())), None);
+    assert_eq!(name_heard(&mut shown, None), None);
+    assert_eq!(shown.as_deref(), Some("a"), "not heard: kept");
+    assert_eq!(
+        name_heard(&mut shown, Some("b".into())),
+        Some(Some("a".to_string()))
+    );
+    assert_eq!(shown.as_deref(), Some("b"));
 }
 
 #[test]

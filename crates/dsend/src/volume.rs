@@ -98,6 +98,15 @@ impl Default for Ramp {
     }
 }
 
+impl Ramp {
+    /// A capture's ramp that starts at the gain read before its first
+    /// packet (a muted output's first packet is silence, never a ramp down
+    /// from full level).
+    pub fn at(gain: f32) -> Ramp {
+        Ramp { applied: gain }
+    }
+}
+
 /// Writes the interleaved `data` of `channels` channels into `fifo`, as
 /// [`crate::capture::push_interleaved`] does, each sample times the gain:
 /// `target` on every frame when `ramp` ended on it, else a line from
@@ -116,13 +125,7 @@ pub fn push_scaled<T: Copy>(
     };
     let (from, end) = (f64::from(ramp.applied), f64::from(target));
     let step = (end - from) / frames as f64;
-    let at = |f: usize| {
-        if ramp.applied == target {
-            end
-        } else {
-            from + step * (f + 1) as f64
-        }
-    };
+    let at = |f: usize| from + step * (f + 1) as f64;
     let written = fifo.push_with(frames, |f, c| {
         if c < channels {
             to(data[f * channels + c]) * at(f)
@@ -194,14 +197,13 @@ impl Follow {
         let level = match ep.level() {
             Ok(l) => l,
             Err(e) => {
-                if self.error.as_deref() == Some(e.as_str()) {
+                if !crate::far::warn_new(&mut self.error, Some(&e)) {
                     return None;
                 }
                 let text = format!(
                     "the captured output's volume could not be read: {e} (the gain stays {:.2})",
                     gain.get()
                 );
-                self.error = Some(e);
                 return Some(Note { warn: true, text });
             }
         };

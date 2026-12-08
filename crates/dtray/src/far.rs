@@ -8,7 +8,7 @@
 //!
 //! - [`parse`]: the file's keys dtray shows (`name`, `bridge`, `line`,
 //!   `state`, `unix_ms`, `dante_name`: the bridge's Dante name for the
-//!   sender; `sender.far.json` beside this file is the
+//!   sender; `picker`: its Output picker, dstack #543; `sender.far.json` beside this file is the
 //!   fixture dsend's own test writes the same keys as).
 //! - [`shown`]: the line and its colour: the sender's `state` (`ok`
 //!   green, `warn` orange), red when the file is older than [`STALE_MS`]
@@ -112,8 +112,19 @@ pub fn parse(text: &str) -> Option<Sender> {
         dante_name: text_of("dante_name")
             .map(model::app_flat)
             .filter(|n| !n.trim().is_empty()),
-        output: panel::output_part(&v).filter(|o| !o.choices.is_empty()),
+        output: obj.get("picker").and_then(picker),
     })
+}
+
+/// A far status's `picker` (the shape of an app status's part) as the
+/// panel's picker: none when it lists no output; dsend CAPTURES the output
+/// it names, so the row says so.
+fn picker(part: &Value) -> Option<OutputRow> {
+    let mut row = panel::output_part(part).filter(|o| !o.choices.is_empty())?;
+    if let Some(rest) = row.plays.strip_prefix("Plays on:") {
+        row.plays = format!("Captures:{rest}");
+    }
+    Some(row)
 }
 
 /// A far sender's line in the menu (its part cut to
@@ -212,7 +223,9 @@ pub fn write_pick(path: &Path, words: &str) -> std::io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     std::fs::write(&tmp, words)?;
-    std::fs::rename(&tmp, path)
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// The warning for dsend's state folder that could not be read with `e`;

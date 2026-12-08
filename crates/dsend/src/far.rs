@@ -407,9 +407,11 @@ pub fn line(v: &FarView<'_>) -> String {
 /// `name`, `bridge`, `to`, `from`, `output`, `in_rate`, `capturing`,
 /// `state` ([`state`]), `line` ([`short_line`]), `stream`, `streams`, the
 /// counts, `overflows`, `unix_ms`, `dante_name` (the bridge's name for
-/// this sender, null before it sent one, dstack #543), and the picker's
-/// `outputs` (by the names a status shows) and `output` (the one captured,
-/// null while the start waits).
+/// this sender, null before it sent one, dstack #543), and `picker`
+/// (dtray's Output picker, the shape of an app status's part: `outputs`
+/// by the names a status shows, `output` the index of the one captured,
+/// null while the start waits; `output` beside it stays the captured
+/// output's name).
 pub fn status_json(v: &FarView<'_>) -> String {
     let c = &v.counts;
     let addr = |a: Option<SocketAddr>| a.map(|a| a.to_string());
@@ -434,8 +436,10 @@ pub fn status_json(v: &FarView<'_>) -> String {
         "overflows": v.overflows,
         "unix_ms": v.unix_ms,
         "dante_name": v.dante_name,
-        "outputs": v.outputs.iter().map(|o| status_name(o)).collect::<Vec<_>>(),
-        "output": v.current,
+        "picker": {
+            "outputs": v.outputs.iter().map(|o| status_name(o)).collect::<Vec<_>>(),
+            "output": v.current,
+        },
     })
     .to_string()
 }
@@ -454,13 +458,37 @@ pub fn pick_path(state: &Path) -> PathBuf {
 
 /// The pick at `path`, read and removed (`None` when there is none).
 pub fn take_pick(path: &Path) -> io::Result<Option<String>> {
-    let words = match std::fs::read_to_string(path) {
-        Ok(w) => w,
+    // Renamed first, then read: a pick dtray writes meanwhile lands as a
+    // new file for the next take, never removed unread.
+    let taking = taking_path(path);
+    match std::fs::rename(path, &taking) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
-    };
-    std::fs::remove_file(path)?;
-    Ok(Some(words))
+        Ok(()) => {}
+    }
+    let words = std::fs::read_to_string(&taking);
+    // A file left here is renamed over by the next take: no error of its
+    // own (the pick read is applied either way).
+    let _ = std::fs::remove_file(&taking);
+    words.map(Some)
+}
+
+/// Where [`take_pick`] moves a pick before it reads it: `<path>.taking`.
+pub fn taking_path(path: &Path) -> PathBuf {
+    let mut name = OsString::from(path.as_os_str());
+    name.push(".taking");
+    PathBuf::from(name)
+}
+
+/// The bridge's Dante name `heard` against the one the status shows
+/// (`shown`): when it is a new one it becomes `shown`, and the one it
+/// replaced comes back (`Some(None)` for the first) for the log; `None`
+/// when nothing new was heard (dstack #543).
+pub fn name_heard(shown: &mut Option<String>, heard: Option<String>) -> Option<Option<String>> {
+    if heard.is_none() || heard == *shown {
+        return None;
+    }
+    Some(std::mem::replace(shown, heard))
 }
 
 /// The output dtray's pick `words` (`output <n> <name>`, the app

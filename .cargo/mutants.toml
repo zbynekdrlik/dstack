@@ -52,6 +52,9 @@ exclude_globs = [
   # it shows are dtray::panel's (place, rows, scroll_to: each tested), and
   # it is run by hand on Windows.
   "crates/dtray/src/panel_win.rs",
+  # Its pick glue, split from it (dstack #543): the decision is
+  # panel::shown_selection (tested).
+  "crates/dtray/src/panel_win/**",
   # dlisten's binary glue (dstack #139): the output device (cpal), the
   # running session (dlink, the network), the OS calls (autostart, the
   # console) and main need a sound card or the process; their decisions

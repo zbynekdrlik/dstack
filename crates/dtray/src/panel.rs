@@ -291,6 +291,26 @@ pub fn shape(rows: &[Row]) -> Vec<(String, Option<Vec<String>>)> {
         .collect()
 }
 
+/// How long the panel shows a pick the app does not report yet, ms: a far
+/// dsend takes its pick at its next wake (1 s) and dtray reads its status
+/// at its next tick (1 s), so without it each tick would put the picker
+/// back on the old output meanwhile (dstack #543).
+pub const PICK_HOLD_MS: u64 = 3_000;
+
+/// The picker's item to show: the one the app reports (`reported`), or the
+/// one picked (`pending`: its item and how many ms ago) while the app does
+/// not report it yet, for up to [`PICK_HOLD_MS`]; and whether that pick is
+/// still waited for.
+pub fn shown_selection(
+    reported: Option<usize>,
+    pending: Option<(usize, u64)>,
+) -> (Option<usize>, bool) {
+    match pending {
+        Some((item, ms)) if reported != Some(item) && ms < PICK_HOLD_MS => (Some(item), true),
+        _ => (reported, false),
+    }
+}
+
 /// A colour's word in the row's title.
 pub fn colour_word(c: Colour) -> &'static str {
     match c {

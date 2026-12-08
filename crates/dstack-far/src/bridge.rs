@@ -351,6 +351,12 @@ impl Shared {
         Some(to)
     }
 
+    /// Whether a far stream is there (started and not idle): the bridge's
+    /// name goes to its sender only then (dstack #543).
+    fn streaming(&self) -> bool {
+        lock(&self.far).rate().is_some()
+    }
+
     /// A release woke `late_ns` past its due time.
     fn released(&self, late_ns: i64) {
         let us = (late_ns.max(0) / 1_000) as u64;

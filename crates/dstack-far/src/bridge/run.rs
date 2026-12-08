@@ -244,6 +244,7 @@ fn read_stream(
             }
         }
         if let Some(to) = name_due(&mut name_sent, now(), reply)
+            && shared.streaming()
             && let Some(name) = device_name()
         {
             wire::write_name(&mut named, &name);

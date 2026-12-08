@@ -499,3 +499,23 @@ fn a_far_sender_s_row_picks_through_its_file() {
         )
     );
 }
+
+/// dstack #543 (review): a pick stays shown until the app reports it (a
+/// far dsend's takes up to ~2 s), never longer than the hold.
+#[test]
+fn a_pick_stays_shown_until_the_app_reports_it() {
+    assert_eq!(shown_selection(Some(0), None), (Some(0), false));
+    assert_eq!(shown_selection(None, None), (None, false));
+    assert_eq!(shown_selection(Some(0), Some((1, 0))), (Some(1), true));
+    assert_eq!(
+        shown_selection(Some(0), Some((1, PICK_HOLD_MS - 1))),
+        (Some(1), true)
+    );
+    assert_eq!(
+        shown_selection(Some(0), Some((1, PICK_HOLD_MS))),
+        (Some(0), false),
+        "the hold is over: what the app reports"
+    );
+    assert_eq!(shown_selection(Some(1), Some((1, 10))), (Some(1), false));
+    assert_eq!(shown_selection(None, Some((2, 10))), (Some(2), true));
+}

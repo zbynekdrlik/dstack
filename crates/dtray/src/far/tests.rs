@@ -68,7 +68,7 @@ fn picker() -> OutputRow {
         checked,
     };
     OutputRow {
-        plays: "Plays on: Speakers (Realtek(R) Audio)".into(),
+        plays: "Captures: Speakers (Realtek(R) Audio)".into(),
         warning: None,
         choices: vec![
             choice(0, "Speakers (Realtek(R) Audio)", true),
@@ -86,8 +86,11 @@ fn a_running_sender_offers_its_outputs() {
     assert_eq!(shown(&s, WRITTEN).output, Some(picker()));
     assert_eq!(shown(&s, WRITTEN + STALE_MS + 1).output, None);
     // A status that lists no outputs (a start still waiting): no picker.
-    let waiting = parse(r#"{"name": "a", "unix_ms": 7, "outputs": []}"#).unwrap();
+    let waiting = parse(r#"{"name": "a", "unix_ms": 7, "picker": {"outputs": []}}"#).unwrap();
     assert_eq!(waiting.output, None);
+    // A list beside the picker is not the picker's.
+    let loose = parse(r#"{"name": "a", "unix_ms": 7, "outputs": ["x"], "output": 0}"#).unwrap();
+    assert_eq!(loose.output, None);
     let none = parse(r#"{"name": "a", "unix_ms": 7}"#).unwrap();
     assert_eq!(none.output, None);
 }
@@ -113,6 +116,12 @@ fn the_pick_file_sits_beside_the_status() {
         .collect();
     assert_eq!(names, ["nb-dsend.far.pick"]);
     assert!(write_pick(&dir.path().join("no/such/x.far.pick"), "output 0").is_err());
+    // A rename that fails (a folder in the pick's place) leaves no tmp.
+    let held = dir.path().join("held.far.pick");
+    std::fs::create_dir(&held).unwrap();
+    std::fs::write(held.join("x"), "x").unwrap();
+    assert!(write_pick(&held, "output 0").is_err());
+    assert!(!dir.path().join("held.far.pick.tmp").exists());
 }
 
 #[test]
