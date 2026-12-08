@@ -246,18 +246,26 @@ fn a_switch_is_saved_then_handed_to_the_manager_and_moves_no_latency() {
 
     // Asked again (a resend of the request): unchanged, nothing written.
     std::fs::remove_file(device.lock().unwrap().cfg.state_file.clone()).unwrap();
-    let again = switch(
-        &links,
-        &device,
-        &manager,
-        &ask(1, Some("STREAM-SND")),
-        asker(),
-    )
-    .unwrap();
+    let mut again = None;
+    let log = crate::test_log::capture_at(tracing::Level::INFO, || {
+        again = switch(
+            &links,
+            &device,
+            &manager,
+            &ask(1, Some("STREAM-SND")),
+            asker(),
+        );
+    });
+    let again = again.unwrap();
     assert_eq!(
         (again.outcome, again.linked, again.links_total),
         (Outcome::Unchanged, true, 1)
     );
+    assert!(
+        log.contains("changed nothing") && log.contains("state=on"),
+        "{log}"
+    );
+    assert!(!log.contains("WARN") && !log.contains("refused"), "{log}");
     assert_eq!(file_of(&device), "", "an unchanged link writes no file");
 
     let off = switch(
@@ -315,6 +323,10 @@ fn a_switch_that_cannot_be_saved_is_undone_and_refused() {
         );
     });
     assert!(log.contains("could not be saved"), "{log}");
+    assert!(
+        !log.contains("WARN") && !log.contains("switched over"),
+        "{log}"
+    );
     assert!(device.lock().unwrap().state.resend_from.is_empty());
     assert!(!manager.lock().unwrap().resend_from("stream-snd"));
 }
