@@ -197,7 +197,8 @@ impl Ends {
     }
 }
 
-/// The path on the box's real clocks (the real-time case).
+/// The path on the box's real clocks (the real-time case), in dlink's
+/// timing profile (set for the process here, as a dlink start does).
 pub(crate) fn path() -> Path {
     path_on(false, false)
 }
@@ -214,6 +215,19 @@ fn path_on(simulated: bool, pulled: bool) -> Path {
     let config = config(dir.path());
     let cfg = config.device().expect("the soak's config");
     let buffer: AppBuffer = config.bridge_buffer().expect("an app buffer");
+    // On the box's real clocks the process runs dlink's timing profile, as
+    // a dlink start sets it (`host::prepare_on`; dstack #567): the pump's
+    // priority and wait read it. Left at the default (low latency), the
+    // pump on Windows spun every wait whole at a raised priority, yielding
+    // each turn, and held the app's thread off its CPU about a clock tick.
+    if !simulated {
+        assert!(
+            dstack::clock::set_profile(cfg.timing),
+            "the process runs the {:?} profile, the device asks {:?}",
+            dstack::clock::profile(),
+            cfg.timing
+        );
+    }
     let timing = Timing::of(&cfg);
     assert_eq!(timing.block, BLOCK);
     assert_eq!(timing.margin, to_samples(W_NS, DEVICE_RATE));

@@ -24,6 +24,17 @@
 //! the pump and the app are the simulated gate's (its drift cases); here
 //! they would only hide the player behind the runner's clock.
 //!
+//! The process runs dlink's timing profile (`Normal`), set by the harness
+//! as a dlink start sets it (dstack #567): on Windows the pump at
+//! THREAD_PRIORITY_HIGHEST (in MMCSS where it raises the thread), waiting
+//! on the high-resolution timer.
+//! Up to v0.6.269 the case ran the default low-latency profile, whose pump
+//! on Windows spins every wait whole and yields its CPU each turn; on
+//! windows-2025 that failed the case three times in 6.-8.12.2026 with the
+//! app's thread not run for about one 15.6 ms clock tick between its depth
+//! read and its write (`VERDICT RUNNER`), never on Linux, whose wait never
+//! spins.
+//!
 //! Not in the release gate (no `gate_` name, and its own binary, so the
 //! simulated cases never load the box under it): on a shared runner the
 //! test thread's wakes are the runner's load. So it judges what the player
@@ -314,11 +325,15 @@ fn one_minute_in_real_time() {
     let restarts = view.rebootstraps - view0.rebootstraps;
     let late_ticks = ticks.iter().filter(|t| t.late >= LATE_TICK).count();
     let tx_gaps = ticks.iter().filter(|t| t.gap).count();
+    // The profile and wait that ran (dstack #567): a failure names the
+    // shape it judged.
     println!(
         "real time: {} ticks, {late_ticks} late >= {LATE_TICK:?}, {tx_gaps} TX gaps, \
-         {restarts} pump restarts, tx_ppm {:.2}, {last:?}",
+         {restarts} pump restarts, tx_ppm {:.2}, profile {:?} wait {:?}, {last:?}",
         ticks.len(),
-        last.tx_ppm
+        last.tx_ppm,
+        dstack::clock::profile(),
+        dstack::clock::wait_mode()
     );
     // Which thread lost the audio, for every loss the rules below refuse
     // (dstack #339): printed with any failure.
