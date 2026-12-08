@@ -111,28 +111,36 @@ dsend sends what Windows plays to Dante by capturing an output's loopback. On a 
 
 ## dsend in far mode on a notebook (dstack #543, #553)
 
-A notebook with no Dante leg (Wi-Fi) sends with `dsend --bridge <host:port>` to a far bridge that dcontroller hosts on a wired PC (marek-nb's runs on companion-snv). A deployment is four parts, each needed (field, marek-nb, 7.12.2026):
+A notebook with no Dante leg (Wi-Fi) sends with `dsend --bridge <host:port>` to a far bridge that dcontroller hosts on a wired PC (marek-nb's runs on companion-snv). dcontroller makes the bridge for the notebook's name and gives its `host:port`.
 
-- **dtray beside it** (`dtray.exe` and `dtray-cli.exe`, `dtray-cli --autostart on`): the far line (`<host>-dsend: far to <bridge>; <output> (<rate>) ...`) is the only place the user sees what dsend does. A dsend without dtray is not deployed.
+**The setup is one script** (since v0.6.264), run once as the logged-on user, no elevation, from Windows PowerShell; a re-run updates (or repairs) the same way:
+
+```powershell
+Invoke-WebRequest -UseBasicParsing https://github.com/zbynekdrlik/dstack/releases/latest/download/dsend-far-setup.ps1 -OutFile $env:TEMP\dsend-far-setup.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File $env:TEMP\dsend-far-setup.ps1 -Bridge <host:port> [-Output <name>]
+```
+
+The release's copy installs that release (its own tag); `-Tag vX.Y.Z` names another, and the repo's copy (`tools/windows/dsend-far-setup.ps1`) needs it. `-Output` names the Windows output to capture (part of its name, as dsend's `--output`); without it dsend captures its own output when installed, else the system's default. The script exits 0 when dtray's far line of the PC shows a dsend that sends, 1 when a step failed or the line shows none, stopped or waiting (the setup stays in place; dsend's log is `%LOCALAPPDATA%\dstack\dsend\<HOST>-dsend.log`). It never touches the bridge. Its steps, each needed (field, marek-nb 7.12.2026 and zbynek-nb 8.12.2026), are what a deployment is:
+
+- **The binaries of one tag, checked:** `dsend`, `dtray` and `dtray-cli` from the release with their `.sha256`, each hash checked and the downloaded `dtray-cli --version` naming the tag, before anything running is touched; then the `dsend-far` task, the dsend running from the folder and every dtray (the PC's one tray: an older copy elsewhere, e.g. `C:\dstack`, is replaced) are stopped and the three go into `%LOCALAPPDATA%\Programs\dstack` under their plain names (`dtray-cli --autostart` looks for `dtray.exe` beside it).
+- **dtray beside it** (`dtray-cli --autostart on`, then dtray started in the session): the far line (`<host>-dsend: far to <bridge>; <output> (<rate>) ...`) is the only place the user sees what dsend does. A dsend without dtray is not deployed.
 - **dsend's default state folder:** never `--state` elsewhere. dtray reads the far status (`<name>.far.json`) only in `%LOCALAPPDATA%\dstack\dsend\`.
-- **dsend's own output**, installed as in the section above and renamed "Dante" (Sound settings' rename, or the endpoint's `PKEY_Device_DeviceDesc`), so Windows lists "Dante (dsend)". Set it as Windows' default output, and run dsend with `--output dsend`. Then nothing plays from the notebook, and picking its speakers plays locally only. A real speaker's loopback plays twice (the notebook and Dante). Muting that speaker silences its loopback too, and a VB-Audio Matrix VAIO endpoint's loopback is silence as well (both read -126 dBFS at the bridge).
-- **Started at logon in the user's session** (a scheduled task, the logged-on user, `Interactive`): WASAPI loopback needs the user's audio session.
-- **On battery too** (#543, marek-nb 7.12.2026): Task Scheduler's defaults are `DisallowStartIfOnBatteries=True` and `StopIfGoingOnBatteries=True`, so a notebook that goes on battery stops the task's dsend (last result `0x8007042B`) and never starts it there. Register every `dsend-far*` task, and any task that starts dtray (a one-shot start in the user's session after a remote install; the HKCU Run entry of `dtray-cli --autostart on` has no battery condition), with these settings; the main `dsend-far` task also restarts on failure:
+- **The address it sends from** is the one the notebook sends to the bridge from (since v0.6.264), so a bridge reached over a VPN (Tailscale) gets the VPN's address with no `--ip`: before, dsend bound the default route's address (Wi-Fi) and the bridge, which accepts only its configured sender address, got nothing (zbynek-nb, 8.12.2026). The bind follows a lost address only (another Wi-Fi, a new lease); a route that moves while the address is still there is a WARN in dsend's log (`the route to the bridge now leaves from ...`), never a move, so a dsend started before the VPN was up stays on the Wi-Fi address until it is restarted. Name the address with `--ip` (or `--iface`) only when the bridge expects another.
+- **The captured output:** dsend's own output (drivers/dsend-audio, installed as in the section above), which Windows lists as "Speakers (dsend)": keep its name "dsend", never rename it (owner, 8.12.2026). Set it as Windows' default output; dsend captures it with no `--output` (its fallback prefers the output named "dsend"). Then nothing plays from the notebook, and picking its speakers plays locally only. A real speaker's loopback plays twice (the notebook and Dante). Muting that speaker silences its loopback too, and a VB-Audio Matrix VAIO endpoint's loopback is silence as well (both read -126 dBFS at the bridge). Without dsend's output dsend captures the default output; when Windows marks none (cpal 0.18 marked none on any Windows PC up to v0.6.263: `no default output (name one with --output)` and dsend exited), it captures the first listed one and logs a WARN naming it.
+- **Started at logon in the user's session** (the `dsend-far` task, the logged-on user, `Interactive`): WASAPI loopback needs the user's audio session. The task runs `dsend.exe` itself, never through `cmd /c`: dsend has no console of its own, a cmd wrapper opens a console window, and closing it ends dsend with `0xC000013A` (zbynek-nb, 8.12.2026).
+- **A dsend that ends comes back within a minute:** Task Scheduler's restart-on-failure covers only a start that failed, never an action that ran and ended (the `0xC000013A` above was not restarted). So the task has a second trigger, a watchdog repeating every minute with no end, and `MultipleInstances IgnoreNew`: while dsend runs the watchdog starts nothing; once it ended, the next minute starts it again (the shape of lan-selfheal's task, #312). To stop it for good: `Disable-ScheduledTask dsend-far`, then stop the process.
+- **On battery too** (#543, marek-nb 7.12.2026): Task Scheduler's defaults are `DisallowStartIfOnBatteries=True` and `StopIfGoingOnBatteries=True`, so a notebook that goes on battery stops the task's dsend (last result `0x8007042B`) and never starts it there. The task is registered with `-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0`, and restarts a failed start every minute (`-RestartCount 999 -RestartInterval 1 min`). The HKCU Run entry of `dtray-cli --autostart on` has no battery condition; a hand-made task that starts dtray needs the same battery settings.
 
-  ```powershell
-  # every other dsend-far* task and a dtray start task
-  $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0
-  # the main dsend-far task: the same, and a restart on failure every minute
-  $main = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0 -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
-  Register-ScheduledTask dsend-far -Action $action -Trigger $trigger -Principal $principal -Settings $main
-  # an existing task: Set-ScheduledTask dsend-far -Settings $main
-  ```
+The script reads the task back and refuses (disables it, exit 1) one of another shape. By hand:
 
-  Read it back (expected `False`, `False`, `999`):
+```powershell
+$t = Get-ScheduledTask dsend-far
+$t.Actions | select Execute,Arguments
+$t.Triggers | select @{n='class';e={$_.CimClass.CimClassName}},@{n='every';e={$_.Repetition.Interval}}
+$t.Settings | select DisallowStartIfOnBatteries,StopIfGoingOnBatteries,ExecutionTimeLimit,MultipleInstances,RestartCount,RestartInterval
+```
 
-  ```powershell
-  (Get-ScheduledTask dsend-far).Settings | select DisallowStartIfOnBatteries,StopIfGoingOnBatteries,RestartCount
-  ```
+Expected: `<folder>\dsend.exe --bridge <host:port>`; `MSFT_TaskLogonTrigger` and a time trigger every `PT1M`; `False`, `False`, `PT0S`, `IgnoreNew`, `999`, `PT1M`.
 
 The bridge's Dante side runs at the network's rate, 96 kHz, by default since v0.6.257. Before it, it ran at 48 kHz and could not be subscribed to a 96 kHz receiver.
 
