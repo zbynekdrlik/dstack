@@ -96,6 +96,9 @@ jobs:
       - name: NIC standard checker tests (dstack #465)
         shell: powershell
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\windows\tests\nic-standard-check.Tests.ps1
+      - name: Far-notebook setup tests (dstack #543)
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\windows\tests\dsend-far-setup.Tests.ps1
 
   linux-tools:
     # The generic Dante-leg nftables ruleset (tools/linux, dstack #264), loaded
