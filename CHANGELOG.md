@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.6.264
+## 0.6.266
+
+- **The generic Dante-leg filter lets TCP in to dsync's status port 8898 through (#264, dsync#179).** dsync's node watch on dev1 reads `/status` on TCP 8898 of every node; on a PC with only its Dante leg the filter refused it (Windows: the "dstack Dante leg: TCP in" Block rule beats dsync's own Allow rule). Inbound only: TCP out to 8898 stays blocked (the reply to an inbound read belongs to that connection: `established` on Linux, the stateful firewall on Windows). Every other rule is unchanged.
+  - **Linux** (`tools/linux/dante-leg.nft`): a new set `inbound_tcp = { 8898 }`, accepted in chain `in` only; reload the file (`nft -D dante_leg=<iface> -f ...`) to take it.
+  - **Windows** (`tools/windows/dante-leg.ps1`): the TCP in rule blocks local `1-21, 23-8091, 8093-8897, 8899-65535` (was `..., 8093-65535`); the group keeps its 10 rules. **An installed PC fails `-Mode check` until it reinstalls** (`dante-leg.ps1 -InterfaceAlias <Dante adapter>`): its TCP in rule's port list differs. songplayer's environment gate (songplayer#322) expects exactly the group's rules, so its PCs reinstall too.
+- **No latency change** for any dlink app (no library code changed). Nobody has anything to port.
 
 - **New: a dstack receiver asks its linked flows' lost packets again (#524, the receiver's half; owner approval of 8.12.2026: A with a fixed +10 ms reserve).** A dlink RX device on the `normal` profile whose link to a source device is on asks that source (a dstack device serving resends, v0.6.261) for each packet of the flow it missed, and plays the resent copy when it comes before the packet's playout point. Nothing changes for a link that is off, and every link is off by default.
   - **The switch is the receiver's state:** a new state-file key `resend_from = ["<source device>", ...]` (names in lower case) turns the links on; a state with every link off writes no key, so its file is byte for byte as before. It is read at the device's start, on the `normal` profile only (a `low_latency` device never asks; a state naming links there is a WARN and every link stays off). **An older dstack refuses a state file holding the key** (`deny_unknown_fields`): remove the `resend_from` line before a downgrade. There is no runtime switch yet (dcontroller's line on #524); set the key while the device is stopped.
