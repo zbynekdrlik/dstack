@@ -124,6 +124,9 @@ pub struct Media {
     pub who: Arc<crate::arc::who::Record>,
     /// The leg's NIC load the status shows (dstack #425).
     pub leg_load: crate::host::leg_load::Shown,
+    /// A resend link is on (dstack #524, the state's `resend_from` on the
+    /// `normal` profile): the resend endpoint asks as well as serves.
+    asks_resends: bool,
 }
 
 /// One RX channel's state ([`Media::rx_channels`]).
@@ -198,6 +201,8 @@ impl Media {
         let mut manager = Manager::new(cfg, &device.state.name, ip, rx.ports()?);
         manager.load(&device.state.subscriptions);
         manager.changed();
+        let resend_from = resend_links(cfg.timing, &device.state.resend_from);
+        manager.set_resend_from(resend_from);
         Ok(Media {
             ip,
             clock: clock.ptp,
@@ -218,6 +223,7 @@ impl Media {
             bridge: Arc::default(),
             who: Arc::default(),
             leg_load: crate::host::leg_load::Shown::default(),
+            asks_resends: !resend_from.is_empty(),
         })
     }
 
@@ -480,10 +486,13 @@ impl Media {
         }
     }
 
-    /// Hands `m`'s plans and routes to the RX thread.
+    /// Hands `m`'s plans and routes to the RX thread, and the flows'
+    /// resend targets to the resend endpoint and the ring writer (dstack
+    /// #524; nothing is made while every link is off).
     fn publish(&self, m: &Manager) {
         self.rx.publish(|slot| m.rx_plan(slot), |rx| m.rx_route(rx));
         self.rx.set_device_latency(m.latency_ns());
+        self.rx.publish_resend(|slot| m.resend_target(slot));
     }
 
     /// One round of the checks at the media clock's now (none while the
@@ -522,7 +531,7 @@ impl Media {
             Ok(rx) => Ok(Threads {
                 tx,
                 rx,
-                resend: start_resend(&self.tx),
+                resend: start_resend(&self.tx, self.asks_resends.then_some(&self.rx)),
             }),
             Err(e) => {
                 self.tx.stop();
@@ -538,21 +547,39 @@ impl Media {
 /// bound (a WARN: the device runs on, its flows unchanged, and a receiver
 /// that asks reads it as not supported). Glue: the decision is
 /// [`crate::device::ports::resend_serving`].
-fn start_resend(tx: &Arc<TxShared>) -> Option<crate::resend::ResendServer> {
+fn start_resend(
+    tx: &Arc<TxShared>,
+    asks: Option<&Arc<RxShared>>,
+) -> Option<crate::resend::ResendServer> {
     let cfg = &tx.cfg;
-    let port = match crate::device::ports::resend_serving(
+    let serving = crate::device::ports::resend_serving(
         cfg.resend_serve,
         cfg.timing,
         cfg.resend_port,
         cfg.arc_port,
-    ) {
-        Ok(port) => port,
-        Err(why) => {
-            info!(why, "resend server: off (dstack #524)");
-            return None;
+    );
+    if let Err(why) = serving {
+        info!(why, "resend server: off (dstack #524)");
+    }
+    // dstack #524: a receiver with a link on asks from the same port.
+    let port = match (serving, asks) {
+        (Ok(port), _) => port,
+        (Err(_), Some(_)) => {
+            let Some(port) = crate::device::ports::resend_port(cfg.resend_port, cfg.arc_port)
+            else {
+                warn!(
+                    "resend: a link is on but the device has no resend port (no slot, no \
+                     resend_port): nothing is asked (dstack #524)"
+                );
+                return None;
+            };
+            port
         }
+        (Err(_), None) => return None,
     };
-    match crate::resend::ResendServer::start(Arc::clone(tx), tx.ip(), port) {
+    let serve = serving.is_ok();
+    let rx = asks.map(Arc::clone);
+    match crate::resend::ResendServer::start_with(Arc::clone(tx), rx, tx.ip(), port, serve) {
         Ok(server) => Some(server),
         Err(error) => {
             warn!(
@@ -1027,3 +1054,22 @@ fn tx_binds_first(rx_port_base: Option<u16>, tx_port_base: Option<u16>) -> bool 
 mod test_hooks;
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// The resend links a device uses (dstack #524): its state's
+/// `resend_from` on the `normal` timing profile; none on `low_latency`
+/// (its paths never ask, rule 5 of the design), with a WARN when the state
+/// names some. Logged at start.
+pub(crate) fn resend_links(timing: crate::device::TimingProfile, links: &[String]) -> &[String] {
+    if links.is_empty() {
+        return links;
+    }
+    if timing == crate::device::TimingProfile::LowLatency {
+        warn!(
+            links = ?links,
+            "resend: the state names links, but a low_latency device never asks: every link off (dstack #524)"
+        );
+        return &[];
+    }
+    info!(links = ?links, "resend: links on, lost packets of their flows are asked again (dstack #524)");
+    links
+}

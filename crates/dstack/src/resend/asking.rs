@@ -76,9 +76,11 @@ pub struct AskCounts {
     pub too_late: u64,
     /// NACK datagrams sent.
     pub nacks: u64,
-    /// NACK sends that failed (or would have waited).
+    /// NACK and HELLO sends that failed (or would have waited).
     pub nack_errors: u64,
-    /// Resent packets dropped: the queue to the writer was full.
+    /// Resent packets not used: the queue to the writer was full, or the
+    /// packet did not read as its flow's (another format, another time
+    /// base, the slot's flow gone).
     pub dropped: u64,
     /// HELLOs sent.
     pub hellos: u64,

@@ -234,6 +234,10 @@ struct Flow {
     /// Asked for channels that receive a coarser multicast flow (dstack
     /// #297): they move to it once it delivers, never before.
     upgrade: bool,
+    /// The transmitter's resend address while this flow's resend link is
+    /// on and it passed the first check (dstack #524,
+    /// [`Manager::resend_target`]); `None` otherwise.
+    resend: Option<SocketAddrV4>,
 }
 
 impl Flow {
@@ -368,6 +372,9 @@ pub struct Manager {
     /// no free TX flow slot (dstack #297; at most `coarse::MAX_KEPT`, kept
     /// while the manager lives).
     multicast_kept: BTreeSet<SocketAddrV4>,
+    /// The source devices (lower case) whose flows are asked again when
+    /// lost (dstack #524, [`Manager::set_resend_from`]).
+    resend_from: BTreeSet<String>,
     /// The device config sets `arc_rx_fpp`: it opts in to its own unicast
     /// flow over a coarser multicast flow (dstack #297); left out, every
     /// multicast flow that carries a channel is preferred, as before.
@@ -446,6 +453,7 @@ impl Manager {
             fpp_floor: BTreeMap::new(),
             abandoned: Vec::new(),
             multicast_kept: BTreeSet::new(),
+            resend_from: BTreeSet::new(),
             own_unicast: cfg.arc_rx_fpp.is_some(),
             reported: vec![None; n],
             port_only: crate::media::rx::GROUP_BOUND_TO_PORT,
@@ -537,7 +545,70 @@ impl Manager {
         }
         self.upgrade(resolver, now, packets, &mut out);
         self.prune(now);
+        self.check_resend(resolver);
         out
+    }
+
+    /// The source devices whose flows this receiver asks again when lost
+    /// (dstack #524, the state's `resend_from`): their names, any case.
+    /// Every other link is off. A flow's link takes effect at the next
+    /// [`Manager::tick`].
+    pub fn set_resend_from(&mut self, names: &[String]) {
+        self.resend_from = names.iter().map(|n| n.to_ascii_lowercase()).collect();
+    }
+
+    /// Whether the link to source device `device` (any case) is on.
+    pub fn resend_from(&self, device: &str) -> bool {
+        self.resend_from.contains(&device.to_ascii_lowercase())
+    }
+
+    /// Each unicast flow whose link is on is checked again (dstack #524,
+    /// the first check): its transmitter's resend address while the
+    /// resolver finds its ARC record carrying `dstack_vers` with the
+    /// flow's source address ([`Resolver::resend_port`]), else none. Only
+    /// a linked flow asks the resolver, so with every link off nothing new
+    /// is queried. A change is logged.
+    fn check_resend(&mut self, resolver: &dyn Resolver) {
+        for (slot, f) in self.flows.iter_mut().enumerate() {
+            let Some(f) = f.as_mut() else {
+                continue;
+            };
+            let linked = f.group.is_none() && self.resend_from.contains(&f.device);
+            let ip = *f.to.ip();
+            let now = linked
+                .then(|| resolver.resend_port(&f.name, ip))
+                .flatten()
+                .map(|port| SocketAddrV4::new(ip, port));
+            if now == f.resend {
+                continue;
+            }
+            match now {
+                Some(to) => tracing::info!(
+                    slot = slot + 1,
+                    device = %f.name,
+                    resend = %to,
+                    "resend: the source's ARC record carries dstack_vers; asking it for a lease (dstack #524)"
+                ),
+                None if linked => tracing::info!(
+                    slot = slot + 1,
+                    device = %f.name,
+                    "resend: no fresh ARC record with dstack_vers at the flow's source address; no resends (dstack #524)"
+                ),
+                None => tracing::info!(
+                    slot = slot + 1,
+                    device = %f.name,
+                    "resend: the link is off now (dstack #524)"
+                ),
+            }
+            f.resend = now;
+        }
+    }
+
+    /// Where flow slot `slot`'s lost packets are asked again (dstack
+    /// #524): its transmitter's resend address while the link is on and
+    /// the first check holds ([`Manager::tick`]); `None` otherwise.
+    pub fn resend_target(&self, slot: usize) -> Option<SocketAddrV4> {
+        self.flows.get(slot)?.as_ref()?.resend
     }
 
     /// The answer to the request of `flow`, at `now`. A grant for a request

@@ -57,13 +57,13 @@ fn a_granted_welcome_from_the_target_makes_the_lease_live() {
     let from = SocketAddr::V4(target());
     assert_eq!(
         c.welcome(S, from, &welcome(Status::Granted, 29801), &ports()),
-        Some((1, State::Granted))
+        Some((1, Some(State::Granted)))
     );
     assert_eq!(c.until(1), 4 * S);
     // A renewal changes no state, and moves the lease.
     assert_eq!(
         c.welcome(2 * S, from, &welcome(Status::Granted, 29801), &ports()),
-        None
+        Some((1, None))
     );
     assert_eq!(c.until(1), 5 * S);
     assert_eq!(c.resend_slot(5 * S - 1, from, 29801, &ports()), Some(1));
@@ -100,7 +100,7 @@ fn a_refusal_keeps_its_reason_and_no_lease() {
         c.welcome(S, from, &welcome(Status::Granted, 29800), &ports());
         assert_eq!(
             c.welcome(2 * S, from, &welcome(status, 29800), &ports()),
-            Some((0, State::Refused(status)))
+            Some((0, Some(State::Refused(status))))
         );
         assert_eq!(c.until(0), 0);
         assert_eq!(c.resend_slot(2 * S, from, 29800, &ports()), None);
@@ -121,7 +121,7 @@ fn no_welcome_within_a_lease_time_is_silent_once() {
     let from = SocketAddr::V4(target());
     assert_eq!(
         c.welcome(9 * S, from, &welcome(Status::Granted, 29800), &ports()),
-        Some((0, State::Granted))
+        Some((0, Some(State::Granted)))
     );
 }
 

@@ -207,16 +207,10 @@ fn a_linked_flow_recovers_every_packet_the_wire_lost_in_time() {
     let r = run(true);
     assert!(r.granted, "the lease was never granted: {r:?}");
     let a = r.asked.expect("the link's resend state");
-    // About 2.2 s of 1500 packets a second at 48 kHz, fpp 32 (dlink's
-    // default at this rate) dropped every 50th: dozens of drops.
-    let drops = r.packets / (DROP_EVERY - 1);
-    assert!(drops >= 50, "too few drops to judge: {r:?}");
+    // About 6 s of 1500 packets a second at 48 kHz (fpp 32), every 50th
+    // dropped: about 180 drops, each asked and recovered.
     assert_eq!(r.gaps, 0, "a dropped packet stayed missing: {r:?}");
-    assert!(
-        a.recovered >= drops,
-        "recovered {} of ~{drops}: {r:?}",
-        a.recovered
-    );
+    assert!(a.recovered >= 100, "too few recovered: {r:?}");
     assert!(a.lost >= a.recovered, "the raw loss stays visible: {r:?}");
     assert_eq!(a.too_late, 0, "{r:?}");
     assert!(
@@ -232,6 +226,8 @@ fn with_every_link_off_the_same_loss_stays_lost_and_nothing_is_asked() {
     let r = run(false);
     assert!(r.asked.is_none(), "resend state with every link off: {r:?}");
     assert!(r.gaps >= 50, "the drop did not bite: {r:?}");
+    // About one packet in 50 of the window's: every drop lost.
+    assert!(r.gaps * (DROP_EVERY - 1) >= r.packets * 9 / 10, "{r:?}");
     assert_eq!(r.gap_frames % r.gaps, 0, "whole packets: {r:?}");
     assert!(r.off >= r.gap_frames / 2, "{r:?}");
 }

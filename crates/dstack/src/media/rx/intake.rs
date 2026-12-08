@@ -87,6 +87,9 @@ use crate::clock;
 use crate::media::packet;
 use crate::media::ring::Ring;
 use crate::media::tx::{MAX_CHANNELS, ns_of};
+use crate::resend::asking::{AskStats, send_now};
+use crate::resend::asks::{GRACE_NS, RETRY_NS, packets};
+use crate::resend::wire;
 use crate::wire::MAX_DATAGRAM;
 
 mod shape;
@@ -132,6 +135,9 @@ pub struct Intake {
     datagrams: usize,
     /// The last pump drain's shape (dstack #526, [`Intake::shape`]).
     shape: DrainShape,
+    /// A NACK's datagram (dstack #524, [`Intake::ask`]): made once at
+    /// its largest, so a NACK never allocates.
+    nack: Vec<u8>,
 }
 
 /// A packet placed by a read: its first frame and its wake delay (the
@@ -160,6 +166,7 @@ impl Intake {
             seen: Box::new([Seen::default(); PUMP_DRAIN]),
             datagrams: 0,
             shape: DrainShape::default(),
+            nack: Vec::with_capacity(MAX_DATAGRAM),
         }
     }
 
@@ -258,7 +265,11 @@ impl Intake {
         }
         shape.datagrams = u64::try_from(self.datagrams).unwrap_or(u64::MAX);
         self.shape = shape;
+        // dstack #524: a resend fills its hole before the hole is judged
+        // lost, and what is still open is asked once it is judged.
+        self.take_resends(now_ns);
         self.expire(now_ns);
+        self.ask(now_ns, mono);
         self.shared.handles.ack(moves);
         emptied
     }
@@ -313,7 +324,10 @@ impl Intake {
         }
         // Holes behind the playout are lost before and after the reads: a
         // packet for a hole the pump already read is late, no reorder.
+        // dstack #524: the resends first, the asks after.
+        self.take_resends(now_ns);
         self.expire(now_ns);
+        self.ask(now_ns, at.1);
         self.shared.handles.ack(moves);
         left
     }
@@ -350,6 +364,8 @@ impl Intake {
                     lane.end = None;
                     lane.restart = false;
                     lane.read_at = None;
+                    lane.asks.clear();
+                    lane.fpp = 0;
                     if let Some(stats) = shared.lanes.get(slot) {
                         stats.source.store(0, Ordering::Relaxed);
                         stats.heard.store(0, Ordering::Release);
@@ -440,6 +456,8 @@ impl Intake {
         let since = now_ns
             .zip(lane.read_at.filter(|&(_, s)| s == socket))
             .map(|(n, (t, _))| n.saturating_sub(t));
+        // dstack #524: the test's wire loss, read once a read.
+        let drop_every = shared.test_drop_every.load(Ordering::Relaxed);
         let mut placed = 0;
         let mut done = false;
         let mut emptied = false;
@@ -473,6 +491,9 @@ impl Intake {
             };
             if lane.plan.src != Some(*from.ip()) {
                 count(&stats.stray);
+                continue;
+            }
+            if shared.test_drops(drop_every) {
                 continue;
             }
             let nslots = usize::from(lane.plan.nslots);
@@ -543,6 +564,208 @@ impl Intake {
         lane.read_at = now_ns.filter(|_| emptied).map(|t| (t, socket));
         done
     }
+}
+
+impl Intake {
+    /// dstack #524: places each resent packet the endpoint queued
+    /// ([`crate::resend::asking::Asking::pop`]) at PTP time `now_ns`
+    /// ([`place_resent`]), and counts it; `None` (the clock not ready)
+    /// leaves them queued. Nothing with every link off (no shared state).
+    /// No allocation, no lock, no log.
+    fn take_resends(&mut self, now_ns: Option<u64>) {
+        let Intake {
+            shared,
+            lanes,
+            buf,
+            frames,
+            gap,
+            ..
+        } = self;
+        let (Some(asking), Some(ns)) = (shared.resend.get(), now_ns) else {
+            return;
+        };
+        let rate = shared.rate;
+        let now = clock::to_samples(ns, rate);
+        while let Some((slot, len)) = asking.pop(&mut buf[..]) {
+            let (Some(lane), Some(stats)) = (lanes.get_mut(slot), shared.lanes.get(slot)) else {
+                continue;
+            };
+            let step = reads_apart(lane.plan.block, *gap);
+            let s = asking.stats(slot);
+            let resent = Resend {
+                packet: &buf[..len],
+                rate,
+                now,
+                step,
+            };
+            let counter = match place_resent(lane, stats, &shared.rings, frames, resent) {
+                Resent::Recovered => &s.recovered,
+                Resent::Duplicate => &s.duplicated,
+                Resent::TooLate => &s.too_late,
+                Resent::Unusable => &s.dropped,
+            };
+            AskStats::add(counter, 1);
+        }
+    }
+
+    /// dstack #524: at PTP time `now_ns` and the RX clock `mono`, each
+    /// flow whose resend link is live (a target that is its own source,
+    /// unicast, with a lease at `mono`) follows its open holes' asks
+    /// ([`crate::resend::asks::Asks::follow`]) and sends the due ones as
+    /// one NACK to its target from the endpoint's socket, never waiting
+    /// ([`crate::resend::asking::send_now`]); any other flow's asks are
+    /// forgotten. No allocation, no lock, no log.
+    fn ask(&mut self, now_ns: Option<u64>, mono: u64) {
+        let Intake {
+            shared,
+            lanes,
+            gap,
+            nack,
+            ..
+        } = self;
+        let Some(asking) = shared.resend.get() else {
+            return;
+        };
+        let (Some(ns), Some(socket)) = (now_ns, asking.socket()) else {
+            return;
+        };
+        let rate = shared.rate;
+        let now = clock::to_samples(ns, rate);
+        let grace = samples_of(GRACE_NS, rate);
+        let retry = samples_of(RETRY_NS, rate);
+        for (slot, lane) in lanes.iter_mut().enumerate() {
+            let live = asking.target(slot).filter(|t| {
+                lane.plan.group.is_none()
+                    && lane.plan.src == Some(*t.ip())
+                    && asking.live(slot, mono)
+            });
+            let Some(to) = live else {
+                if !lane.asks.is_clear() {
+                    lane.asks.clear();
+                }
+                continue;
+            };
+            let limit = u64::from(lane.plan.latency) + reads_apart(lane.plan.block, *gap);
+            lane.asks.follow(
+                lane.holes.open_holes(),
+                now,
+                grace,
+                now.saturating_sub(limit),
+            );
+            let fpp = u64::from(lane.fpp);
+            if fpp == 0 {
+                continue;
+            }
+            let mut due = [(0u64, 0u64); wire::MAX_RANGES];
+            let d = lane.asks.due(now, retry, fpp, &mut due);
+            if d.ranges == 0 {
+                continue;
+            }
+            let mut ranges = [wire::Range {
+                secs: 0,
+                sub: 0,
+                count: 0,
+            }; wire::MAX_RANGES];
+            for (r, &(start, end)) in ranges.iter_mut().zip(&due[..d.ranges]) {
+                let (secs, sub) = clock::stamp(start, rate);
+                let count = u16::try_from(packets(end - start, fpp)).unwrap_or(u16::MAX);
+                *r = wire::Range { secs, sub, count };
+            }
+            let port = shared.slot_ports.get(slot).copied().unwrap_or(0);
+            wire::write_nack(nack, port, &ranges[..d.ranges]);
+            let s = asking.stats(slot);
+            let sent = send_now(socket, nack, to).is_ok();
+            AskStats::add(if sent { &s.nacks } else { &s.nack_errors }, 1);
+            AskStats::add(&s.asked, d.packets);
+            AskStats::add(&s.lost, d.first);
+        }
+    }
+}
+
+/// `ns` in samples at `rate`, rounded down.
+fn samples_of(ns: u64, rate: u32) -> u64 {
+    ns.saturating_mul(u64::from(rate)) / 1_000_000_000
+}
+
+/// What a resent packet did ([`place_resent`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Resent {
+    /// It filled (part of) an open hole in time: written into the rings.
+    Recovered,
+    /// In time, it filled nothing (the original came, or a resend did);
+    /// or it came late for a hole never asked and given up.
+    Duplicate,
+    /// It came after its asked hole was given up behind the playout point.
+    TooLate,
+    /// Not the flow's: a multicast or empty slot, a packet that does not
+    /// read as its format, another time base's.
+    Unusable,
+}
+
+/// One resent packet to place ([`place_resent`]): its bytes, the device's
+/// rate, the PTP now (samples) and the reader's step past the playout
+/// point ([`reads_apart`]).
+#[derive(Debug, Clone, Copy)]
+struct Resend<'a> {
+    packet: &'a [u8],
+    rate: u32,
+    now: u64,
+    step: u64,
+}
+
+/// A resent packet of `lane`'s flow (dstack #524): in time and filling an
+/// open hole, its samples go into the rings routed to its slots and the
+/// hole is filled; it never counts as a flow packet (no `packets`, `late`,
+/// ages, reorder or source), so what the flow socket shows is unchanged.
+/// Late, it is too late for an asked hole given up, else a duplicate. No
+/// allocation, no lock, no log.
+fn place_resent(
+    lane: &mut Lane,
+    stats: &RxStats,
+    rings: &[Ring],
+    frames: &mut [[i32; FRAMES_MAX]; MAX_CHANNELS],
+    r: Resend<'_>,
+) -> Resent {
+    if lane.plan.src.is_none() || lane.plan.group.is_some() {
+        return Resent::Unusable;
+    }
+    let nslots = usize::from(lane.plan.nslots);
+    let header = packet::read_header(r.packet);
+    let read = (nslots <= MAX_CHANNELS)
+        .then(|| {
+            packet::read_frames(r.packet, nslots, usize::from(lane.plan.bps), |f, s, v| {
+                frames[s][f] = v;
+            })
+            .ok()
+        })
+        .flatten();
+    let (Some((secs, sub)), Some(nframes @ 1..)) = (header, read) else {
+        return Resent::Unusable;
+    };
+    let pos = clock::from_stamp(secs, sub, r.rate, r.now);
+    if holes::apart(pos, r.now) {
+        return Resent::Unusable;
+    }
+    if r.now.saturating_sub(pos) > u64::from(lane.plan.latency) + r.step {
+        return if lane.asks.given_up(pos) {
+            Resent::TooLate
+        } else {
+            Resent::Duplicate
+        };
+    }
+    let (filled, lost) = lane.holes.fill(pos, pos.saturating_add(nframes as u64));
+    count_lost(stats, lost);
+    if !filled {
+        return Resent::Duplicate;
+    }
+    for &(s, rx) in &lane.targets {
+        if s < nslots
+            && let Some(ring) = rings.get(rx)
+        {
+            ring.write_at(pos, &frames[s][..nframes]);
+        }
+    }
+    Resent::Recovered
 }
 
 /// The reader's step, samples: how far past a flow's playout point it may
@@ -708,6 +931,8 @@ fn place(p: PlaceArgs<'_>) -> Option<u64> {
         if lane.end != was {
             lane.end_mono = mono;
         }
+        // dstack #524: a NACK counts its holes' packets by this.
+        lane.fpp = u16::try_from(nframes).unwrap_or(u16::MAX);
         placed
     };
     if placed.out_of_order {

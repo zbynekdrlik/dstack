@@ -140,15 +140,15 @@ impl Client {
     }
 
     /// A WELCOME `w` from `from` at `now` (module doc): the slot it answers
-    /// and its state when it changed; `None` for a WELCOME of no target of
-    /// ours, or one that changed nothing (a renewal).
+    /// and its new state (`None` when it changed nothing: a renewal);
+    /// `None` for a WELCOME of no target of ours.
     pub fn welcome(
         &mut self,
         now: u64,
         from: SocketAddr,
         w: &Welcome,
         ports: &[u16],
-    ) -> Option<(usize, State)> {
+    ) -> Option<(usize, Option<State>)> {
         let slot = self.slot_of(from, w.flow_port, ports)?;
         let link = &mut self.links[slot];
         let state = match w.status {
@@ -162,10 +162,10 @@ impl Client {
             }
         };
         if link.state == Some(state) {
-            return None;
+            return Some((slot, None));
         }
         link.state = Some(state);
-        Some((slot, state))
+        Some((slot, Some(state)))
     }
 
     /// The live lease's end of slot `slot` (0: none).

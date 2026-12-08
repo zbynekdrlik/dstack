@@ -84,6 +84,12 @@ impl Asks {
         *self = Asks::default();
     }
 
+    /// Whether it holds no ask and no hole given up (a clear costs
+    /// nothing then).
+    pub fn is_clear(&self) -> bool {
+        self.len == 0 && self.given == 0
+    }
+
     /// The open asks, as `(start, end)`.
     pub fn open(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
         self.asks[..self.len].iter().map(|a| (a.start, a.end))

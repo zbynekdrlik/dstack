@@ -186,6 +186,7 @@ impl Manager {
             heard: None,
             packets: packets[slot],
             upgrade: false,
+            resend: None,
         });
         if let Some(at) = at {
             self.route(rx, id, at);
@@ -288,6 +289,7 @@ impl Manager {
             heard: None,
             packets: packets[slot],
             upgrade,
+            resend: None,
         });
         // A flow for channels on a multicast flow takes them once it
         // delivers ([`Manager::promote`]).

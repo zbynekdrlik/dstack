@@ -255,7 +255,14 @@ fn a_test_drop_loses_every_nth_packet_before_it_counts() {
     let mut r = rig();
     r.s.drop_flow_packets(3);
     let seen = P0 + 32 * 7;
-    r.send(&[0, 1, 2, 3, 4, 5], seen);
+    for k in 0..6 {
+        r.t.send_to(&packet_at(P0 + 32 * k, 1, 32), slot_addr(&r.s, 0))
+            .unwrap();
+    }
+    // A dropped packet counts nowhere: wait for the four kept.
+    pump(&mut r.rx, 0, 4, Some(ns_of(seen, RATE)), 0);
+    settle();
+    r.pass(seen);
     let c = r.s.lane(0);
     assert_eq!(c.packets, 4, "{c:?}");
     assert_eq!((r.ring(2).1, r.ring(5).1), (32, 32), "never written");
