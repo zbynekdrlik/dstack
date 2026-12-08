@@ -252,6 +252,7 @@ impl Asker {
         );
         for slot in 0..MAX_FLOWS {
             asking.set_lease(slot, client.target(slot), client.until(slot));
+            asking.set_state(slot, client.state(slot));
         }
         if self.line_at.elapsed() >= LINE_EVERY {
             self.line_at = Instant::now();
@@ -310,6 +311,7 @@ impl Asker {
             1,
         );
         asking.set_lease(slot, self.client.target(slot), self.client.until(slot));
+        asking.set_state(slot, self.client.state(slot));
         match changed {
             Some(State::Granted) => info!(
                 slot = slot + 1,

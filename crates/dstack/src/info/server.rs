@@ -61,6 +61,13 @@ pub struct Sources {
     /// Who changed the device's RX subscriptions ([`super::sub_changes`],
     /// dstack #533): the ARC server's record.
     pub who: Arc<Record>,
+    /// What the device can do with its resend links
+    /// ([`super::resend_links`], dstack #524).
+    pub resend: Arc<crate::resend::links::Links>,
+    /// The device whose state file holds the resend links: the switch
+    /// saves there ([`crate::resend::links::switch`]). `None` (a switch
+    /// unanswered) until the daemon gives it.
+    pub device: Option<Arc<Mutex<crate::device::Device>>>,
 }
 
 /// The channels' levels as meter bytes ([`crate::meter::level_of_peak`]),
@@ -116,6 +123,23 @@ impl Beat for Sources {
             self.clock.now_ns().is_some(),
             crate::clock::monotonic_ns(),
         ))
+    }
+    /// The device's resend links (dstack #524): every running device
+    /// states them, with none on.
+    fn resend_state(&self) -> Option<super::resend_links::ResendState> {
+        let m = self.manager.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(crate::resend::links::state_of(&self.resend, &m, &self.rx))
+    }
+
+    /// One link switched (dstack #524): only with the device's state file
+    /// to save it to.
+    fn resend_switch(
+        &self,
+        ask: &super::resend_links::SwitchAsk,
+        asker: Option<SocketAddrV4>,
+    ) -> Option<super::resend_links::Switched> {
+        let device = self.device.as_ref()?;
+        crate::resend::links::switch(&self.resend, device, &self.manager, ask, asker)
     }
 }
 
@@ -376,7 +400,11 @@ impl Served {
                     if reply.is_none() && never_answered(&buf[..n]) {
                         self.unanswered.record(Instant::now(), peer.ip(), &buf[..n]);
                     }
-                    let direct = direct_reply(mc, &mut self.bound, &buf[..n], ctx.beat.as_ref());
+                    let asker = match peer {
+                        std::net::SocketAddr::V4(a) => Some(a),
+                        std::net::SocketAddr::V6(_) => None,
+                    };
+                    let direct = direct_reply(mc, &mut self.bound, &buf[..n], ctx.beat.as_ref(), asker);
                     if let (Some(p), std::net::SocketAddr::V4(asker)) = (direct, peer) {
                         send_direct(sock, &p, asker).await;
                     }
@@ -500,15 +528,19 @@ impl Served {
 }
 
 /// What the manager relays to its members for `datagram` from `peer`: a
-/// bridge-figures, clock-figures or subscription-changes request with its
-/// sender
+/// bridge-figures, clock-figures, subscription-changes or resend-links
+/// request with its sender
 /// ([`share::Msg::Ask`]), so the member's reply can go back to it alone;
 /// anything else as it came ([`share::Msg::Request`]).
 pub(super) fn relay_of(datagram: &[u8], peer: std::net::SocketAddr) -> share::Msg {
     let direct = super::parse_request(datagram).is_some_and(|r| {
         matches!(
             r.kind,
-            super::Kind::BridgeFigures | super::Kind::ClockFigures | super::Kind::SubChanges
+            super::Kind::BridgeFigures
+                | super::Kind::ClockFigures
+                | super::Kind::SubChanges
+                | super::Kind::ResendState
+                | super::Kind::ResendSwitch
         )
     });
     match peer {
@@ -518,18 +550,25 @@ pub(super) fn relay_of(datagram: &[u8], peer: std::net::SocketAddr) -> share::Ms
 }
 
 /// The reply for the asker alone to a dstack-own request in `datagram`
-/// (bridge figures, then clock figures, then subscription changes: each
-/// answers its own kind only),
-/// within `bound`; `None` for any other datagram.
+/// from `asker` (bridge figures, then clock figures, then subscription
+/// changes, then the resend links' state and switch: each answers its own
+/// kind only), within `bound`; `None` for any other datagram.
 fn direct_reply(
     mc: &mut InfoBuilder,
     bound: &mut Limit,
     datagram: &[u8],
     beat: &dyn Beat,
+    asker: Option<SocketAddrV4>,
 ) -> Option<Vec<u8>> {
     mc.bridge_within(bound, Instant::now(), datagram, beat.bridge())
         .or_else(|| mc.clock_within(bound, Instant::now(), datagram, || beat.clock_figures()))
         .or_else(|| mc.sub_changes_within(bound, Instant::now(), datagram, beat.sub_changes()))
+        .or_else(|| mc.resend_state_within(bound, Instant::now(), datagram, || beat.resend_state()))
+        .or_else(|| {
+            mc.resend_switch_within(bound, Instant::now(), datagram, |ask| {
+                beat.resend_switch(ask, asker)
+            })
+        })
 }
 
 /// Sends a reply to the one asker `to` (a bridge-figures or clock-figures
@@ -635,7 +674,7 @@ pub async fn serve_member(
                     }
                     Some(share::Msg::Ask(asker, d)) if from == manager => {
                         requests.received(REQUEST_PORT, from.ip(), info_op(&d));
-                        direct_reply(&mut mc, &mut bound, &d, beat.as_ref())
+                        direct_reply(&mut mc, &mut bound, &d, beat.as_ref(), Some(asker))
                             .map(|p| share::Msg::SendTo(asker, p).encode())
                     }
                     _ => None,

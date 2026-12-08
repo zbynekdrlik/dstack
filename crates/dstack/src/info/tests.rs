@@ -16,6 +16,7 @@ use crate::wire::tests::Rng;
 mod bridge;
 mod clock_figures;
 mod conformance;
+mod resend_links;
 mod send_failures;
 mod sub_changes;
 mod unanswered;
@@ -998,6 +999,11 @@ fn the_records_come_once_the_clock_is_ready_and_each_beat_takes_its_own_second()
         stats: Arc::default(),
         bridge: Arc::default(),
         who: Arc::default(),
+        resend: Arc::new(crate::resend::links::Links::new(
+            crate::device::TimingProfile::Normal,
+            0,
+        )),
+        device: None,
     };
     // Not ready: no records, nothing taken, no clock stats.
     rings[2].write_at(5, &[i32::MAX / 10]);

@@ -40,6 +40,8 @@
 //! | `07 xx d5 b1 00 00 00 00` | `07 2a d5 b0 00 00 00 00` | dstack's own: a bridge device's figures, 192 bytes ([`bridge`], dstack #391, version 2 since #419), UNICAST to the asker, only from a device that holds them |
 //! | `07 xx d5 b3 00 00 00 00` | `07 2a d5 b2 00 00 00 00` | dstack's own: the device's clock figures, 66 bytes ([`clock_figures`], dstack #429), UNICAST to the asker |
 //! | `07 xx d5 b5 00 00 00 00` | `07 2a d5 b4 00 00 00 00` | dstack's own: who changed the device's RX subscriptions, a page of its record ([`sub_changes`], dstack #533), UNICAST to the asker |
+//! | `07 xx d5 b7 00 00 00 00` | `07 2a d5 b6 00 00 00 00` | dstack's own: the device's resend links, each slot's state and counters, a page by slot ([`resend_links`], dstack #524), UNICAST to the asker |
+//! | `07 xx d5 b9 00 00 00 00` | `07 2a d5 b8 00 00 00 00` | dstack's own: one resend link switched on or off by the device it names ([`resend_links`], dstack #524), UNICAST to the asker |
 //!
 //! Any other opcode gets no reply and is logged by its opcode; a datagram
 //! shorter than the header is dropped. As inferno, neither the start code
@@ -109,6 +111,7 @@ pub mod bridge;
 pub mod client;
 pub mod clock_figures;
 pub mod limit;
+pub mod resend_links;
 pub mod sendwatch;
 mod server;
 pub mod share;
@@ -307,6 +310,15 @@ pub enum Kind {
     /// ([`sub_changes`]), answered unicast to the asker
     /// ([`InfoBuilder::sub_changes_within`]), never to the info group.
     SubChanges,
+    /// dstack's own `d5 b7`: the device's resend links, their state and
+    /// counters ([`resend_links`], dstack #524), answered unicast to the
+    /// asker ([`InfoBuilder::resend_state_within`]), never to the info
+    /// group.
+    ResendState,
+    /// dstack's own `d5 b9`: one resend link switched on or off
+    /// ([`resend_links`], dstack #524), answered unicast to the asker
+    /// ([`InfoBuilder::resend_switch_within`]), never to the info group.
+    ResendSwitch,
     /// Anything else: no reply.
     Unknown,
     /// No request: the channel-change notification, sent unasked and
@@ -346,6 +358,8 @@ pub fn parse_request(datagram: &[u8]) -> Option<Request> {
         o if bridge::is_request(&o) => Kind::BridgeFigures,
         o if clock_figures::is_request(&o) => Kind::ClockFigures,
         o if sub_changes::is_request(&o) => Kind::SubChanges,
+        o if resend_links::is_state_request(&o) => Kind::ResendState,
+        o if resend_links::is_switch_request(&o) => Kind::ResendSwitch,
         _ => Kind::Unknown,
     };
     Some(Request { seq, opcode, kind })
@@ -578,6 +592,25 @@ pub trait Beat: Send + Sync {
     fn clock_figures(&self) -> Option<ClockFigures> {
         None
     }
+
+    /// The device's resend links, their state and counters, every listed
+    /// slot ([`resend_links`], dstack #524); `None` (no reply to a state
+    /// request) for a source that has none.
+    fn resend_state(&self) -> Option<resend_links::ResendState> {
+        None
+    }
+
+    /// Switches one resend link as `ask` says, for `asker` (logged)
+    /// ([`resend_links`], dstack #524); `None` (no reply) when `ask` names
+    /// another device or the source keeps no links.
+    fn resend_switch(
+        &self,
+        ask: &resend_links::SwitchAsk,
+        asker: Option<std::net::SocketAddrV4>,
+    ) -> Option<resend_links::Switched> {
+        let _ = (ask, asker);
+        None
+    }
 }
 
 /// Our clock as a PTP follower states it (the clock-stats reply): the
@@ -687,6 +720,12 @@ pub struct InfoBuilder {
     /// The subscription-changes replies sent
     /// ([`InfoBuilder::sub_changes_within`]), as `bridge_replies`.
     sub_changes_replies: u32,
+    /// The resend-links state replies sent
+    /// ([`InfoBuilder::resend_state_within`]), as `bridge_replies`.
+    resend_replies: u32,
+    /// The resend switch replies sent
+    /// ([`InfoBuilder::resend_switch_within`]), as `bridge_replies`.
+    switch_replies: u32,
 }
 
 impl InfoBuilder {
@@ -699,6 +738,8 @@ impl InfoBuilder {
             bridge_replies: 0,
             clock_replies: 0,
             sub_changes_replies: 0,
+            resend_replies: 0,
+            switch_replies: 0,
         }
     }
 
@@ -803,10 +844,15 @@ impl InfoBuilder {
                     None
                 }
             },
-            Kind::BridgeFigures | Kind::ClockFigures | Kind::SubChanges => {
+            Kind::BridgeFigures
+            | Kind::ClockFigures
+            | Kind::SubChanges
+            | Kind::ResendState
+            | Kind::ResendSwitch => {
                 // Never to the info group: [`InfoBuilder::bridge_within`],
-                // [`InfoBuilder::clock_within`] and
-                // [`InfoBuilder::sub_changes_within`] answer them unicast.
+                // [`InfoBuilder::clock_within`],
+                // [`InfoBuilder::sub_changes_within`] and the resend links'
+                // ([`resend_links`]) answer them unicast.
                 debug!(op = %opcode, seq = req.seq, "dstack figures asked: answered to the asker only");
                 None
             }
@@ -831,7 +877,11 @@ impl InfoBuilder {
         if let Some(req) = parse_request(datagram)
             && !matches!(
                 req.kind,
-                Kind::BridgeFigures | Kind::ClockFigures | Kind::SubChanges
+                Kind::BridgeFigures
+                    | Kind::ClockFigures
+                    | Kind::SubChanges
+                    | Kind::ResendState
+                    | Kind::ResendSwitch
             )
             && !limit.allow(now, req.kind)
         {

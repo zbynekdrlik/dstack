@@ -17,7 +17,7 @@ use dlink::{Block, Config, Map, Process, Rated};
 use dstack::clock::to_samples;
 use dstack::media::ring::Ring;
 use dstack::media::rx::RxShared;
-use dstack::media::tx::{TxFill, TxShared};
+use dstack::media::tx::{Scheduling, TxFill, TxShared};
 use dstack::peer::tone::ToneCheck;
 use dstack::stream::{Pump, PumpStats, Timing};
 
@@ -187,6 +187,9 @@ pub(crate) struct Ends {
     /// reads ([`Fifo::with_clock`], dstack #303), ns: set by a simulation
     /// before each event ([`simulated_path`]); unused on the real clock.
     pub(crate) app_ns: Arc<AtomicI64>,
+    /// The media threads' scheduling record (the pump's priority outcome,
+    /// dstack #567: what the profile gave the real thread).
+    pub(crate) scheduling: Arc<Scheduling>,
     pub(crate) _dir: tempfile::TempDir,
 }
 
@@ -197,7 +200,8 @@ impl Ends {
     }
 }
 
-/// The path on the box's real clocks (the real-time case).
+/// The path on the box's real clocks (the real-time case), in dlink's
+/// timing profile (set for the process here, as a dlink start does).
 pub(crate) fn path() -> Path {
     path_on(false, false)
 }
@@ -214,6 +218,23 @@ fn path_on(simulated: bool, pulled: bool) -> Path {
     let config = config(dir.path());
     let cfg = config.device().expect("the soak's config");
     let buffer: AppBuffer = config.bridge_buffer().expect("an app buffer");
+    // On the box's real clocks the process runs dlink's timing profile, as
+    // a dlink start sets it (`host::prepare_on`; dstack #567): the pump's
+    // priority and wait read it. Left at the default (low latency), the
+    // pump on Windows spun every wait whole at a raised priority, yielding
+    // each turn: a shape no dlink app runs, and the likely cause of the
+    // app thread's tick-long holds on windows-2025 (inferred, not A/B
+    // proven). The start's other process switches (the spin tail, the
+    // escape, the no-yield tail) are read only by a spun wait, which the
+    // normal profile never makes, so the profile alone is a dlink start's.
+    if !simulated {
+        assert!(
+            dstack::clock::set_profile(cfg.timing),
+            "the process runs the {:?} profile, the device asks {:?}",
+            dstack::clock::profile(),
+            cfg.timing
+        );
+    }
     let timing = Timing::of(&cfg);
     assert_eq!(timing.block, BLOCK);
     assert_eq!(timing.margin, to_samples(W_NS, DEVICE_RATE));
@@ -316,6 +337,7 @@ fn path_on(simulated: bool, pulled: bool) -> Path {
         max_lag: dstack::clock::latency_samples(cfg.advertised_latency_ns(), DEVICE_RATE),
     });
     let pump_stats = Arc::new(PumpStats::new(timing, DEVICE_RATE));
+    let scheduling = Arc::clone(tx_shared.scheduling());
     let pump = Pump::new(
         rated,
         Map {
@@ -344,6 +366,7 @@ fn path_on(simulated: bool, pulled: bool) -> Path {
             tx_tone_gaps,
             tx_tone_locked,
             app_ns,
+            scheduling,
             _dir: dir,
         },
     }

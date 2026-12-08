@@ -1,17 +1,22 @@
 # cargo-mutants: the PR gate in .github/workflows/ci.yml (`mutation`, only the
-# mutants in the PR's diff, sharded, 20 minutes a shard at most) and the full
-# sweep in .github/workflows/mutation-full.yml (on demand, never on a
-# schedule). Both run the unit tests and tests/hot_path.rs per mutant; the
-# whole-device tests (system_clock, loopback) bind the Dante ports and run in
-# the test job only, and tests/rtsan.rs needs the nightly sanitizer.
+# mutants in the PR's diff, one shard per 14 mutants, 20 minutes a shard at
+# most) and the full sweep in .github/workflows/mutation-full.yml (on demand,
+# never on a schedule). Both run the unit tests, tests/hot_path.rs and
+# tests/resample_timing.rs per mutant (where their crates are tested); the
+# whole-device tests (system_clock, loopback) bind the Dante ports
+# and run in the test job only, and tests/rtsan.rs needs the nightly sanitizer.
 profile = "mutants"
 test_tool = "nextest"
-additional_cargo_test_args = ["--lib", "--test", "hot_path", "--test", "resample_timing"]
-# CI passes --test-workspace=true: every mutant runs the whole workspace's
-# tests, so `--test hot_path` (dstack's) and `--test resample_timing`
-# (dstack-resample's timing test, its own binary) exist whichever package a diff
-# touches (a diff in dlink or dstack-resample alone failed the baseline
-# without it; cargo-mutants 25 reads no config key for it).
+# Which packages' tests run per mutant, and which targets, come from
+# scripts/mutation_plan.py (dstack #568), passed on the command line: the
+# mutated packages and every workspace package that depends on one
+# (`--test-package`), and `--lib` plus `--test hot_path` (dstack's) and
+# `--test resample_timing` (dstack-resample's) only where those packages are
+# tested, as `--cargo-arg` so the build phase builds only what runs (this
+# file's additional_cargo_test_args reached the test phase only, and every
+# mutant linked all 52 integration tests). Config args are appended to every
+# run, so none here: a `--test X` with no X among the tested packages fails
+# cargo, and every mutant then counts CAUGHT (#325).
 # Windows-only code: the gate runs on Linux, where it is not compiled, so
 # no test can catch its mutants (CI builds and tests it on Windows).
 exclude_globs = [

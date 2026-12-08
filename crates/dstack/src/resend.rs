@@ -34,6 +34,7 @@ pub mod asking;
 pub mod asks;
 pub mod client;
 pub mod history;
+pub mod links;
 pub mod run;
 pub mod server;
 pub mod wire;

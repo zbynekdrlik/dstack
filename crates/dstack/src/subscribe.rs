@@ -560,6 +560,11 @@ impl Manager {
         self.resend_from = names.iter().map(|n| n.to_ascii_lowercase()).collect();
     }
 
+    /// The source devices whose link is on, lower case, sorted.
+    pub fn resend_links(&self) -> Vec<String> {
+        self.resend_from.iter().cloned().collect()
+    }
+
     /// Whether the link to source device `device` (any case) is on.
     pub fn resend_from(&self, device: &str) -> bool {
         self.resend_from.contains(&device.to_ascii_lowercase())
