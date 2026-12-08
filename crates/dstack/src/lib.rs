@@ -73,6 +73,9 @@
 //!   the network ([`NETWORK_FLOOR`]), and the check of every dstack peer
 //!   and local client against it (a WARN per binary per hour, the status's
 //!   `network.below_floor`).
+//! - [`resend`] (dstack #524): resend on request between dstack devices,
+//!   beside standard Dante: the TX side's server (a lease per flow, the
+//!   kept packets, NACKs answered from a thread and port of its own).
 //!
 //! The device answers for itself only: it never sends a command that
 //! changes another Dante device.
@@ -105,6 +108,7 @@ pub mod network_floor;
 pub mod peer;
 pub mod qdisc;
 pub mod recv;
+pub mod resend;
 pub mod stream;
 pub mod subscribe;
 #[cfg(windows)]

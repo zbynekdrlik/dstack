@@ -140,3 +140,32 @@ fn rx_and_tx_blocks_that_overlap_are_refused_and_touching_ones_are_not() {
     assert!(flow_bases(Some(30_000), Some(30_032), 4440).is_ok());
     assert!(flow_bases(Some(30_032), Some(30_000), 4440).is_ok());
 }
+
+#[test]
+fn a_slot_s_resend_port_follows_the_flow_range() {
+    assert_eq!((RESEND_PORT_FIRST, RESEND_PORT_LAST), (31_848, 31_879));
+    assert_eq!(resend_port(None, crate::arc::PORT), Some(31_848));
+    assert_eq!(resend_port(None, crate::arc::PORT + 1), Some(31_849));
+    assert_eq!(resend_port(None, crate::arc::PORT + 31), Some(31_879));
+    // No slot, nothing configured: no resend port.
+    assert_eq!(resend_port(None, crate::arc::PORT + 32), None);
+    assert_eq!(resend_port(None, 9_999), None);
+    // A configured port wins over the slot's.
+    assert_eq!(resend_port(Some(40_001), crate::arc::PORT), Some(40_001));
+    assert_eq!(resend_port(Some(40_002), 9_999), Some(40_002));
+}
+
+#[test]
+fn a_device_serves_resends_on_its_port_unless_off_or_without_one() {
+    assert_eq!(resend_serving(true, None, crate::arc::PORT + 2), Ok(31_850));
+    assert_eq!(resend_serving(true, Some(40_000), 9_999), Ok(40_000));
+    assert_eq!(
+        resend_serving(false, None, crate::arc::PORT),
+        Err("resend_serve = false")
+    );
+    assert_eq!(
+        resend_serving(false, Some(40_000), crate::arc::PORT),
+        Err("resend_serve = false")
+    );
+    assert!(resend_serving(true, None, 9_999).is_err());
+}

@@ -36,6 +36,41 @@ pub const FLOW_PORT_LAST: u16 = FLOW_PORT_FIRST + PORT_SLOTS * SLOT_STRIDE - 1;
 // The range stays below Linux's ephemeral ports (32768) and dsync's 31900.
 const _: () = assert!(FLOW_PORT_LAST < 31_900);
 
+/// Slot 0's resend port (dstack #524, [`crate::resend`]): the port right
+/// after the flow range. Slot `k` serves resends on
+/// `RESEND_PORT_FIRST + k`.
+pub const RESEND_PORT_FIRST: u16 = FLOW_PORT_LAST + 1;
+
+/// The last slot's resend port (31879): the last port of the dstack range
+/// the generic Dante-leg filter accepts (29800-31879).
+pub const RESEND_PORT_LAST: u16 = RESEND_PORT_FIRST + PORT_SLOTS - 1;
+
+// The resend ports stay below dsync's 31900 too.
+const _: () = assert!(RESEND_PORT_LAST < 31_900);
+
+/// The resend port of a device with ARC port `arc_port` (dstack #524): a
+/// configured `resend_port` wins, else its slot's
+/// ([`RESEND_PORT_FIRST`] + k); `None` for a device with neither (an ARC
+/// port outside every slot's), which then serves no resends.
+pub fn resend_port(configured: Option<u16>, arc_port: u16) -> Option<u16> {
+    configured.or_else(|| slot_of(arc_port).map(|k| RESEND_PORT_FIRST + k))
+}
+
+/// The port a device's resend server reads on (dstack #524), or why it
+/// serves none: `serve` off (`resend_serve = false`), or no port
+/// ([`resend_port`]: no slot and no `resend_port`).
+pub fn resend_serving(
+    serve: bool,
+    configured: Option<u16>,
+    arc_port: u16,
+) -> Result<u16, &'static str> {
+    if !serve {
+        return Err("resend_serve = false");
+    }
+    resend_port(configured, arc_port)
+        .ok_or("the ARC port is no device slot's and no resend_port is set")
+}
+
 /// The device slot of an ARC port (`arc::PORT + k`, `k` below
 /// [`PORT_SLOTS`]), `None` for any other port.
 pub fn slot_of(arc_port: u16) -> Option<u16> {

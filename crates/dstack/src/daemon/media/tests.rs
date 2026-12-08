@@ -23,6 +23,7 @@ mod destinations;
 mod grant_read;
 mod leg_load;
 mod names;
+mod resend;
 mod send_if;
 
 pub(crate) const TEST_DEVICE: &str = include_str!("../../../../../config/test-device.toml");

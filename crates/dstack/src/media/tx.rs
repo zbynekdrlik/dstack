@@ -506,6 +506,10 @@ pub struct TxShared {
     fill: Mutex<Option<TxFill>>,
     /// The claimed TX pull's counts, for the status.
     fill_stats: OnceLock<Arc<TxFillStats>>,
+    /// The packets kept for resends (dstack #524), set once when the
+    /// resend server starts ([`TxShared::serve_resends`]); unset, the TX
+    /// pass keeps nothing.
+    resend: OnceLock<Arc<crate::resend::History>>,
     stop: AtomicBool,
     base: Instant,
 }
@@ -636,6 +640,7 @@ impl TxShared {
             tx_thread: split::TxThreadStats::default(),
             fill: Mutex::new(None),
             fill_stats: OnceLock::new(),
+            resend: OnceLock::new(),
             stop: AtomicBool::new(false),
             base: Instant::now(),
         })
@@ -938,6 +943,36 @@ impl TxShared {
     pub fn stopping(&self) -> bool {
         self.stop.load(Ordering::Acquire)
     }
+
+    /// The plan the TX thread sends for `slot` now (the last published);
+    /// the default (nothing sent) for a slot past the flows or a read that
+    /// met a write each try.
+    pub fn sent_plan(&self, slot: usize) -> Plan {
+        self.plans
+            .get(slot)
+            .and_then(Cell::read)
+            .map_or_else(Plan::default, |(_, w)| Plan::from_words(w))
+    }
+
+    /// The history the TX pass keeps leased flows' packets in for the
+    /// resend server (dstack #524), made at the first call: from then on
+    /// each pass reads its slots' leases. Called by the server's start
+    /// only; a device that serves no resends never calls it.
+    pub fn serve_resends(&self) -> Arc<crate::resend::History> {
+        Arc::clone(self.resend.get_or_init(Arc::default))
+    }
+
+    /// The resend history, `None` while no resend server started.
+    pub fn resend_history(&self) -> Option<&Arc<crate::resend::History>> {
+        self.resend.get()
+    }
+}
+
+/// A media thread's priority ask outside the four media threads: the
+/// resend server's (dstack #524, `resend::run`). Glue over the OS call,
+/// excluded from the mutation gate like the thread it serves.
+pub(crate) fn ask_media_priority(asked: crate::clock::ThreadPriority, priority: i32) -> bool {
+    priority::ask_priority(asked, priority)
 }
 
 /// A duration in whole ns, saturating.

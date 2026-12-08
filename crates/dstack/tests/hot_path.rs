@@ -1019,3 +1019,61 @@ fn the_rx_thread_s_record_of_lost_runs_does_not_allocate() {
         .collect();
     assert_eq!(lost.runs(), want.as_slice());
 }
+
+/// dstack #524: the TX passes that keep a leased flow's packets for the
+/// resend server allocate nothing (the ring is made at the lease, before
+/// the detector runs) and keep every packet they send.
+#[test]
+fn the_tx_passes_keeping_a_leased_flow_for_resends_do_not_allocate() {
+    let cfg = DeviceConfig::from_toml(include_str!("../../../config/test-device.toml"))
+        .expect("config/test-device.toml");
+    let shared =
+        Arc::new(TxShared::new(cfg, Ipv4Addr::LOCALHOST, Vec::new().into(), 1, &[]).unwrap());
+    assert!(shared.set_source(0, Source::Counter));
+    let (a, at_a) = receiver();
+    {
+        let mut c = shared.lock();
+        let req = FlowRequest {
+            rx_host: "peer-device".to_string(),
+            rx_flow_name: "flow-1".to_string(),
+            sample_rate: RATE,
+            bits: 24,
+            channels: vec![Some(1), Some(1)],
+            fpp: FPP as u16,
+            rx: at_a,
+        };
+        c.table.add(&req, shared.now_ns()).unwrap();
+        shared.publish(&c);
+    }
+    let history = shared.serve_resends();
+    history.lease(0, true);
+    let mut tx = Transmitter::new(Arc::clone(&shared));
+    let start = T / u64::from(RATE) * 1_000_000_000;
+    reset_violation_count();
+    assert_no_alloc(|| {
+        // 30 ms: about 90 packets, within the ring and the receiver's
+        // socket buffer.
+        for i in 0..120 {
+            tx.step(Some(start + i * 250_000), 0);
+        }
+    });
+    assert_eq!(violation_count(), 0, "the TX passes allocated");
+    let lane = shared.lane(0);
+    assert!((85..=90).contains(&lane.packets), "{lane:?}");
+    // Every packet sent is kept, byte for byte.
+    let mut buf = [0u8; 2048];
+    let kept = history.kept(0).unwrap();
+    let mut out = [0u8; dstack::resend::wire::MAX_RESENT_PACKET];
+    let mut read = 0;
+    while let Ok(n) = a.recv(&mut buf) {
+        let (secs, sub) = packet::read_header(&buf[..n]).unwrap();
+        let stamp = clock::from_stamp(secs, sub, RATE, T);
+        assert_eq!(
+            kept.find(stamp, FPP as u16, at_a, &mut out),
+            dstack::resend::history::Found::Kept(n)
+        );
+        assert_eq!(&out[..n], &buf[..n]);
+        read += 1;
+    }
+    assert_eq!(read, lane.packets);
+}

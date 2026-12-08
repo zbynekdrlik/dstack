@@ -52,7 +52,7 @@ Check 'the TCP exception leaves ssh and the MCP open, as the dstack155 rule did'
 Check 'the Dante UDP ports complement covers every other port' {
     Same (Get-PortComplement -Ports $script:DanteUdpPorts) @(
         '1-318', '321-4320', '4322-4439', '4487-5352', '5354-8699', '8709-8799', '8832-14335',
-        '14592-29799', '31848-65535')
+        '14592-29799', '31880-65535')
 }
 Check 'overlapping and unsorted ranges merge, and the ends 1 and 65535 are kept' {
     (Same (Get-PortComplement -Ports @('10-20', '1', '15-30', '65535')) @('2-9', '31-65534')) -and
@@ -87,7 +87,7 @@ Check 'the group is ten Block rules: TCP in and out, UDP in twice, the mDNS host
 Check 'UDP in: every port but Dante''s and the ephemeral ones, from anywhere' {
     $r = @(Get-DanteLegRules | Where-Object { $_.DisplayName -like '*: UDP in' })[0]
     (Same $r.LocalPort @('1-318', '321-4320', '4322-4439', '4487-5352', '5354-8699', '8709-8799',
-            '8832-14335', '14592-29799', '31848-49151')) -and -not $r.Contains('RemotePort')
+            '8832-14335', '14592-29799', '31880-49151')) -and -not $r.Contains('RemotePort')
 }
 Check 'UDP in on the ephemeral ports: from anything but remote port 5353' {
     $r = @(Get-DanteLegRules | Where-Object { $_.DisplayName -like '*ephemeral ports' })[0]

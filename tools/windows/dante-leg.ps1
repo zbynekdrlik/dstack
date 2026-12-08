@@ -92,8 +92,8 @@ $script:MdnsCapBitsPerSecond = 200000
 # 4444, 4455 inside), mDNS 5353, the info ports 8700-8708 (8702/8708
 # groups), every slot's CMC 8800-8831, Audinate's unicast audio 14336-14591
 # (Dante Virtual Soundcard), and the dstack flow range (slot k: RX
-# 29800+64k..+31, TX the next 32).
-$script:DanteUdpPorts = @('319-320', '4321', '4440-4486', '5353', '8700-8708', '8800-8831', '14336-14591', '29800-31847')
+# 29800+64k..+31, TX the next 32, and its resend port 31848+k, dstack #524).
+$script:DanteUdpPorts = @('319-320', '4321', '4440-4486', '5353', '8700-8708', '8800-8831', '14336-14591', '29800-31879')
 # Dante's multicast groups: link-local, PTP's 224.0.1.129-132, multicast audio.
 $script:DanteGroups = @('224.0.0.0-224.0.0.255', '224.0.1.129-224.0.1.132', '239.0.0.0-239.255.255.255')
 # Remote access on the Dante address (owner, 13.11.2026, #239).

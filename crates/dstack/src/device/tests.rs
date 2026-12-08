@@ -2130,3 +2130,31 @@ fn the_stated_minimum_latency_is_one_the_device_accepts() {
     assert!(fixed_tx.with_latency(fixed_min).is_ok());
     assert!(fixed_min < min);
 }
+
+/// dstack #524: the resend server is on by default on the slot's port;
+/// `resend_serve = false` turns it off, a `resend_port` under 1024 is
+/// refused.
+#[test]
+fn the_resend_keys_default_on_and_check_the_port() {
+    let cfg = config();
+    assert!(cfg.resend_serve);
+    assert_eq!(cfg.resend_port, None);
+    let set = DeviceConfig::from_toml(&format!(
+        "resend_serve = false\nresend_port = 40000\n{TEST_DEVICE}"
+    ))
+    .unwrap();
+    assert!(!set.resend_serve);
+    assert_eq!(set.resend_port, Some(40_000));
+    for (port, problems) in [
+        (0, vec!["resend_port: 1024 to 65535"]),
+        (1023, vec!["resend_port: 1024 to 65535"]),
+        (1024, vec![]),
+        (65_535, vec![]),
+    ] {
+        let cfg = DeviceConfig {
+            resend_port: Some(port),
+            ..config()
+        };
+        assert_eq!(cfg.problems(), problems, "port {port}");
+    }
+}

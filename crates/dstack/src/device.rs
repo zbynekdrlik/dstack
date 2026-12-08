@@ -251,6 +251,19 @@ pub struct DeviceConfig {
     /// suspected of lengthening a WFP receive DPC (dstack #1, dasio#1).
     #[serde(default = "default_flow_slots")]
     pub flow_slots: usize,
+    /// Whether the device serves resends of its unicast TX flows to dstack
+    /// receivers that ask (dstack #524, [`crate::resend`]): a thread and a
+    /// UDP port of its own that answer only a receiver of ours, and keep a
+    /// flow's packets only while that receiver holds a lease. `true` when
+    /// left out; `false` opens no port and keeps nothing.
+    #[serde(default = "default_resend_serve")]
+    pub resend_serve: bool,
+    /// The UDP port the resend server reads on: the device's slot's
+    /// (31848 plus k, [`ports::resend_port`]) when left out, which the generic
+    /// Dante-leg filter accepts; a device outside every slot serves none
+    /// unless this is set. 1024 to 65535.
+    #[serde(default)]
+    pub resend_port: Option<u16>,
     /// TEST ONLY (dstack #305): the TEST system clock's skew, ppm, -1000 to
     /// 1000 ([`crate::clock::skewed`]). Only with the system clock
     /// (`host::ClockSource::System`, `--clock system`): any other source
@@ -496,6 +509,9 @@ impl DeviceConfig {
         if !(1..=crate::media::rx::MAX_FLOWS).contains(&self.flow_slots) {
             out.push(format!("flow_slots: 1 to {}", crate::media::rx::MAX_FLOWS));
         }
+        if self.resend_port.is_some_and(|p| p < 1024) {
+            out.push("resend_port: 1024 to 65535".to_string());
+        }
         let mut seen = Vec::new();
         for d in &self.subscribe {
             let sub = Subscription {
@@ -579,6 +595,10 @@ fn default_flows_port() -> u16 {
 
 fn default_flow_slots() -> usize {
     crate::media::rx::MAX_FLOWS
+}
+
+fn default_resend_serve() -> bool {
+    true
 }
 
 fn default_block() -> u64 {
@@ -1373,6 +1393,8 @@ const CONFIG_KEYS: &[&str] = &[
     "tx_port_base",
     "subscribe",
     "flow_slots",
+    "resend_serve",
+    "resend_port",
     "test_clock_ppm",
     "state_file",
     "tx_channel",

@@ -95,6 +95,13 @@ exclude_globs = [
   # runs of the binary and of a relay, which the gate cannot run).
   "crates/dstack-far/src/trial/run.rs",
   "crates/dstack-far/src/bin/dstack-far-trial.rs",
+  # The resend server's thread (dstack #524): the two sockets, the read
+  # loop, its log lines and the priority ask; its decisions are
+  # resend/server.rs's (Server::on_datagram, expire, Budget, first_of,
+  # ResendCounts::since: each unit-tested), and the glue is proven by
+  # resend/run/tests.rs on loopback (a real TX device, a lease, a NACK
+  # answered byte for byte, a stranger refused).
+  "crates/dstack/src/resend/run.rs",
   # dstack-asio's Windows glue (dstack #243): the azo driver calls, the
   # static callback slots, the COM apartment and the message pump; every
   # decision is the crate's pure modules (format, state, device, engine,
@@ -216,6 +223,10 @@ exclude_re = [
   # it sets is tested through TxShared::use_frame_sender.
   "daemon/media.rs.*Media::set_frame_sender",
   "ask_priority",
+  # The resend thread's priority ask (dstack #524): a pass-through to
+  # ask_priority (excluded above), for a thread outside the four media
+  # threads; its decision is `clock::thread_priority_for` (tested).
+  "tx.rs.*ask_media_priority",
   # Windows-only (cfg(windows)) power-throttling call: not compiled on the
   # gate's Linux, so its mutants build and cannot fail; CI runs it on Windows.
   "tx/priority.rs.*unthrottle",

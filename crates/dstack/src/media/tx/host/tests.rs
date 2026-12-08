@@ -530,3 +530,56 @@ fn a_new_flow_takes_its_receivers_mac_when_it_is_made_not_at_the_next_tick() {
 }
 
 mod follow;
+
+/// dstack #524: a leased flow's packets are kept for resends on the host
+/// sender's paths too, as they went out: its frames (resolved receiver)
+/// and its queued socket packets (the relay's queue).
+#[test]
+fn a_leased_flow_is_kept_on_the_host_sender_s_paths() {
+    use crate::resend::history::Found;
+    use crate::resend::wire::MAX_RESENT_PACKET;
+    let shared = shared();
+    let (_a, at_a) = receiver(RESOLVED);
+    let (b, at_b) = receiver(UNRESOLVED);
+    let slot_a = flow(&shared, at_a, 32);
+    let slot_b = flow(&shared, at_b, 32);
+    let rec = host(&shared, Take::All);
+    assert!(shared.serve_socket_sends_here());
+    let history = shared.serve_resends();
+    history.lease(slot_a, true);
+    history.lease(slot_b, true);
+    let mut tx = Transmitter::new(Arc::clone(&shared));
+    for k in 0..20 {
+        tx.step(Some(T + k * 500_000), 0);
+    }
+    assert!(
+        shared.send_queued() > 0,
+        "the queue held the socket packets"
+    );
+    let stamp = |p: &[u8]| {
+        let (secs, sub) = read_header(p).unwrap();
+        u64::from(secs) * u64::from(RATE) + u64::from(sub)
+    };
+    let mut out = [0u8; MAX_RESENT_PACKET];
+    let frames = rec.frames();
+    assert!(!frames.is_empty());
+    let kept_a = history.kept(slot_a).unwrap();
+    for f in &frames {
+        let p = &f[FRAME_HEADROOM..];
+        assert_eq!(
+            kept_a.find(stamp(p), 32, at_a, &mut out),
+            Found::Kept(PACKET)
+        );
+        assert_eq!(&out[..PACKET], p, "the frame's packet");
+    }
+    let queued = drain(&b);
+    assert!(!queued.is_empty());
+    let kept_b = history.kept(slot_b).unwrap();
+    for p in &queued {
+        assert_eq!(
+            kept_b.find(stamp(p), 32, at_b, &mut out),
+            Found::Kept(PACKET)
+        );
+        assert_eq!(&out[..PACKET], &p[..], "the queued packet");
+    }
+}
