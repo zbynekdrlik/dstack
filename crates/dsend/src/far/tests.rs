@@ -251,6 +251,7 @@ fn the_status_json_carries_every_field() {
             "unix_ms": 1_765_000_000_123u64,
             "dante_name": "nb-bridge",
             "picker": { "outputs": [], "output": 0 },
+            "rename": null,
         })
     );
     // The picker's list, by the names a status shows; while the start
