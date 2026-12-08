@@ -7,7 +7,8 @@
 //! reads dasio's ([`crate::dasio`]), one line per far sender ([`read`]).
 //!
 //! - [`parse`]: the file's keys dtray shows (`name`, `bridge`, `line`,
-//!   `state`, `unix_ms`; `sender.far.json` beside this file is the
+//!   `state`, `unix_ms`, `dante_name`: the bridge's Dante name for the
+//!   sender; `sender.far.json` beside this file is the
 //!   fixture dsend's own test writes the same keys as).
 //! - [`shown`]: the line and its colour: the sender's `state` (`ok`
 //!   green, `warn` orange), red when the file is older than [`STALE_MS`]
@@ -101,7 +102,9 @@ pub fn parse(text: &str) -> Option<Sender> {
             .filter(|l| !l.is_empty()),
         state,
         unix_ms: obj.get("unix_ms").and_then(Value::as_u64)?,
-        dante_name: None,
+        dante_name: text_of("dante_name")
+            .map(model::app_flat)
+            .filter(|n| !n.trim().is_empty()),
     })
 }
 
@@ -121,7 +124,8 @@ pub fn stale(unix_ms: u64, now_ms: u64) -> bool {
     now_ms.saturating_sub(unix_ms) > STALE_MS
 }
 
-/// How dtray shows `s` at `now_ms`: `<name>: far to <bridge>; <line>`,
+/// How dtray shows `s` at `now_ms`: `<name>: far to <bridge> (Dante
+/// "<dante name>"); <line>` (no name part before the bridge sent one),
 /// coloured by its state (none: orange), or `<name>: far sender stopped
 /// (<age> s ago)` in red when [`stale`].
 pub fn shown(s: &Sender, now_ms: u64) -> Shown {
@@ -139,7 +143,15 @@ pub fn shown(s: &Sender, now_ms: u64) -> Shown {
         Some(AppState::Error) => Colour::Red,
         Some(AppState::Warn) | None => Colour::Orange,
     };
-    let head = format!("{}: far to {}", s.name, s.bridge);
+    let head = match &s.dante_name {
+        Some(d) => format!(
+            "{}: far to {} (Dante \"{}\")",
+            s.name,
+            s.bridge,
+            model::app_flat(d)
+        ),
+        None => format!("{}: far to {}", s.name, s.bridge),
+    };
     let with = |part: Option<String>| match part {
         Some(p) => format!("{head}; {p}"),
         None => head.clone(),

@@ -41,6 +41,9 @@ struct Sending {
     stream: u32,
     streams: u64,
     from: Option<SocketAddr>,
+    /// The bridge's Dante name as the streams before the current one last
+    /// heard it (dstack #543).
+    named_before: Option<String>,
 }
 
 /// A reading of the far thread ([`Far::reading`]).
@@ -88,6 +91,9 @@ fn new_sender(
     let mut g = lock(sending);
     if let Some(old) = g.current.take() {
         g.before = g.before.plus(Counts::of(&old));
+        if let Some(name) = old.dante_name() {
+            g.named_before = Some(name);
+        }
     }
     g.current = Some(s.stats());
     g.stream = s.stream();
@@ -154,7 +160,11 @@ impl Far {
     /// over the run's streams (dstack #543); `None` before the first (an
     /// older bridge sends none).
     pub fn dante_name(&self) -> Option<String> {
-        None
+        let g = lock(&self.sending);
+        g.current
+            .as_deref()
+            .and_then(SendStats::dante_name)
+            .or_else(|| g.named_before.clone())
     }
 
     /// Whether the thread ended by itself (a panic).

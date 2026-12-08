@@ -25,6 +25,11 @@
 //!   thread through the pull's [`Switch`]. While the rates differ (the
 //!   switch not taken yet) the stream's frames are released as silence,
 //!   never played at the wrong speed.
+//! - **Its Dante name to the sender** (dstack #543): the reader sends a
+//!   NAME datagram ([`crate::wire::KIND_NAME`]) with the device's current
+//!   name (a Dante Controller rename too) to where the audio comes from,
+//!   once a second ([`name_due`]); dsend's far status carries it and dtray
+//!   shows it.
 //! - **Status:** [`Bridge::status`] (buffer fill and the counters) for
 //!   dcontroller, the same as JSON in the device's status (`app`, for
 //!   dtray), and a log line every minute.
@@ -258,7 +263,12 @@ pub fn name_due(
     now_ns: i64,
     reply: Option<SocketAddr>,
 ) -> Option<SocketAddr> {
-    let _ = (last, now_ns, reply);
+    let to = reply?;
+    let due = last.is_none_or(|(at, sent_to)| sent_to != to || now_ns - at >= NAME_EVERY_NS);
+    if due {
+        *last = Some((now_ns, to));
+        return Some(to);
+    }
     None
 }
 

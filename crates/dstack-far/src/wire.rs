@@ -151,8 +151,14 @@ pub fn write_nack(out: &mut Vec<u8>, stream: u32, ranges: &[Range]) {
 /// Writes a NAME datagram of `name` into `out` (cleared first): cut to
 /// [`MAX_NAME`] bytes at a character's edge.
 pub fn write_name(out: &mut Vec<u8>, name: &str) {
+    let mut end = name.len().min(MAX_NAME);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
     out.clear();
-    let _ = name;
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&[VERSION, KIND_NAME, end as u8, 0]);
+    out.extend_from_slice(&name.as_bytes()[..end]);
 }
 
 fn u16_at(b: &[u8], at: usize) -> u16 {
@@ -210,6 +216,18 @@ pub fn parse(b: &[u8]) -> Result<Packet<'_>, WireError> {
                 stream: u32_at(b, 8),
                 ranges,
             })
+        }
+        KIND_NAME => {
+            if b.len() < NAME_HEAD {
+                return Err(WireError::Malformed);
+            }
+            let name = &b[NAME_HEAD..];
+            if name.is_empty() || name.len() > MAX_NAME || name.len() != usize::from(b[6]) {
+                return Err(WireError::Malformed);
+            }
+            std::str::from_utf8(name)
+                .map(Packet::Name)
+                .map_err(|_| WireError::Malformed)
         }
         _ => Err(WireError::Malformed),
     }

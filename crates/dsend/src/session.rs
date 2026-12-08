@@ -122,6 +122,9 @@ struct FarSink {
     route_note: Option<String>,
     /// A status write failed (logged once until one works again).
     unwritten: bool,
+    /// The bridge's Dante name for this sender as last heard (dstack #543;
+    /// each new one logged).
+    dante_name: Option<String>,
 }
 
 /// A running dsend (module doc).
@@ -408,6 +411,7 @@ fn start_far_on(
         lookup_error: None,
         route_note: None,
         unwritten: false,
+        dante_name: None,
     });
     Ok((sink, opened.capturing, opened.fifo, opened.in_rate))
 }
@@ -582,7 +586,27 @@ impl Session {
             }
         }
         self.follow_address();
+        self.follow_dante_name();
         self.write_far_status();
+    }
+
+    /// Far mode: the bridge's Dante name for this sender, logged when it
+    /// first comes and when it changes (a rename in Dante Controller or
+    /// dcontroller, dstack #543).
+    fn follow_dante_name(&mut self) {
+        let Sink::Far(f) = &mut self.sink else {
+            return;
+        };
+        let heard = f.far.dante_name();
+        if heard.is_some() && heard != f.dante_name {
+            tracing::info!(
+                name = heard.as_deref().unwrap_or("-"),
+                was = f.dante_name.as_deref().unwrap_or("-"),
+                bridge = %f.to,
+                "dsend: the far bridge names this sender on Dante"
+            );
+            f.dante_name = heard;
+        }
     }
 
     /// Far mode: once the address the stream is sent from is gone from
@@ -696,7 +720,7 @@ impl Session {
             waiting: None,
             overflows: s.fifo.overflows(),
             unix_ms: far::unix_ms_now(),
-            dante_name: None,
+            dante_name: f.dante_name.as_deref(),
         })
     }
 

@@ -14,7 +14,9 @@ use std::time::Duration;
 use dlink::bridge::{Idle, Stats, TxPull, fifo_for};
 use dlink::{Clock, Link, Map, Place, Stopped};
 
-use super::{BridgeStatus, Options, Release, Shared, Taken, next_release, player_for, warn_due};
+use super::{
+    BridgeStatus, Options, Release, Shared, Taken, name_due, next_release, player_for, warn_due,
+};
 use crate::wire::{self, CHANNELS};
 
 /// The stream reader's wait for a datagram.
@@ -101,8 +103,20 @@ impl Bridge {
             threads: Vec::new(),
         };
         let reader = Arc::clone(&bridge.shared);
+        // The device's current name (a Dante Controller rename too), for
+        // the sender (dstack #543).
+        let media = bridge.link.as_ref().map(|l| Arc::clone(l.media()));
+        let device_name = move || {
+            media.as_ref().map(|m| {
+                m.manager
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .host()
+                    .to_string()
+            })
+        };
         bridge.spawn("dstack-far-rx", move || {
-            read_stream(&reader, &socket, sender)
+            read_stream(&reader, &socket, sender, device_name)
         })?;
         bridge.spawn("dstack-far-play", move || play(release))?;
         let shown = Arc::clone(&bridge.shared);
@@ -183,12 +197,20 @@ impl Drop for Bridge {
     }
 }
 
-/// The stream reader (the module doc of `bridge`).
-fn read_stream(shared: &Shared, socket: &UdpSocket, sender: IpAddr) {
+/// The stream reader (the module doc of `bridge`): the audio into the far
+/// buffer, the NACKs and the device's name (`device_name`) back.
+fn read_stream(
+    shared: &Shared,
+    socket: &UdpSocket,
+    sender: IpAddr,
+    device_name: impl Fn() -> Option<String>,
+) {
     // A whole UDP datagram, so no size is an error on Windows.
     let mut buf = vec![0u8; 65_536];
     let mut ranges = Vec::with_capacity(wire::MAX_RANGES);
     let mut nack = Vec::with_capacity(wire::MAX_DATAGRAM);
+    let mut named = Vec::with_capacity(wire::NAME_HEAD + wire::MAX_NAME);
+    let mut name_sent: Option<(i64, SocketAddr)> = None;
     let mut reply: Option<SocketAddr> = None;
     let (mut warned_other, mut warned_error) = (None, None);
     while !shared.stop.load(Ordering::Relaxed) {
@@ -219,6 +241,14 @@ fn read_stream(shared: &Shared, socket: &UdpSocket, sender: IpAddr) {
                     shared.nacks_sent.fetch_add(1, Ordering::Relaxed);
                 }
                 Err(e) => tracing::debug!("far bridge: a NACK not sent: {e}"),
+            }
+        }
+        if let Some(to) = name_due(&mut name_sent, now(), reply)
+            && let Some(name) = device_name()
+        {
+            wire::write_name(&mut named, &name);
+            if let Err(e) = socket.send_to(&named, to) {
+                tracing::debug!("far bridge: the name not sent: {e}");
             }
         }
     }

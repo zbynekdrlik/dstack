@@ -396,7 +396,8 @@ pub fn line(v: &FarView<'_>) -> String {
 /// The status as one JSON object (the file dtray reads): `version`,
 /// `name`, `bridge`, `to`, `from`, `output`, `in_rate`, `capturing`,
 /// `state` ([`state`]), `line` ([`short_line`]), `stream`, `streams`, the
-/// counts, `overflows` and `unix_ms`.
+/// counts, `overflows`, `unix_ms` and `dante_name` (the bridge's name for
+/// this sender, null before it sent one, dstack #543).
 pub fn status_json(v: &FarView<'_>) -> String {
     let c = &v.counts;
     let addr = |a: Option<SocketAddr>| a.map(|a| a.to_string());
@@ -420,6 +421,7 @@ pub fn status_json(v: &FarView<'_>) -> String {
         "send_errors": c.send_errors,
         "overflows": v.overflows,
         "unix_ms": v.unix_ms,
+        "dante_name": v.dante_name,
     })
     .to_string()
 }
