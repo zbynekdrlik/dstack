@@ -209,7 +209,10 @@ fn both_rulesets_open_dsync_s_status_port_inbound_only() {
         part.lines()
             .any(|l| l.trim() == "tcp dport @inbound_tcp accept")
     };
-    assert!(accepts_in(&NFT[chain_in..chain_out]), "chain in accepts 8898");
+    assert!(
+        accepts_in(&NFT[chain_in..chain_out]),
+        "chain in accepts 8898"
+    );
     assert!(
         !NFT[chain_out..].contains("@inbound_tcp"),
         "chain out names the inbound set"
