@@ -19,6 +19,15 @@
 //!   latency values, an app's Output list), a line per expected device not
 //!   running, a submenu per switch, Copy status, Exit.
 //!
+//! The icon itself (dstack #571): on Windows an add that fails (the
+//! shell's notification area not answering at sign-in: ERROR_TIMEOUT 1460)
+//! is no error. [`Tray::keep_icon`] tries it again on each tick when
+//! [`dtray::retry`] says it is due (1 s, doubling to 30 s, for ever), a
+//! change the shell refuses drops the icon and adds it again, and the
+//! shell's `TaskbarCreated` (an Explorer start, `win.rs`) adds it again at
+//! once. Only a change of state is logged. On Linux the icon is built once
+//! (AppIndicator takes it whether a tray host runs or not).
+//!
 //! Both write through the same methods: a latency with
 //! [`control::set_latency`] through [`dtray::arc::call`], a switch's
 //! source with [`switches::set_live`]. The decisions (when to read
@@ -40,6 +49,7 @@ use dtray::{expected, far, icon};
 use dtray::{
     menu, model,
     panel::{self, Command, Content, SignIn},
+    retry::{Note, Retry},
 };
 
 #[cfg(target_os = "linux")]
@@ -94,7 +104,15 @@ pub struct Tray {
     /// (the panel's "dasio settings…" button, Windows).
     #[cfg(windows)]
     dasio: Option<Vec<String>>,
+    /// The icon; on Windows none while the shell has not taken it yet
+    /// (dstack #571: tried again by [`Tray::keep_icon`]).
+    #[cfg(target_os = "linux")]
     icon: TrayIcon,
+    #[cfg(windows)]
+    icon: Option<TrayIcon>,
+    /// The icon's tries (Windows, dstack #571).
+    #[cfg(windows)]
+    retry: Retry,
 }
 
 impl Tray {
@@ -110,19 +128,20 @@ impl Tray {
         // The switches are read from the first tick on: discovery has only
         // just started.
         let switch_file = switches::load(&switches::path());
-        let builder = TrayIconBuilder::new()
-            .with_tooltip(&first.tooltip)
-            .with_icon(tray_icon(first.colour)?);
         #[cfg(target_os = "linux")]
-        let (menu, builder) = {
+        let (menu, icon) = {
             let (menu, native) =
                 menu_linux::Menu::first(&first, &now, &known, &part(&switch_file, &[]))?;
-            (menu, builder.with_menu(Box::new(native)))
+            let icon = TrayIconBuilder::new()
+                .with_tooltip(&first.tooltip)
+                .with_icon(tray_icon(first.colour)?)
+                .with_menu(Box::new(native))
+                .build()
+                .map_err(|e| format!("the tray icon: {e}"))?;
+            (menu, icon)
         };
-        // On Windows no menu: both buttons open the panel (dstack #565),
-        // and tray-icon then shows no popup on the right button.
-        let icon = builder.build().map_err(|e| format!("the tray icon: {e}"))?;
-        Ok(Tray {
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut tray = Tray {
             scanner,
             tracker,
             known,
@@ -136,8 +155,77 @@ impl Tray {
             menu,
             #[cfg(windows)]
             dasio: dasio_names(),
+            #[cfg(target_os = "linux")]
             icon,
-        })
+            #[cfg(windows)]
+            icon: None,
+            #[cfg(windows)]
+            retry: Retry::new(far::now_ms()),
+        };
+        // On Windows the first add; a failure is tried again (dstack #571).
+        #[cfg(windows)]
+        tray.keep_icon(false);
+        Ok(tray)
+    }
+
+    /// Adds the icon when it is missing and a try is due (dstack #571),
+    /// built from the current view; `taskbar_created`: the shell's
+    /// `TaskbarCreated` came (an Explorer start, which removed every
+    /// icon), so the icon is dropped and added again at once, whatever
+    /// tray-icon's own handler did. Never an error: a failed add is
+    /// logged once per change of state and tried again later.
+    #[cfg(windows)]
+    pub fn keep_icon(&mut self, taskbar_created: bool) {
+        let now = far::now_ms();
+        if taskbar_created {
+            tracing::info!(
+                had_icon = self.icon.is_some(),
+                "dtray: the taskbar was created (Explorer started); the tray icon is added again"
+            );
+            self.icon = None;
+            self.retry.again_now(now);
+        }
+        if self.icon.is_some() || !self.retry.due(now) {
+            return;
+        }
+        // No menu: both buttons open the panel (dstack #565), and
+        // tray-icon then shows no popup on the right button.
+        let built = tray_icon(self.shown.colour).and_then(|image| {
+            TrayIconBuilder::new()
+                .with_tooltip(&self.shown.tooltip)
+                .with_icon(image)
+                .build()
+                .map_err(|e| e.to_string())
+        });
+        // The add may wait for the shell for seconds: the clock again.
+        let after = far::now_ms();
+        match built {
+            Ok(icon) => {
+                self.icon = Some(icon);
+                log(&self.retry.shown(after));
+            }
+            Err(e) => {
+                if let Some(note) = self.retry.failed(after, &e) {
+                    log(&note);
+                }
+                tracing::debug!(
+                    error = %e,
+                    tries = self.retry.failures(),
+                    "dtray: the tray icon's add failed"
+                );
+            }
+        }
+    }
+
+    /// A change of the shown icon failed (`error`): the shell no longer
+    /// has it (Explorer gone or hung), so it is dropped and added again
+    /// when [`Retry::lost`] says (at once, or after a wait when it was lost
+    /// again soon; `win.rs` calls [`Tray::keep_icon`] right after the
+    /// tick, dstack #571).
+    #[cfg(windows)]
+    fn icon_lost(&mut self, error: String) {
+        self.icon = None;
+        log(&self.retry.lost(far::now_ms(), &error));
     }
 
     /// One tick: the devices read again and the icon, tooltip (and on
@@ -153,16 +241,27 @@ impl Tray {
             .tracker
             .update_all(&self.now.readings, &self.now.expected, &self.now.far);
         #[cfg(target_os = "linux")]
-        self.refresh_menu(&v)?;
-        if v.colour != self.shown.colour {
-            self.icon
-                .set_icon(Some(tray_icon(v.colour)?))
-                .map_err(|e| format!("the tray icon: {e}"))?;
+        {
+            self.refresh_menu(&v)?;
+            if v.colour != self.shown.colour {
+                self.icon
+                    .set_icon(Some(tray_icon(v.colour)?))
+                    .map_err(|e| format!("the tray icon: {e}"))?;
+            }
+            if v.tooltip != self.shown.tooltip {
+                self.icon
+                    .set_tooltip(Some(&v.tooltip))
+                    .map_err(|e| format!("the tooltip: {e}"))?;
+            }
         }
-        if v.tooltip != self.shown.tooltip {
-            self.icon
-                .set_tooltip(Some(&v.tooltip))
-                .map_err(|e| format!("the tooltip: {e}"))?;
+        // On Windows a change the shell refuses is no error: the icon is
+        // added again from the view (dstack #571). A missing icon is built
+        // from `shown`, so it needs no change here.
+        #[cfg(windows)]
+        if let Some(icon) = &self.icon
+            && let Err(e) = changed(icon, &self.shown, &v)
+        {
+            self.icon_lost(e);
         }
         self.shown = v;
         Ok(())
@@ -269,7 +368,7 @@ impl Tray {
     /// them to this thread's DPI context (the panel's anchor, Windows).
     #[cfg(windows)]
     pub fn icon_rect(&self) -> Option<(i32, i32, u32, u32)> {
-        self.icon.rect().map(|r| {
+        self.icon.as_ref()?.rect().map(|r| {
             (
                 r.position.x.round() as i32,
                 r.position.y.round() as i32,
@@ -328,6 +427,31 @@ fn part(file: &Result<Vec<Switch>, String>, currents: &[Current]) -> SwitchPart 
     file.as_ref()
         .map(|all| switches::items(all, currents))
         .map_err(Clone::clone)
+}
+
+/// The shown icon set from view `was` to `now` (its colour, its tooltip),
+/// each only when it changed; the shell's error as text (Windows).
+#[cfg(windows)]
+fn changed(icon: &TrayIcon, was: &View, now: &View) -> Result<(), String> {
+    if now.colour != was.colour {
+        icon.set_icon(Some(tray_icon(now.colour)?))
+            .map_err(|e| format!("its colour: {e}"))?;
+    }
+    if now.tooltip != was.tooltip {
+        icon.set_tooltip(Some(&now.tooltip))
+            .map_err(|e| format!("its tooltip: {e}"))?;
+    }
+    Ok(())
+}
+
+/// A change of the icon's state in the tray's log (dstack #571).
+#[cfg(windows)]
+fn log(note: &Note) {
+    if note.warn() {
+        tracing::warn!("{}", note.line());
+    } else {
+        tracing::info!("{}", note.line());
+    }
 }
 
 /// The icon in the view's colour ([`icon::rgba`]).

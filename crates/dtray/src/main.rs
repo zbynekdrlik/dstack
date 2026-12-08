@@ -74,6 +74,7 @@ fn tray() -> ExitCode {
     match win::run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
+            tracing::error!("dtray: the tray ends: {e}");
             win::message(&format!("dtray: {e}"));
             ExitCode::FAILURE
         }
