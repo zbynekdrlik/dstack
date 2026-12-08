@@ -323,3 +323,26 @@ fn a_skip_within_a_datagram_is_refused() {
     p.push(&frames(1, 0), |_| {});
     p.skip(1);
 }
+
+/// dstack #543: the sender keeps the Dante name its bridge sends, and only
+/// its bridge's.
+#[test]
+fn the_bridge_s_name_is_kept_and_no_nack() {
+    let mut p = Packets::new(7, 96_000, 32);
+    let bridge: SocketAddr = "10.0.0.1:5000".parse().unwrap();
+    let other: SocketAddr = "10.0.0.2:5000".parse().unwrap();
+    let mut name = Vec::new();
+    wire::write_name(&mut name, "nb-bridge");
+    assert_eq!(p.stats().dante_name(), None);
+    let mut sent = 0;
+    assert!(!answer(&mut p, &name, other, bridge, |_| sent += 1));
+    assert_eq!(p.stats().dante_name(), None, "another address's");
+    assert!(!answer(&mut p, &name, bridge, bridge, |_| sent += 1));
+    assert_eq!(p.stats().dante_name().as_deref(), Some("nb-bridge"));
+    assert_eq!(sent, 0);
+    assert_eq!(p.stats().nacks.load(Ordering::Relaxed), 0);
+    // A rename: the newest wins.
+    wire::write_name(&mut name, "renamed");
+    answer(&mut p, &name, bridge, bridge, |_| sent += 1);
+    assert_eq!(p.stats().dante_name().as_deref(), Some("renamed"));
+}

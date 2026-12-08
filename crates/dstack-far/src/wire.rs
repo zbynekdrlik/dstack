@@ -23,6 +23,14 @@
 //! 0..4 magic, 4 version, 5 [`KIND_NACK`], 6..8 the range count,
 //! 8..12 stream id, then per range the first sequence (4 bytes) and the
 //! count of packets from it (2 bytes).
+//!
+//! NAME (the bridge to the sender, dstack #543: the Dante name of the
+//! bridge's device for this sender, which dtray shows), [`NAME_HEAD`]
+//! bytes and the name: 0..4 magic, 4 version, 5 [`KIND_NAME`], 6 the
+//! name's length in bytes (1 to [`MAX_NAME`]), 7 0 (a reader ignores it),
+//! then the name, UTF-8.
+//! A sender before it refuses the kind ([`WireError::Malformed`]) and
+//! ignores it.
 
 /// Every datagram's first bytes: "dstack far".
 pub const MAGIC: [u8; 4] = *b"DSFR";
@@ -32,12 +40,19 @@ pub const VERSION: u8 = 1;
 pub const KIND_AUDIO: u8 = 1;
 /// A NACK datagram.
 pub const KIND_NACK: u8 = 2;
+/// A NAME datagram.
+pub const KIND_NAME: u8 = 3;
 /// Version 1 carries stereo.
 pub const CHANNELS: usize = 2;
 /// An audio datagram's head, bytes.
 pub const AUDIO_HEAD: usize = 32;
 /// A NACK datagram's head, bytes.
 pub const NACK_HEAD: usize = 12;
+/// A NAME datagram's head, bytes.
+pub const NAME_HEAD: usize = 8;
+/// The longest name a NAME datagram carries, bytes (a Dante device name
+/// is at most 31 characters).
+pub const MAX_NAME: usize = 63;
 /// One NACK range, bytes.
 pub const RANGE_BYTES: usize = 6;
 /// The largest datagram (an Ethernet MTU less the IPv4 and UDP heads).
@@ -76,6 +91,8 @@ pub enum Packet<'a> {
     Audio(Audio, &'a [u8]),
     /// The stream and the ranges' bytes ([`ranges`] reads them).
     Nack { stream: u32, ranges: &'a [u8] },
+    /// The bridge's Dante name for this sender.
+    Name(&'a str),
 }
 
 /// Why a datagram was refused.
@@ -130,6 +147,19 @@ pub fn write_nack(out: &mut Vec<u8>, stream: u32, ranges: &[Range]) {
         out.extend_from_slice(&r.first.to_be_bytes());
         out.extend_from_slice(&r.count.to_be_bytes());
     }
+}
+
+/// Writes a NAME datagram of `name` into `out` (cleared first): cut to
+/// [`MAX_NAME`] bytes at a character's edge.
+pub fn write_name(out: &mut Vec<u8>, name: &str) {
+    let mut end = name.len().min(MAX_NAME);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    out.clear();
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&[VERSION, KIND_NAME, end as u8, 0]);
+    out.extend_from_slice(&name.as_bytes()[..end]);
 }
 
 fn u16_at(b: &[u8], at: usize) -> u16 {
@@ -187,6 +217,18 @@ pub fn parse(b: &[u8]) -> Result<Packet<'_>, WireError> {
                 stream: u32_at(b, 8),
                 ranges,
             })
+        }
+        KIND_NAME => {
+            if b.len() < NAME_HEAD {
+                return Err(WireError::Malformed);
+            }
+            let name = &b[NAME_HEAD..];
+            if name.is_empty() || name.len() > MAX_NAME || name.len() != usize::from(b[6]) {
+                return Err(WireError::Malformed);
+            }
+            std::str::from_utf8(name)
+                .map(Packet::Name)
+                .map_err(|_| WireError::Malformed)
         }
         _ => Err(WireError::Malformed),
     }

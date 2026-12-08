@@ -52,6 +52,9 @@ exclude_globs = [
   # it shows are dtray::panel's (place, rows, scroll_to: each tested), and
   # it is run by hand on Windows.
   "crates/dtray/src/panel_win.rs",
+  # Its pick glue, split from it (dstack #543): the decision is
+  # panel::shown_selection (tested).
+  "crates/dtray/src/panel_win/**",
   # dlisten's binary glue (dstack #139): the output device (cpal), the
   # running session (dlink, the network), the OS calls (autostart, the
   # console) and main need a sound card or the process; their decisions
@@ -77,6 +80,13 @@ exclude_globs = [
   "crates/dsend/src/run.rs",
   "crates/dsend/src/audio.rs",
   "crates/dsend/src/session.rs",
+  # The far run's glue, split from session.rs (dstack #543): the same
+  # Windows-only binary glue; its decisions are dsend::far's.
+  "crates/dsend/src/session/**",
+  # The captured output's volume read (dstack #543): IAudioEndpointVolume
+  # glue, Windows only; its decisions are dsend::volume's (gain, Follow,
+  # push_scaled: each tested with a fake endpoint).
+  "crates/dsend/src/endpoint_volume.rs",
   # dsend's far thread (dstack #543): the thread loop, its socket and the
   # bridge's name lookup; their decisions are dsend::far's (next_pop, pack,
   # Counts, the status: each unit-tested), and the glue is proven by

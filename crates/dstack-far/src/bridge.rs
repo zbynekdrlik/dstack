@@ -25,6 +25,11 @@
 //!   thread through the pull's [`Switch`]. While the rates differ (the
 //!   switch not taken yet) the stream's frames are released as silence,
 //!   never played at the wrong speed.
+//! - **Its Dante name to the sender** (dstack #543): the reader sends a
+//!   NAME datagram ([`crate::wire::KIND_NAME`]) with the device's current
+//!   name (a Dante Controller rename too) to where the audio comes from,
+//!   once a second ([`name_due`]); dsend's far status carries it and dtray
+//!   shows it.
 //! - **Status:** [`Bridge::status`] (buffer fill and the counters) for
 //!   dcontroller, the same as JSON in the device's status (`app`, for
 //!   dtray), and a log line every minute.
@@ -54,6 +59,8 @@ pub const APP_BUFFER_NS: u64 = 40_000_000;
 pub const RESCHEDULE_NS: i64 = 10 * RELEASE_NS as i64;
 /// The device's TX channels.
 pub const TX_NAMES: [&str; CHANNELS] = ["L", "R"];
+/// The bridge's Dante name goes to its sender this often (dstack #543).
+pub const NAME_EVERY_NS: i64 = 1_000_000_000;
 /// A warning that could repeat comes at most this often.
 pub const WARN_EVERY_NS: i64 = 60_000_000_000;
 
@@ -246,6 +253,25 @@ pub fn warn_due(last_ns: &mut Option<i64>, now_ns: i64) -> bool {
     due
 }
 
+/// Where the bridge's NAME datagram goes at `now_ns` ([`NAME_EVERY_NS`],
+/// dstack #543): to the address the sender's audio last came from
+/// (`reply`), once a second, and at once when that address moved; `last`
+/// is the last one sent (then now's). `None` when not due or no audio
+/// came yet.
+pub fn name_due(
+    last: &mut Option<(i64, SocketAddr)>,
+    now_ns: i64,
+    reply: Option<SocketAddr>,
+) -> Option<SocketAddr> {
+    let to = reply?;
+    let due = last.is_none_or(|(at, sent_to)| sent_to != to || now_ns - at >= NAME_EVERY_NS);
+    if due {
+        *last = Some((now_ns, to));
+        return Some(to);
+    }
+    None
+}
+
 /// What the threads share.
 #[derive(Debug)]
 struct Shared {
@@ -323,6 +349,12 @@ impl Shared {
         let stream = lock(&self.far).due_nacks(now_ns, ranges)?;
         wire::write_nack(out, stream, ranges);
         Some(to)
+    }
+
+    /// Whether a far stream is there (started and not idle): the bridge's
+    /// name goes to its sender only then (dstack #543).
+    fn streaming(&self) -> bool {
+        lock(&self.far).rate().is_some()
     }
 
     /// A release woke `late_ns` past its due time.

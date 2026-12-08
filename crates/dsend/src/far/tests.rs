@@ -125,7 +125,20 @@ fn view<'a>() -> FarView<'a> {
         waiting: None,
         overflows: 7,
         unix_ms: 1_765_000_000_123,
+        dante_name: Some("nb-bridge"),
+        outputs: OUTPUTS,
+        current: Some(0),
     }
+}
+
+/// The outputs of [`view`].
+const OUTPUTS: &[String] = &[];
+
+fn outputs() -> Vec<String> {
+    vec![
+        "Speakers\n(Realtek)".to_string(),
+        "Speakers (dsend)".to_string(),
+    ]
 }
 
 #[test]
@@ -235,8 +248,34 @@ fn the_status_json_carries_every_field() {
             "send_errors": 0,
             "overflows": 7,
             "unix_ms": 1_765_000_000_123u64,
+            "dante_name": "nb-bridge",
+            "picker": { "outputs": [], "output": 0 },
         })
     );
+    // The picker's list, by the names a status shows; while the start
+    // waits none is captured.
+    let list = outputs();
+    let with = FarView {
+        outputs: &list,
+        current: Some(1),
+        ..view()
+    };
+    let v: serde_json::Value = serde_json::from_str(&status_json(&with)).unwrap();
+    assert_eq!(
+        v["picker"]["outputs"],
+        serde_json::json!(["Speakers (Realtek)", "Speakers (dsend)"])
+    );
+    assert_eq!(v["picker"]["output"], 1);
+    // The captured output's name stays beside it.
+    assert_eq!(v["output"], "Speakers (Realtek)");
+    let waiting = FarView {
+        outputs: &[],
+        current: None,
+        ..view()
+    };
+    let v: serde_json::Value = serde_json::from_str(&status_json(&waiting)).unwrap();
+    assert_eq!(v["picker"]["output"], serde_json::Value::Null);
+    assert_eq!(v["picker"]["outputs"], serde_json::json!([]));
     let none = FarView {
         to: None,
         from: None,
@@ -247,6 +286,13 @@ fn the_status_json_carries_every_field() {
     assert_eq!(v["to"], serde_json::Value::Null);
     assert_eq!(v["from"], serde_json::Value::Null);
     assert_eq!(v["state"], "warn");
+    // No name from the bridge yet (or an older bridge): null.
+    let unnamed = FarView {
+        dante_name: None,
+        ..view()
+    };
+    let v: serde_json::Value = serde_json::from_str(&status_json(&unnamed)).unwrap();
+    assert_eq!(v["dante_name"], serde_json::Value::Null);
 }
 
 /// dtray reads the far status from this fixture (`dtray::far`): every key
@@ -270,6 +316,82 @@ fn the_status_file_sits_beside_the_state_file() {
     assert_eq!(
         status_path(Path::new("/s/dstack/dsend/nb-dsend.toml")),
         PathBuf::from("/s/dstack/dsend/nb-dsend.far.json")
+    );
+    // dtray's pick beside it (`dtray::far::pick_for` of the status file).
+    assert_eq!(
+        pick_path(Path::new("/s/dstack/dsend/nb-dsend.toml")),
+        PathBuf::from("/s/dstack/dsend/nb-dsend.far.pick")
+    );
+}
+
+/// dstack #543: dtray's Output pick for a far dsend is a file it takes
+/// once.
+#[test]
+fn a_pick_is_taken_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = pick_path(&dir.path().join("nb-dsend.toml"));
+    assert_eq!(take_pick(&path).unwrap(), None);
+    std::fs::write(&path, "output 1 Speakers (dsend)").unwrap();
+    assert_eq!(
+        take_pick(&path).unwrap().as_deref(),
+        Some("output 1 Speakers (dsend)")
+    );
+    assert!(!path.exists(), "taken: removed");
+    assert_eq!(take_pick(&path).unwrap(), None);
+    // A take that was cut short (its file left): the next pick is taken
+    // over it, and the left one alone is no pick.
+    let taking = taking_path(&path);
+    assert_eq!(taking, dir.path().join("nb-dsend.far.pick.taking"));
+    std::fs::write(&taking, "output 0 old").unwrap();
+    assert_eq!(take_pick(&path).unwrap(), None);
+    std::fs::write(&path, "output 1 new").unwrap();
+    assert_eq!(take_pick(&path).unwrap().as_deref(), Some("output 1 new"));
+    assert!(!taking.exists() && !path.exists());
+    // A folder in its place cannot be read: an error, never a pick.
+    std::fs::create_dir(&path).unwrap();
+    assert!(take_pick(&path).is_err());
+}
+
+/// dstack #543: the bridge's Dante name is logged when it first comes and
+/// when it changes, never while it stays or is not heard.
+#[test]
+fn a_new_dante_name_replaces_the_shown_one() {
+    let mut shown = None;
+    assert_eq!(name_heard(&mut shown, None), None);
+    assert_eq!(name_heard(&mut shown, Some("a".into())), Some(None));
+    assert_eq!(shown.as_deref(), Some("a"));
+    assert_eq!(name_heard(&mut shown, Some("a".into())), None);
+    assert_eq!(name_heard(&mut shown, None), None);
+    assert_eq!(shown.as_deref(), Some("a"), "not heard: kept");
+    assert_eq!(
+        name_heard(&mut shown, Some("b".into())),
+        Some(Some("a".to_string()))
+    );
+    assert_eq!(shown.as_deref(), Some("b"));
+}
+
+#[test]
+fn a_pick_names_an_output_of_the_list_and_never_another() {
+    let list = outputs();
+    assert_eq!(pick_of("output 1 Speakers (dsend)", &list, 0), Ok(Some(1)));
+    // By the name a status shows (its newline flat).
+    assert_eq!(
+        pick_of("output 0 Speakers (Realtek)", &list, 1),
+        Ok(Some(0))
+    );
+    assert_eq!(pick_of("output 1", &list, 0), Ok(Some(1)));
+    // The one captured already: nothing to do.
+    assert_eq!(pick_of("output 1 Speakers (dsend)", &list, 1), Ok(None));
+    // A list that changed since: refused.
+    let moved = pick_of("output 0 Speakers (dsend)", &list, 1).unwrap_err();
+    assert!(moved.contains("the list changed"), "{moved}");
+    assert!(pick_of("output 2", &list, 0).is_err());
+    assert!(pick_of("volume 3", &list, 0).is_err());
+    assert!(pick_of("", &list, 0).is_err());
+    // A trailing newline (an editor's) is no part of the name.
+    assert_eq!(
+        pick_of("output 1 Speakers (dsend)\n", &list, 0),
+        Ok(Some(1))
     );
 }
 

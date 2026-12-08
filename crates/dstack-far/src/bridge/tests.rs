@@ -360,3 +360,38 @@ fn a_stream_at_another_rate_gets_a_player_for_it_and_silence_till_then() {
     assert!(out.iter().all(|&x| x == 0.0), "{out:?}");
     let _ = &mut pull;
 }
+
+/// dstack #543: the bridge's Dante name goes to the sender's address once
+/// a second, and at once to an address the audio moved to.
+#[test]
+fn the_name_goes_to_the_sender_once_a_second() {
+    let a: SocketAddr = "192.0.2.5:50123".parse().unwrap();
+    let b: SocketAddr = "192.0.2.6:50123".parse().unwrap();
+    let mut last = None;
+    // No audio yet: nowhere to send it.
+    assert_eq!(name_due(&mut last, 0, None), None);
+    assert_eq!(last, None);
+    assert_eq!(name_due(&mut last, 5, Some(a)), Some(a));
+    assert_eq!(name_due(&mut last, 6, Some(a)), None);
+    assert_eq!(name_due(&mut last, 5 + NAME_EVERY_NS - 1, Some(a)), None);
+    assert_eq!(name_due(&mut last, 5 + NAME_EVERY_NS, Some(a)), Some(a));
+    // The audio came from elsewhere (a rebind): at once.
+    let t = 5 + NAME_EVERY_NS + 1;
+    assert_eq!(name_due(&mut last, t, Some(b)), Some(b));
+    assert_eq!(name_due(&mut last, t + 1, Some(b)), None);
+    assert_eq!(last, Some((t, b)));
+}
+
+/// dstack #543 (review): the name goes only while a stream is there,
+/// never to a sender that left.
+#[test]
+fn a_stream_is_there_only_once_its_audio_came() {
+    let s = shared();
+    assert!(!s.streaming());
+    let from = SocketAddr::new(sender(), 40_000);
+    assert_eq!(
+        s.on_datagram(0, &audio(0, 48_000), from, sender()),
+        Taken::Audio
+    );
+    assert!(s.streaming());
+}

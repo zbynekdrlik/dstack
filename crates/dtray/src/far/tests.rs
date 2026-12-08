@@ -2,6 +2,8 @@
 
 use super::*;
 
+use std::path::{Path, PathBuf};
+
 /// The fixture: a status as dsend writes it (dsend's
 /// `dsend_writes_every_key_dtray_s_fixture_holds` keeps the keys in step).
 const FIXTURE: &str = include_str!("sender.far.json");
@@ -51,8 +53,75 @@ fn the_fixture_reads_as_a_sender() {
             ),
             state: Some(AppState::Ok),
             unix_ms: WRITTEN,
+            dante_name: Some("nb-dsend-bridge".into()),
+            output: Some(picker()),
         }
     );
+}
+
+/// The fixture's picker: its two outputs, the first captured.
+fn picker() -> OutputRow {
+    let choice = |index: usize, name: &str, checked| crate::output::OutputChoice {
+        index,
+        name: name.into(),
+        label: name.into(),
+        checked,
+    };
+    OutputRow {
+        plays: "Captures: Speakers (Realtek(R) Audio)".into(),
+        warning: None,
+        choices: vec![
+            choice(0, "Speakers (Realtek(R) Audio)", true),
+            choice(1, "Speakers (dsend)", false),
+        ],
+        selected: Some(0),
+    }
+}
+
+/// dstack #543: a running far sender's line carries its picker; a
+/// stopped one's none.
+#[test]
+fn a_running_sender_offers_its_outputs() {
+    let s = fixture();
+    assert_eq!(shown(&s, WRITTEN).output, Some(picker()));
+    assert_eq!(shown(&s, WRITTEN + STALE_MS + 1).output, None);
+    // A status that lists no outputs (a start still waiting): no picker.
+    let waiting = parse(r#"{"name": "a", "unix_ms": 7, "picker": {"outputs": []}}"#).unwrap();
+    assert_eq!(waiting.output, None);
+    // A list beside the picker is not the picker's.
+    let loose = parse(r#"{"name": "a", "unix_ms": 7, "outputs": ["x"], "output": 0}"#).unwrap();
+    assert_eq!(loose.output, None);
+    let none = parse(r#"{"name": "a", "unix_ms": 7}"#).unwrap();
+    assert_eq!(none.output, None);
+}
+
+#[test]
+fn the_pick_file_sits_beside_the_status() {
+    assert_eq!(
+        pick_for(Path::new("/s/dstack/dsend/nb-dsend.far.json")),
+        PathBuf::from("/s/dstack/dsend/nb-dsend.far.pick")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nb-dsend.far.pick");
+    write_pick(&path, "output 1 Speakers (dsend)").unwrap();
+    write_pick(&path, "output 0 Speakers (Realtek(R) Audio)").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "output 0 Speakers (Realtek(R) Audio)"
+    );
+    // Only the file: the temporary one was renamed over it.
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["nb-dsend.far.pick"]);
+    assert!(write_pick(&dir.path().join("no/such/x.far.pick"), "output 0").is_err());
+    // A rename that fails (a folder in the pick's place) leaves no tmp.
+    let held = dir.path().join("held.far.pick");
+    std::fs::create_dir(&held).unwrap();
+    std::fs::write(held.join("x"), "x").unwrap();
+    assert!(write_pick(&held, "output 0").is_err());
+    assert!(!dir.path().join("held.far.pick.tmp").exists());
 }
 
 #[test]
@@ -62,13 +131,13 @@ fn a_fresh_status_shows_its_line_in_its_state_s_colour() {
     assert_eq!(shown_at.colour, Colour::Green);
     assert_eq!(
         shown_at.whole,
-        "nb-dsend: far to bridge.lan:7000; Speakers (Realtek(R) Audio) (48000 Hz) to bridge.lan:7000: capturing, resent 3, unavailable 0, send errors 0"
+        "nb-dsend: far to bridge.lan:7000 (Dante \"nb-dsend-bridge\"); Speakers (Realtek(R) Audio) (48000 Hz) to bridge.lan:7000: capturing, resent 3, unavailable 0, send errors 0"
     );
     // The menu's part is cut to 64 units, the panel's whole.
     assert_eq!(
         shown_at.line,
         format!(
-            "nb-dsend: far to bridge.lan:7000; {}",
+            "nb-dsend: far to bridge.lan:7000 (Dante \"nb-dsend-bridge\"); {}",
             model::app_line(s.line.as_deref().unwrap())
         )
     );
@@ -84,8 +153,36 @@ fn a_fresh_status_shows_its_line_in_its_state_s_colour() {
         },
         WRITTEN,
     );
-    assert_eq!(bare.line, "nb-dsend: far to bridge.lan:7000");
+    assert_eq!(
+        bare.line,
+        "nb-dsend: far to bridge.lan:7000 (Dante \"nb-dsend-bridge\")"
+    );
     assert_eq!(bare.whole, bare.line);
+    // No name from the bridge yet: the line says nothing of it.
+    let unnamed = shown(
+        &Sender {
+            dante_name: None,
+            ..fixture()
+        },
+        WRITTEN,
+    );
+    assert!(
+        unnamed
+            .whole
+            .starts_with("nb-dsend: far to bridge.lan:7000; Speakers"),
+        "{}",
+        unnamed.whole
+    );
+    // A name with a control character is shown flat.
+    let odd = shown(
+        &Sender {
+            dante_name: Some("a\nb".into()),
+            line: None,
+            ..fixture()
+        },
+        WRITTEN,
+    );
+    assert_eq!(odd.line, "nb-dsend: far to bridge.lan:7000 (Dante \"a b\")");
 }
 
 #[test]
@@ -101,6 +198,8 @@ fn a_status_older_than_5_s_is_a_stopped_sender_in_red() {
             line: "nb-dsend: far sender stopped (12 s ago)".into(),
             whole: "nb-dsend: far sender stopped (12 s ago)".into(),
             colour: Colour::Red,
+            output: None,
+            pick: None,
         }
     );
 }
@@ -121,8 +220,14 @@ fn what_is_no_far_status_does_not_parse() {
             line: None,
             state: None,
             unix_ms: 7,
+            dante_name: None,
+            output: None,
         }
     );
+    let named = parse(r#"{"name": "a", "unix_ms": 7, "dante_name": "b"}"#).unwrap();
+    assert_eq!(named.dante_name.as_deref(), Some("b"));
+    let blank = parse(r#"{"name": "a", "unix_ms": 7, "dante_name": " "}"#).unwrap();
+    assert_eq!(blank.dante_name, None);
 }
 
 #[test]
@@ -145,7 +250,11 @@ fn the_folder_s_status_files_are_read_in_name_order() {
         ("nb-dsend: far sender stopped (10 s ago)", Colour::Red)
     );
     // Written 1 s before: its line, green.
-    assert!(lines[1].0.starts_with("nb-dsend: far to bridge.lan:7000; "));
+    assert!(
+        lines[1]
+            .0
+            .starts_with("nb-dsend: far to bridge.lan:7000 (Dante \"nb-dsend-bridge\"); ")
+    );
     assert_eq!(lines[1].1, Colour::Green);
     assert_eq!(
         lines[2],
@@ -154,6 +263,12 @@ fn the_folder_s_status_files_are_read_in_name_order() {
             Colour::Red
         )
     );
+    // The running one picks through its own file; the stopped and the
+    // unreadable one offer nothing.
+    assert_eq!(all[1].pick, Some(dir.path().join("b-dsend.far.pick")));
+    assert_eq!(all[1].output, Some(picker()));
+    assert_eq!((&all[0].pick, &all[0].output), (&None, &None));
+    assert_eq!((&all[2].pick, &all[2].output), (&None, &None));
     // No folder: no sender.
     assert!(read(&dir.path().join("none"), WRITTEN).is_empty());
 }
@@ -166,6 +281,8 @@ fn an_unreadable_file_is_named_without_its_suffix() {
             line: "x-dsend: far status unreadable (denied)".into(),
             whole: "x-dsend: far status unreadable (denied)".into(),
             colour: Colour::Red,
+            output: None,
+            pick: None,
         }
     );
     assert_eq!(

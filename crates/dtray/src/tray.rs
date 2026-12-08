@@ -243,6 +243,13 @@ impl Tray {
         &self.shown
     }
 
+    /// dsend's far senders of the last tick (the panel's far rows and
+    /// their pickers, Windows, dstack #543).
+    #[cfg(windows)]
+    pub fn far(&self) -> &[far::Shown] {
+        &self.now.far
+    }
+
     /// The icon's position and size in screen pixels, as the shell gives
     /// them to this thread's DPI context (the panel's anchor, Windows).
     #[cfg(windows)]

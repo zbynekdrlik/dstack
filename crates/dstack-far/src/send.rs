@@ -10,8 +10,8 @@
 
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::wire::{self, Audio, CHANNELS, Packet, Range};
 
@@ -46,11 +46,34 @@ pub struct SendStats {
     pub nacks: AtomicU64,
     /// Sends that failed.
     pub send_errors: AtomicU64,
+    /// The Dante name the bridge last sent ([`wire::KIND_NAME`], dstack
+    /// #543).
+    name: Mutex<Option<String>>,
 }
 
 impl SendStats {
     fn add(c: &AtomicU64, n: u64) {
         c.fetch_add(n, Ordering::Relaxed);
+    }
+
+    /// The Dante name the bridge gave this sender's stream, once it sent
+    /// one (an older bridge never does).
+    pub fn dante_name(&self) -> Option<String> {
+        self.name
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The bridge sent `name`.
+    fn named(&self, name: &str) {
+        let mut held = self
+            .name
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if held.as_deref() != Some(name) {
+            *held = Some(name.to_string());
+        }
     }
 
     /// The counts as JSON (for a status).
@@ -294,8 +317,9 @@ impl Sender {
 /// Answers one datagram a sender read from `from`: a NACK of `packets`'
 /// stream from `bridge` ([`from_bridge`]) is counted in
 /// [`SendStats::nacks`] and what it asks goes to `send` again
-/// ([`Packets::resend`]); anything else is ignored. Returns whether it was
-/// such a NACK. [`Sender::serve_nacks`] calls it for each datagram it
+/// ([`Packets::resend`]); the bridge's NAME is kept
+/// ([`SendStats::dante_name`], dstack #543); anything else is ignored.
+/// Returns whether it was such a NACK. [`Sender::serve_nacks`] calls it for each datagram it
 /// reads; the SNV trial's sender from its own NACK reader thread (dstack
 /// #524).
 pub fn answer(
@@ -308,8 +332,13 @@ pub fn answer(
     if !from_bridge(from, bridge) {
         return false;
     }
-    let Ok(Packet::Nack { stream, ranges }) = wire::parse(datagram) else {
-        return false;
+    let (stream, ranges) = match wire::parse(datagram) {
+        Ok(Packet::Nack { stream, ranges }) => (stream, ranges),
+        Ok(Packet::Name(name)) => {
+            packets.stats.named(name);
+            return false;
+        }
+        _ => return false,
     };
     if stream != packets.stream() {
         return false;
