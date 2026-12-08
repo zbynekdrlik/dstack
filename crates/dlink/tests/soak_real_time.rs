@@ -28,12 +28,14 @@
 //! as a dlink start sets it (dstack #567): on Windows the pump at
 //! THREAD_PRIORITY_HIGHEST (in MMCSS where it raises the thread), waiting
 //! on the high-resolution timer.
-//! Up to v0.6.269 the case ran the default low-latency profile, whose pump
-//! on Windows spins every wait whole and yields its CPU each turn; on
-//! windows-2025 that failed the case three times in 6.-8.12.2026 with the
-//! app's thread not run for about one 15.6 ms clock tick between its depth
-//! read and its write (`VERDICT RUNNER`), never on Linux, whose wait never
-//! spins.
+//! Before v0.6.270 the case ran the default low-latency profile, whose
+//! pump on Windows spins every wait whole and yields its CPU each turn.
+//! windows-2025 failed the case three times in 6.-8.12.2026 with the app's
+//! thread not run for about one 15.6 ms clock tick between its depth read
+//! and its write (`VERDICT RUNNER`), never Linux, whose wait never spins:
+//! the spinner is the likely cause (inferred from those signs, not A/B
+//! proven), and a shape no dlink app runs either way. The run asserts the
+//! pump thread's own priority outcome is dlink's.
 //!
 //! Not in the release gate (no `gate_` name, and its own binary, so the
 //! simulated cases never load the box under it): on a shared runner the
@@ -69,8 +71,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dlink::bridge::player::hard_excess_s;
-use dstack::clock::{PtpClock, SkewedClock, TestClockPpm, WaitMode, app_monotonic_ns};
+use dstack::clock::{Os, PtpClock, SkewedClock, TestClockPpm, WaitMode, app_monotonic_ns};
 use dstack::device::TimingProfile;
+use dstack::media::tx::{MediaThread, Priority};
 use dstack::stream::{PumpStats, PumpView};
 
 use harness::*;
@@ -319,6 +322,24 @@ fn one_minute_in_real_time() {
         std::thread::sleep(Duration::from_millis(1));
     }
     thread.join().unwrap();
+    // What the profile gave the pump thread itself (dstack #567): dlink's
+    // (THREAD_PRIORITY_HIGHEST, in MMCSS where it raises the thread, on
+    // Windows; normal elsewhere), never the low-latency profile's
+    // real-time ask (granted or refused).
+    let pump_priority = p
+        .scheduling
+        .threads()
+        .into_iter()
+        .find(|s| s.thread == MediaThread::Pump)
+        .map(|s| s.outcome);
+    let dlink_s: &[Priority] = match Os::current() {
+        Os::Windows => &[
+            Priority::Highest,
+            Priority::Mmcss,
+            Priority::MmcssPriorityRefused,
+        ],
+        Os::Other => &[Priority::Normal],
+    };
     let (primed, view0) = primed.expect("both bridges primed");
     let last = Counts::of(&p, T0);
     let view = p.pump_stats.view();
@@ -329,11 +350,16 @@ fn one_minute_in_real_time() {
     // shape it judged.
     println!(
         "real time: {} ticks, {late_ticks} late >= {LATE_TICK:?}, {tx_gaps} TX gaps, \
-         {restarts} pump restarts, tx_ppm {:.2}, profile {:?} wait {:?}, {last:?}",
+         {restarts} pump restarts, tx_ppm {:.2}, profile {:?} wait {:?} pump {pump_priority:?}, \
+         {last:?}",
         ticks.len(),
         last.tx_ppm,
         dstack::clock::profile(),
         dstack::clock::wait_mode()
+    );
+    assert!(
+        pump_priority.is_some_and(|o| dlink_s.contains(&o)),
+        "the pump thread ran {pump_priority:?}, not dlink's profile ({dlink_s:?})"
     );
     // Which thread lost the audio, for every loss the rules below refuse
     // (dstack #339): printed with any failure.
