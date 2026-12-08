@@ -93,6 +93,11 @@ pub struct Retry {
     next_ms: u64,
     error: Option<String>,
     first_failed_ms: Option<u64>,
+    /// Icons lost in a row: each shown for less than [`LONGEST_WAIT_MS`]
+    /// before it was lost ([`Retry::lost`]).
+    losses: u32,
+    /// When the icon was last shown.
+    shown_ms: Option<u64>,
 }
 
 impl Retry {
@@ -103,6 +108,8 @@ impl Retry {
             next_ms: now_ms,
             error: None,
             first_failed_ms: None,
+            losses: 0,
+            shown_ms: None,
         }
     }
 
@@ -136,7 +143,8 @@ impl Retry {
     }
 
     /// A try at `now_ms` showed the icon: the note (with the failed tries
-    /// before it), and the tries start again from none.
+    /// before it), and the tries start again from none (the losses in a
+    /// row are kept: [`Retry::lost`]).
     pub fn shown(&mut self, now_ms: u64) -> Note {
         let note = Note::Shown {
             tries: self.failures,
@@ -144,7 +152,11 @@ impl Retry {
                 .first_failed_ms
                 .map_or(0, |first| now_ms.saturating_sub(first)),
         };
-        *self = Retry::new(now_ms);
+        *self = Retry {
+            losses: self.losses,
+            shown_ms: Some(now_ms),
+            ..Retry::new(now_ms)
+        };
         note
     }
 
@@ -155,9 +167,21 @@ impl Retry {
     }
 
     /// A shown icon could not be changed at `now_ms` (`error`): it is
-    /// added again at once, the waits from the first.
+    /// added again, the failed tries from none. At once when it had been
+    /// shown for [`LONGEST_WAIT_MS`] or more; an icon lost again sooner
+    /// (a shell that takes the add but refuses each change) waits
+    /// [`wait_ms`] of its losses in a row before it, so a change a second
+    /// cannot make an add and two log lines a second.
     pub fn lost(&mut self, now_ms: u64, error: &str) -> Note {
-        *self = Retry::new(now_ms);
+        let lasted = self
+            .shown_ms
+            .is_none_or(|at| now_ms.saturating_sub(at) >= LONGEST_WAIT_MS);
+        let earlier = if lasted { 0 } else { self.losses };
+        *self = Retry {
+            losses: earlier.saturating_add(1),
+            next_ms: now_ms.saturating_add(wait_ms(earlier)),
+            ..Retry::new(now_ms)
+        };
         Note::Lost {
             error: error.to_string(),
         }

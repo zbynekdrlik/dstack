@@ -218,8 +218,10 @@ impl Tray {
     }
 
     /// A change of the shown icon failed (`error`): the shell no longer
-    /// has it (Explorer gone or hung), so it is dropped and added again on
-    /// the next tick (dstack #571).
+    /// has it (Explorer gone or hung), so it is dropped and added again
+    /// when [`Retry::lost`] says (at once, or after a wait when it was lost
+    /// again soon; `win.rs` calls [`Tray::keep_icon`] right after the
+    /// tick, dstack #571).
     #[cfg(windows)]
     fn icon_lost(&mut self, error: String) {
         self.icon = None;

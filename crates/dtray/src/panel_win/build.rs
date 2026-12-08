@@ -119,27 +119,22 @@ fn texts(c: &Content) -> Vec<(usize, String)> {
 pub(super) fn update(st: &mut State, new: Content) -> bool {
     let shape = panel::content_shape(&new);
     let rebuilt = st.shape.as_ref() != Some(&shape);
-    let set = if rebuilt {
+    if rebuilt {
         destroy(st);
         create(st, &new);
         st.shape = Some(shape);
-        0
-    } else {
-        let (was, now) = (texts(&st.content), texts(&new));
-        let changed = refresh::texts_to_set(&was, &now);
-        for &(id, text) in &changed {
-            set_text(item(st.hwnd, id), text);
-        }
-        changed.len()
-    };
-    let recolour = !rebuilt && refresh::colours_changed(&st.content, &new);
+    }
+    let (was_texts, now_texts) = (texts(&st.content), texts(&new));
+    let plan = refresh::plan(rebuilt, &st.content, &new, &was_texts, &now_texts);
+    for &(id, text) in &plan.texts {
+        set_text(item(st.hwnd, id), text);
+    }
     select(st, &new);
     st.content = new;
-    let laid_out = rebuilt || set > 0;
-    if laid_out {
+    if plan.layout {
         layout::layout(st);
     }
-    if recolour {
+    if plan.recolour {
         // SAFETY: our window; the statics drawn again in the new colours.
         unsafe {
             RedrawWindow(
@@ -150,7 +145,7 @@ pub(super) fn update(st: &mut State, new: Content) -> bool {
             )
         };
     }
-    laid_out
+    plan.layout
 }
 
 /// Every control of the content shown destroyed.
@@ -249,9 +244,8 @@ fn select(st: &mut State, c: &Content) {
         let dropped = unsafe { SendMessageW(pick, CB_GETDROPPEDSTATE, 0, 0) } != 0;
         // SAFETY: our combobox; CB_ERR (-1) when nothing is selected.
         let shown = unsafe { SendMessageW(pick, CB_GETCURSEL, 0, 0) };
-        let want = sel.map_or(-1, |s| isize::try_from(s).unwrap_or(-1));
         // Only a different item: a set repaints the field (dstack #565).
-        if !dropped && shown != want {
+        if !dropped && refresh::selection_differs(shown, sel) {
             // SAFETY: our combobox; usize::MAX is -1, no selection.
             unsafe { SendMessageW(pick, CB_SETCURSEL, sel.unwrap_or(usize::MAX), 0) };
         }

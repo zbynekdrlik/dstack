@@ -289,7 +289,7 @@ pub fn run() -> Result<(), String> {
     tracing::info!("{} starts the tray", dtray::version_line());
     if let Err(e) = watch_taskbar() {
         tracing::warn!(
-            "dtray: the shell's TaskbarCreated is not heard ({e}); a lost tray icon is still tried again"
+            "dtray: the shell's TaskbarCreated is not heard ({e}); an icon an Explorer restart removed comes back only at its next change of colour or tooltip"
         );
     }
     let mut tray = Tray::start()?;

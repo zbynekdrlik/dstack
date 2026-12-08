@@ -202,6 +202,66 @@ fn a_lost_icon_is_added_again_at_once() {
 }
 
 #[test]
+fn an_icon_lost_again_soon_waits_before_it_is_added_again() {
+    // A shell that takes the add and refuses every change: each change
+    // (up to one a second) would add it again at once, for ever.
+    let mut r = Retry::new(0);
+    r.shown(0);
+    r.lost(1_000, OTHER);
+    assert!(r.due(1_000));
+    r.shown(1_000);
+    r.lost(2_000, OTHER);
+    assert!(!r.due(2_999));
+    assert!(r.due(3_000));
+    r.shown(3_000);
+    r.lost(4_000, OTHER);
+    assert_eq!(next_wait(&r, 4_000), 2_000);
+    r.shown(6_000);
+    r.lost(7_000, OTHER);
+    assert_eq!(next_wait(&r, 7_000), 4_000);
+    // A failure of the add after a loss is a run of its own.
+    assert_eq!(
+        r.failed(11_000, BUSY),
+        Some(Note::Failing {
+            error: BUSY.to_string(),
+            tries: 1,
+            next_in_ms: 1_000,
+        })
+    );
+}
+
+#[test]
+fn an_icon_that_lasted_is_added_again_at_once_when_lost() {
+    let mut r = Retry::new(0);
+    r.shown(0);
+    r.lost(1_000, OTHER);
+    r.shown(1_000);
+    r.lost(2_000, OTHER);
+    r.shown(3_000);
+    // Shown for the longest wait exactly: it lasted, the losses start again.
+    r.lost(3_000 + LONGEST_WAIT_MS, OTHER);
+    assert!(r.due(3_000 + LONGEST_WAIT_MS));
+    r.shown(3_000 + LONGEST_WAIT_MS);
+    // One ms short of it: lost again soon, the first wait.
+    r.lost(3_000 + 2 * LONGEST_WAIT_MS - 1, OTHER);
+    assert_eq!(next_wait(&r, 3_000 + 2 * LONGEST_WAIT_MS - 1), 1_000);
+}
+
+#[test]
+fn a_taskbar_created_forgets_the_losses() {
+    let mut r = Retry::new(0);
+    r.shown(0);
+    r.lost(1_000, OTHER);
+    r.shown(1_000);
+    r.lost(2_000, OTHER);
+    r.again_now(2_500);
+    assert!(r.due(2_500));
+    r.shown(2_500);
+    r.lost(3_000, OTHER);
+    assert!(r.due(3_000));
+}
+
+#[test]
 fn a_clock_past_the_end_still_tries() {
     let mut r = Retry::new(u64::MAX - 10);
     r.failed(u64::MAX - 10, BUSY);

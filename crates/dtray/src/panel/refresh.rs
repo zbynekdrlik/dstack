@@ -8,8 +8,9 @@
 //! blinked. Now only a text that changed is set ([`texts_to_set`]), and a
 //! colour change (the header's or a row's, which a static takes from the
 //! window, not from its text) repaints the panel once
-//! ([`colours_changed`]). The glue (`panel_win/build.rs`) sets nothing
-//! else and lays out only when something was set.
+//! ([`colours_changed`]); [`plan`] adds when to lay out, and
+//! [`selection_differs`] when a picker is set. The glue
+//! (`panel_win/build.rs`) does what they say and nothing else.
 
 use super::Content;
 
@@ -35,6 +36,55 @@ pub fn colours_changed(was: &Content, now: &Content) -> bool {
             .iter()
             .map(|r| r.colour)
             .eq(now.rows.iter().map(|r| r.colour))
+}
+
+/// What one refresh of the open panel does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan<'a> {
+    /// The statics' texts to set (none after a rebuild: the new controls
+    /// were made with theirs).
+    pub texts: Vec<(usize, &'a str)>,
+    /// Lay the panel out: it was rebuilt, or a text was set (a text that
+    /// wraps to another height moves everything below it).
+    pub layout: bool,
+    /// Repaint the statics once in their new colours (none after a
+    /// rebuild: new controls paint anyway).
+    pub recolour: bool,
+}
+
+/// The refresh from the content shown (`was`, its statics' texts
+/// `was_texts`) to `now` (`now_texts`); `rebuilt`: the controls were just
+/// built again for a new shape. An unchanged status plans nothing.
+pub fn plan<'a>(
+    rebuilt: bool,
+    was: &Content,
+    now: &Content,
+    was_texts: &[(usize, String)],
+    now_texts: &'a [(usize, String)],
+) -> Plan<'a> {
+    if rebuilt {
+        return Plan {
+            texts: Vec::new(),
+            layout: true,
+            recolour: false,
+        };
+    }
+    let texts = texts_to_set(was_texts, now_texts);
+    Plan {
+        layout: !texts.is_empty(),
+        texts,
+        recolour: colours_changed(was, now),
+    }
+}
+
+/// Whether a picker showing item `shown` (the combobox's current item,
+/// -1 for none, as `CB_GETCURSEL` answers) must be set to `want`: only
+/// when it shows another item (a set repaints its field).
+pub fn selection_differs(shown: isize, want: Option<usize>) -> bool {
+    match want {
+        None => shown != -1,
+        Some(item) => usize::try_from(shown) != Ok(item),
+    }
 }
 
 #[cfg(test)]

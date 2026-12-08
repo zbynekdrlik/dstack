@@ -83,6 +83,15 @@ fn a_text_the_panel_does_not_show_yet_is_set() {
 }
 
 #[test]
+fn a_text_that_moved_to_another_id_is_set_on_both() {
+    // Two rows' lines swapped (a row order changed): each id's text
+    // changed, though both texts were shown.
+    let was = texts(&[(100, "x"), (101, "y")]);
+    let now = texts(&[(100, "y"), (101, "x")]);
+    assert_eq!(texts_to_set(&was, &now), vec![(100, "y"), (101, "x")]);
+}
+
+#[test]
 fn a_refresh_after_nothing_shown_sets_every_text() {
     let now = texts(&[(1, "header"), (2, "")]);
     assert_eq!(texts_to_set(&[], &now), vec![(1, "header"), (2, "")]);
@@ -129,4 +138,76 @@ fn a_row_added_or_gone_is_a_change() {
     );
     assert!(colours_changed(&one, &two));
     assert!(colours_changed(&two, &one));
+}
+
+#[test]
+fn an_unchanged_status_plans_nothing() {
+    let shown = content(Colour::Green, vec![row("a", Colour::Green)]);
+    let t = texts(&[(1, "header"), (100, "a line")]);
+    assert_eq!(
+        plan(false, &shown, &shown.clone(), &t, &t.clone()),
+        Plan {
+            texts: Vec::new(),
+            layout: false,
+            recolour: false,
+        }
+    );
+}
+
+#[test]
+fn a_changed_text_is_set_and_laid_out() {
+    let shown = content(Colour::Green, vec![row("a", Colour::Green)]);
+    let was = texts(&[(1, "header"), (100, "a line")]);
+    let now = texts(&[(1, "header"), (100, "a longer line that wraps")]);
+    assert_eq!(
+        plan(false, &shown, &shown.clone(), &was, &now),
+        Plan {
+            texts: vec![(100, "a longer line that wraps")],
+            layout: true,
+            recolour: false,
+        }
+    );
+}
+
+#[test]
+fn a_colour_alone_repaints_without_a_layout() {
+    let was = content(Colour::Green, vec![row("a", Colour::Green)]);
+    let now = content(Colour::Red, vec![row("a", Colour::Green)]);
+    let t = texts(&[(1, "header")]);
+    assert_eq!(
+        plan(false, &was, &now, &t, &t.clone()),
+        Plan {
+            texts: Vec::new(),
+            layout: false,
+            recolour: true,
+        }
+    );
+}
+
+#[test]
+fn a_rebuild_is_laid_out_and_sets_no_text() {
+    // The new controls were made with their texts and paint anyway.
+    let was = content(Colour::Green, vec![row("a", Colour::Green)]);
+    let now = content(Colour::Red, vec![row("b", Colour::Red)]);
+    let (old, new) = (texts(&[(1, "x")]), texts(&[(1, "y")]));
+    assert_eq!(
+        plan(true, &was, &now, &old, &new),
+        Plan {
+            texts: Vec::new(),
+            layout: true,
+            recolour: false,
+        }
+    );
+}
+
+#[test]
+fn a_picker_is_set_only_to_another_item() {
+    // CB_GETCURSEL answers -1 (CB_ERR) for no selection.
+    assert!(!selection_differs(2, Some(2)));
+    assert!(!selection_differs(-1, None));
+    assert!(selection_differs(1, Some(2)));
+    assert!(selection_differs(3, Some(2)));
+    assert!(selection_differs(-1, Some(0)));
+    assert!(selection_differs(0, None));
+    assert!(selection_differs(-2, None));
 }
