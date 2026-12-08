@@ -601,7 +601,9 @@ impl Manager {
                     resend = %to,
                     "resend: the source's ARC record carries dstack_vers; asking it for a lease (dstack #524)"
                 ),
-                None if linked => tracing::info!(
+                // A linked multicast flow: its own line, once, says why.
+                None if wanted && f.group.is_some() => {}
+                None if wanted => tracing::info!(
                     slot = slot + 1,
                     device = %f.name,
                     "resend: no fresh ARC record with dstack_vers at the flow's source address; no resends (dstack #524)"

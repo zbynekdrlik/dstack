@@ -226,19 +226,26 @@ impl Asking {
     }
 
     /// Whether slot `slot`'s lease lives at `now` (the RX clock, ns) for
-    /// its current target: granted by that very target (a lease of the
-    /// source before never counts for a new one: both checks again), and
-    /// not ended.
+    /// its current target ([`Asking::leased`]).
     pub fn live(&self, slot: usize, now: u64) -> bool {
-        let (Some(t), Some(f), Some(l)) = (
-            self.targets.get(slot),
-            self.lease_for.get(slot),
-            self.leases.get(slot),
-        ) else {
-            return false;
-        };
+        self.leased(slot, now).is_some()
+    }
+
+    /// The target whose lease on slot `slot` lives at `now` (the RX clock,
+    /// ns): granted by that very target, which is still the slot's (a
+    /// lease of the source before never counts for a new one: both checks
+    /// again), and not ended. The granting target is read before and after
+    /// the end: a lease that moved meanwhile reads as none. A NACK goes to
+    /// the address returned, never to one read apart.
+    pub fn leased(&self, slot: usize, now: u64) -> Option<SocketAddrV4> {
+        let t = self.targets.get(slot)?;
+        let f = self.lease_for.get(slot)?;
+        let l = self.leases.get(slot)?;
         let by = f.load(Ordering::Acquire);
-        by != 0 && by == t.load(Ordering::Acquire) && now < l.load(Ordering::Acquire)
+        let held = by == t.load(Ordering::Acquire)
+            && now < l.load(Ordering::Acquire)
+            && by == f.load(Ordering::Acquire);
+        held.then(|| target_of(by)).flatten()
     }
 
     /// The endpoint's socket (once): the writer's NACKs leave from it.

@@ -99,15 +99,13 @@ impl Intake {
         let grace = samples_of(GRACE_NS, rate);
         let retry = samples_of(RETRY_NS, rate);
         for (slot, lane) in lanes.iter_mut().enumerate() {
-            let live = asking.target(slot).filter(|t| {
-                lane.plan.group.is_none()
-                    && lane.plan.src == Some(*t.ip())
-                    && asking.live(slot, mono)
-            });
+            // The address the NACK goes to is the one whose lease was
+            // checked, read once (`Asking::leased`).
+            let live = asking
+                .leased(slot, mono)
+                .filter(|t| lane.plan.group.is_none() && lane.plan.src == Some(*t.ip()));
             let Some(to) = live else {
-                if !lane.asks.is_clear() {
-                    lane.asks.clear();
-                }
+                lane.asks.clear();
                 continue;
             };
             let limit = u64::from(lane.plan.latency) + reads_apart(lane.plan.block, *gap);
@@ -223,7 +221,7 @@ fn place_resent(
             .open_holes()
             .iter()
             .any(|&(s, e)| (s..e).contains(&pos));
-        return if open || lane.asks.given_up(pos) {
+        return if open || lane.asks.asked_at(pos) {
             Resent::TooLate
         } else {
             Resent::Duplicate

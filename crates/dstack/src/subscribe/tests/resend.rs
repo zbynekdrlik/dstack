@@ -134,4 +134,6 @@ fn a_linked_multicast_flow_gets_no_target_asks_nothing_and_is_logged_once() {
     });
     assert_eq!((m.resend_target(0), net.asked.get()), (None, asked));
     assert_eq!(lines.matches("the flow is multicast").count(), 1, "{lines}");
+    assert_eq!(lines.matches("the link is off now").count(), 0, "{lines}");
+    assert_eq!(lines.matches("no fresh ARC record").count(), 0, "{lines}");
 }

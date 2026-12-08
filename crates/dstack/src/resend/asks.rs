@@ -79,15 +79,11 @@ pub fn packets(frames: u64, fpp: u64) -> u64 {
 }
 
 impl Asks {
-    /// Forgets every ask and the given-up list (the flow changed).
+    /// Forgets every ask and the given-up list (the flow changed, or its
+    /// lease ended): two stores, so the writer calls it freely.
     pub fn clear(&mut self) {
-        *self = Asks::default();
-    }
-
-    /// Whether it holds no ask and no hole given up (a clear costs
-    /// nothing then).
-    pub fn is_clear(&self) -> bool {
-        self.len == 0 && self.given == 0
+        self.len = 0;
+        self.given = 0;
     }
 
     /// The open asks, as `(start, end)`.
@@ -171,6 +167,17 @@ impl Asks {
             ask.next = now.saturating_add(retry);
         }
         due
+    }
+
+    /// Whether `pos` lies in a hole that was asked: still held (its hole
+    /// was lost in this very drain, before [`Asks::follow`] saw it go) or
+    /// given up ([`Asks::given_up`]). A resend for it that comes late came
+    /// too late, never as a duplicate.
+    pub fn asked_at(&self, pos: u64) -> bool {
+        self.asks[..self.len]
+            .iter()
+            .any(|a| a.asked && (a.start..a.end).contains(&pos))
+            || self.given_up(pos)
     }
 
     /// Whether `pos` lies in an asked hole given up behind the playout

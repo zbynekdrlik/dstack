@@ -219,3 +219,15 @@ fn send_now_sends_and_the_socket_is_kept_once() {
     let (n, from) = to.recv_from(&mut buf).unwrap();
     assert_eq!((&buf[..n], from.port()), (&b"nack"[..], port));
 }
+
+#[test]
+fn leased_names_the_target_that_granted_the_lease() {
+    let a = Asking::new();
+    a.set_target(2, Some(src(1)));
+    assert_eq!(a.leased(2, 0), None);
+    a.set_lease(2, Some(src(1)), 10);
+    assert_eq!((a.leased(2, 9), a.leased(2, 10)), (Some(src(1)), None));
+    a.set_target(2, Some(src(2)));
+    assert_eq!(a.leased(2, 0), None, "the target moved");
+    assert_eq!(a.leased(MAX_FLOWS, 0), None);
+}

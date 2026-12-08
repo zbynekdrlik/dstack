@@ -111,8 +111,12 @@ fn clear_forgets_asks_and_the_given_up() {
     due(&mut a, 0);
     a.follow(&[], 1, 0, 100);
     a.follow(&[(500, 532)], 2, 0, 0);
+    assert!(a.given_up(0) && a.open().count() == 1);
     a.clear();
-    assert_eq!(a, Asks::default());
+    assert_eq!((a.open().count(), a.given_up(0)), (0, false));
+    // A cleared one follows anew.
+    a.follow(&[(500, 532)], 3, 0, 0);
+    assert_eq!(a.open().collect::<Vec<_>>(), [(500, 532)]);
 }
 
 #[test]
@@ -167,4 +171,18 @@ fn a_packet_behind_the_playout_point_is_never_asked() {
         Due::default()
     );
     assert!(!a.given_up(1000), "never asked, so never given up");
+}
+
+#[test]
+fn asked_at_is_an_asked_ask_still_held_or_one_given_up() {
+    let mut a = Asks::default();
+    a.follow(&[(1000, 1064), (2000, 2032)], 0, GRACE, 0);
+    assert!(!a.asked_at(1000), "held, never asked");
+    let mut one = [(0, 0); 1];
+    a.due(GRACE, RETRY, FPP, 0, &mut one);
+    assert!(a.asked_at(1000) && a.asked_at(1063));
+    assert!(!a.asked_at(1064) && !a.asked_at(999) && !a.asked_at(2000));
+    // Gone behind the playout point: given up, still asked at.
+    a.follow(&[(2000, 2032)], GRACE + 1, GRACE, 1064);
+    assert!(a.asked_at(1000) && !a.asked_at(2000));
 }
