@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.263
+
+- **(in progress, #524: the receiver's half of resend on request)**
+
 ## 0.6.262
 
 - **NIC standard version 14: Linux entries for the rig's 10G NICs, matched by kernel driver (#465, camera-box#1543).** A Linux entry may now match any vendor's NIC by its driver (`"match": {"driver": [...]}`, the NIC's sysfs `device/driver`); a USB/PCI id match still wins. Two entries: `atlantic-linux` (strih-snv's AQC113) and `ixgbe-linux` (strih-pp's dual port), one value each, `ring:rx` = the driver's pre-set maximum (8184, 8192), status `open` until zero `InDroppedDma` / `rx_missed_errors` steps across the E2E JXS-start window and one service (camera-box's read of 8.12.2026: RX 2048 of 8184 and RX 512 of 8192). Until the rings are raised the Linux checker FAILs them (`FAIL  enp7s0  ring:rx  expected=8184  actual=2048`), exit 1.
