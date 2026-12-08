@@ -315,3 +315,51 @@ fn a_ramp_starts_at_the_gain_read_before_the_capture() {
     let got = all(&fifo);
     assert_eq!(&got[..4], [f64::from(0.8f32) * 0.5; 4]);
 }
+
+/// A packet with no frame leaves the ramp where it was (the next one
+/// ramps from the last gain applied, not from a gain never heard).
+#[test]
+fn an_empty_packet_moves_no_ramp() {
+    let fifo = Fifo::new(2, 16);
+    let mut ramp = Ramp::at(0.5);
+    let none: [f32; 0] = [];
+    assert_eq!(push_scaled(&fifo, &none, 2, f64::from, 0.0, &mut ramp), 0);
+    // Two frames: a ramp from a gain never heard would read on the first.
+    push_scaled(&fifo, &packet(2), 2, f64::from, 0.5, &mut ramp);
+    let (l, r) = (f64::from(0.8f32) * 0.5, f64::from(-0.4f32) * 0.5);
+    assert_eq!(all(&fifo), [l, l, r, r]);
+}
+
+/// A change on an output with one of the two in hardware is dsend's to
+/// apply, and the log says so.
+#[test]
+fn a_change_on_an_output_with_one_hardware_control_names_dsend_s_gain() {
+    let g = Gain::default();
+    let cases = [
+        (
+            Hardware {
+                volume: true,
+                mute: false,
+            },
+            "0.32",
+        ),
+        (
+            Hardware {
+                volume: false,
+                mute: true,
+            },
+            "0.00",
+        ),
+    ];
+    for (hw, gain_text) in cases {
+        let ep = Fake::new(hw, 0.5, -10.0, false);
+        let mut follow = Follow::new(hw);
+        follow.look(&ep, &g);
+        ep.set(0.5, -10.0, true);
+        let note = follow.look(&ep, &g).map(|n| n.text).unwrap_or_default();
+        assert!(
+            note.ends_with(&format!(": dsend applies a gain of {gain_text}")),
+            "{hw:?}: {note}"
+        );
+    }
+}
