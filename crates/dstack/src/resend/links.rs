@@ -230,13 +230,6 @@ impl Links {
     }
 }
 
-/// Now, ms since 1970 (0 before it): a device's start.
-pub fn unix_ms_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
 /// What a switch does to the stored links.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
@@ -367,11 +360,6 @@ fn word(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 
-/// Whether `links` holds `source` (any case).
-fn holds(links: &[String], source: Option<&str>) -> bool {
-    source.is_some_and(|s| links.iter().any(|n| n.eq_ignore_ascii_case(s)))
-}
-
 /// The switch `ask` from `asker` on the device in `device`, whose manager
 /// is `manager`: `None` (no reply) when it names another device. A change
 /// is saved to the state file before it is answered (a failed save is
@@ -396,7 +384,13 @@ pub fn switch(
     }
     let asker = asker.map_or_else(|| "-".to_string(), |a| a.to_string());
     let source = ask.source.map(|s| s.as_str().to_ascii_lowercase());
-    let was = holds(&d.state.resend_from, source.as_deref());
+    // On and off are read from the links in effect (the manager's, as the
+    // state read): a low_latency device's stored links are none.
+    let in_effect = |m: &Manager| {
+        let on = source.as_deref().is_some_and(|s| m.resend_from(s));
+        (on, m.resend_links().len())
+    };
+    let (was, _) = in_effect(&manager.lock().unwrap_or_else(PoisonError::into_inner));
     let outcome = match decide(links.ability(), &d.state.resend_from, ask) {
         Decision::Keep(o) => o,
         Decision::Change(new) => {
@@ -424,7 +418,7 @@ pub fn switch(
             }
         }
     };
-    let now = holds(&d.state.resend_from, source.as_deref());
+    let (now, total) = in_effect(&manager.lock().unwrap_or_else(PoisonError::into_inner));
     let named = source.as_deref().unwrap_or("-");
     match outcome {
         Outcome::Done => info!(
@@ -465,7 +459,7 @@ pub fn switch(
         sequence: 0,
         tag: ask.tag,
         linked: now,
-        links_total: u16::try_from(d.state.resend_from.len()).unwrap_or(u16::MAX),
+        links_total: u16::try_from(total).unwrap_or(u16::MAX),
         source,
     })
 }

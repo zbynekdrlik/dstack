@@ -34,8 +34,9 @@ const _: () = assert!(
 /// dstack older than v0.6.267, from a device whose address's 8700 is held
 /// by such an older dstack app on the same PC, or none within `wait`;
 /// [`InfoError::Malformed`] for a reply that is no version 1 body
-/// ([`crate::info::resend_links::parse_state`] says why), or pages from two
-/// starts of the device.
+/// ([`crate::info::resend_links::parse_state`] says why), pages from two
+/// starts of the device, a page that lists a slot not past the last one
+/// read or says more with none, or more still at the page bound.
 pub fn resend_state(
     sock: &UdpSocket,
     device: Ipv4Addr,
@@ -44,7 +45,8 @@ pub fn resend_state(
 ) -> Result<crate::info::resend_links::ResendState, InfoError> {
     use crate::info::resend_links::{ResendState, parse_state};
     let deadline = Instant::now() + wait;
-    let mut read: Option<ResendState> = None;
+    let mut slots = Vec::new();
+    let mut started = None;
     let mut after = 0;
     for _ in 0..MAX_RESEND_PAGES {
         let tag = TAG.fetch_add(1, Ordering::Relaxed);
@@ -63,28 +65,27 @@ pub fn resend_state(
             mine,
         )?;
         let page = parse_state(&body).map_err(|_| InfoError::Malformed { ask: asked })?;
-        if read
-            .as_ref()
-            .is_some_and(|r| r.started_unix_ms != page.started_unix_ms)
-        {
-            // The device started again within the read: its pages do not
-            // belong together.
+        // Pages from two starts of the device do not belong together; a
+        // page lists only slots past `after`, and one that says more moves
+        // on: anything else never ends.
+        let stuck = page.slots.iter().any(|e| u32::from(e.slot) <= after)
+            || page.more && page.slots.is_empty();
+        if stuck || started.is_some_and(|s| s != page.started_unix_ms) {
             return Err(InfoError::Malformed { ask: asked });
         }
-        let mut slots = read.take().map(|r| r.slots).unwrap_or_default();
+        started = Some(page.started_unix_ms);
         after = page.slots.last().map_or(after, |e| u32::from(e.slot));
         slots.extend_from_slice(&page.slots);
-        let more = page.more;
-        read = Some(ResendState {
-            slots,
-            more: false,
-            ..page
-        });
-        if !more {
-            break;
+        if !page.more {
+            return Ok(ResendState {
+                slots,
+                more: false,
+                ..page
+            });
         }
     }
-    read.ok_or(InfoError::Timeout {
+    // Still more at the page bound: no whole read.
+    Err(InfoError::Malformed {
         ask: Ask::ResendState { after, tag: 0 },
     })
 }

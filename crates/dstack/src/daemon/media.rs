@@ -232,7 +232,7 @@ impl Media {
             who: Arc::default(),
             leg_load: crate::host::leg_load::Shown::default(),
             linked_at_start: !resend_from.is_empty(),
-            resend_links: Arc::new(Links::new(cfg.timing, crate::resend::links::unix_ms_now())),
+            resend_links: Arc::new(Links::new(cfg.timing, crate::stream::wake::unix_ms_now())),
         })
     }
 
