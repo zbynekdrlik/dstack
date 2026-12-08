@@ -417,7 +417,37 @@ fn a_resend_the_reader_already_read_past_is_too_late_and_its_hole_stays_lost() {
     r.pass(seen + GRACE + 1);
     let c = r.counts();
     assert_eq!((c.too_late, c.recovered), (1, 0), "{c:?}");
+    // Nothing of it was written: the ring counts no late write for it.
+    assert_eq!(r.s.rings()[0].counters().late, 0);
     // Its hole was never filled: lost at the playout point.
     r.pass(P0 + 32 * 3 + u64::from(LATENCY));
     assert_eq!(r.s.lane(0).gap_frames, 32);
+}
+
+#[test]
+fn a_resend_at_the_reader_s_end_is_in_time() {
+    let mut r = rig();
+    let seen = P0 + 32 * 4 + 10;
+    r.send(&[0, 1, 3], seen);
+    // The reader read up to packet 2's start, not into it.
+    let mut out = vec![0i32; 64];
+    r.s.rings()[0].read_at(P0, &mut out);
+    r.resend(2);
+    r.pass(seen + 1);
+    let c = r.counts();
+    assert_eq!((c.recovered, c.too_late), (1, 0), "{c:?}");
+    assert_eq!(r.ring(2), (want(2), 0));
+}
+
+#[test]
+fn a_resend_that_only_touches_a_hole_s_end_is_a_duplicate() {
+    let mut r = rig();
+    let seen = P0 + 32 * 4 + 10;
+    r.send(&[0, 1, 3], seen);
+    // Packet 3 starts where the hole (packet 2) ends: it fills nothing.
+    r.resend(3);
+    r.pass(seen + 1);
+    let c = r.counts();
+    assert_eq!((c.duplicated, c.recovered), (1, 0), "{c:?}");
+    assert_eq!(r.ring(2).1, 32, "the hole stays");
 }
