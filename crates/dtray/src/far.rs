@@ -7,7 +7,8 @@
 //! reads dasio's ([`crate::dasio`]), one line per far sender ([`read`]).
 //!
 //! - [`parse`]: the file's keys dtray shows (`name`, `bridge`, `line`,
-//!   `state`, `unix_ms`; `sender.far.json` beside this file is the
+//!   `state`, `unix_ms`, `dante_name`: the bridge's Dante name for the
+//!   sender; `picker`: its Output picker, dstack #543; `sender.far.json` beside this file is the
 //!   fixture dsend's own test writes the same keys as).
 //! - [`shown`]: the line and its colour: the sender's `state` (`ok`
 //!   green, `warn` orange), red when the file is older than [`STALE_MS`]
@@ -25,11 +26,15 @@ use serde_json::Value;
 use tracing::warn;
 
 use crate::model::{self, AppState, Colour};
+use crate::panel::{self, OutputRow};
 
 /// dsend's folder under the user's state folder (`dstack/dsend`).
 pub const APP: &str = "dsend";
 /// A far status file's name ends so.
 pub const SUFFIX: &str = ".far.json";
+/// The far dsend's pick file beside its status ends so (dtray's Output
+/// choice, which dsend takes at its next wake: dstack #543).
+pub const PICK_SUFFIX: &str = ".far.pick";
 /// A status older than this is a sender that stopped, ms (dsend writes
 /// it every second).
 pub const STALE_MS: u64 = 5_000;
@@ -75,6 +80,12 @@ pub struct Sender {
     pub state: Option<AppState>,
     /// When dsend wrote it, unix ms.
     pub unix_ms: u64,
+    /// The Dante name the bridge gives the sender (`dante_name`, dstack
+    /// #543; none before the bridge sent it, or from an older bridge).
+    pub dante_name: Option<String>,
+    /// Its output picker: what it captures and the outputs it offers
+    /// (`outputs`, `output`; none before it lists them, dstack #543).
+    pub output: Option<OutputRow>,
 }
 
 /// The status of a file's `text`; `None` when it is no JSON object or has
@@ -98,7 +109,22 @@ pub fn parse(text: &str) -> Option<Sender> {
             .filter(|l| !l.is_empty()),
         state,
         unix_ms: obj.get("unix_ms").and_then(Value::as_u64)?,
+        dante_name: text_of("dante_name")
+            .map(model::app_flat)
+            .filter(|n| !n.trim().is_empty()),
+        output: obj.get("picker").and_then(picker),
     })
+}
+
+/// A far status's `picker` (the shape of an app status's part) as the
+/// panel's picker: none when it lists no output; dsend CAPTURES the output
+/// it names, so the row says so.
+fn picker(part: &Value) -> Option<OutputRow> {
+    let mut row = panel::output_part(part).filter(|o| !o.choices.is_empty())?;
+    if let Some(rest) = row.plays.strip_prefix("Plays on:") {
+        row.plays = format!("Captures:{rest}");
+    }
+    Some(row)
 }
 
 /// A far sender's line in the menu (its part cut to
@@ -108,6 +134,12 @@ pub struct Shown {
     pub line: String,
     pub whole: String,
     pub colour: Colour,
+    /// The picker of a sender that runs ([`Sender::output`]; none for a
+    /// stopped or unreadable one).
+    pub output: Option<OutputRow>,
+    /// Where a pick goes ([`pick_for`] of its status file; set by
+    /// [`read`]).
+    pub pick: Option<PathBuf>,
 }
 
 /// Whether a status written at `unix_ms` is a stopped sender's at
@@ -117,7 +149,8 @@ pub fn stale(unix_ms: u64, now_ms: u64) -> bool {
     now_ms.saturating_sub(unix_ms) > STALE_MS
 }
 
-/// How dtray shows `s` at `now_ms`: `<name>: far to <bridge>; <line>`,
+/// How dtray shows `s` at `now_ms`: `<name>: far to <bridge> (Dante
+/// "<dante name>"); <line>` (no name part before the bridge sent one),
 /// coloured by its state (none: orange), or `<name>: far sender stopped
 /// (<age> s ago)` in red when [`stale`].
 pub fn shown(s: &Sender, now_ms: u64) -> Shown {
@@ -128,6 +161,8 @@ pub fn shown(s: &Sender, now_ms: u64) -> Shown {
             whole: line.clone(),
             line,
             colour: Colour::Red,
+            output: None,
+            pick: None,
         };
     }
     let colour = match s.state {
@@ -135,7 +170,15 @@ pub fn shown(s: &Sender, now_ms: u64) -> Shown {
         Some(AppState::Error) => Colour::Red,
         Some(AppState::Warn) | None => Colour::Orange,
     };
-    let head = format!("{}: far to {}", s.name, s.bridge);
+    let head = match &s.dante_name {
+        Some(d) => format!(
+            "{}: far to {} (Dante \"{}\")",
+            s.name,
+            s.bridge,
+            model::app_flat(d)
+        ),
+        None => format!("{}: far to {}", s.name, s.bridge),
+    };
     let with = |part: Option<String>| match part {
         Some(p) => format!("{head}; {p}"),
         None => head.clone(),
@@ -144,6 +187,8 @@ pub fn shown(s: &Sender, now_ms: u64) -> Shown {
         line: with(s.line.as_deref().map(model::app_line)),
         whole: with(s.line.clone()),
         colour,
+        output: s.output.clone(),
+        pick: None,
     }
 }
 
@@ -156,7 +201,31 @@ pub fn unreadable(file: &str, why: &str) -> Shown {
         whole: line.clone(),
         line,
         colour: Colour::Red,
+        output: None,
+        pick: None,
     }
+}
+
+/// The pick file beside the status file `status` (its [`SUFFIX`] made
+/// [`PICK_SUFFIX`]; dsend's `far::pick_path` of the same state file).
+pub fn pick_for(status: &Path) -> PathBuf {
+    let name = status
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stem = name.strip_suffix(SUFFIX).unwrap_or(&name);
+    status.with_file_name(format!("{stem}{PICK_SUFFIX}"))
+}
+
+/// Writes the pick `words` ([`crate::output::pick_words`]) to `path`
+/// whole: into `<path>.tmp`, then renamed over it.
+pub fn write_pick(path: &Path, words: &str) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    std::fs::write(&tmp, words)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// The warning for dsend's state folder that could not be read with `e`;
@@ -192,7 +261,12 @@ pub fn read(dir: &Path, now_ms: u64) -> Vec<Shown> {
         .map(|(name, path)| match std::fs::read_to_string(path) {
             Ok(text) => parse(&text).map_or_else(
                 || unreadable(name, "not a far status"),
-                |s| shown(&s, now_ms),
+                |s| {
+                    let mut seen = shown(&s, now_ms);
+                    // A running sender's picker writes beside its status.
+                    seen.pick = seen.output.is_some().then(|| pick_for(path));
+                    seen
+                },
             ),
             Err(e) => unreadable(name, &e.to_string()),
         })

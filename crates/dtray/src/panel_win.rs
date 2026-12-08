@@ -22,10 +22,14 @@
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
+mod pick;
+
+use pick::picked;
+
 use dtray::discover::{Local, Reading};
+use dtray::far;
 use dtray::model::{Colour, View};
 use dtray::panel::{self, Placement, Rect, Row, place, rows, scaled, scroll_to, text_width};
-use dtray::{output, probe};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::Graphics::Gdi::{
@@ -42,9 +46,9 @@ use windows_sys::Win32::UI::HiDpi::{
     GetSystemMetricsForDpi, SetThreadDpiAwarenessContext, SystemParametersInfoForDpi,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CB_ADDSTRING, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_SETCURSEL, CBN_SELENDOK, CBS_DROPDOWNLIST,
-    CBS_HASSTRINGS, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
-    GetDlgCtrlID, GetScrollInfo, GetWindowRect, HWND_TOPMOST, IDC_ARROW, IsChild, IsDialogMessageW,
+    CB_ADDSTRING, CB_GETDROPPEDSTATE, CB_SETCURSEL, CBN_SELENDOK, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetDlgCtrlID,
+    GetScrollInfo, GetWindowRect, HWND_TOPMOST, IDC_ARROW, IsChild, IsDialogMessageW,
     IsWindowVisible, LoadCursorW, MSG, MoveWindow, NONCLIENTMETRICSW, RegisterClassW, SB_BOTTOM,
     SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLINFO,
     SIF_ALL, SIF_PAGE, SIF_POS, SIF_RANGE, SM_CXVSCROLL, SPI_GETNONCLIENTMETRICS, SW_HIDE,
@@ -118,6 +122,9 @@ struct State {
     pos: i32,
     /// When the panel last hid itself on losing the focus.
     hidden_at: Option<Instant>,
+    /// The last pick not reported yet: its row's name, item and time
+    /// (`panel::shown_selection`, dstack #543).
+    pending: Option<(String, usize, Instant)>,
 }
 
 /// The thread's DPI awareness set to per-monitor v2 while it lives, the
@@ -165,12 +172,14 @@ fn visible() -> bool {
 
 /// A left click on the icon: opens the panel next to `icon` (the icon's
 /// rectangle as the tray reads it, `None` unknown), or closes it when it
-/// is open. `devices`, `readings` and `view` are the tray's last tick.
+/// is open. `devices`, `readings`, `view` and `far` are the tray's last
+/// tick.
 pub fn toggle(
     icon: impl FnOnce() -> Option<(i32, i32, u32, u32)>,
     devices: &[Local],
     readings: &[Reading],
     view: &View,
+    far: &[far::Shown],
 ) -> Result<(), String> {
     let _dpi = Pmv2::enter();
     if visible() {
@@ -196,7 +205,7 @@ pub fn toggle(
         st.pos = 0;
         st.hidden_at = None;
         st.devices = devices.to_vec();
-        update(st, rows(readings, view));
+        update(st, rows(readings, view, far));
     });
     if let Some(h) = hwnd() {
         bring_up(h);
@@ -246,7 +255,7 @@ fn bring_up(h: HWND) {
 }
 
 /// The tray's tick: the rows again while the panel shows.
-pub fn feed(devices: &[Local], readings: &[Reading], view: &View) {
+pub fn feed(devices: &[Local], readings: &[Reading], view: &View, far: &[far::Shown]) {
     if !visible() {
         return;
     }
@@ -258,7 +267,7 @@ pub fn feed(devices: &[Local], readings: &[Reading], view: &View) {
             return;
         }
         st.devices = devices.to_vec();
-        update(st, rows(readings, view));
+        update(st, rows(readings, view, far));
     });
 }
 
@@ -385,6 +394,7 @@ fn create(anchor: Rect) -> Result<(), String> {
             content: 0,
             pos: 0,
             hidden_at: None,
+            pending: None,
         })
     });
     let header = child(h, "STATIC", HEADER, TEXT, ID_HEADER);
@@ -550,7 +560,16 @@ fn update(st: &mut State, new: Vec<Row>) {
         // SAFETY: our combobox.
         let dropped = unsafe { SendMessageW(pick, CB_GETDROPPEDSTATE, 0, 0) } != 0;
         if !dropped {
-            let sel = o.selected.unwrap_or(usize::MAX);
+            let held = st
+                .pending
+                .as_ref()
+                .filter(|(name, _, _)| *name == r.name)
+                .map(|(_, item, at)| (*item, at.elapsed().as_millis() as u64));
+            let (sel, keep) = panel::shown_selection(o.selected, held);
+            if held.is_some() && !keep {
+                st.pending = None;
+            }
+            let sel = sel.unwrap_or(usize::MAX);
             // SAFETY: our combobox; usize::MAX is -1, no selection.
             unsafe { SendMessageW(pick, CB_SETCURSEL, sel, 0) };
         }
@@ -837,25 +856,6 @@ fn with_state(f: impl FnOnce(&mut State)) -> bool {
         },
         Err(_) => false,
     })
-}
-
-/// A pick on row `row`'s Output: the app asked to play there, unless it
-/// already does.
-fn picked(st: &State, row: usize) -> Option<String> {
-    let r = st.rows.get(row)?;
-    let o = r.output.as_ref()?;
-    let pick = item(st.hwnd, ROW + row * ROW_IDS + PICK);
-    // SAFETY: our combobox.
-    let sel = unsafe { SendMessageW(pick, CB_GETCURSEL, 0, 0) };
-    let i = usize::try_from(sel).ok()?;
-    if o.selected == Some(i) {
-        return None;
-    }
-    let choice = o.choices.get(i)?;
-    let port = st.devices.get(row)?.port;
-    probe::ask(port, &output::request(choice.index, &choice.name))
-        .err()
-        .map(|e| format!("dtray: the output was not chosen: {e}"))
 }
 
 /// The scroll moved to `pos` (clamped), the controls with it.

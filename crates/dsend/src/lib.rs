@@ -55,3 +55,4 @@ pub mod cli;
 pub mod far;
 pub mod source;
 pub mod status;
+pub mod volume;
