@@ -95,7 +95,7 @@
 use std::io::{self, ErrorKind};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -121,6 +121,7 @@ mod netlat;
 mod plan;
 mod publish;
 mod rejoin;
+mod resend;
 pub mod runs;
 mod wake;
 pub use counts::RxCounts;
@@ -252,15 +253,8 @@ pub struct RxShared {
     /// The group sockets the RX thread held when it ended while the pump
     /// writes: closed with this state, after the pump's last read.
     parked: Mutex<Vec<mio::net::UdpSocket>>,
-    /// What the resend endpoint and the ring writer share (dstack #524,
-    /// [`crate::resend::asking`]): made at the first link with a target
-    /// ([`RxShared::publish_resend`]), never with every link off.
-    resend: OnceLock<crate::resend::asking::Asking>,
-    /// TEST ONLY ([`RxShared::drop_flow_packets`]): every this many'th
-    /// packet of a flow is read and dropped as if the wire lost it (0:
-    /// none), and the packets counted for it.
-    test_drop_every: AtomicU64,
-    test_drop_seen: AtomicU64,
+    /// Resend on request's state (dstack #524, `rx/resend.rs`).
+    resend: resend::Side,
 }
 
 /// The last of the [`MAX_FLOWS`] ports from `base`, `None` past 65535.
@@ -343,9 +337,7 @@ impl RxShared {
             ring_writer: AtomicU8::new(claim::WRITER_UNSET),
             handles: Handles::new(),
             parked: Mutex::new(Vec::new()),
-            resend: OnceLock::new(),
-            test_drop_every: AtomicU64::new(0),
-            test_drop_seen: AtomicU64::new(0),
+            resend: resend::Side::default(),
         })
     }
 
@@ -632,50 +624,6 @@ impl RxShared {
     pub fn stall_thread(&self, ns: u64) {
         self.stall_until
             .fetch_max(self.now_ns().saturating_add(ns), Ordering::AcqRel);
-    }
-
-    /// Drops every `every`th packet of the flows (0: none) after its read,
-    /// as if the wire lost it: it counts nowhere and fills nothing (dstack
-    /// #524: a deterministic loss for the resend's whole-path test). A
-    /// running device never calls it.
-    #[doc(hidden)]
-    pub fn drop_flow_packets(&self, every: u64) {
-        self.test_drop_every.store(every, Ordering::Relaxed);
-    }
-
-    /// Whether the packet just read is one [`RxShared::drop_flow_packets`]
-    /// drops (`every`: its value as the read began).
-    fn test_drops(&self, every: u64) -> bool {
-        every != 0
-            && self
-                .test_drop_seen
-                .fetch_add(1, Ordering::Relaxed)
-                .wrapping_add(1)
-                .is_multiple_of(every)
-    }
-
-    /// Hands each flow slot's resend target (dstack #524: the source's
-    /// address at its resend port while its link is on and it passed the
-    /// first check; `None` otherwise) to the resend endpoint and the ring
-    /// writer. The shared state ([`crate::resend::asking::Asking`]) is made
-    /// at the first target, never with every target `None`.
-    pub fn publish_resend(&self, target: impl Fn(usize) -> Option<SocketAddrV4>) {
-        let asking = match self.resend.get() {
-            Some(a) => a,
-            None if (0..MAX_FLOWS).any(|slot| target(slot).is_some()) => {
-                self.resend.get_or_init(crate::resend::asking::Asking::new)
-            }
-            None => return,
-        };
-        for slot in 0..MAX_FLOWS {
-            asking.set_target(slot, target(slot));
-        }
-    }
-
-    /// What the resend endpoint and the ring writer share, once a link had
-    /// a target ([`RxShared::publish_resend`]).
-    pub fn asking(&self) -> Option<&crate::resend::asking::Asking> {
-        self.resend.get()
     }
 
     /// The RX thread's side of [`RxShared::stall_thread`]: sleeps out a

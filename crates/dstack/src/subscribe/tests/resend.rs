@@ -114,3 +114,24 @@ fn the_check_s_changes_are_logged() {
     assert_eq!(count("no fresh ARC record"), 1, "{lines}");
     assert_eq!(count("the link is off now"), 1, "{lines}");
 }
+
+#[test]
+fn a_linked_multicast_flow_gets_no_target_asks_nothing_and_is_logged_once() {
+    let net = Linked::new(Some(31849));
+    let mut m = manager();
+    m.set_resend_from(&["peer-device".to_string()]);
+    m.set(0, Some(sub("TX 3", "peer-device")));
+    m.tick(0, &NONE, &net);
+    assert!(m.resend_target(0).is_some());
+    // The same flow as a multicast one (its group): no resends.
+    m.flows[0].as_mut().unwrap().group = Some(SocketAddrV4::new(Ipv4Addr::new(239, 1, 2, 3), 4321));
+    let asked = net.asked.get();
+    crate::test_log::undecided();
+    let lines = crate::test_log::capture_at(tracing::Level::INFO, || {
+        m.check_resend(&net);
+        m.check_resend(&net);
+        m.check_resend(&net);
+    });
+    assert_eq!((m.resend_target(0), net.asked.get()), (None, asked));
+    assert_eq!(lines.matches("the flow is multicast").count(), 1, "{lines}");
+}

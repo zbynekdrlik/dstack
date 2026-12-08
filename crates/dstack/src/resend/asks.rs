@@ -97,32 +97,23 @@ impl Asks {
 
     /// Follows the flow's open `holes` (oldest first, at most
     /// [`MAX_ASKS`]) at `now`, samples: a new hole is asked `grace` from
-    /// now; a hole that overlaps asks keeps their state (asked if any was,
-    /// asked next at the earliest); an asked hole that is gone and ends at
-    /// or before `before` (the playout point) is given up.
+    /// now; a hole that overlaps an ask keeps its state (holes are only
+    /// ever trimmed or split, never merged, so one ask at most: the
+    /// first); an asked hole that is gone and ends at or before `before`
+    /// (the playout point) is given up.
     pub fn follow(&mut self, holes: &[(u64, u64)], now: u64, grace: u64, before: u64) {
         let mut next = [Ask::default(); MAX_ASKS];
         let mut len = 0;
         for &(start, end) in holes.iter().take(MAX_ASKS) {
-            let mut ask = Ask {
+            let old = self.asks[..self.len]
+                .iter()
+                .find(|old| overlap((start, end), (old.start, old.end)));
+            next[len] = Ask {
                 start,
                 end,
-                next: now.saturating_add(grace),
-                asked: false,
+                next: old.map_or(now.saturating_add(grace), |o| o.next),
+                asked: old.is_some_and(|o| o.asked),
             };
-            let mut kept = false;
-            for old in &self.asks[..self.len] {
-                if overlap((start, end), (old.start, old.end)) {
-                    ask.next = if kept {
-                        ask.next.min(old.next)
-                    } else {
-                        old.next
-                    };
-                    ask.asked |= old.asked;
-                    kept = true;
-                }
-            }
-            next[len] = ask;
             len += 1;
         }
         for i in 0..self.len {
@@ -141,19 +132,37 @@ impl Asks {
 
     /// The asks due at `now` (samples) as `(start, end)` ranges into `out`
     /// (at most its length; the rest stay due), oldest first; each one
-    /// written is asked next `retry` from now. `fpp` counts the packets.
-    pub fn due(&mut self, now: u64, retry: u64, fpp: u64, out: &mut [(u64, u64)]) -> Due {
+    /// written is asked next `retry` from now. A range starts at its first
+    /// packet (of `fpp` frames, counted from the hole's start) at or after
+    /// `before`, the playout point: a packet already behind it is never
+    /// asked (it could only come too late), and a hole wholly behind it
+    /// not at all.
+    pub fn due(
+        &mut self,
+        now: u64,
+        retry: u64,
+        fpp: u64,
+        before: u64,
+        out: &mut [(u64, u64)],
+    ) -> Due {
+        let fpp = fpp.max(1);
         let mut due = Due::default();
         for ask in self.asks[..self.len].iter_mut() {
             if ask.next > now {
                 continue;
             }
+            let start = ask
+                .start
+                .saturating_add(before.saturating_sub(ask.start).div_ceil(fpp) * fpp);
+            if start >= ask.end {
+                continue;
+            }
             let Some(slot) = out.get_mut(due.ranges) else {
                 break;
             };
-            *slot = (ask.start, ask.end);
+            *slot = (start, ask.end);
             due.ranges += 1;
-            let n = packets(ask.end - ask.start, fpp);
+            let n = packets(ask.end - start, fpp);
             due.packets += n;
             if !ask.asked {
                 ask.asked = true;

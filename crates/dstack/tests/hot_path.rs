@@ -644,7 +644,7 @@ fn the_pump_s_drain_asking_and_placing_resends_does_not_allocate() {
     rx.publish_resend(|slot| (slot == 0).then_some(source_at));
     let asking = rx.asking().expect("a link with a target");
     asking.set_socket(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
-    asking.set_lease(0, u64::MAX);
+    asking.set_lease(0, Some(source_at), u64::MAX);
     let tx = Arc::new(TxShared::new(cfg, Ipv4Addr::LOCALHOST, rings, 1, &[]).unwrap());
     let timing = Timing::new(BLOCK, 96, WORK_MARGIN);
     let stats = Arc::new(PumpStats::new(timing, RATE));
@@ -686,7 +686,7 @@ fn the_pump_s_drain_asking_and_placing_resends_does_not_allocate() {
                 transmitter.send_to(p, dest).unwrap();
             }
             if k >= 6 && lost(k - 6) {
-                assert!(asking.push(0, &packets[k - 6]));
+                assert!(asking.push(0, source_at, &packets[k - 6]));
             }
             std::thread::sleep(Duration::from_micros(200));
             now = pump.media(now, 0);

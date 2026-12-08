@@ -241,3 +241,15 @@ fn a_configured_resend_port_stays_clear_of_the_flow_range_and_other_slots() {
         assert_eq!(resend_port_problem(port, arc), problem, "{port} {arc}");
     }
 }
+
+#[test]
+fn a_receiver_finds_only_the_slot_s_resend_port() {
+    assert!(resend_port_found(None, 4441));
+    assert!(resend_port_found(Some(31849), 4441));
+    assert!(!resend_port_found(Some(31850), 4441));
+    assert!(
+        !resend_port_found(Some(40000), 5000),
+        "no slot: never found"
+    );
+    assert!(resend_port_found(None, 5000));
+}

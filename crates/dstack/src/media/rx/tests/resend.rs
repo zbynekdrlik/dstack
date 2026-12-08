@@ -30,6 +30,8 @@ struct Rig {
     rx: Receiver,
     t: UdpSocket,
     source: UdpSocket,
+    /// The source's resend address (the slot's target).
+    to: SocketAddrV4,
 }
 
 fn rig() -> Rig {
@@ -45,12 +47,13 @@ fn rig() -> Rig {
     s.publish_resend(|slot| (slot == 0).then_some(to));
     let asking = s.asking().expect("made at the first target");
     asking.set_socket(UdpSocket::bind((LOOPBACK, 0)).unwrap());
-    asking.set_lease(0, u64::MAX);
+    asking.set_lease(0, Some(to), u64::MAX);
     Rig {
         s,
         rx,
         t: transmitter(LOOPBACK),
         source,
+        to,
     }
 }
 
@@ -105,10 +108,16 @@ impl Rig {
         quiet
     }
 
-    /// Queues the packet `k` as a RESEND the endpoint read.
+    /// Queues the packet `k` as a RESEND the endpoint read from the
+    /// target.
     fn resend(&self, k: u64) {
+        self.resend_from(k, self.to);
+    }
+
+    /// Queues the packet `k` as a RESEND the endpoint read from `from`.
+    fn resend_from(&self, k: u64, from: SocketAddrV4) {
         let p = packet_at(P0 + 32 * k, 1, 32);
-        assert!(self.s.asking().unwrap().push(0, &p));
+        assert!(self.s.asking().unwrap().push(0, from, &p));
     }
 
     fn ring(&self, k: u64) -> (Vec<i32>, usize) {
@@ -211,23 +220,109 @@ fn a_resend_after_its_asked_hole_was_given_up_is_too_late() {
 #[test]
 fn nothing_is_asked_without_a_live_lease_or_from_another_source() {
     let mut r = rig();
-    r.s.asking().unwrap().set_lease(0, 0);
+    r.s.asking().unwrap().set_lease(0, Some(r.to), 0);
     let seen = P0 + 32 * 4 + 10;
     r.send(&[0, 1, 3], seen);
     r.pass(seen + GRACE);
     assert!(r.quiet(), "no lease");
     // The lease back: the hole is asked a grace after the writer sees it
     // asked again.
-    r.s.asking().unwrap().set_lease(0, u64::MAX);
+    r.s.asking().unwrap().set_lease(0, Some(r.to), u64::MAX);
     r.pass(seen + GRACE + 1);
     assert!(r.quiet());
     r.pass(seen + 2 * GRACE + 1);
     assert!(r.nack().is_some());
-    // A target that is not the flow's source is never asked.
+    // A target that is not the flow's source is never asked, even with a
+    // lease of its own.
     let elsewhere = SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 2), 9);
     r.s.publish_resend(|slot| (slot == 0).then_some(elsewhere));
+    r.s.asking()
+        .unwrap()
+        .set_lease(0, Some(elsewhere), u64::MAX);
+    let before = r.counts();
     r.pass(seen + 2 * GRACE + 2 * RETRY);
+    r.pass(seen + 2 * GRACE + 4 * RETRY);
+    let c = r.counts();
+    assert_eq!(
+        (c.nacks, c.nack_errors),
+        (before.nacks, before.nack_errors),
+        "{c:?}"
+    );
     assert!(r.quiet(), "another source");
+}
+
+#[test]
+fn a_new_source_is_never_asked_on_the_lease_of_the_one_before() {
+    let mut r = rig();
+    let seen = P0 + 32 * 4 + 10;
+    r.send(&[0, 1, 3], seen);
+    // The control side moved the slot's target to another source of the
+    // same address (another resend port): the first's lease never counts
+    // for it. It is asked only once it granted its own lease.
+    let second = transmitter(LOOPBACK);
+    let SocketAddr::V4(to2) = second.local_addr().unwrap() else {
+        panic!("v4")
+    };
+    r.s.publish_resend(|slot| (slot == 0).then_some(to2));
+    r.pass(seen + GRACE);
+    r.pass(seen + GRACE + RETRY);
+    assert_eq!(r.counts().nacks, 0, "{:?}", r.counts());
+    assert!(r.quiet(), "the old source asked nothing either");
+    r.s.asking().unwrap().set_lease(0, Some(to2), u64::MAX);
+    r.pass(seen + 2 * GRACE + RETRY + 1);
+    r.pass(seen + 3 * GRACE + RETRY + 1);
+    let mut buf = [0u8; 64];
+    let (n, _) = second
+        .recv_from(&mut buf)
+        .expect("a NACK to the new source");
+    assert!(matches!(wire::parse(&buf[..n]), Ok(Datagram::Nack { .. })));
+}
+
+#[test]
+fn a_resend_from_another_source_than_the_flow_s_fills_nothing() {
+    let mut r = rig();
+    let seen = P0 + 32 * 4 + 10;
+    r.send(&[0, 1, 3], seen);
+    // Queued from the source before the slot's target moved: dropped.
+    let old = SocketAddrV4::new(LOOPBACK, r.to.port().wrapping_add(1));
+    r.resend_from(2, old);
+    r.pass(seen + 1);
+    let c = r.counts();
+    assert_eq!((c.dropped, c.recovered), (1, 0), "{c:?}");
+    assert_eq!(r.ring(2).1, 32, "nothing written");
+}
+
+#[test]
+fn a_late_resend_for_a_hole_still_open_is_too_late() {
+    let mut r = rig();
+    let seen = P0 + 32 * 4 + 10;
+    // Packets 2 and 3 never come: one hole of 2 packets, ending at 128.
+    r.send(&[0, 1, 4], seen);
+    r.pass(seen + GRACE);
+    assert!(r.nack().is_some());
+    // Packet 2's start is past the playout point, the hole's end not yet.
+    let at = P0 + 64 + u64::from(LATENCY) + 1;
+    r.pass(at);
+    assert_eq!(r.s.lane(0).gaps, 0, "still open");
+    r.resend(2);
+    r.pass(at);
+    let c = r.counts();
+    assert_eq!((c.too_late, c.duplicated), (1, 0), "{c:?}");
+}
+
+#[test]
+fn a_multicast_flow_is_never_asked_and_its_resends_are_dropped() {
+    let mut r = rig();
+    let mut p = plan(LOOPBACK, 1, true, 1);
+    p.latency = LATENCY;
+    p.group = Some(SocketAddrV4::new(Ipv4Addr::new(239, 1, 2, 3), 4321));
+    publish(&r.s, &[(0, p)], &[(0, RxRoute { flow: 0, slot: 0 })]);
+    r.pass(P0);
+    r.resend(2);
+    r.pass(P0 + 10 * GRACE);
+    let c = r.counts();
+    assert_eq!((c.nacks, c.dropped, c.recovered), (0, 1, 0), "{c:?}");
+    assert!(r.quiet());
 }
 
 #[test]

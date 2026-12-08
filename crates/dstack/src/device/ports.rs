@@ -56,6 +56,14 @@ pub fn resend_port(configured: Option<u16>, arc_port: u16) -> Option<u16> {
     configured.or_else(|| slot_of(arc_port).map(|k| RESEND_PORT_FIRST + k))
 }
 
+/// Whether a receiver of ours finds the device's resend port (dstack
+/// #524): it derives the port from the device's ARC record (its slot's,
+/// [`resend_port`]), so a configured `resend_port` other than the slot's
+/// is never found and its links stay silent.
+pub fn resend_port_found(configured: Option<u16>, arc_port: u16) -> bool {
+    configured.is_none_or(|p| Some(p) == resend_port(None, arc_port))
+}
+
 /// What is wrong with `port` as the `resend_port` of a device with ARC
 /// port `arc_port` (dstack #524), `None` when nothing is: under 1024,
 /// inside the flow range, or another slot's resend port (its own slot's

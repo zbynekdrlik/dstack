@@ -35,11 +35,13 @@ pub const QUEUE: usize = 64;
 /// A queued packet's words.
 const WORDS: usize = MAX_RESENT_PACKET.div_ceil(8);
 
-/// One queued packet: its slot and length, its bytes.
+/// One queued packet: its slot and length, its source, its bytes.
 #[derive(Debug)]
 struct Entry {
     /// `(slot << 16) + len`.
     meta: AtomicU64,
+    /// [`dest_word`] of the source it came from.
+    from: AtomicU64,
     words: [AtomicU64; WORDS],
 }
 
@@ -144,6 +146,9 @@ impl AskCounts {
 #[derive(Debug)]
 pub struct Asking {
     targets: [AtomicU64; MAX_FLOWS],
+    /// Each slot's lease: the target it was granted by ([`dest_word`]),
+    /// and its end (module doc, [`Asking::live`]).
+    lease_for: [AtomicU64; MAX_FLOWS],
     leases: [AtomicU64; MAX_FLOWS],
     socket: OnceLock<UdpSocket>,
     entries: Box<[Entry]>,
@@ -175,11 +180,13 @@ impl Asking {
     pub fn new() -> Asking {
         Asking {
             targets: std::array::from_fn(|_| AtomicU64::new(0)),
+            lease_for: std::array::from_fn(|_| AtomicU64::new(0)),
             leases: std::array::from_fn(|_| AtomicU64::new(0)),
             socket: OnceLock::new(),
             entries: (0..QUEUE)
                 .map(|_| Entry {
                     meta: AtomicU64::new(0),
+                    from: AtomicU64::new(0),
                     words: std::array::from_fn(|_| AtomicU64::new(0)),
                 })
                 .collect(),
@@ -202,18 +209,36 @@ impl Asking {
         target_of(self.targets.get(slot)?.load(Ordering::Acquire))
     }
 
-    /// Slot `slot`'s lease ends at `until` (the RX clock, ns; 0: none).
-    pub fn set_lease(&self, slot: usize, until: u64) {
-        if let Some(l) = self.leases.get(slot) {
-            l.store(until, Ordering::Release);
+    /// Slot `slot`'s lease, granted by the target `by`, ends at `until`
+    /// (the RX clock, ns; 0: none). The end is cleared before the target
+    /// is written, so a reader that sees the new target never pairs it
+    /// with an older lease's end.
+    pub fn set_lease(&self, slot: usize, by: Option<SocketAddrV4>, until: u64) {
+        let (Some(f), Some(l)) = (self.lease_for.get(slot), self.leases.get(slot)) else {
+            return;
+        };
+        let word = by.map_or(0, dest_word);
+        if f.load(Ordering::Relaxed) != word {
+            l.store(0, Ordering::Release);
+            f.store(word, Ordering::Release);
         }
+        l.store(until, Ordering::Release);
     }
 
-    /// Whether slot `slot`'s lease lives at `now` (the RX clock, ns).
+    /// Whether slot `slot`'s lease lives at `now` (the RX clock, ns) for
+    /// its current target: granted by that very target (a lease of the
+    /// source before never counts for a new one: both checks again), and
+    /// not ended.
     pub fn live(&self, slot: usize, now: u64) -> bool {
-        self.leases
-            .get(slot)
-            .is_some_and(|l| now < l.load(Ordering::Acquire))
+        let (Some(t), Some(f), Some(l)) = (
+            self.targets.get(slot),
+            self.lease_for.get(slot),
+            self.leases.get(slot),
+        ) else {
+            return false;
+        };
+        let by = f.load(Ordering::Acquire);
+        by != 0 && by == t.load(Ordering::Acquire) && now < l.load(Ordering::Acquire)
     }
 
     /// The endpoint's socket (once): the writer's NACKs leave from it.
@@ -227,7 +252,7 @@ impl Asking {
     }
 
     /// Slot `slot`'s counts, as atomics (a slot past [`MAX_FLOWS`] reads
-    /// the last slot's, which no caller asks).
+    /// the last slot's, which no caller asks; never a panic).
     pub fn stats(&self, slot: usize) -> &AskStats {
         &self.stats[slot.min(MAX_FLOWS - 1)]
     }
@@ -239,11 +264,11 @@ impl Asking {
             .map_or(AskCounts::default(), AskStats::counts)
     }
 
-    /// Queues the resent packet `packet` of slot `slot` for the writer (the
-    /// endpoint only): `false`, and nothing queued, when the queue is full,
-    /// the packet is longer than [`MAX_RESENT_PACKET`] or the slot past
-    /// [`MAX_FLOWS`].
-    pub fn push(&self, slot: usize, packet: &[u8]) -> bool {
+    /// Queues the resent packet `packet` of slot `slot`, from the source
+    /// `from`, for the writer (the endpoint only): `false`, and nothing
+    /// queued, when the queue is full, the packet is longer than
+    /// [`MAX_RESENT_PACKET`] or the slot past [`MAX_FLOWS`].
+    pub fn push(&self, slot: usize, from: SocketAddrV4, packet: &[u8]) -> bool {
         if slot >= MAX_FLOWS || packet.len() > MAX_RESENT_PACKET {
             return false;
         }
@@ -261,20 +286,22 @@ impl Asking {
             ((slot as u64) << 16) + packet.len() as u64,
             Ordering::Relaxed,
         );
+        e.from.store(dest_word(from), Ordering::Relaxed);
         self.tail.store(tail.wrapping_add(1), Ordering::Release);
         true
     }
 
     /// The next queued packet (the writer only), copied into `out` (at
-    /// least [`MAX_RESENT_PACKET`] bytes): its slot and length; `None` when
-    /// the queue is empty.
-    pub fn pop(&self, out: &mut [u8]) -> Option<(usize, usize)> {
+    /// least [`MAX_RESENT_PACKET`] bytes): its slot, its source and its
+    /// length; `None` when the queue is empty.
+    pub fn pop(&self, out: &mut [u8]) -> Option<(usize, Option<SocketAddrV4>, usize)> {
         let head = self.head.load(Ordering::Relaxed);
         if head == self.tail.load(Ordering::Acquire) {
             return None;
         }
         let e = &self.entries[head % QUEUE];
         let meta = e.meta.load(Ordering::Relaxed);
+        let from = target_of(e.from.load(Ordering::Relaxed));
         let len = ((meta & 0xffff) as usize)
             .min(MAX_RESENT_PACKET)
             .min(out.len());
@@ -283,8 +310,20 @@ impl Asking {
             chunk.copy_from_slice(&w[..chunk.len()]);
         }
         self.head.store(head.wrapping_add(1), Ordering::Release);
-        Some(((meta >> 16) as usize, len))
+        Some(((meta >> 16) as usize, from, len))
     }
+}
+
+/// A clone of the endpoint's `socket` for the writer's NACKs, whose sends
+/// never wait ([`send_now`]): on Windows the clone is made non-blocking
+/// itself (a duplicated socket's mode is not taken as given); on Linux the
+/// clone shares the original's file status, which stays blocking for the
+/// endpoint's timed read, and [`send_now`] asks `MSG_DONTWAIT` per send.
+pub fn lend(socket: &UdpSocket) -> io::Result<UdpSocket> {
+    let lent = socket.try_clone()?;
+    #[cfg(windows)]
+    lent.set_nonblocking(true)?;
+    Ok(lent)
 }
 
 /// Sends `bytes` to `to` on `socket` without ever waiting: a send that

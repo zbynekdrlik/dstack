@@ -91,7 +91,14 @@ struct Run {
     /// a packet on a loaded box), never the drop's (a drop is never
     /// written unless it is recovered).
     sender_silence: u64,
+    /// The silence the sender's own pump sent (its TX lanes' `holes`:
+    /// positions its pump left unwritten on a loaded box, written by the
+    /// receiver as zeros with no RX hole): the sender's, never the drop's.
+    sender_pump_silence: u64,
     granted: bool,
+    /// Both pumps' views at the end (their restarts), for the message.
+    #[allow(dead_code, reason = "read by the failure message's Debug")]
+    pumps: String,
 }
 
 fn run(link_on: bool) -> Run {
@@ -172,7 +179,13 @@ fn run(link_on: bool) -> Run {
         let ring = rx.rings()[0].counters();
         ring.holes - ring.late
     };
+    let sent_silence = || -> u64 {
+        (0..dstack::media::tx::MAX_FLOWS)
+            .map(|s| sender.media().tx.lane(s).holes)
+            .sum()
+    };
     let first = (rx.lane(slot), unwritten());
+    let silence_first = sent_silence();
     let asked_first = rx.asking().map(|a| a.counts(slot));
     rx.drop_flow_packets(DROP_EVERY);
     // The first drop's hole plays a P later: judge the tone from then.
@@ -184,6 +197,12 @@ fn run(link_on: bool) -> Run {
     // The last drops' holes are judged a P on.
     std::thread::sleep(Duration::from_millis(200));
     let (c, holes) = (rx.lane(slot), unwritten());
+    let sender_pump_silence = sent_silence() - silence_first;
+    let pumps = format!(
+        "receiver {:?}, sender {:?}",
+        receiver.media().engine(),
+        sender.media().engine()
+    );
     let asked = rx
         .asking()
         .map(|a| a.counts(slot).since(&asked_first.unwrap_or_default()));
@@ -198,7 +217,9 @@ fn run(link_on: bool) -> Run {
         on: on.load(Ordering::Relaxed),
         off: off.load(Ordering::Relaxed),
         sender_silence: holes - first.1,
+        sender_pump_silence,
         granted,
+        pumps,
     }
 }
 
@@ -214,7 +235,7 @@ fn a_linked_flow_recovers_every_packet_the_wire_lost_in_time() {
     assert!(a.lost >= a.recovered, "the raw loss stays visible: {r:?}");
     assert_eq!(a.too_late, 0, "{r:?}");
     assert!(
-        r.off <= r.sender_silence + 2 * 128,
+        r.off <= r.sender_silence + r.sender_pump_silence + 2 * 128,
         "{} samples off the level: {r:?}",
         r.off
     );

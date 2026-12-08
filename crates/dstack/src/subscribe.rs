@@ -238,6 +238,9 @@ struct Flow {
     /// on and it passed the first check (dstack #524,
     /// [`Manager::resend_target`]); `None` otherwise.
     resend: Option<SocketAddrV4>,
+    /// Its link is on but it is multicast (no resends, version 1 is
+    /// unicast only): logged once.
+    resend_multicast_noted: bool,
 }
 
 impl Flow {
@@ -573,7 +576,16 @@ impl Manager {
             let Some(f) = f.as_mut() else {
                 continue;
             };
-            let linked = f.group.is_none() && self.resend_from.contains(&f.device);
+            let wanted = self.resend_from.contains(&f.device);
+            if wanted && f.group.is_some() && !f.resend_multicast_noted {
+                f.resend_multicast_noted = true;
+                tracing::info!(
+                    slot = slot + 1,
+                    device = %f.name,
+                    "resend: the link is on, but the flow is multicast: no resends (unicast only) (dstack #524)"
+                );
+            }
+            let linked = f.group.is_none() && wanted;
             let ip = *f.to.ip();
             let now = linked
                 .then(|| resolver.resend_port(&f.name, ip))

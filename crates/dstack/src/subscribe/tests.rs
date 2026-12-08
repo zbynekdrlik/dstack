@@ -801,6 +801,7 @@ fn held() -> Option<Flow> {
         packets: 0,
         upgrade: false,
         resend: None,
+        resend_multicast_noted: false,
     })
 }
 

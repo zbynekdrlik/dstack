@@ -578,6 +578,13 @@ fn start_resend(
         (Err(_), None) => return None,
     };
     let serve = serving.is_ok();
+    if serve && !crate::device::ports::resend_port_found(cfg.resend_port, cfg.arc_port) {
+        warn!(
+            port,
+            "resend server: resend_port is not the device slot's, which receivers derive from its \
+             ARC record: no dstack receiver finds it (dstack #524)"
+        );
+    }
     let rx = asks.map(Arc::clone);
     match crate::resend::ResendServer::start_with(Arc::clone(tx), rx, tx.ip(), port, serve) {
         Ok(server) => Some(server),

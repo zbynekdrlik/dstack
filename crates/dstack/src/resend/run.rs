@@ -204,7 +204,7 @@ impl Asker {
             return;
         };
         if !*lent {
-            match socket.try_clone() {
+            match super::asking::lend(socket) {
                 Ok(s) => asking.set_socket(s),
                 Err(e) => {
                     warn!(error = %e, "resend: the socket cannot be lent to the RX writer; no NACKs (dstack #524)")
@@ -216,7 +216,7 @@ impl Asker {
         for slot in 0..MAX_FLOWS {
             let to = asking.target(slot);
             if client.follow(slot, to, now) {
-                asking.set_lease(slot, 0);
+                asking.set_lease(slot, to, 0);
                 match to {
                     Some(to) => {
                         info!(slot = slot + 1, source = %to, "resend: asking a source for a lease (dstack #524)")
@@ -251,7 +251,7 @@ impl Asker {
             },
         );
         for slot in 0..MAX_FLOWS {
-            asking.set_lease(slot, client.until(slot));
+            asking.set_lease(slot, client.target(slot), client.until(slot));
         }
         if self.line_at.elapsed() >= LINE_EVERY {
             self.line_at = Instant::now();
@@ -309,7 +309,7 @@ impl Asker {
             },
             1,
         );
-        asking.set_lease(slot, self.client.until(slot));
+        asking.set_lease(slot, self.client.target(slot), self.client.until(slot));
         match changed {
             Some(State::Granted) => info!(
                 slot = slot + 1,
@@ -334,13 +334,16 @@ impl Asker {
             return;
         };
         let now = self.rx.now_ns();
-        match self.client.resend_slot(now, from, flow_port, &self.ports) {
-            Some(slot) => {
-                if !asking.push(slot, packet) {
+        match (
+            self.client.resend_slot(now, from, flow_port, &self.ports),
+            from,
+        ) {
+            (Some(slot), SocketAddr::V4(source)) => {
+                if !asking.push(slot, source, packet) {
                     AskStats::add(&asking.stats(slot).dropped, 1);
                 }
             }
-            None => {
+            _ => {
                 if super::server::first_of(&mut self.stray, (from, flow_port)) {
                     warn!(
                         source = %from,
