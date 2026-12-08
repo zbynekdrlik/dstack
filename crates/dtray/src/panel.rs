@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! dtray's panel (dstack #507): the window a left click on the tray icon
-//! opens on Windows. Pure, every platform; the binary's `panel_win.rs` is
-//! the Win32 glue that only calls it.
+//! dtray's panel (dstack #507): the window either mouse button on the tray
+//! icon opens on Windows (the one click model, dstack #565: the icon has
+//! no native menu there; [`content`] holds everything). Pure, every
+//! platform; the binary's `panel_win.rs` is the Win32 glue that only calls
+//! it.
 //!
 //! - [`place`]: where the window goes: next to the tray icon, always inside
 //!   the work area of the monitor the icon is on (the screen less the
@@ -16,7 +18,11 @@
 //!   actually plays on, a warning when it plays nothing or another output
 //!   than its command line's `--output` names, and its output list for the
 //!   one picker ([`crate::output`]: a pick sends `app output <n> <name>`,
-//!   which the app saves).
+//!   which the app saves); dsend's word is "Captures" and its volume shows
+//!   read only ([`volume_text`]).
+//! - [`content`] (dstack #565): the whole panel: the header, the rows with
+//!   their Latency pickers and the dasio settings button, the Switches
+//!   section and the footer; a click is a [`Command`].
 
 use std::path::PathBuf;
 
