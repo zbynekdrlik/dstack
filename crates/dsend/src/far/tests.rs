@@ -486,3 +486,24 @@ fn the_stream_goes_from_the_route_to_the_bridge() {
     let bridge = SocketAddr::from((Ipv4Addr::LOCALHOST, 4791));
     assert_eq!(route_for(bridge), Ok(Some(Ipv4Addr::LOCALHOST)));
 }
+
+/// #543: while the PC holds the address the stream goes from, a route to
+/// the bridge that now leaves from another address is said, never
+/// followed (`rebind_to`); the same route, or none, says nothing.
+#[test]
+fn a_moved_route_to_the_bridge_is_said_while_the_address_is_held() {
+    let from = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+    assert_eq!(route_moved(from, Some(Ipv4Addr::new(10, 0, 0, 5))), None);
+    assert_eq!(route_moved(from, None), None);
+    assert_eq!(
+        route_moved(from, Some(Ipv4Addr::new(100, 64, 0, 9))).as_deref(),
+        Some(
+            "the route to the bridge now leaves from 100.64.0.9; the far stream stays on 10.0.0.5 while the PC holds it (restart dsend to move it)"
+        )
+    );
+    // Said, not followed: the held address keeps the stream.
+    assert_eq!(
+        rebind_to(from, true, Some(Ipv4Addr::new(100, 64, 0, 9))),
+        None
+    );
+}

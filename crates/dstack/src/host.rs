@@ -44,7 +44,7 @@
 //! ports and channel numbers, never a name or an address.
 
 use std::fmt::Display;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::atomic::AtomicI32;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -171,13 +171,18 @@ pub fn interfaces() -> std::io::Result<Vec<IfAddr>> {
 /// UDP socket connected to a TEST-NET-1 address picks the route and sends
 /// nothing. An IPv6 route and a socket that cannot be opened are errors.
 pub fn default_route() -> Result<Option<Ipv4Addr>, String> {
+    route_to(SocketAddr::from((Ipv4Addr::new(192, 0, 2, 1), 9)))
+}
+
+/// The address the box sends to `dest` from, looked up once, as
+/// [`default_route`] does for the default route (dstack #543: a far bridge
+/// reached over another interface than the default route's, such as a
+/// VPN): a UDP socket connected to `dest` picks the route and sends
+/// nothing. `None` while there is no route to it.
+pub fn route_to(dest: SocketAddr) -> Result<Option<Ipv4Addr>, String> {
     let probe = std::net::UdpSocket::bind("0.0.0.0:0")
-        .map_err(|e| format!("the default route's probe socket: {e}"))?;
-    daemon::route_answer(
-        probe
-            .connect("192.0.2.1:9")
-            .and_then(|()| probe.local_addr()),
-    )
+        .map_err(|e| format!("the route's probe socket: {e}"))?;
+    daemon::route_answer(probe.connect(dest).and_then(|()| probe.local_addr()))
 }
 
 /// What the info server says about the interface, from its files: the MAC

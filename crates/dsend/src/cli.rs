@@ -53,7 +53,8 @@ the network's rate and clock. Windows only (WASAPI loopback).
                               bridge at <host:port> (dcontroller gives
                               it), which plays it into Dante. --ip or
                               --iface names the address it sends from
-                              (default: the default route's); the Dante
+                              (default: the one this PC sends to the
+                              bridge from, e.g. a VPN's); the Dante
                               flags (--rate, the latencies, --app-buffer-ms,
                               --ports, --process-id) are refused with it
   --version, -V               the version
@@ -109,7 +110,8 @@ pub struct Options {
     /// The Dante latency P, ns, `--latency-ms` (dstack #480): None keeps
     /// [`LATENCY_NS`]. Never given with (b).
     pub latency_ns: Option<u64>,
-    /// None: the default route's address.
+    /// None: the default route's address (far mode: the route to the
+    /// bridge's).
     pub place: Option<Place>,
     pub ports: Option<Ports>,
     pub process_id: Option<u16>,

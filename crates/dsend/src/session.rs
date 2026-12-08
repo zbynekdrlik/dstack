@@ -107,8 +107,8 @@ struct FarSink {
     to: SocketAddr,
     /// `<state file>.far.json`.
     status: PathBuf,
-    /// `--ip`/`--iface` (None: the default route's address), looked up
-    /// again every wake once the address sent from is gone.
+    /// `--ip`/`--iface` (None: the route to the bridge's address), looked
+    /// up again every wake once the address sent from is gone.
     place: Option<Place>,
     /// The status's last second (the log line's too).
     second: far::Second,
@@ -117,6 +117,9 @@ struct FarSink {
     /// The address lookup's error logged last (logged once until it
     /// changes or a lookup works).
     lookup_error: Option<String>,
+    /// The route-moved line logged last ([`far::route_moved`], once until
+    /// it changes).
+    route_note: Option<String>,
     /// A status write failed (logged once until one works again).
     unwritten: bool,
 }
@@ -362,11 +365,11 @@ fn start_far_on(
             let ip = dstack::daemon::wait_for_route(
                 || far::route_for(to),
                 |d| {
-                    waiting("the default route");
+                    waiting("the route to the bridge");
                     std::thread::sleep(d);
                 },
             )?;
-            tracing::info!(%ip, "dsend: no --ip or --iface, so the far stream goes from the default route's address");
+            tracing::info!(%ip, %to, "dsend: no --ip or --iface, so the far stream goes from the address the PC sends to the bridge from");
             IpAddr::V4(ip)
         }
     };
@@ -397,6 +400,7 @@ fn start_far_on(
         second: far::Second::default(),
         requested: None,
         lookup_error: None,
+        route_note: None,
         unwritten: false,
     });
     Ok((sink, opened.capturing, opened.fifo, opened.in_rate))
@@ -575,9 +579,12 @@ impl Session {
     }
 
     /// Far mode: once the address the stream is sent from is gone from
-    /// the PC (another Wi-Fi, a new lease), the place's address is looked
-    /// up again and the thread binds it ([`far::rebind_to`]: a new
-    /// stream). A failed lookup changes nothing and is logged once
+    /// the PC (another Wi-Fi, a new lease), the place's address (with no
+    /// place, the route to the bridge's, [`far::route_for`]) is looked up
+    /// again and the thread binds it ([`far::rebind_to`]: a new stream).
+    /// While it is held, a route to the bridge that leaves from another
+    /// address is warned once ([`far::route_moved`]), never followed. A
+    /// failed lookup changes nothing and is logged once
     /// ([`far::warn_new`]).
     fn follow_address(&mut self) {
         let Sink::Far(f) = &mut self.sink else {
@@ -591,17 +598,27 @@ impl Session {
             .and_then(|addrs| {
                 let ips: Vec<_> = addrs.iter().map(|a| a.ip).collect();
                 let held = far::held(from, &ips);
-                // Looked up only once the address is gone.
-                let found = match (held, &f.place) {
-                    (true, _) => None,
-                    (false, None) => far::route_for(f.to)?,
-                    (false, Some(p)) => dstack::daemon::find_interface(p, &addrs)?.map(|a| a.ip),
+                // A new address only once the held one is gone; while it
+                // is held a moved route to the bridge is only said.
+                let (found, note) = match (held, &f.place) {
+                    (true, None) => (None, far::route_moved(from, far::route_for(f.to)?)),
+                    (true, Some(_)) => (None, None),
+                    (false, None) => (far::route_for(f.to)?, None),
+                    (false, Some(p)) => (
+                        dstack::daemon::find_interface(p, &addrs)?.map(|a| a.ip),
+                        None,
+                    ),
                 };
-                Ok(far::rebind_to(from, held, found))
+                Ok((far::rebind_to(from, held, found), note))
             });
         let to = match looked {
-            Ok(to) => {
+            Ok((to, note)) => {
                 far::warn_new(&mut f.lookup_error, None);
+                if far::warn_new(&mut f.route_note, note.as_deref())
+                    && let Some(n) = &note
+                {
+                    tracing::warn!(from = %from, bridge = %f.to, "dsend: {n}");
+                }
                 to
             }
             Err(e) => {

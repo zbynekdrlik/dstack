@@ -21,13 +21,15 @@
 //!   again. The counts ([`Counts`]) add up over the streams. A far dsend
 //!   has no Dante device, so dtray's Output menu cannot reach it: its
 //!   output is `--output`'s or the saved choice.
-//! - The UDP socket binds the default route's address (`--ip` or
-//!   `--iface` name another), so it works with no Dante leg. The session
-//!   looks the address up again every second; when it moved (another
-//!   Wi-Fi, a new lease) the thread binds the new one ([`Far::rebind`],
-//!   [`rebind_to`]), a new stream too. A change the thread cannot make yet
-//!   (the socket refused) waits and is tried at every wake, warned once
-//!   ([`Next`]).
+//! - The UDP socket binds the address the PC sends to the bridge from
+//!   ([`route_for`], #543; `--ip` or `--iface` name another), so it works
+//!   with no Dante leg and over a VPN the bridge is reached through. The
+//!   session checks the address every second; once it is gone (another
+//!   Wi-Fi, a new lease) the thread binds the new route's
+//!   ([`Far::rebind`], [`rebind_to`]), a new stream too. A route that
+//!   moves while the address is still held only warns ([`route_moved`]).
+//!   A change the thread cannot make yet (the socket refused) waits and is
+//!   tried at every wake, warned once ([`Next`]).
 //! - The status ([`status_json`], [`line`](fn@line)) goes once a second to
 //!   `<state file>.far.json` ([`status_path`], [`write_status`]: written,
 //!   then renamed over), which dtray reads, and into the log every 10 s.
@@ -198,10 +200,26 @@ impl<F> Next<F> {
 }
 
 /// The address the far stream to `bridge` goes from when no `--ip` or
-/// `--iface` names one (`None` while there is no route).
+/// `--iface` names one: the source the OS picks for the bridge's address
+/// (`None` while there is no route to it), never the default route's
+/// (#543: a bridge reached over a VPN refuses the default route's
+/// address).
 pub fn route_for(bridge: SocketAddr) -> Result<Option<Ipv4Addr>, String> {
-    let _ = bridge;
-    dstack::host::default_route()
+    dstack::host::route_to(bridge)
+}
+
+/// What the session says when the route to the bridge leaves from
+/// another address (`route`) than the one the stream is sent from
+/// (`from`), which the PC still holds: the stream stays on `from`
+/// ([`rebind_to`]), and the line names both (logged once until it
+/// changes, [`warn_new`]). `None` while they agree or there is no route.
+pub fn route_moved(from: IpAddr, route: Option<Ipv4Addr>) -> Option<String> {
+    let route = IpAddr::V4(route?);
+    (route != from).then(|| {
+        format!(
+            "the route to the bridge now leaves from {route}; the far stream stays on {from} while the PC holds it (restart dsend to move it)"
+        )
+    })
 }
 
 /// The first IPv4 address of `found` (a looked-up `--bridge`): the stream
