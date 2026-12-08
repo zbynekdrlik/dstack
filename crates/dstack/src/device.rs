@@ -850,6 +850,13 @@ pub struct DeviceState {
     /// file written before has none; none are written as no key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub multicast: Vec<SavedMulticast>,
+    /// The source devices whose packets this receiver asks again when lost
+    /// (dstack #524, resend on request): one link each, receiver <- source,
+    /// by the source's name in lower case. Every link is off unless named
+    /// here; a file with none is written as no key. Used on the `normal`
+    /// timing profile only (a `low_latency` device never asks).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resend_from: Vec<String>,
     /// The RX channels (from 0) whose subscription is the config's
     /// declared one ([`DeviceState::declare`]), never changed since: a
     /// save leaves them out of the file, so the config keeps declaring
@@ -878,6 +885,7 @@ impl DeviceState {
             latency_ns: None,
             config_latency_ns: None,
             multicast: Vec::new(),
+            resend_from: Vec::new(),
             declared: BTreeSet::new(),
         }
     }

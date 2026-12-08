@@ -164,6 +164,12 @@ impl Ring {
         }
     }
 
+    /// The end of the furthest read (0: none yet): a write before it is
+    /// late (dstack #524: a resend is placed only ahead of it).
+    pub fn read_end(&self) -> u64 {
+        self.read_end.load(Ordering::Relaxed)
+    }
+
     /// Stores `samples` at positions `pos`, `pos + 1`, …
     pub fn write_at(&self, pos: u64, samples: &[i32]) -> Write {
         let reader = self.read_end.load(Ordering::Relaxed);

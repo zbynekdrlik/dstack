@@ -121,6 +121,7 @@ mod netlat;
 mod plan;
 mod publish;
 mod rejoin;
+mod resend;
 pub mod runs;
 mod wake;
 pub use counts::RxCounts;
@@ -252,6 +253,8 @@ pub struct RxShared {
     /// The group sockets the RX thread held when it ended while the pump
     /// writes: closed with this state, after the pump's last read.
     parked: Mutex<Vec<mio::net::UdpSocket>>,
+    /// Resend on request's state (dstack #524, `rx/resend.rs`).
+    resend: resend::Side,
 }
 
 /// The last of the [`MAX_FLOWS`] ports from `base`, `None` past 65535.
@@ -334,6 +337,7 @@ impl RxShared {
             ring_writer: AtomicU8::new(claim::WRITER_UNSET),
             handles: Handles::new(),
             parked: Mutex::new(Vec::new()),
+            resend: resend::Side::default(),
         })
     }
 

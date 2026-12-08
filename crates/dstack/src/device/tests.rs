@@ -2168,3 +2168,26 @@ fn the_resend_keys_default_to_the_profile_and_check_the_port() {
         assert_eq!(cfg.problems(), problems, "port {port}");
     }
 }
+
+/// dstack #524: the resend links are the receiver's to keep; a state with
+/// every link off writes no `resend_from` key (the file as before), and
+/// an older file loads with every link off.
+#[test]
+fn resend_links_survive_a_restart_and_none_write_no_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config_in(dir.path());
+    fs::write(&cfg.state_file, phase_a_state()).unwrap();
+    let mut state = DeviceState::load_or_default(&cfg).unwrap();
+    assert!(state.resend_from.is_empty());
+    state.save(&cfg.state_file).unwrap();
+    let text = fs::read_to_string(&cfg.state_file).unwrap();
+    assert!(!text.contains("resend_from"), "{text}");
+    state.resend_from = vec!["program-sender".to_string()];
+    state.save(&cfg.state_file).unwrap();
+    let text = fs::read_to_string(&cfg.state_file).unwrap();
+    assert!(
+        text.contains("resend_from = [\"program-sender\"]"),
+        "{text}"
+    );
+    assert_eq!(DeviceState::load_or_default(&cfg).unwrap(), state);
+}

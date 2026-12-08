@@ -1547,3 +1547,50 @@ fn a_failed_start_is_tried_once_and_starts_nothing() {
     );
     assert!(arc.tried() && !arc.started());
 }
+
+/// dstack #524, the first check: a resend port only from a record that
+/// carries `dstack_vers` at the flow's source address, the slot's.
+#[test]
+fn a_resend_port_needs_dstack_vers_and_the_source_s_address() {
+    use crate::subscribe::instance::Srv;
+    let src = Ipv4Addr::new(10, 0, 0, 7);
+    let ours = |port, ips: Vec<Ipv4Addr>, vers: bool| Srv {
+        port,
+        ips,
+        txt: if vers {
+            [(
+                crate::announce::VERSION_KEY.to_string(),
+                "0.6.263".to_string(),
+            )]
+            .into()
+        } else {
+            [("model".to_string(), "x".to_string())].into()
+        },
+    };
+    assert_eq!(
+        resend_port_of(&ours(4441, vec![src], true), src),
+        Some(31849)
+    );
+    assert_eq!(
+        resend_port_of(
+            &ours(4440, vec![Ipv4Addr::new(10, 0, 0, 1), src], true),
+            src
+        ),
+        Some(31848)
+    );
+    assert_eq!(
+        resend_port_of(&ours(4441, vec![src], false), src),
+        None,
+        "hardware"
+    );
+    assert_eq!(
+        resend_port_of(&ours(4441, vec![Ipv4Addr::new(10, 0, 0, 8)], true), src),
+        None,
+        "another address"
+    );
+    assert_eq!(
+        resend_port_of(&ours(5000, vec![src], true), src),
+        None,
+        "no slot"
+    );
+}

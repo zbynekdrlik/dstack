@@ -800,6 +800,8 @@ fn held() -> Option<Flow> {
         heard: None,
         packets: 0,
         upgrade: false,
+        resend: None,
+        resend_multicast_noted: false,
     })
 }
 
@@ -1957,3 +1959,4 @@ fn two_flows_that_stay_silent_count_one_failure_per_round() {
 mod coarse_multicast;
 mod handoff_lead;
 mod latency_write_352;
+mod resend;

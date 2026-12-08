@@ -65,6 +65,9 @@ use crate::subscribe::resolve::Resolver;
 use crate::subscribe::{Action, Answer, FlowId, Manager};
 
 pub mod app;
+mod resend;
+
+use resend::{resend_links, start_resend};
 
 pub use app::AppStatus;
 
@@ -124,6 +127,9 @@ pub struct Media {
     pub who: Arc<crate::arc::who::Record>,
     /// The leg's NIC load the status shows (dstack #425).
     pub leg_load: crate::host::leg_load::Shown,
+    /// A resend link is on (dstack #524, the state's `resend_from` on the
+    /// `normal` profile): the resend endpoint asks as well as serves.
+    asks_resends: bool,
 }
 
 /// One RX channel's state ([`Media::rx_channels`]).
@@ -198,6 +204,8 @@ impl Media {
         let mut manager = Manager::new(cfg, &device.state.name, ip, rx.ports()?);
         manager.load(&device.state.subscriptions);
         manager.changed();
+        let resend_from = resend_links(cfg.timing, &device.state.resend_from);
+        manager.set_resend_from(resend_from);
         Ok(Media {
             ip,
             clock: clock.ptp,
@@ -218,6 +226,7 @@ impl Media {
             bridge: Arc::default(),
             who: Arc::default(),
             leg_load: crate::host::leg_load::Shown::default(),
+            asks_resends: !resend_from.is_empty(),
         })
     }
 
@@ -480,10 +489,13 @@ impl Media {
         }
     }
 
-    /// Hands `m`'s plans and routes to the RX thread.
+    /// Hands `m`'s plans and routes to the RX thread, and the flows'
+    /// resend targets to the resend endpoint and the ring writer (dstack
+    /// #524; nothing is made while every link is off).
     fn publish(&self, m: &Manager) {
         self.rx.publish(|slot| m.rx_plan(slot), |rx| m.rx_route(rx));
         self.rx.set_device_latency(m.latency_ns());
+        self.rx.publish_resend(|slot| m.resend_target(slot));
     }
 
     /// One round of the checks at the media clock's now (none while the
@@ -522,45 +534,13 @@ impl Media {
             Ok(rx) => Ok(Threads {
                 tx,
                 rx,
-                resend: start_resend(&self.tx),
+                resend: start_resend(&self.tx, self.asks_resends.then_some(&self.rx)),
             }),
             Err(e) => {
                 self.tx.stop();
                 let _ended = tx.join();
                 Err(e)
             }
-        }
-    }
-}
-
-/// The resend server of `tx`'s device (dstack #524) as its config says:
-/// `None` when it serves none (logged with why) or its port cannot be
-/// bound (a WARN: the device runs on, its flows unchanged, and a receiver
-/// that asks reads it as not supported). Glue: the decision is
-/// [`crate::device::ports::resend_serving`].
-fn start_resend(tx: &Arc<TxShared>) -> Option<crate::resend::ResendServer> {
-    let cfg = &tx.cfg;
-    let port = match crate::device::ports::resend_serving(
-        cfg.resend_serve,
-        cfg.timing,
-        cfg.resend_port,
-        cfg.arc_port,
-    ) {
-        Ok(port) => port,
-        Err(why) => {
-            info!(why, "resend server: off (dstack #524)");
-            return None;
-        }
-    };
-    match crate::resend::ResendServer::start(Arc::clone(tx), tx.ip(), port) {
-        Ok(server) => Some(server),
-        Err(error) => {
-            warn!(
-                port,
-                %error,
-                "resend server: its port cannot be bound, no resends served (dstack #524)"
-            );
-            None
         }
     }
 }
