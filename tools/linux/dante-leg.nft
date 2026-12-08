@@ -13,6 +13,11 @@
 # A load without -D fails ("unknown identifier"), and nothing changes.
 # Loading again replaces the table in one transaction (idempotent).
 #
+# TCP in on the leg: ssh 22 and the remoteos MCP 8092 (owner, 13.11.2026,
+# dstack #239), and dsync's status port 8898, which dsync's node watch on
+# dev1 reads on every node (dsync#179, dstack #264; in only: the reply is
+# the inbound connection's, established). TCP out: 22 and 8092 only.
+#
 # The port sets are read by crates/dstack/tests/dante_leg.rs, which checks
 # them against the ports the code binds: change both together.
 
@@ -49,6 +54,13 @@ table inet dstack_dante_leg {
 		elements = { 22, 8092 }
 	}
 
+	# Served on this PC, never asked of another (in only, dstack #264):
+	# dsync's status, read by dsync's node watch on dev1 (dsync#179).
+	set inbound_tcp {
+		type inet_service
+		elements = { 8898 }
+	}
+
 	chain in {
 		type filter hook input priority filter; policy accept;
 		iifname != $dante_leg accept
@@ -64,6 +76,7 @@ table inet dstack_dante_leg {
 		# A DHCP server's answer to a leg that takes its address by DHCP.
 		udp sport 67 udp dport 68 accept
 		tcp dport @remote_tcp accept
+		tcp dport @inbound_tcp accept
 		counter drop
 	}
 

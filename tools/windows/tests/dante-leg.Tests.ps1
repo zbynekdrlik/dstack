@@ -49,6 +49,13 @@ function Same {
 Check 'the TCP exception leaves ssh and the MCP open, as the dstack155 rule did' {
     Same (Get-PortComplement -Ports @('22', '8092')) @('1-21', '23-8091', '8093-65535')
 }
+Check 'TCP in leaves ssh, the MCP and dsync''s status port 8898 open; TCP out only ssh and the MCP (#264)' {
+    $rules = @(Get-DanteLegRules)
+    $in = @($rules | Where-Object { $_.DisplayName -eq "$($script:Group): TCP in" })[0]
+    $out = @($rules | Where-Object { $_.DisplayName -eq "$($script:Group): TCP out" })[0]
+    (Same $in.LocalPort @('1-21', '23-8091', '8093-8897', '8899-65535')) -and
+    (Same $out.RemotePort @('1-21', '23-8091', '8093-65535'))
+}
 Check 'the Dante UDP ports complement covers every other port' {
     Same (Get-PortComplement -Ports $script:DanteUdpPorts) @(
         '1-318', '321-4320', '4322-4439', '4487-5352', '5354-8699', '8709-8799', '8832-14335',

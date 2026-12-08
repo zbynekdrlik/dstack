@@ -11,9 +11,11 @@
 # rules for everything that is not Dante on the Dante adapter (the complement
 # of the sets below), never Allow rules:
 #   - TCP in, except local 22 (ssh) and 8092 (the remoteos MCP) (owner,
-#     13.11.2026, #239); TCP out, except to remote 22 and 8092 (an admin host
-#     reaching another PC). A reply on an accepted connection is not filtered:
-#     the firewall is stateful.
+#     13.11.2026, #239) and 8898 (dsync's status, read by dsync's node watch
+#     on dev1 from every node: dsync#179, #264); TCP out, except to remote 22
+#     and 8092 (an admin host reaching another PC), never to 8898 (served
+#     here, never asked of another PC). A reply on an accepted connection is
+#     not filtered: the firewall is stateful.
 #   - UDP in, except to Dante's ports (Audinate's published ones and the
 #     dstack flow range) and to Dante's multicast groups; on the OS's
 #     ephemeral ports (49152-65535) only from remote port 5353 (the unicast
@@ -98,6 +100,9 @@ $script:DanteUdpPorts = @('319-320', '4321', '4440-4486', '5353', '8700-8708', '
 $script:DanteGroups = @('224.0.0.0-224.0.0.255', '224.0.1.129-224.0.1.132', '239.0.0.0-239.255.255.255')
 # Remote access on the Dante address (owner, 13.11.2026, #239).
 $script:RemoteTcpPorts = @('22', '8092')
+# Served on this PC, never asked of another (TCP in only, #264): dsync's
+# status, read by dsync's node watch on dev1 (dsync#179).
+$script:InboundTcpPorts = @('8898')
 # The OS's ephemeral ports, and the remote port whose UDP may reach them
 # unasked: a device's unicast mDNS answer to a query sent to the group.
 $script:EphemeralPorts = @('49152-65535')
@@ -180,7 +185,7 @@ function Get-DanteLegRules {
     [void]$rules.Add([ordered]@{
             DisplayName = "$($script:Group): TCP in"
             Direction   = 'Inbound'; Protocol = 'TCP'
-            LocalPort   = Get-PortComplement -Ports $script:RemoteTcpPorts
+            LocalPort   = Get-PortComplement -Ports (@($script:RemoteTcpPorts) + @($script:InboundTcpPorts))
         })
     [void]$rules.Add([ordered]@{
             DisplayName = "$($script:Group): TCP out"

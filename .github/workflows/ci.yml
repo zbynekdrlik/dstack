@@ -187,6 +187,10 @@ jobs:
   coverage:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env:
+      # The tests the coverage job runs alone (a libtest filter, see the
+      # steps below).
+      SERIAL_TESTS: "media::tx::tests::socket_stall::"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -206,11 +210,30 @@ jobs:
           key: ci-apt-debs-${{ steps.image.outputs.id }}-${{ hashFiles('scripts/ci-apt-deps.sh') }}
       - name: GTK, AppIndicator and ALSA headers (dtray's Linux tray, dlisten's output)
         run: scripts/ci-apt-deps.sh
+      # The tests that judge a real-time budget inside a big test binary,
+      # with no stalled window set aside, run alone: the socket-stall test
+      # (#485, 250 us) failed this job twice on 8.12.2026 with its own
+      # `VERDICT RUNNER` (the TX thread held off its CPU) while it shared
+      # the runner's 4 CPUs with the rest of the dstack lib tests under
+      # instrumentation. Both runs are instrumented and the report merges
+      # them, so every line still counts toward the same floor.
+      - name: Coverage of every test but the timing ones (parallel)
+        run: |
+          set -euo pipefail
+          cargo llvm-cov clean --workspace
+          cargo llvm-cov --no-report --workspace --locked -- --skip "$SERIAL_TESTS"
+      - name: Coverage of the timing tests, alone on one test thread
+        # A filter that matches nothing (a renamed test) fails here, never
+        # leaves the test out of both runs unseen.
+        run: |
+          set -euo pipefail
+          cargo llvm-cov --no-report --workspace --locked -- "$SERIAL_TESTS" --test-threads=1 2>&1 | tee serial-tests.log
+          grep -Eq 'test result: ok\. [1-9][0-9]* passed' serial-tests.log || { echo "::error::no test matched SERIAL_TESTS=$SERIAL_TESTS"; exit 1; }
       - name: Line coverage against the floor (.github/coverage-floor)
         run: |
           set -euo pipefail
           floor="$(tr -d '[:space:]' < .github/coverage-floor)"
-          cargo llvm-cov --workspace --locked --summary-only --fail-under-lines "$floor"
+          cargo llvm-cov report --summary-only --fail-under-lines "$floor"
 
   rtsan:
     # The pump block, the histogram record, dlink's RX pull and the ASIO
