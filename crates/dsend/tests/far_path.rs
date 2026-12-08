@@ -25,6 +25,7 @@ use dsend::far::{Far, Feed};
 use dstack_endpoint::fifo::Fifo;
 use dstack_endpoint::player::fifo_for;
 use dstack_far::bridge::{Bridge, Options};
+use dstack_far::rename::{NOT_SUPPORTED, RenameResult};
 
 const RATE: u32 = 48_000;
 /// The capture's channels: the tone on 1 and 2, a third that must not
@@ -274,6 +275,21 @@ fn dsend_s_far_thread_carries_the_capture_into_the_bridge_s_dante_device_sample_
     let rebound = bridge.status().far.counts.restarts - restarts_before;
     let after_move = far.reading();
     let named_after_move = far.dante_name();
+    // dstack #543: a rename request reaches the bridge through the far
+    // thread and its answer comes back (this bridge has no host: it says
+    // it cannot rename). Asked again every 200 ms, as dsend's session does
+    // every second (the relay drops datagrams).
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut asked = Instant::now();
+    far.rename(1, "choir".into()).expect("the far thread takes a rename");
+    while far.rename_result().is_none_or(|r| r.id != 1) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+        if asked.elapsed() >= Duration::from_millis(200) {
+            asked = Instant::now();
+            far.rename(1, "choir".into()).expect("the far thread takes a rename");
+        }
+    }
+    let renamed = far.rename_result();
     assert!(!far.ended());
 
     stop.store(true, Ordering::Relaxed);
@@ -341,4 +357,8 @@ fn dsend_s_far_thread_carries_the_capture_into_the_bridge_s_dante_device_sample_
     // stream keeps it until the bridge sends it again.
     assert_eq!(named.as_deref(), Some("far-dsend-bridge"));
     assert_eq!(named_after_move.as_deref(), Some("far-dsend-bridge"));
+    assert_eq!(
+        renamed,
+        Some(RenameResult::refused(1, "far-dsend-bridge", NOT_SUPPORTED))
+    );
 }

@@ -13,6 +13,7 @@ use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::rename::RenameResult;
 use crate::wire::{self, Audio, CHANNELS, Packet, Range};
 
 /// The frames of one datagram: 5 ms at 48 kHz.
@@ -49,6 +50,9 @@ pub struct SendStats {
     /// The Dante name the bridge last sent ([`wire::KIND_NAME`], dstack
     /// #543).
     name: Mutex<Option<String>>,
+    /// The bridge's last answer to a rename request ([`wire::KIND_RENAMED`],
+    /// dstack #543).
+    renamed: Mutex<Option<RenameResult>>,
 }
 
 impl SendStats {
@@ -74,6 +78,12 @@ impl SendStats {
         if held.as_deref() != Some(name) {
             *held = Some(name.to_string());
         }
+    }
+
+    /// The bridge's last answer to a rename request (of any id: the asker
+    /// matches its own, [`crate::rename::Asking`]); `None` before the first.
+    pub fn rename_result(&self) -> Option<RenameResult> {
+        None
     }
 
     /// The counts as JSON (for a status).
@@ -292,6 +302,14 @@ impl Sender {
         self.packets
             .push(interleaved, |b| send_to(socket, b, bridge, &stats));
         self.serve_nacks();
+    }
+
+    /// Asks the bridge to rename its Dante device `name` (request `id`, a
+    /// RENAME datagram; dstack #543): sent once, the asker sends it again
+    /// until the answer comes ([`crate::rename::Asking`]); the answer is
+    /// kept in [`SendStats::rename_result`] as NACKs are read.
+    pub fn rename(&mut self, id: u32, name: &str) {
+        let _ = (id, name);
     }
 
     /// Reads the NACKs waiting (only the bridge's, only this stream's; at

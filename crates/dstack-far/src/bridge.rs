@@ -43,6 +43,7 @@ use dlink::bridge::{AppBuffer, Fifo, Player, Stats, Switch, fifo_for};
 use dlink::{Config, Ports};
 
 use crate::receive::{Counts, Due, FarBuffer, Settings, Status};
+use crate::rename::{RenameHost, RenameRequest};
 use crate::wire::{self, CHANNELS, Packet, Range};
 
 mod run;
@@ -85,6 +86,11 @@ pub struct Options {
     /// the leg's address holds Dante's defaults.
     pub ports: Option<Ports>,
     pub process_id: Option<u16>,
+    /// The host's rename of the bridge's Dante device, asked by the sender
+    /// (dstack #543, dcontroller#217; [`crate::rename`]): called on the
+    /// bridge's own thread, one request at a time. `None`: every request
+    /// is answered [`crate::rename::NOT_SUPPORTED`].
+    pub rename: Option<RenameHost>,
 }
 
 impl Options {
@@ -99,6 +105,7 @@ impl Options {
             far: Settings::default(),
             ports: None,
             process_id: None,
+            rename: None,
         }
     }
 
@@ -205,7 +212,7 @@ fn round1(x: f64) -> f64 {
 
 /// What the stream reader did with a datagram, the bridge taking only its
 /// sender's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Taken {
     /// From another address: dropped.
     Other,
@@ -213,6 +220,8 @@ pub enum Taken {
     Malformed,
     /// Audio, given to the far buffer.
     Audio,
+    /// A rename request (dstack #543), for the reader's [`crate::rename::Renames`].
+    Rename(RenameRequest),
 }
 
 /// Whether `from` is `sender`'s address (an IPv4 sender also as an

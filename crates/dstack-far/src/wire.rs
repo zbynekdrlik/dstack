@@ -31,6 +31,22 @@
 //! then the name, UTF-8.
 //! A sender before it refuses the kind ([`WireError::Malformed`]) and
 //! ignores it.
+//!
+//! RENAME (the sender to the bridge, dstack #543, dcontroller#217: the
+//! Dante name the sender asks for the bridge's device), [`RENAME_HEAD`]
+//! bytes and the name: 0..4 magic, 4 version, 5 [`KIND_RENAME`], 6 the
+//! name's length in bytes (1 to [`MAX_NAME`]), 7 0, 8..12 the request's
+//! id, then the name, UTF-8.
+//!
+//! RENAMED (the bridge to the sender: its host's answer, [`crate::rename`]),
+//! [`RENAMED_HEAD`] bytes, the name and the reason: 0..4 magic, 4
+//! version, 5 [`KIND_RENAMED`], 6 flags (bit 0: renamed), 7 the name's
+//! length in bytes (0 to [`MAX_NAME`]: the device's name now), 8..12 the
+//! request's id, 12..14 the reason's length in bytes (0: none, to
+//! [`MAX_REASON`]), 14..16 0, then the name and the reason, UTF-8.
+//! A bridge before them refuses RENAME as malformed (no answer: the
+//! sender gives up, [`crate::rename::NO_ANSWER`]); a sender before them
+//! ignores RENAMED.
 
 /// Every datagram's first bytes: "dstack far".
 pub const MAGIC: [u8; 4] = *b"DSFR";
@@ -42,6 +58,10 @@ pub const KIND_AUDIO: u8 = 1;
 pub const KIND_NACK: u8 = 2;
 /// A NAME datagram.
 pub const KIND_NAME: u8 = 3;
+/// A RENAME datagram (dstack #543).
+pub const KIND_RENAME: u8 = 4;
+/// A RENAMED datagram (dstack #543).
+pub const KIND_RENAMED: u8 = 5;
 /// Version 1 carries stereo.
 pub const CHANNELS: usize = 2;
 /// An audio datagram's head, bytes.
@@ -50,7 +70,13 @@ pub const AUDIO_HEAD: usize = 32;
 pub const NACK_HEAD: usize = 12;
 /// A NAME datagram's head, bytes.
 pub const NAME_HEAD: usize = 8;
-/// The longest name a NAME datagram carries, bytes (a Dante device name
+/// A RENAME datagram's head, bytes.
+pub const RENAME_HEAD: usize = 12;
+/// A RENAMED datagram's head, bytes.
+pub const RENAMED_HEAD: usize = 16;
+/// The longest reason a RENAMED datagram carries, bytes.
+pub const MAX_REASON: usize = 255;
+/// The longest name a NAME, RENAME or RENAMED datagram carries, bytes (a Dante device name
 /// is at most 31 characters).
 pub const MAX_NAME: usize = 63;
 /// One NACK range, bytes.
@@ -93,6 +119,16 @@ pub enum Packet<'a> {
     Nack { stream: u32, ranges: &'a [u8] },
     /// The bridge's Dante name for this sender.
     Name(&'a str),
+    /// A sender asks the bridge's device to be named `name`.
+    Rename { id: u32, name: &'a str },
+    /// The bridge's answer to the request `id`: renamed or not, the
+    /// device's name now, why not.
+    Renamed {
+        id: u32,
+        ok: bool,
+        name: &'a str,
+        reason: Option<&'a str>,
+    },
 }
 
 /// Why a datagram was refused.
@@ -160,6 +196,22 @@ pub fn write_name(out: &mut Vec<u8>, name: &str) {
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&[VERSION, KIND_NAME, end as u8, 0]);
     out.extend_from_slice(&name.as_bytes()[..end]);
+}
+
+/// Writes a RENAME datagram of request `id` for `name` into `out`
+/// (cleared first): cut to [`MAX_NAME`] bytes at a character's edge.
+pub fn write_rename(out: &mut Vec<u8>, id: u32, name: &str) {
+    let _ = (id, name);
+    out.clear();
+}
+
+/// Writes a RENAMED datagram into `out` (cleared first): the answer to
+/// request `id`, `ok`, the device's name now (cut to [`MAX_NAME`] bytes)
+/// and the reason (cut to [`MAX_REASON`] bytes; none or empty: length 0),
+/// each cut at a character's edge.
+pub fn write_renamed(out: &mut Vec<u8>, id: u32, ok: bool, name: &str, reason: Option<&str>) {
+    let _ = (id, ok, name, reason);
+    out.clear();
 }
 
 fn u16_at(b: &[u8], at: usize) -> u16 {

@@ -62,6 +62,46 @@ fn only_the_sender_s_audio_is_taken_and_the_rest_counted() {
     assert_eq!((s.other_senders, s.malformed), (1, 2));
 }
 
+/// dstack #543: the sender's rename request goes to the reader's renames;
+/// another address's is dropped; an answer (which only a sender reads) is
+/// malformed here. None of them touches the far buffer.
+#[test]
+fn only_the_sender_s_rename_request_is_taken() {
+    let sh = shared();
+    let from = SocketAddr::new(sender(), 40_000);
+    let other = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 1, 2, 4)), 40_000);
+    let mut ask = Vec::new();
+    wire::write_rename(&mut ask, 9, "choir");
+    assert_eq!(sh.on_datagram(0, &ask, other, sender()), Taken::Other);
+    assert_eq!(
+        sh.on_datagram(0, &ask, from, sender()),
+        Taken::Rename(RenameRequest {
+            id: 9,
+            name: "choir".into()
+        })
+    );
+    let mut answer = Vec::new();
+    wire::write_renamed(&mut answer, 9, true, "choir", None);
+    assert_eq!(sh.on_datagram(0, &answer, from, sender()), Taken::Malformed);
+    assert_eq!(lock(&sh.far).counters().read().received, 0);
+    let s = sh.status(0);
+    assert_eq!((s.other_senders, s.malformed), (1, 1));
+}
+
+#[test]
+fn a_bridge_s_options_have_no_rename_host_by_default() {
+    let o = Options::new("/tmp/x.toml");
+    assert!(o.rename.is_none());
+    let hosted = Options {
+        rename: Some(crate::rename::RenameHost::new(|r| {
+            crate::rename::RenameResult::refused(r.id, "x", "no")
+        })),
+        ..o
+    };
+    // Its options still print and clone (dcontroller keeps them).
+    assert!(format!("{:?}", hosted.clone()).contains("RenameHost"));
+}
+
 #[test]
 fn an_ipv4_sender_is_known_on_a_dual_stack_listener() {
     let mapped = IpAddr::V6(Ipv4Addr::new(10, 1, 2, 3).to_ipv6_mapped());

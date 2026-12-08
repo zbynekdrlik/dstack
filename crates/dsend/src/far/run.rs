@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use dstack_endpoint::fifo::Fifo;
+use dstack_far::rename::RenameResult;
 use dstack_far::send::{SendStats, Sender};
 use dstack_far::wire::CHANNELS;
 
@@ -165,6 +166,21 @@ impl Far {
             .as_deref()
             .and_then(SendStats::dante_name)
             .or_else(|| g.named_before.clone())
+    }
+
+    /// Asks the bridge to rename its Dante device `name` (request `id`,
+    /// dstack #543): the thread sends the request at its next wake (no new
+    /// stream); the caller asks again until the answer comes
+    /// ([`dstack_far::rename::Asking`]).
+    pub fn rename(&self, id: u32, name: String) -> Result<(), String> {
+        let _ = (id, name);
+        Ok(())
+    }
+
+    /// The bridge's last answer to a rename request over the run's
+    /// streams (dstack #543); `None` before the first.
+    pub fn rename_result(&self) -> Option<RenameResult> {
+        None
     }
 
     /// Whether the thread ended by itself (a panic).
