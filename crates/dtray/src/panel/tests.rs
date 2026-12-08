@@ -535,6 +535,38 @@ fn a_pick_stays_shown_until_the_app_reports_it() {
     assert_eq!(shown_selection(None, Some((2, 10))), (Some(2), true));
 }
 
+/// A view that holds no far line (built before the far senders were read)
+/// never lends a far sender's picker, pick file or rename to a device's
+/// row: only a row with no reading is a far row.
+#[test]
+fn a_device_row_never_takes_a_far_sender_s_parts() {
+    let readings: Vec<Reading> = vec![(
+        "MBC-dlisten".into(),
+        Ok(dlisten(&format!(
+            r#"{{"line":"x","state":"ok","outputs":{OUTPUTS},"output":0}}"#
+        ))),
+    )];
+    let view = Tracker::default().update_with(&readings, &[]);
+    let far = vec![crate::far::Shown {
+        line: "nb-dsend: far to b:7000; ok".into(),
+        whole: "nb-dsend: far to b:7000; ok".into(),
+        colour: Colour::Green,
+        output: None,
+        pick: Some(PathBuf::from("/s/nb-dsend.far.pick")),
+        rename: Some(crate::panel::rename::RenameRow {
+            sender: "nb-dsend".into(),
+            request: PathBuf::from("/s/nb-dsend.far.rename"),
+            dante_name: None,
+            plan: None,
+            rename: None,
+        }),
+    }];
+    let rows = super::rows(&readings, &view, &far);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].output.is_some(), "the device's own picker");
+    assert_eq!((&rows[0].pick, &rows[0].rename), (&None, &None));
+}
+
 /// dstack #565 (the owner's call 3): dsend's row says what it CAPTURES in
 /// Dante mode too (its app part holds `capturing`), as the far row does;
 /// dlisten's says what it plays on.
