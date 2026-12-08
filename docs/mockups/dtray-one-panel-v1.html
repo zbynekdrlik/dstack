@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dtray One Panel</title>
+<style>
+:root{--desk:#c9d6e8;--desk2:#9fb4d4;--win:#f9f9fb;--card:#ffffff;--ink:#1b1b1f;--mute:#5f6470;--line:#e1e3e8;--acc:#005fb8;--acctext:#fff;--ok:#0f7b0f;--warn:#9d5d00;--err:#c42b1c;--grey:#8a8f98;--bar:#eef0f4;--hover:#eef3fb;--note:#fffbe6;--noteline:#f0dc8c;--sel:#e5eefa;--shadow:0 16px 40px rgba(0,0,0,.22),0 2px 6px rgba(0,0,0,.12)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--desk:#1c2433;--desk2:#2c3a52;--win:#2b2b2f;--card:#323237;--ink:#f1f1f4;--mute:#a7abb5;--line:#43444b;--acc:#4cc2ff;--acctext:#00253d;--ok:#6ccb5f;--warn:#fce100;--err:#ff99a4;--grey:#9ba0a8;--bar:#202024;--hover:#3a3f4a;--note:#3a3420;--noteline:#6b5a22;--sel:#2f4258;--shadow:0 16px 40px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.4)}}
+:root[data-theme="dark"]{--desk:#1c2433;--desk2:#2c3a52;--win:#2b2b2f;--card:#323237;--ink:#f1f1f4;--mute:#a7abb5;--line:#43444b;--acc:#4cc2ff;--acctext:#00253d;--ok:#6ccb5f;--warn:#fce100;--err:#ff99a4;--grey:#9ba0a8;--bar:#202024;--hover:#3a3f4a;--note:#3a3420;--noteline:#6b5a22;--sel:#2f4258;--shadow:0 16px 40px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.4)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bar);color:var(--ink);font:14px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;padding:24px 16px}
+.wrap{max-width:1120px;margin:0 auto;display:grid;grid-template-columns:minmax(0,560px) minmax(0,1fr);gap:28px;align-items:start}
+@media (max-width:920px){.wrap{grid-template-columns:1fr}}
+h1{font-size:20px;margin:0 0 4px;font-weight:600}
+.sub{color:var(--mute);margin:0 0 18px}
+/* the desktop corner with the taskbar */
+.desk{position:relative;border-radius:10px;background:linear-gradient(160deg,var(--desk),var(--desk2));padding:20px 14px 0;overflow:hidden;border:1px solid var(--line)}
+.panel{background:var(--win);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow);margin:0 0 10px auto;max-width:480px;overflow:hidden}
+.head{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line)}
+.head b{font-weight:600}
+.head .ver{margin-left:auto;color:var(--mute);font-size:12px;white-space:nowrap}
+.dot{width:10px;height:10px;border-radius:50%;flex:none;display:inline-block}
+.g{background:var(--ok)}.o{background:var(--warn)}.r{background:var(--err)}.n{background:var(--grey)}
+.rows{padding:10px;display:grid;gap:8px}
+.app{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:10px 12px}
+.title{display:flex;align-items:center;gap:8px;font-weight:600;min-width:0}
+.title .name{overflow-wrap:anywhere}
+.title .st{font-weight:400;color:var(--mute);font-size:12px;margin-left:auto;white-space:nowrap}
+.line{color:var(--mute);font-size:13px;margin:4px 0 6px 18px;overflow-wrap:anywhere}
+.kv{display:grid;grid-template-columns:78px minmax(0,1fr);gap:6px 10px;align-items:center;margin-left:18px}
+.kv .k{color:var(--mute);font-size:13px;align-self:start;padding-top:5px}
+code{white-space:nowrap}
+.combo{display:flex;align-items:center;justify-content:space-between;gap:8px;border:1px solid var(--line);border-bottom:1px solid var(--mute);border-radius:4px;background:var(--card);padding:4px 8px;min-width:0;font-size:13px}
+.combo span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.combo i{font-style:normal;color:var(--mute);font-size:11px}
+.combo.open{border-color:var(--acc);border-bottom:2px solid var(--acc)}
+.list{border:1px solid var(--line);border-radius:6px;background:var(--card);box-shadow:0 6px 16px rgba(0,0,0,.16);padding:4px;margin-top:2px;font-size:13px}
+.list div{padding:5px 8px 5px 22px;border-radius:4px;position:relative}
+.list .on{background:var(--sel)}
+.list .on::before{content:"";position:absolute;left:8px;top:8px;bottom:8px;width:3px;border-radius:2px;background:var(--acc)}
+.val{font-size:13px}
+.meter{display:flex;align-items:center;gap:8px;font-size:13px}
+.meter .bar{flex:1;height:4px;border-radius:2px;background:var(--line);position:relative;min-width:40px}
+.meter .bar b{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:var(--acc)}
+.hint{color:var(--mute);font-size:12px;margin:2px 0 0 18px}
+.btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:4px;background:var(--card);padding:4px 12px;font-size:13px;white-space:nowrap}
+.btn.acc{background:var(--acc);color:var(--acctext);border-color:var(--acc)}
+.foot{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 14px;border-top:1px solid var(--line);background:var(--bar)}
+.toggle{display:inline-flex;align-items:center;gap:8px;font-size:13px}
+.sw{width:36px;height:18px;border-radius:9px;background:var(--acc);position:relative;flex:none}
+.sw::after{content:"";position:absolute;right:3px;top:3px;width:12px;height:12px;border-radius:50%;background:var(--acctext)}
+.foot .right{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
+.taskbar{display:flex;align-items:center;justify-content:flex-end;gap:10px;height:44px;margin:0 -14px;padding:0 14px;background:var(--bar);border-top:1px solid var(--line);font-size:12px;color:var(--mute)}
+.icon{width:26px;height:26px;border-radius:4px;display:grid;place-items:center;background:var(--hover);outline:1px solid var(--acc)}
+.icon .dot{width:12px;height:12px}
+.clock{text-align:right;line-height:1.2}
+/* notes */
+.notes h2{font-size:16px;margin:0 0 8px;font-weight:600}
+.notes p,.notes li{color:var(--ink)}
+.notes ul{padding-left:18px;margin:0 0 14px}
+.callout{background:var(--note);border:1px solid var(--noteline);border-radius:6px;padding:10px 12px;margin:0 0 14px}
+table{border-collapse:collapse;width:100%;font-size:13px;margin:0 0 14px}
+th,td{border:1px solid var(--line);padding:5px 7px;text-align:left;vertical-align:top}
+th{background:var(--card)}
+td.gone{color:var(--mute)}
+.tw{overflow-x:auto}
+</style>
+</head>
+<body>
+<h1>dtray: one panel for both mouse buttons</h1>
+<p class="sub">Mockup v1 for dstack #565, on a notebook like zbynek-nb (Windows 11). Left click or right click on the dstack icon opens this same panel. There is no second menu.</p>
+
+<div class="wrap">
+<div>
+<div class="desk">
+  <div class="panel" role="dialog" aria-label="dtray panel">
+    <div class="head">
+      <span class="dot g"></span>
+      <b>dstack: 3 devices, ok</b>
+      <span class="ver">dtray v0.6.267</span>
+    </div>
+
+    <div class="rows">
+      <!-- far dsend -->
+      <div class="app">
+        <div class="title"><span class="dot g"></span><span class="name">ZBYNEK-NB-dsend</span><span class="st">ok</span></div>
+        <div class="line">far to bridge.lan:7000 (Dante "zbynek-nb-bridge"); Speakers (dsend) (48000 Hz) to bridge.lan:7000: capturing, resent 0, unavailable 0, send errors 0</div>
+        <div class="kv">
+          <span class="k">Captures</span>
+          <div>
+            <div class="combo open"><span>Speakers (dsend)</span><i>&#9650;</i></div>
+            <div class="list" role="listbox">
+              <div class="on" role="option" aria-selected="true">Speakers (dsend)</div>
+              <div role="option">Speakers (Realtek(R) Audio)</div>
+            </div>
+          </div>
+          <span class="k">Volume</span>
+          <div class="meter"><span class="bar"><b style="width:64%"></b></span><span>64 %</span></div>
+        </div>
+        <div class="hint">The Windows volume of "Speakers (dsend)"; dsend applies it to what it sends. Change it in Windows' volume mixer.</div>
+      </div>
+
+      <!-- dlisten -->
+      <div class="app">
+        <div class="title"><span class="dot g"></span><span class="name">ZBYNEK-NB-dlisten</span><span class="st">ok</span></div>
+        <div class="line">receiving 2 ch, 48000 Hz, latency 10 ms</div>
+        <div class="kv">
+          <span class="k">Plays on</span>
+          <div class="combo"><span>Speakers (Realtek(R) Audio)</span><i>&#9660;</i></div>
+          <span class="k">Latency</span>
+          <div class="combo"><span>10 ms</span><i>&#9660;</i></div>
+        </div>
+      </div>
+
+      <!-- dasio -->
+      <div class="app">
+        <div class="title"><span class="dot g"></span><span class="name">ZBYNEK-NB-dasio</span><span class="st">ok</span></div>
+        <div class="line">ASIO host: in 7.67 / out 13.00 ms</div>
+        <div class="kv">
+          <span class="k">Latency</span>
+          <div class="combo"><span>1 ms</span><i>&#9660;</i></div>
+          <span class="k">Settings</span>
+          <div><span class="btn">dasio settings&hellip;</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="foot">
+      <span class="toggle"><span class="sw" aria-hidden="true"></span>Start dtray at sign-in</span>
+      <span class="right">
+        <span class="btn">Copy status</span>
+        <span class="btn">Quit dtray</span>
+      </span>
+    </div>
+  </div>
+
+  <div class="taskbar">
+    <span>&#94;</span>
+    <span class="icon" title="dstack: 3 devices, ok"><span class="dot g"></span></span>
+    <span>ENG</span>
+    <span class="clock">14:32<br>8. 12. 2026</span>
+  </div>
+</div>
+<p class="sub" style="margin-top:8px">"Quit dtray" ends the tray only; dsend, dlisten and dasio keep running.</p>
+</div>
+
+<div class="notes">
+  <h2>What changes</h2>
+  <div class="callout">Today a left click opens a panel with status and the Output pickers, and a right click opens a native menu with other things (latency, switches, dasio settings, Copy status, Exit). The two show different content, so the user has to try both buttons. With this design both buttons open the panel on the left, and the panel has everything.</div>
+  <ul>
+    <li>One row per app on this PC (Dante devices, far dsend senders, expected devices that are not running), each with its status dot, its line and <b>all</b> its settings in the row.</li>
+    <li>dsend (Dante mode and far mode): <b>Captures</b> picker (the Windows output dsend records) and the volume dsend applies.</li>
+    <li>dlisten: <b>Plays on</b> picker and its warning line when it plays nothing or not its <code>--output</code>.</li>
+    <li>A Dante device: its <b>Latency</b> picker (today only in the right-click submenu).</li>
+    <li>dasio: <b>dasio settings&hellip;</b> button in its own row (today at the bottom of the right-click menu).</li>
+    <li>A PC with a switch file: a "Switches" section, one picker per switch (today right-click submenus).</li>
+    <li>Footer: start at sign-in, Copy status, Quit dtray.</li>
+  </ul>
+  <h2>Where each item is today and where it goes</h2>
+  <div class="tw">
+  <table>
+    <tr><th>Item</th><th>Today</th><th>In the one panel</th></tr>
+    <tr><td>Version</td><td>right menu, top</td><td>header, right</td></tr>
+    <tr><td>Summary (worst state)</td><td>tooltip only</td><td>header</td></tr>
+    <tr><td>Device status line</td><td>both (menu cut to 64 chars)</td><td>row, whole</td></tr>
+    <tr><td>Latency per device</td><td>right menu, submenu</td><td>row, Latency picker</td></tr>
+    <tr><td>dlisten Output</td><td>both</td><td>row, Plays on picker</td></tr>
+    <tr><td>dsend (Dante) Output</td><td>both</td><td>row, Captures picker</td></tr>
+    <tr><td>dsend (far) Output</td><td>left panel only</td><td>row, Captures picker</td></tr>
+    <tr><td>dsend volume</td><td>nowhere (log only)</td><td>row, read-only</td></tr>
+    <tr><td>Expected, not running</td><td>both</td><td>row, red</td></tr>
+    <tr><td>Switches</td><td>right menu, submenus</td><td>Switches section</td></tr>
+    <tr><td>dasio settings&hellip;</td><td>right menu</td><td>dasio row, button</td></tr>
+    <tr><td>Start at sign-in</td><td>nowhere (installer's Run key)</td><td>footer toggle</td></tr>
+    <tr><td>Copy status</td><td>right menu</td><td>footer</td></tr>
+    <tr><td>Exit</td><td>right menu</td><td>footer, Quit dtray</td></tr>
+    <tr><td class="gone">Header hint "right-click the icon for&hellip;"</td><td class="gone">left panel</td><td class="gone">removed</td></tr>
+  </table>
+  </div>
+  <p class="sub">Linux keeps its AppIndicator menu: the desktop shows only a menu there, never a window on a click.</p>
+</div>
+</div>
+</body>
+</html>

@@ -31,12 +31,15 @@
 //!   command line.
 //! - [`output`]: an app's Output menu from its status part, and the
 //!   request a choice sends.
-//! - [`panel`]: the panel a left click on the icon opens on Windows
+//! - [`panel`]: the panel either mouse button on the icon opens on Windows
 //!   (dstack #507): where it goes (next to the icon, inside the work area
 //!   of the icon's monitor, scrolling when taller) and its rows (each
-//!   device; an app's output, its warning and its one Output picker). The
-//!   window itself is the binary's Windows glue; the right click keeps
-//!   the menu.
+//!   device; an app's output, its warning and its one Output picker), and
+//!   since the one click model (dstack #565) everything the native menu
+//!   had ([`panel::content`]: latency, switches, dasio settings, start at
+//!   sign-in, Copy status, Quit). The window itself is the binary's
+//!   Windows glue; the icon has no native menu on Windows (Linux keeps
+//!   its menu: AppIndicator shows only a menu).
 //! - [`switches`]: the PC's source switches: a receiver's RX channels
 //!   moved between the sources a local file names, read back after.
 //! - [`cli`]: the command-line modes, run by the same code in both

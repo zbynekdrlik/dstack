@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! dtray's panel (dstack #507): the window a left click on the tray icon
-//! opens on Windows. Pure, every platform; the binary's `panel_win.rs` is
-//! the Win32 glue that only calls it.
+//! dtray's panel (dstack #507): the window either mouse button on the tray
+//! icon opens on Windows (the one click model, dstack #565: the icon has
+//! no native menu there; [`content`] holds everything). Pure, every
+//! platform; the binary's `panel_win.rs` is the Win32 glue that only calls
+//! it.
 //!
 //! - [`place`]: where the window goes: next to the tray icon, always inside
 //!   the work area of the monitor the icon is on (the screen less the
@@ -16,7 +18,11 @@
 //!   actually plays on, a warning when it plays nothing or another output
 //!   than its command line's `--output` names, and its output list for the
 //!   one picker ([`crate::output`]: a pick sends `app output <n> <name>`,
-//!   which the app saves).
+//!   which the app saves); dsend's word is "Captures" and its volume shows
+//!   read only ([`volume_text`]).
+//! - [`content`] (dstack #565): the whole panel: the header, the rows with
+//!   their Latency pickers and the dasio settings button, the Switches
+//!   section and the footer; a click is a [`Command`].
 
 use std::path::PathBuf;
 
@@ -144,6 +150,16 @@ pub struct Row {
     /// A far dsend's row: the pick file its picker writes (dstack #543;
     /// a device's pick goes to its status port instead).
     pub pick: Option<PathBuf>,
+    /// A device's Latency picker (dstack #565, [`content`]; none for an
+    /// expected device not running and a far sender).
+    pub latency: Option<LatencyRow>,
+    /// The row is a dasio instance's device: it carries the "dasio
+    /// settings…" button (dstack #565, [`content`]).
+    pub settings: bool,
+    /// A running far dsend's rename part (dstack #543 shape v3, the
+    /// dialog in the far row's place, dstack #565): its request file and
+    /// what dsend shows of its last plan and rename ([`rename::RenameRow`]).
+    pub rename: Option<rename::RenameRow>,
 }
 
 /// An app's output part of its row.
@@ -158,6 +174,9 @@ pub struct OutputRow {
     pub choices: Vec<OutputChoice>,
     /// The item of the output playing, an index into `choices`.
     pub selected: Option<usize>,
+    /// The captured output's Windows volume, read only (dsend's `volume`
+    /// key, dstack #565: [`volume_text`]); none for an app without it.
+    pub volume: Option<String>,
 }
 
 /// The panel's rows: one per reading (`view` is [`crate::model::Tracker`]'s
@@ -190,9 +209,11 @@ pub fn rows(readings: &[Reading], view: &View, far: &[far::Shown]) -> Vec<Row> {
             .strip_prefix(&format!("{name}: "))
             .unwrap_or(line)
             .to_string();
-        let (output, pick) = match i.checked_sub(far_from).and_then(|k| far.get(k)) {
-            Some(f) if readings.get(i).is_none() => (f.output.clone(), f.pick.clone()),
-            _ => (output, None),
+        let (output, pick, rename) = match i.checked_sub(far_from).and_then(|k| far.get(k)) {
+            Some(f) if readings.get(i).is_none() => {
+                (f.output.clone(), f.pick.clone(), f.rename.clone())
+            }
+            _ => (output, None, None),
         };
         out.push(Row {
             name,
@@ -200,6 +221,9 @@ pub fn rows(readings: &[Reading], view: &View, far: &[far::Shown]) -> Vec<Row> {
             line,
             output,
             pick,
+            latency: None,
+            settings: false,
+            rename,
         });
     }
     out
@@ -213,8 +237,18 @@ pub fn output_row(status: &str) -> Option<OutputRow> {
 }
 
 /// [`output_row`] of an object holding `outputs` (an app's status part,
-/// or a far dsend's status file, dstack #543).
+/// or a far dsend's status file, dstack #543). An app that captures its
+/// output (dsend: its part holds `capturing`, in Dante and far mode) says
+/// so: `Captures: <output>` (dstack #565, the owner's call 3).
 pub fn output_part(app: &Value) -> Option<OutputRow> {
+    output_part_as(app, app.get("capturing").is_some())
+}
+
+/// [`output_part`] with its word given: `capture` for an app that
+/// captures the output (`Captures:`, `Captures nothing`), else one that
+/// plays on it (`Plays on:`, `Plays nothing`). Its `volume` is the
+/// object's own ([`volume_text`]).
+pub fn output_part_as(app: &Value, capture: bool) -> Option<OutputRow> {
     let list = app.get("outputs")?.as_array()?;
     // The raw texts decide (dlisten matches whole names); the shown ones
     // are cut for display ([`app_line`]).
@@ -232,6 +266,11 @@ pub fn output_part(app: &Value) -> Option<OutputRow> {
         .filter(|t| !t.trim().is_empty());
     let choices = output::choices_of(app);
     let selected = choices.iter().position(|c| c.checked);
+    let (on, nothing) = if capture {
+        ("Captures", "Captures nothing")
+    } else {
+        ("Plays on", "Plays nothing")
+    };
     let waiting = raw("waiting_for");
     let pinned = raw("pinned");
     let warning = match (playing, waiting, pinned) {
@@ -250,7 +289,7 @@ pub fn output_part(app: &Value) -> Option<OutputRow> {
             p.map(|p| format!(" (a restart plays on \"{}\")", app_line(p)))
                 .unwrap_or_default()
         )),
-        (None, None, _) => Some("Plays nothing: no output is open".to_string()),
+        (None, None, _) => Some(format!("{nothing}: no output is open")),
         (Some(name), None, Some(p)) if !holds(name, p) => {
             let p = app_line(p);
             Some(format!(
@@ -260,12 +299,13 @@ pub fn output_part(app: &Value) -> Option<OutputRow> {
         _ => None,
     };
     let playing = playing.map(app_line);
-    let plays = format!("Plays on: {}", playing.as_deref().unwrap_or("nothing"));
+    let plays = format!("{on}: {}", playing.as_deref().unwrap_or("nothing"));
     Some(OutputRow {
         plays,
         warning,
         choices,
         selected,
+        volume: volume_text(app.get("volume")),
     })
 }
 
@@ -320,6 +360,31 @@ pub fn colour_word(c: Colour) -> &'static str {
         Colour::Red => "error",
     }
 }
+
+/// The text of dsend's `volume` key (dstack #565: `{"db": <level>,
+/// "muted": <bool>}`, the captured output's Windows volume), read only.
+pub fn volume_text(volume: Option<&Value>) -> Option<String> {
+    let v = volume?;
+    let db = v.get("db")?.as_f64()?;
+    let muted = v.get("muted")?.as_bool()?;
+    let level = if muted {
+        format!("muted ({db:.1} dB)")
+    } else {
+        format!("{db:.1} dB")
+    };
+    Some(format!(
+        "Volume: {level} (the captured output's Windows volume; change it in Windows)"
+    ))
+}
+
+mod content;
+pub mod rename;
+
+pub use content::{
+    Button, Command, Content, ContentShape, Input, LatencyRow, QUIT_NOTE, RowShape, SignIn,
+    SwitchRow, content, content_shape, latency_command, sign_in, sign_in_command, switch_command,
+    toggles,
+};
 
 #[cfg(test)]
 mod tests;

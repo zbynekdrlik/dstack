@@ -128,9 +128,31 @@ fn view<'a>() -> FarView<'a> {
         dante_name: Some("nb-bridge"),
         outputs: OUTPUTS,
         current: Some(0),
+        volume: Some(crate::volume::Heard {
+            db: -12.0,
+            muted: false,
+        }),
         rename_plan: None,
         rename: None,
     }
+}
+
+/// dstack #565: the far file carries the captured output's volume (level
+/// in dB and mute, read only in dtray); null before a read.
+#[test]
+fn the_status_carries_the_captured_output_s_volume() {
+    let j: serde_json::Value = serde_json::from_str(&status_json(&view())).unwrap();
+    assert_eq!(
+        j["volume"],
+        serde_json::json!({"db": -12.0, "muted": false})
+    );
+    let none = FarView {
+        volume: None,
+        ..view()
+    };
+    let j: serde_json::Value = serde_json::from_str(&status_json(&none)).unwrap();
+    assert!(j.as_object().unwrap().contains_key("volume"), "{j}");
+    assert_eq!(j["volume"], serde_json::Value::Null);
 }
 
 /// The outputs of [`view`].
@@ -251,6 +273,7 @@ fn the_status_json_carries_every_field() {
             "overflows": 7,
             "unix_ms": 1_765_000_000_123u64,
             "dante_name": "nb-bridge",
+            "volume": {"db": -12.0, "muted": false},
             "picker": { "outputs": [], "output": 0 },
             "rename_plan": null,
             "rename": null,

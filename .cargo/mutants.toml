@@ -53,9 +53,12 @@ exclude_globs = [
   # desktop: each tested), and it is run by hand on a desktop.
   "crates/dtray/src/linux.rs",
   "crates/dtray/src/tray.rs",
-  # dtray's panel window (dstack #507): Win32 glue; where it goes and what
-  # it shows are dtray::panel's (place, rows, scroll_to: each tested), and
-  # it is run by hand on Windows.
+  # Its Linux menu, split from it (dstack #565: Windows shows the panel).
+  "crates/dtray/src/tray/**",
+  # dtray's panel window (dstack #507, the one click model #565): Win32
+  # glue; where it goes and what it shows are dtray::panel's (place, rows,
+  # content, the commands, toggles: each tested), and it is run by hand on
+  # Windows.
   "crates/dtray/src/panel_win.rs",
   # Its pick glue, split from it (dstack #543): the decision is
   # panel::shown_selection (tested).

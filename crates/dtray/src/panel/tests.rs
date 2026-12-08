@@ -459,6 +459,13 @@ fn a_far_sender_s_row_picks_through_its_file() {
             colour: Colour::Green,
             output: picker.clone(),
             pick: Some(PathBuf::from("/s/nb-dsend.far.pick")),
+            rename: Some(crate::panel::rename::RenameRow {
+                sender: "nb-dsend".into(),
+                request: PathBuf::from("/s/nb-dsend.far.rename"),
+                dante_name: None,
+                plan: None,
+                rename: None,
+            }),
         },
         crate::far::Shown {
             line: "old-dsend: far sender stopped (9 s ago)".into(),
@@ -466,6 +473,7 @@ fn a_far_sender_s_row_picks_through_its_file() {
             colour: Colour::Red,
             output: None,
             pick: None,
+            rename: None,
         },
     ];
     let view = Tracker::default().update_all(&readings, &["gone".to_string()], &far);
@@ -485,6 +493,13 @@ fn a_far_sender_s_row_picks_through_its_file() {
         Some(("Plays on: Speakers (dsend)", Some(1)))
     );
     assert_eq!(rows[2].pick, Some(PathBuf::from("/s/nb-dsend.far.pick")));
+    // dstack #565: the far row's rename part, the stopped one none.
+    assert_eq!(
+        rows[2].rename.as_ref().map(|r| r.request.clone()),
+        Some(PathBuf::from("/s/nb-dsend.far.rename"))
+    );
+    assert_eq!(rows[3].rename, None);
+    assert_eq!(rows[0].rename, None, "a device's row");
     assert_eq!(rows[3].name, "old-dsend");
     assert_eq!((&rows[3].output, &rows[3].pick), (&None, &None));
     // The picker's shape: the far row's outputs too.
@@ -518,4 +533,97 @@ fn a_pick_stays_shown_until_the_app_reports_it() {
     );
     assert_eq!(shown_selection(Some(1), Some((1, 10))), (Some(1), false));
     assert_eq!(shown_selection(None, Some((2, 10))), (Some(2), true));
+}
+
+/// A view that holds no far line (built before the far senders were read)
+/// never lends a far sender's picker, pick file or rename to a device's
+/// row: only a row with no reading is a far row.
+#[test]
+fn a_device_row_never_takes_a_far_sender_s_parts() {
+    let readings: Vec<Reading> = vec![(
+        "MBC-dlisten".into(),
+        Ok(dlisten(&format!(
+            r#"{{"line":"x","state":"ok","outputs":{OUTPUTS},"output":0}}"#
+        ))),
+    )];
+    let view = Tracker::default().update_with(&readings, &[]);
+    let far = vec![crate::far::Shown {
+        line: "nb-dsend: far to b:7000; ok".into(),
+        whole: "nb-dsend: far to b:7000; ok".into(),
+        colour: Colour::Green,
+        output: None,
+        pick: Some(PathBuf::from("/s/nb-dsend.far.pick")),
+        rename: Some(crate::panel::rename::RenameRow {
+            sender: "nb-dsend".into(),
+            request: PathBuf::from("/s/nb-dsend.far.rename"),
+            dante_name: None,
+            plan: None,
+            rename: None,
+        }),
+    }];
+    let rows = super::rows(&readings, &view, &far);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].output.is_some(), "the device's own picker");
+    assert_eq!((&rows[0].pick, &rows[0].rename), (&None, &None));
+}
+
+/// dstack #565 (the owner's call 3): dsend's row says what it CAPTURES in
+/// Dante mode too (its app part holds `capturing`), as the far row does;
+/// dlisten's says what it plays on.
+#[test]
+fn dsend_s_row_says_captures_in_dante_mode_too() {
+    let dsend = dlisten(&format!(
+        r#"{{"line":"x","state":"ok","capturing":true,"outputs":{OUTPUTS},"output":1}}"#
+    ));
+    let o = output_row(&dsend).unwrap();
+    assert_eq!(o.plays, "Captures: Headphones (Realtek(R) Audio)");
+    assert_eq!(o.warning, None);
+    let none = dlisten(r#"{"line":"x","state":"warn","capturing":false,"outputs":["A"]}"#);
+    let o = output_row(&none).unwrap();
+    assert_eq!(o.plays, "Captures: nothing");
+    assert_eq!(
+        o.warning.as_deref(),
+        Some("Captures nothing: no output is open")
+    );
+    // dlisten keeps its word.
+    let plays = output_row(&dlisten(&format!(
+        r#"{{"line":"x","state":"ok","outputs":{OUTPUTS},"output":0}}"#
+    )))
+    .unwrap();
+    assert_eq!(plays.plays, "Plays on: Speakers (Realtek(R) Audio)");
+}
+
+/// dstack #565 (the owner's call 2): dsend's `volume` (level in dB and
+/// mute) shows read only on its row, with where to change it; an app
+/// without the key (dlisten, an older dsend) shows none.
+#[test]
+fn dsend_s_volume_shows_read_only_in_db_and_mute() {
+    let v = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    assert_eq!(
+        volume_text(Some(&v(r#"{"db":-10.04,"muted":false}"#))).as_deref(),
+        Some("Volume: -10.0 dB (the captured output's Windows volume; change it in Windows)")
+    );
+    assert_eq!(
+        volume_text(Some(&v(r#"{"db":0,"muted":true}"#))).as_deref(),
+        Some("Volume: muted (0.0 dB) (the captured output's Windows volume; change it in Windows)")
+    );
+    assert_eq!(volume_text(Some(&v("null"))), None, "not read yet");
+    assert_eq!(volume_text(None), None);
+    assert_eq!(
+        volume_text(Some(&v(r#"{"muted":false}"#))),
+        None,
+        "no level"
+    );
+    assert_eq!(volume_text(Some(&v(r#"{"db":-3.0}"#))), None, "no mute");
+    let dsend = dlisten(&format!(
+        r#"{{"line":"x","state":"ok","capturing":true,"outputs":{OUTPUTS},"output":0,"volume":{{"db":-6.5,"muted":false}}}}"#
+    ));
+    assert_eq!(
+        output_row(&dsend).unwrap().volume.as_deref(),
+        Some("Volume: -6.5 dB (the captured output's Windows volume; change it in Windows)")
+    );
+    let old = dlisten(&format!(
+        r#"{{"line":"x","state":"ok","capturing":true,"outputs":{OUTPUTS},"output":0}}"#
+    ));
+    assert_eq!(output_row(&old).unwrap().volume, None);
 }

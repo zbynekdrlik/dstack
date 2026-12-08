@@ -189,6 +189,7 @@ fn write_waiting(name: &str, bridge: &str, status: &Path, what: &str) {
         dante_name: None,
         outputs: &[],
         current: None,
+        volume: None,
         rename_plan: None,
         rename: None,
     });
@@ -459,6 +460,7 @@ impl Session {
             dante_name: f.dante_name.as_deref(),
             outputs: &s.names,
             current: Some(self.current),
+            volume: s.gain.heard(),
             rename_plan: f.renamer.plan(),
             rename: f.renamer.rename(),
         })
