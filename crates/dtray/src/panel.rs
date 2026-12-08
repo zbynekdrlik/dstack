@@ -378,6 +378,7 @@ pub fn volume_text(volume: Option<&Value>) -> Option<String> {
 }
 
 mod content;
+pub mod refresh;
 pub mod rename;
 
 pub use content::{
