@@ -99,6 +99,9 @@ jobs:
       - name: Far-notebook setup tests (dstack #543)
         shell: powershell
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\windows\tests\dsend-far-setup.Tests.ps1
+      - name: Far-notebook setup, its task read back from the real Task Scheduler (dstack #543)
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\windows\tests\dsend-far-setup.Task.Tests.ps1
 
   linux-tools:
     # The generic Dante-leg nftables ruleset (tools/linux, dstack #264), loaded

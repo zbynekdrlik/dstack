@@ -111,8 +111,9 @@ jobs:
     # dstack #543) with this tag written in as its default -Tag, so
     # releases/latest/download/dsend-far-setup.ps1 installs that release's
     # dsend, dtray and dtray-cli. Its name has no tag on purpose (a stable
-    # link); its sha256 beside it.
-    needs: release
+    # link); its sha256 beside it. After the binaries: a latest link never
+    # names a release whose Windows binaries are missing.
+    needs: [release, binaries]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

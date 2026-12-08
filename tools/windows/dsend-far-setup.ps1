@@ -13,14 +13,25 @@
 #      with their .sha256 files and checks each hash, and that the
 #      downloaded dtray-cli --version names the tag. Nothing running is
 #      touched before all of that holds.
-#   2. Stops the `dsend-far` task, the dsend.exe running from the folder and
-#      every dtray.exe (dtray is the one tray of the PC: an older copy
-#      elsewhere is replaced by this one), then puts the three binaries into
+#   2. Disables and stops the `dsend-far` task (disabled, its watchdog cannot
+#      start dsend again while the files are replaced), stops the dsend.exe
+#      running from the folder or with --bridge on its command line (an older
+#      far dsend elsewhere; a Dante-mode dsend is left alone) and every
+#      dtray.exe (dtray is the one tray of the PC: an older copy elsewhere is
+#      replaced by this one), then puts the three binaries into
 #      %LOCALAPPDATA%\Programs\dstack under their plain names (dtray-cli's
-#      --autostart looks for dtray.exe beside it).
+#      --autostart looks for dtray.exe beside it). A run that fails after the
+#      task was disabled enables it again.
 #   3. `dtray-cli --autostart on` (the HKCU Run entry), then starts dtray in
 #      this session.
-#   4. Registers the `dsend-far` task: dsend.exe run directly (never through
+#   4. Picks dsend's arguments: --bridge, --output when -Output is given, and
+#      --iface <alias> when the bridge is reached through another interface
+#      than the default route (a VPN such as Tailscale): with it dsend waits
+#      at logon until that interface has its address, instead of binding the
+#      Wi-Fi address when it starts before the VPN is up (it keeps a held
+#      address: it would stay on the Wi-Fi address, which the bridge
+#      refuses).
+#   5. Registers the `dsend-far` task: dsend.exe run directly (never through
 #      cmd: closing a cmd window killed dsend with 0xC000013A on 8.12.2026),
 #      as this user, Interactive (WASAPI loopback needs the user's audio
 #      session), at logon AND by a watchdog trigger every minute with no end,
@@ -28,14 +39,17 @@
 #      nothing, a dsend that ended is started again within a minute (Task
 #      Scheduler's restart-on-failure covers only a start that failed, never
 #      an action that ran and ended). On battery too
-#      (-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries; marek-nb's
-#      dsend stopped on battery, 7.12.2026), no time limit, restart on a
-#      failed start every minute. The task is read back: one of another shape
-#      is disabled and the run fails.
-#   5. Starts the task and prints this PC's far line from `dtray-cli
-#      --print` (about 30 s) as the proof: exit 0 when it sends, exit 1 when
-#      there is none, it is stopped or unreadable, or it still waits (the
-#      setup stays in place; the line says what it waits for).
+#      (-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries; a far
+#      notebook's dsend stopped on battery, 7.12.2026), no time limit,
+#      restart on a failed start every minute. The task is read back: one of
+#      another shape is disabled and the run fails.
+#   6. Starts the task, prints this PC's far line from `dtray-cli --print`
+#      (about 30 s) for the user, and judges dsend's own far status
+#      (%LOCALAPPDATA%\dstack\dsend\<name>.far.json, what dtray shows): exit 0
+#      when it is fresh and `ok` (capturing, datagrams sent in the last
+#      second, no send error), exit 1 otherwise (the setup stays in place;
+#      the status line says why). That proves dsend sends; whether the
+#      bridge plays it is read on the bridge (dcontroller).
 # A re-run is an update (or a repair): the same steps, over what is there.
 #
 # -Tag defaults to the release this copy came from (the release job writes
@@ -65,7 +79,13 @@ $script:DefaultTag = '__DSTACK_TAG__'
 $script:TaskName = 'dsend-far'
 $script:Bins = @('dsend', 'dtray', 'dtray-cli')
 $script:WatchdogMinutes = 1
+# dsend's far status older than this is a stopped sender (dtray's STALE_MS).
+$script:StaleMs = 5000
+# dstack_endpoint::cli::NAME_MAX, and dsend's suffix.
+$script:NameMax = 31
+$script:Suffix = '-dsend'
 $script:SetupExit = 1
+$script:TaskDisabled = $false
 
 # ---------------------------------------------------------------- pure parts
 
@@ -117,21 +137,50 @@ function Read-Sha256Line {
     $Matches[1].ToLowerInvariant()
 }
 
+function Get-DsendName {
+    # dsend's device name on this PC, as dstack_endpoint::cli::default_name
+    # makes it: every character but an ASCII letter or digit a '-', the
+    # '-'s at both ends trimmed, at most NameMax with the suffix, 'pc' when
+    # nothing is left.
+    param([string]$ComputerName)
+    $clean = -join ($ComputerName.ToCharArray() | ForEach-Object {
+            if ("$_" -cmatch '^[A-Za-z0-9]$') { $_ } else { '-' }
+        })
+    $short = $clean.Trim('-')
+    $room = $script:NameMax - $script:Suffix.Length
+    if ($short.Length -gt $room) { $short = $short.Substring(0, $room) }
+    $short = $short.TrimEnd('-')
+    if ($short -eq '') { $short = 'pc' }
+    "$short$($script:Suffix)"
+}
+
+function Get-IfaceChoice {
+    # The interface dsend is pinned to: the bridge's route's, when it is
+    # not the default route's (a VPN); '' when they are the same or either
+    # is unknown (dsend then follows the route to the bridge by itself).
+    param([string]$BridgeAlias, [string]$DefaultAlias)
+    if ([string]::IsNullOrWhiteSpace($BridgeAlias) -or [string]::IsNullOrWhiteSpace($DefaultAlias)) { return '' }
+    if ($BridgeAlias -eq $DefaultAlias) { return '' }
+    $BridgeAlias
+}
+
 function Format-DsendArguments {
-    # dsend's command line in the task: the bridge, and --output only when
-    # named (without it dsend captures its own output, else the default).
-    param([string]$Bridge, [string]$Output)
+    # dsend's command line in the task: the bridge, --iface when pinned,
+    # and --output only when named (without it dsend captures its own
+    # output, else the default).
+    param([string]$Bridge, [string]$Output, [string]$Iface = '')
     $a = "--bridge $Bridge"
-    if (-not [string]::IsNullOrWhiteSpace($Output)) {
-        if ($Output.Contains('"')) { throw "-Output '$Output' holds a quote" }
-        $a += " --output `"$Output`""
+    foreach ($pair in @(@('--iface', $Iface, '-Iface'), @('--output', $Output, '-Output'))) {
+        if (-not [string]::IsNullOrWhiteSpace($pair[1])) {
+            if ($pair[1].Contains('"')) { throw "$($pair[2]) '$($pair[1])' holds a quote" }
+            $a += " $($pair[0]) `"$($pair[1])`""
+        }
     }
     $a
 }
 
 function Select-FarLine {
-    # This PC's far line from `dtray-cli --print` (dsend's name is
-    # <host>-dsend; the case may differ), or $null.
+    # This PC's far line from `dtray-cli --print` (case aside), or $null.
     param([string[]]$Lines, [string]$Name)
     $head = "${Name}: far "
     foreach ($l in @($Lines)) {
@@ -141,17 +190,32 @@ function Select-FarLine {
 }
 
 function Get-ProofProblem {
-    # '' when the far line shows a sender that sends.
-    param($Line)
-    if ($null -eq $Line) { return 'no far line of this PC in dtray-cli --print' }
-    if ($Line -like '*: far sender stopped*') { return 'the far sender is stopped' }
-    if ($Line -like '*: far status unreadable*') { return 'the far status is unreadable' }
-    if ($Line -like '*; waiting for *') { return 'the far sender is not sending yet' }
+    # '' when dsend's far status ($Status, its .far.json read) shows a
+    # sender that sends at $NowMs: fresh (dtray's 5 s) and `ok` (capturing,
+    # datagrams sent in the last second, no send error, nothing
+    # unavailable); else why not, with dsend's own line.
+    param($Status, [long]$NowMs)
+    if ($null -eq $Status) { return "no far status of this PC's dsend" }
+    $age = $NowMs - [long]$Status.unix_ms
+    if ($age -gt $script:StaleMs) { return "the far sender is stopped (its status is $([math]::Floor($age / 1000)) s old)" }
+    if ([string]$Status.state -ne 'ok') { return "the far sender does not send: $($Status.line)" }
     ''
 }
 
+function Select-FarProcesses {
+    # What a (re)install stops: a dsend running from the folder or with
+    # --bridge on its command line (a far dsend, here or elsewhere), and
+    # every dtray. A Dante-mode dsend elsewhere is left alone.
+    param($Processes, [string]$Folder)
+    $own = [IO.Path]::Combine($Folder, 'dsend.exe')
+    @(@($Processes) | Where-Object { $null -ne $_ } | Where-Object {
+            $_.Name -eq 'dtray.exe' -or
+            ($_.Name -eq 'dsend.exe' -and ($_.Path -eq $own -or ([string]$_.CommandLine) -match '(^|\s)--bridge(\s|$)'))
+        })
+}
+
 function Test-DsendFarTaskShape {
-    # What the registered task must be, '' when it is (see the header, step 4).
+    # What the registered task must be, '' when it is (the header's step 5).
     param([Parameter(Mandatory)]$Task, [Parameter(Mandatory)][string]$Execute,
         [Parameter(Mandatory)][string]$Argument, [Parameter(Mandatory)][string]$UserId)
     $acts = @($Task.Actions)
@@ -184,6 +248,8 @@ function Test-DsendFarTaskShape {
 
 function Save-Url {
     param([string]$Url, [string]$Path)
+    # Windows PowerShell 5.1's progress bar slows a download many times.
+    $ProgressPreference = 'SilentlyContinue'
     Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Path
 }
 
@@ -191,18 +257,20 @@ function Get-CurrentUserId {
     [Security.Principal.WindowsIdentity]::GetCurrent().Name
 }
 
-function Get-FarProcesses {
-    # dsend running from the folder, and every dtray (the PC's one tray).
-    param([string]$Folder)
-    $own = Join-Path $Folder 'dsend.exe'
-    @(Get-Process -Name 'dsend', 'dtray' -ErrorAction SilentlyContinue | Where-Object {
-            $_.Name -eq 'dtray' -or ($_.Path -and $_.Path -eq $own)
+function Get-NowMs {
+    [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+}
+
+function Read-Processes {
+    # dsend and dtray processes: name, id, path, command line.
+    @(Get-CimInstance -ClassName Win32_Process -Filter "Name='dsend.exe' OR Name='dtray.exe'" | ForEach-Object {
+            [pscustomobject]@{ Name = $_.Name; Id = $_.ProcessId; Path = $_.ExecutablePath; CommandLine = $_.CommandLine }
         })
 }
 
 function Stop-FarProcess {
     param($Process)
-    Stop-Process -Id $Process.Id -Force
+    Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue
     Wait-Process -Id $Process.Id -Timeout 10 -ErrorAction SilentlyContinue
 }
 
@@ -213,12 +281,42 @@ function Start-Dtray {
 
 function Invoke-DtrayCli {
     # dtray-cli's exit code and lines (stdout and stderr; a native stderr
-    # line is an ErrorRecord in Windows PowerShell, read as its text).
+    # line is an ErrorRecord in Windows PowerShell, read as its text). A
+    # dtray-cli that is not there, or did not start, throws.
     param([string]$Folder, [string[]]$Arguments)
     $exe = Join-Path $Folder 'dtray-cli.exe'
+    if (-not (Test-Path -LiteralPath $exe)) { throw "no $exe" }
+    $global:LASTEXITCODE = -1
     $ErrorActionPreference = 'Continue'
     $lines = @(& $exe @Arguments 2>&1 | ForEach-Object { "$_" })
-    @{ Exit = $LASTEXITCODE; Lines = $lines }
+    if ($global:LASTEXITCODE -eq -1) { throw "$exe did not run: $($lines -join ' ')" }
+    @{ Exit = $global:LASTEXITCODE; Lines = $lines }
+}
+
+function Read-RouteAlias {
+    # The interface alias Windows sends to $Address through, '' when none.
+    param([string]$Address)
+    $r = @(Find-NetRoute -RemoteIPAddress $Address -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceAlias })
+    if ($r.Count -eq 0) { return '' }
+    [string]$r[0].InterfaceAlias
+}
+
+function Resolve-BridgeAddress {
+    # The bridge host's IPv4 address (an address as it is, a name looked up).
+    param([string]$BridgeHost)
+    $ip = $null
+    if ([Net.IPAddress]::TryParse($BridgeHost, [ref]$ip)) { return $ip.ToString() }
+    $v4 = @([Net.Dns]::GetHostAddresses($BridgeHost) | Where-Object { $_.AddressFamily -eq 'InterNetwork' })
+    if ($v4.Count -eq 0) { throw "the bridge's name $BridgeHost has no IPv4 address" }
+    $v4[0].ToString()
+}
+
+function Read-FarStatus {
+    # dsend's far status (what dtray reads), $null when there is none.
+    param([string]$Name)
+    $path = Join-Path $env:LOCALAPPDATA "dstack\dsend\$Name.far.json"
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
 }
 
 function Register-DsendFarTask {
@@ -242,8 +340,11 @@ function Write-Step {
 # ---------------------------------------------------------------- the run
 
 function Install-FarBinaries {
-    # Step 1 and 2: all three downloaded and checked into <folder>\.download,
-    # then what runs is stopped and the binaries are moved into place.
+    # Steps 1 and 2: all three downloaded and checked into
+    # <folder>\.download, then what runs is stopped and the binaries are
+    # moved into place. $script:TaskDisabled says whether the task was
+    # disabled here (the run enables it again when it fails before the new
+    # one is registered).
     param([string]$Tag, [string]$Folder)
     $staging = Join-Path $Folder '.download'
     if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
@@ -265,10 +366,12 @@ function Install-FarBinaries {
         throw "dtray-cli --version says '$(@($version.Lines) -join ' ')', not $want ($Tag): not installed"
     }
     if (Get-ScheduledTask -TaskName $script:TaskName -ErrorAction SilentlyContinue) {
-        Stop-ScheduledTask -TaskName $script:TaskName
-        Write-Step "stopped the task $($script:TaskName)"
+        Disable-ScheduledTask -TaskName $script:TaskName | Out-Null
+        $script:TaskDisabled = $true
+        Stop-ScheduledTask -TaskName $script:TaskName | Out-Null
+        Write-Step "disabled and stopped the task $($script:TaskName)"
     }
-    foreach ($p in @(Get-FarProcesses -Folder $Folder)) {
+    foreach ($p in @(Select-FarProcesses -Processes (Read-Processes) -Folder $Folder)) {
         Stop-FarProcess -Process $p
         Write-Step "stopped $($p.Path)"
     }
@@ -281,47 +384,68 @@ function Install-FarBinaries {
 
 function Invoke-FarSetup {
     # The whole setup (the header's steps). Sets $script:SetupExit: 0 when
-    # the far line proves a sending dsend, else 1; a failed step throws.
+    # dsend's far status proves it sends, else 1; a failed step throws.
     param([string]$Bridge, [string]$Tag, [string]$Output = '', [string]$Folder = '',
         [string]$ComputerName = $env:COMPUTERNAME)
     $script:SetupExit = 1
     $problem = Test-BridgeArg $Bridge
     if ($problem) { throw $problem }
     $t = Resolve-SetupTag -Tag $Tag -Default $script:DefaultTag
-    $arguments = Format-DsendArguments -Bridge $Bridge -Output $Output
+    [void](Format-DsendArguments -Bridge $Bridge -Output $Output)
     if ([string]::IsNullOrWhiteSpace($Folder)) { $Folder = Join-Path $env:LOCALAPPDATA 'Programs\dstack' }
     New-Item -ItemType Directory -Path $Folder -Force | Out-Null
     Write-Step "dstack $t far setup: bridge $Bridge, folder $Folder"
 
-    Install-FarBinaries -Tag $t -Folder $Folder
+    $registered = $false
+    $script:TaskDisabled = $false
+    try {
+        Install-FarBinaries -Tag $t -Folder $Folder
 
-    $auto = Invoke-DtrayCli -Folder $Folder -Arguments @('--autostart', 'on')
-    if ($auto.Exit -ne 0) { throw "dtray-cli --autostart on failed (exit $($auto.Exit)): $(@($auto.Lines) -join ' ')" }
-    Start-Dtray -Folder $Folder
-    Write-Step 'dtray: autostart on, started'
+        $auto = Invoke-DtrayCli -Folder $Folder -Arguments @('--autostart', 'on')
+        if ($auto.Exit -ne 0) { throw "dtray-cli --autostart on failed (exit $($auto.Exit)): $(@($auto.Lines) -join ' ')" }
+        Start-Dtray -Folder $Folder
+        Write-Step 'dtray: autostart on, started'
 
-    $exe = Join-Path $Folder 'dsend.exe'
-    $user = Get-CurrentUserId
-    Register-DsendFarTask -Execute $exe -Argument $arguments -UserId $user
-    $shape = Test-DsendFarTaskShape -Task (Get-ScheduledTask -TaskName $script:TaskName) -Execute $exe -Argument $arguments -UserId $user
-    if ($shape) {
-        Disable-ScheduledTask -TaskName $script:TaskName | Out-Null
-        throw "the task $($script:TaskName) reads back wrong: $shape (registered but disabled)"
+        $address = Resolve-BridgeAddress ($Bridge -split ':')[0]
+        $viaBridge = Read-RouteAlias $address
+        $viaDefault = Read-RouteAlias '192.0.2.1'
+        $iface = Get-IfaceChoice -BridgeAlias $viaBridge -DefaultAlias $viaDefault
+        if ($iface) { Write-Step "the bridge ($address) is reached through '$iface', not the default route's '$viaDefault': dsend gets --iface" }
+        $arguments = Format-DsendArguments -Bridge $Bridge -Output $Output -Iface $iface
+
+        $exe = Join-Path $Folder 'dsend.exe'
+        $user = Get-CurrentUserId
+        Register-DsendFarTask -Execute $exe -Argument $arguments -UserId $user
+        $registered = $true
+        $shape = Test-DsendFarTaskShape -Task (Get-ScheduledTask -TaskName $script:TaskName) -Execute $exe -Argument $arguments -UserId $user
+        if ($shape) {
+            Disable-ScheduledTask -TaskName $script:TaskName | Out-Null
+            throw "the task $($script:TaskName) reads back wrong: $shape (registered but disabled)"
+        }
+        Start-ScheduledTask -TaskName $script:TaskName | Out-Null
+        Write-Step "the task $($script:TaskName) runs '$exe $arguments' as $user (at logon, a watchdog every minute, on battery too); started"
+    } catch {
+        # The old task, disabled for the update, runs again; a new one that
+        # read back wrong stays disabled.
+        if ($script:TaskDisabled -and -not $registered) {
+            Enable-ScheduledTask -TaskName $script:TaskName | Out-Null
+            Write-Step "enabled the task $($script:TaskName) again"
+        }
+        throw
     }
-    Start-ScheduledTask -TaskName $script:TaskName
-    Write-Step "the task $($script:TaskName) runs '$exe $arguments' as $user (at logon, a watchdog every minute, on battery too); started"
 
     Write-Step 'reading dtray-cli --print (about 30 s) ...'
+    $name = Get-DsendName $ComputerName
     $print = Invoke-DtrayCli -Folder $Folder -Arguments @('--print')
-    $line = Select-FarLine -Lines $print.Lines -Name "$ComputerName-dsend"
-    if ($null -ne $line) { Write-Step $line }
-    $problem = Get-ProofProblem $line
+    $line = Select-FarLine -Lines $print.Lines -Name $name
+    if ($null -ne $line) { Write-Step $line } else { Write-Step "dtray shows no far line of $name" }
+    $problem = Get-ProofProblem -Status (Read-FarStatus $name) -NowMs (Get-NowMs)
     if ($problem) {
-        Write-Step "FAIL: $problem; the setup is in place (dsend's log: %LOCALAPPDATA%\dstack\dsend\)"
+        Write-Step "FAIL: $problem; the setup is in place (dsend's log: %LOCALAPPDATA%\dstack\dsend\$name.log)"
         $script:SetupExit = 1
         return
     }
-    Write-Step "OK: $ComputerName sends to the far bridge $Bridge"
+    Write-Step "OK: $name sends to the far bridge $Bridge (whether the bridge plays it is read on the bridge)"
     $script:SetupExit = 0
 }
 

@@ -7,11 +7,14 @@
 # Pester 5 differ). Exits 1 if any check fails.
 #
 # Nothing is downloaded, registered or started: the script's side-effect
-# functions (Save-Url, the process and dtray-cli calls, the current user)
-# and the Task Scheduler cmdlets are replaced below by functions of the
-# same name, which act on a fake release, a fake task store and a fake
-# process list and record every call. The sha256 check is real, on files in
-# a temporary folder. It runs on PowerShell 7 too (dev1's portable pwsh).
+# functions (Save-Url, the process, route and dtray-cli calls, the far
+# status read, the current user, the clock) and the Task Scheduler cmdlets
+# are replaced below by functions of the same name, which act on a fake
+# release, a fake task store and a fake process list and record every call.
+# The sha256 check is real, on files in a temporary folder. dsend's far
+# status is dtray's own fixture (crates/dtray/src/far/sender.far.json, the
+# shape dsend writes). It runs on PowerShell 7 too (dev1's portable pwsh).
+# How the REAL Task Scheduler reads the task back: dsend-far-setup.Task.Tests.ps1.
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\dsend-far-setup.ps1')
@@ -40,11 +43,22 @@ function Throws {
 $script:Tag = 'v0.6.264'
 $script:Root = Join-Path ([IO.Path]::GetTempPath()) ("dsend-far-setup-test-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $script:Root | Out-Null
+$script:StatusJson = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '..\..\..\crates\dtray\src\far\sender.far.json')
+$script:Now = [long]1765000000123
 
 function Get-Sha256Hex {
     param([byte[]]$Bytes)
     $sha = [Security.Cryptography.SHA256]::Create()
     try { -join ($sha.ComputeHash($Bytes) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() }
+}
+# dsend's far status as the fixture has it, with a change.
+function Status {
+    param([hashtable]$Set = @{})
+    $s = $script:StatusJson | ConvertFrom-Json
+    $s.name = 'NB1-dsend'
+    $s.unix_ms = $script:Now
+    foreach ($k in $Set.Keys) { $s.$k = $Set[$k] }
+    $s
 }
 
 function Reset-Fake {
@@ -63,15 +77,33 @@ function Reset-Fake {
         Release   = $release
         Task      = $null
         Processes = New-Object System.Collections.ArrayList
+        NextId    = 100
         Version   = $Version
-        Print     = @('ZBYNEK-NB-dsend: far to 100.64.0.7:4791; Speakers (Realtek(R) Audio) (48000 Hz) capturing, 200 packets/s')
+        Print     = @('NB1-dsend: far to 100.64.0.7:4791; Speakers (Realtek(R) Audio) (48000 Hz) to 100.64.0.7:4791: capt...')
+        Status    = (Status)
         Autostart = 0
-        User      = 'NB\user'
+        User      = 'NB1\user'
+        Routes    = @{ '100.64.0.7' = 'Wi-Fi'; '192.0.2.1' = 'Wi-Fi' }
+        Dns       = @{ 'bridge.lan' = '10.0.0.40' }
     }
     $script:Folder = Join-Path $script:Root ([guid]::NewGuid().ToString('N'))
 }
 function Note { param([string]$What, [string]$Target) [void]$script:Fake.Calls.Add("$What $Target") }
 function Calls { param([string]$Like) @($script:Fake.Calls | Where-Object { $_ -like $Like }) }
+# A call's first place in the record (with -Last its last), -1 when none.
+function At {
+    param([string]$Like, [switch]$Last)
+    $found = -1
+    for ($i = 0; $i -lt $script:Fake.Calls.Count; $i++) {
+        if ([string]$script:Fake.Calls[$i] -like $Like) { $found = $i; if (-not $Last) { break } }
+    }
+    $found
+}
+function AddProcess {
+    param([string]$Name, [string]$Path, [string]$CommandLine = '')
+    $script:Fake.NextId++
+    [void]$script:Fake.Processes.Add([pscustomobject]@{ Name = $Name; Id = $script:Fake.NextId; Path = $Path; CommandLine = $CommandLine })
+}
 
 function Save-Url {
     param([string]$Url, [string]$Path)
@@ -80,10 +112,8 @@ function Save-Url {
     [IO.File]::WriteAllBytes($Path, $script:Fake.Release[$Url])
 }
 function Get-CurrentUserId { $script:Fake.User }
-function Get-FarProcesses {
-    param([string]$Folder)
-    @($script:Fake.Processes | Where-Object { $_.Path -like "$Folder*" -or $_.Name -eq 'dtray' })
-}
+function Get-NowMs { $script:Now + 1000 }
+function Read-Processes { @($script:Fake.Processes) }
 function Stop-FarProcess {
     param($Process)
     Note 'Stop-FarProcess' $Process.Path
@@ -92,7 +122,7 @@ function Stop-FarProcess {
 function Start-Dtray {
     param([string]$Folder)
     Note 'Start-Dtray' (Join-Path $Folder 'dtray.exe')
-    [void]$script:Fake.Processes.Add([pscustomobject]@{ Name = 'dtray'; Path = (Join-Path $Folder 'dtray.exe') })
+    AddProcess 'dtray.exe' (Join-Path $Folder 'dtray.exe')
 }
 function Invoke-DtrayCli {
     param([string]$Folder, [string[]]$Arguments)
@@ -100,9 +130,27 @@ function Invoke-DtrayCli {
     switch ($Arguments[0]) {
         '--version' { return @{ Exit = 0; Lines = @("dtray $($script:Fake.Version)") } }
         '--autostart' { return @{ Exit = $script:Fake.Autostart; Lines = @() } }
-        '--print' { return @{ Exit = 0; Lines = @('mbc-dasio: running') + $script:Fake.Print } }
+        '--print' { return @{ Exit = 0; Lines = @('dstack: 2 devices, ok', 'mbc-dasio: running') + $script:Fake.Print } }
     }
     throw "unexpected dtray-cli $Arguments"
+}
+function Read-RouteAlias {
+    param([string]$Address)
+    Note 'Read-RouteAlias' $Address
+    if ($script:Fake.Routes.ContainsKey($Address)) { return $script:Fake.Routes[$Address] }
+    ''
+}
+function Resolve-BridgeAddress {
+    param([string]$BridgeHost)
+    $ip = $null
+    if ([Net.IPAddress]::TryParse($BridgeHost, [ref]$ip)) { return $BridgeHost }
+    if (-not $script:Fake.Dns.ContainsKey($BridgeHost)) { throw "no such host $BridgeHost" }
+    $script:Fake.Dns[$BridgeHost]
+}
+function Read-FarStatus {
+    param([string]$Name)
+    Note 'Read-FarStatus' $Name
+    $script:Fake.Status
 }
 
 # The Task Scheduler cmdlets: one fake task store.
@@ -112,9 +160,10 @@ function Start-ScheduledTask {
     [CmdletBinding()] param([string]$TaskName)
     Note 'Start-ScheduledTask' $TaskName
     $a = $script:Fake.Task.Actions[0]
-    [void]$script:Fake.Processes.Add([pscustomobject]@{ Name = 'dsend'; Path = $a.Execute })
+    AddProcess 'dsend.exe' $a.Execute "`"$($a.Execute)`" $($a.Arguments)"
 }
 function Disable-ScheduledTask { [CmdletBinding()] param([string]$TaskName) Note 'Disable-ScheduledTask' $TaskName }
+function Enable-ScheduledTask { [CmdletBinding()] param([string]$TaskName) Note 'Enable-ScheduledTask' $TaskName }
 function Register-ScheduledTask {
     [CmdletBinding()] param([string]$TaskName, $Action, $Trigger, $Principal, $Settings, [switch]$Force)
     Note 'Register-ScheduledTask' $TaskName
@@ -180,23 +229,55 @@ Check 'a sha256 line is read only when it names the file' {
     (Throws { Read-Sha256Line -Text 'abc  dsend.exe' -Name 'dsend.exe' } '*sha256*') -and
     (Throws { Read-Sha256Line -Text '' -Name 'dsend.exe' } '*sha256*')
 }
-Check 'dsend''s arguments: the bridge, and --output only when named (dsend''s own output is its fallback)' {
+Check 'dsend''s name is made as dstack_endpoint::cli::default_name makes it' {
+    (Get-DsendName 'NB1') -eq 'NB1-dsend' -and
+    (Get-DsendName 'MY_NB.1') -eq 'MY-NB-1-dsend' -and
+    (Get-DsendName '_NB_') -eq 'NB-dsend' -and
+    (Get-DsendName ('A' * 30)) -eq (('A' * 25) + '-dsend') -and
+    (Get-DsendName (('A' * 24) + '_B')) -eq (('A' * 24) + '-dsend') -and
+    (Get-DsendName '__') -eq 'pc-dsend' -and
+    (Get-DsendName ([string][char]0x00E9 + 'x')) -eq 'x-dsend'
+}
+Check 'dsend is pinned to the bridge''s interface only when it is not the default route''s' {
+    (Get-IfaceChoice -BridgeAlias 'Tailscale' -DefaultAlias 'Wi-Fi') -eq 'Tailscale' -and
+    (Get-IfaceChoice -BridgeAlias 'Wi-Fi' -DefaultAlias 'Wi-Fi') -eq '' -and
+    (Get-IfaceChoice -BridgeAlias '' -DefaultAlias 'Wi-Fi') -eq '' -and
+    (Get-IfaceChoice -BridgeAlias 'Tailscale' -DefaultAlias '') -eq ''
+}
+Check 'dsend''s arguments: the bridge, --iface when pinned, --output only when named (dsend''s own output is its fallback)' {
     (Format-DsendArguments -Bridge 'b.lan:4791' -Output '') -eq '--bridge b.lan:4791' -and
     (Format-DsendArguments -Bridge 'b.lan:4791' -Output 'Speakers (Realtek(R) Audio)') -eq '--bridge b.lan:4791 --output "Speakers (Realtek(R) Audio)"' -and
-    (Throws { Format-DsendArguments -Bridge 'b.lan:4791' -Output 'a"b' } '*quote*')
+    (Format-DsendArguments -Bridge 'b.lan:4791' -Output 'Speakers' -Iface 'Ethernet 2') -eq '--bridge b.lan:4791 --iface "Ethernet 2" --output "Speakers"' -and
+    (Throws { Format-DsendArguments -Bridge 'b.lan:4791' -Output 'a"b' } '*-Output*quote*') -and
+    (Throws { Format-DsendArguments -Bridge 'b.lan:4791' -Output '' -Iface 'a"b' } '*-Iface*quote*')
 }
 Check 'the far line of this PC is picked from dtray''s print, any case' {
-    $lines = @('mbc-dasio: running', 'OTHER-NB-dsend: far to b:1; x', 'zbynek-nb-dsend: far to b:4791; ok')
-    (Select-FarLine -Lines $lines -Name 'ZBYNEK-NB-dsend') -eq 'zbynek-nb-dsend: far to b:4791; ok' -and
-    $null -eq (Select-FarLine -Lines @('mbc-dasio: running') -Name 'ZBYNEK-NB-dsend') -and
-    $null -eq (Select-FarLine -Lines @('ZBYNEK-NB-dsend2: far to b:1; x') -Name 'ZBYNEK-NB-dsend')
+    $lines = @('mbc-dasio: running', 'OTHER-NB-dsend: far to b:1; x', 'nb1-dsend: far to b:4791; ok')
+    (Select-FarLine -Lines $lines -Name 'NB1-dsend') -eq 'nb1-dsend: far to b:4791; ok' -and
+    $null -eq (Select-FarLine -Lines @('mbc-dasio: running') -Name 'NB1-dsend') -and
+    $null -eq (Select-FarLine -Lines @('NB1-dsend2: far to b:1; x') -Name 'NB1-dsend')
 }
-Check 'the proof: a far line that sends passes; none, stopped, unreadable or waiting fails' {
-    (Get-ProofProblem 'NB-dsend: far to b:4791; Speakers (48000 Hz) capturing') -eq '' -and
-    (Get-ProofProblem $null) -like '*no far line*' -and
-    (Get-ProofProblem 'NB-dsend: far sender stopped (12 s ago)') -like '*stopped*' -and
-    (Get-ProofProblem 'NB-dsend: far status unreadable (bad json)') -like '*unreadable*' -and
-    (Get-ProofProblem 'NB-dsend: far to b:4791; waiting for the route to the bridge') -like '*not sending yet*'
+Check 'the proof is dsend''s own status: fresh and ok passes; none, stale, no capture, nothing sent or waiting fail' {
+    $now = $script:Now + 1000
+    (Get-ProofProblem (Status) $now) -eq '' -and
+    (Get-ProofProblem $null $now) -like '*no far status*' -and
+    (Get-ProofProblem (Status) ($script:Now + 5000)) -eq '' -and
+    (Get-ProofProblem (Status) ($script:Now + 5001)) -like '*stopped*5 s old*' -and
+    (Get-ProofProblem (Status @{ state = 'warn'; line = 'Speakers (48000 Hz) to b:1: no capture, resent 0, unavailable 0, send errors 0' }) $now) -like '*does not send: *no capture*' -and
+    (Get-ProofProblem (Status @{ state = 'warn'; line = 'Speakers (48000 Hz) to b:1: capturing, nothing sent, resent 0, unavailable 0, send errors 0' }) $now) -like '*nothing sent*' -and
+    (Get-ProofProblem (Status @{ state = 'warn'; line = 'waiting for the route to the bridge' }) $now) -like '*waiting for*'
+}
+Check 'a reinstall stops far dsends (the folder''s, or --bridge anywhere) and every dtray, never a Dante-mode dsend' {
+    $f = 'C:\Users\u\AppData\Local\Programs\dstack'
+    $ps = @(
+        [pscustomobject]@{ Name = 'dsend.exe'; Id = 1; Path = [IO.Path]::Combine($f, 'dsend.exe'); CommandLine = 'dsend.exe --output x' },
+        [pscustomobject]@{ Name = 'dsend.exe'; Id = 2; Path = 'C:\dstack\dsend.exe'; CommandLine = 'C:\dstack\dsend.exe --bridge b:1 --ip 100.64.0.9' },
+        [pscustomobject]@{ Name = 'dsend.exe'; Id = 3; Path = 'C:\tools\dsend.exe'; CommandLine = 'C:\tools\dsend.exe --output Speakers' },
+        [pscustomobject]@{ Name = 'dsend.exe'; Id = 4; Path = 'C:\tools\dsend.exe'; CommandLine = 'C:\tools\dsend.exe --bridgeless' },
+        [pscustomobject]@{ Name = 'dtray.exe'; Id = 5; Path = 'C:\dstack\dtray.exe'; CommandLine = $null },
+        [pscustomobject]@{ Name = 'dsend.exe'; Id = 6; Path = $null; CommandLine = $null }
+    )
+    (@(Select-FarProcesses -Processes $ps -Folder $f | ForEach-Object { $_.Id }) -join ',') -eq '1,2,5'
 }
 
 # ------------------------------------------------------------ the task's shape
@@ -204,23 +285,23 @@ $exe = 'C:\Users\user\AppData\Local\Programs\dstack\dsend.exe'
 $arg = '--bridge b.lan:4791'
 function GoodTask {
     Reset-Fake
-    Register-DsendFarTask -Execute $exe -Argument $arg -UserId 'NB\user'
+    Register-DsendFarTask -Execute $exe -Argument $arg -UserId 'NB1\user'
     $script:Fake.Task
 }
 Check 'the registered task has the far sender''s shape' {
     $t = GoodTask
-    (Test-DsendFarTaskShape -Task $t -Execute $exe -Argument $arg -UserId 'NB\user') -eq ''
+    (Test-DsendFarTaskShape -Task $t -Execute $exe -Argument $arg -UserId 'NB1\user') -eq ''
 }
 Check 'a task of another shape is named: action, user, logon, watchdog, battery, limit, instances, restart' {
     $bad = {
         param([scriptblock]$Change, [string]$Like)
         $t = GoodTask
         & $Change $t
-        (Test-DsendFarTaskShape -Task $t -Execute $exe -Argument $arg -UserId 'NB\user') -like $Like
+        (Test-DsendFarTaskShape -Task $t -Execute $exe -Argument $arg -UserId 'NB1\user') -like $Like
     }
     (& $bad { param($t) $t.Actions[0].Execute = 'C:\Windows\System32\cmd.exe' } '*action*') -and
     (& $bad { param($t) $t.Actions[0].Arguments = '/c dsend.exe' } '*action*') -and
-    (& $bad { param($t) $t.Principal.UserId = 'NB\other' } '*runs as*') -and
+    (& $bad { param($t) $t.Principal.UserId = 'NB1\other' } '*runs as*') -and
     # Read back by its name alone: still this user.
     (& $bad { param($t) $t.Principal.UserId = 'USER' } '') -and
     (& $bad { param($t) $t.Principal.LogonType = 'Password' } '*Interactive*') -and
@@ -238,11 +319,11 @@ Check 'a task of another shape is named: action, user, logon, watchdog, battery,
 
 # ------------------------------------------------------------ the whole run
 function Run {
-    param([string]$Output = '')
-    $out = @(Invoke-FarSetup -Bridge '100.64.0.7:4791' -Tag $script:Tag -Output $Output -Folder $script:Folder -ComputerName 'ZBYNEK-NB' 6>&1 | ForEach-Object { "$_" })
+    param([string]$Output = '', [string]$Bridge = '100.64.0.7:4791')
+    $out = @(Invoke-FarSetup -Bridge $Bridge -Tag $script:Tag -Output $Output -Folder $script:Folder -ComputerName 'NB1' 6>&1 | ForEach-Object { "$_" })
     @{ Exit = $script:SetupExit; Lines = $out }
 }
-Check 'a first run installs the three binaries checked, turns autostart on, starts dtray, registers and starts dsend-far, prints the far line' {
+Check 'a first run installs the three binaries checked, turns autostart on, starts dtray, registers and starts dsend-far, proves it sends' {
     Reset-Fake
     $r = Run
     $t = $script:Fake.Task
@@ -255,63 +336,79 @@ Check 'a first run installs the three binaries checked, turns autostart on, star
     @(Calls 'dtray-cli --autostart on').Count -eq 1 -and
     @(Calls 'Start-Dtray *').Count -eq 1 -and
     @(Calls 'Start-ScheduledTask dsend-far').Count -eq 1 -and
-    (Test-DsendFarTaskShape -Task $t -Execute $dsend -Argument '--bridge 100.64.0.7:4791' -UserId 'NB\user') -eq '' -and
-    ($r.Lines -contains 'ZBYNEK-NB-dsend: far to 100.64.0.7:4791; Speakers (Realtek(R) Audio) (48000 Hz) capturing, 200 packets/s') -and
-    @($r.Lines | Where-Object { $_ -like 'OK: *' }).Count -eq 1
+    @(Calls 'Read-FarStatus NB1-dsend').Count -eq 1 -and
+    (Test-DsendFarTaskShape -Task $t -Execute $dsend -Argument '--bridge 100.64.0.7:4791' -UserId 'NB1\user') -eq '' -and
+    ($r.Lines -contains $script:Fake.Print[0]) -and
+    @($r.Lines | Where-Object { $_ -like 'OK: NB1-dsend sends to the far bridge 100.64.0.7:4791*' }).Count -eq 1
 }
-Check 'the order: everything downloaded and checked (dtray-cli''s version too) before anything running is stopped; autostart before dtray''s start; the task read back before its start' {
-    Reset-Fake
-    [void]$script:Fake.Processes.Add([pscustomobject]@{ Name = 'dtray'; Path = 'C:\dstack\dtray.exe' })
-    [void](Run)
-    # Each call's first place in the record (the last for the downloads).
-    $at = { param([string]$Like, [switch]$Last)
-        $found = -1
-        for ($i = 0; $i -lt $script:Fake.Calls.Count; $i++) {
-            if ([string]$script:Fake.Calls[$i] -like $Like) { $found = $i; if (-not $Last) { break } }
-        }
-        $found }
-    $lastSave = & $at 'Save-Url *' -Last
-    $version = & $at 'dtray-cli --version'
-    $stopTask = & $at 'Stop-FarProcess C:\dstack\dtray.exe'
-    $auto = & $at 'dtray-cli --autostart on'
-    $start = & $at 'Start-Dtray *'
-    $reg = & $at 'Register-ScheduledTask dsend-far'
-    $run = & $at 'Start-ScheduledTask dsend-far'
-    $lastSave -ge 5 -and $run -ge 0 -and
-    $lastSave -lt $version -and $version -lt $stopTask -and $stopTask -lt $auto -and $auto -lt $start -and $start -lt $reg -and $reg -lt $run
-}
-Check 'a re-run (update) stops the task, dsend from the folder and any dtray, then installs over them' {
+Check 'the order: everything downloaded and checked (dtray-cli''s version too) before the task is disabled or anything stopped; autostart before dtray''s start; the task read back before its start' {
     Reset-Fake
     [void](Run)
-    [void]$script:Fake.Processes.Add([pscustomobject]@{ Name = 'dtray'; Path = 'C:\dstack\dtray.exe' })
+    $script:Fake.Calls.Clear()
+    AddProcess 'dtray.exe' 'C:\dstack\dtray.exe'
+    [void](Run)
+    $lastSave = At 'Save-Url *' -Last
+    $version = At 'dtray-cli --version'
+    $disable = At 'Disable-ScheduledTask dsend-far'
+    $stopTask = At 'Stop-ScheduledTask dsend-far'
+    $stopTray = At 'Stop-FarProcess C:\dstack\dtray.exe'
+    $auto = At 'dtray-cli --autostart on'
+    $start = At 'Start-Dtray *'
+    $reg = At 'Register-ScheduledTask dsend-far'
+    $run = At 'Start-ScheduledTask dsend-far'
+    $lastSave -ge 5 -and $lastSave -lt $version -and $version -lt $disable -and $disable -lt $stopTask -and
+    $stopTask -lt $stopTray -and $stopTray -lt $auto -and $auto -lt $start -and $start -lt $reg -and $reg -lt $run -and
+    @(Calls 'Enable-ScheduledTask *').Count -eq 0
+}
+Check 'a re-run (update) stops the task, the far dsends and every dtray, then installs over them' {
+    Reset-Fake
+    [void](Run)
+    AddProcess 'dtray.exe' 'C:\dstack\dtray.exe'
+    AddProcess 'dsend.exe' 'C:\dstack\dsend.exe' 'C:\dstack\dsend.exe --bridge 100.64.0.7:4791 --ip 100.64.0.9'
+    AddProcess 'dsend.exe' 'C:\tools\dsend.exe' 'C:\tools\dsend.exe'
     $script:Fake.Calls.Clear()
     $r = Run
     $r.Exit -eq 0 -and @(Calls 'Stop-ScheduledTask dsend-far').Count -eq 1 -and
     @(Calls "Stop-FarProcess $(Join-Path $script:Folder 'dsend.exe')").Count -eq 1 -and
     @(Calls "Stop-FarProcess $(Join-Path $script:Folder 'dtray.exe')").Count -eq 1 -and
     @(Calls 'Stop-FarProcess C:\dstack\dtray.exe').Count -eq 1 -and
+    @(Calls 'Stop-FarProcess C:\dstack\dsend.exe').Count -eq 1 -and
+    @(Calls 'Stop-FarProcess C:\tools\dsend.exe').Count -eq 0 -and
     @(Calls 'Register-ScheduledTask dsend-far').Count -eq 1 -and @(Calls 'Start-Dtray *').Count -eq 1
 }
-Check 'no task yet: nothing to stop, no error' {
+Check 'no task yet: nothing to disable or stop, no error' {
     Reset-Fake
     $r = Run
-    $r.Exit -eq 0 -and @(Calls 'Stop-ScheduledTask *').Count -eq 0
+    $r.Exit -eq 0 -and @(Calls 'Stop-ScheduledTask *').Count -eq 0 -and @(Calls 'Disable-ScheduledTask *').Count -eq 0
 }
 Check '-Output names the capture in the task''s arguments' {
     Reset-Fake
     [void](Run -Output 'Speakers')
     $script:Fake.Task.Actions[0].Arguments -eq '--bridge 100.64.0.7:4791 --output "Speakers"'
 }
+Check 'a bridge reached through a VPN pins dsend to that interface (it waits for it at logon); one on the default route''s interface does not' {
+    Reset-Fake
+    $script:Fake.Routes['100.64.0.7'] = 'Tailscale'
+    $r = Run
+    $vpn = $script:Fake.Task.Actions[0].Arguments
+    Reset-Fake
+    $script:Fake.Routes['10.0.0.40'] = 'Wi-Fi'
+    [void](Run -Bridge 'bridge.lan:7000')
+    $r.Exit -eq 0 -and $vpn -eq '--bridge 100.64.0.7:4791 --iface "Tailscale"' -and
+    @($r.Lines | Where-Object { $_ -like "*reached through 'Tailscale', not the default route's 'Wi-Fi'*" }).Count -eq 1 -and
+    $script:Fake.Task.Actions[0].Arguments -eq '--bridge bridge.lan:7000' -and
+    @(Calls 'Read-RouteAlias 10.0.0.40').Count -eq 1 -and @(Calls 'Read-RouteAlias 192.0.2.1').Count -eq 1
+}
 Check 'a binary whose sha256 differs: nothing is installed, nothing stopped, the run throws' {
     Reset-Fake
     $url = "https://github.com/zbynekdrlik/dstack/releases/download/$($script:Tag)/dtray-$($script:Tag)-windows-x86_64.exe"
     $script:Fake.Release[$url] = [Text.Encoding]::ASCII.GetBytes('tampered')
     (Throws { Run } '*sha256*dtray*') -and -not (Test-Path (Join-Path $script:Folder 'dsend.exe')) -and
-    @(Calls 'Stop-*').Count -eq 0 -and $null -eq $script:Fake.Task
+    @(Calls 'Stop-*').Count -eq 0 -and @(Calls 'Disable-*').Count -eq 0 -and $null -eq $script:Fake.Task
 }
 Check 'a tag the release does not have: the run throws on the download' {
     Reset-Fake
-    (Throws { Invoke-FarSetup -Bridge 'b:1' -Tag 'v9.9.9' -Folder $script:Folder -ComputerName 'NB' 6>$null } '*404*') -and
+    (Throws { Invoke-FarSetup -Bridge 'b:1' -Tag 'v9.9.9' -Folder $script:Folder -ComputerName 'NB1' 6>$null } '*404*') -and
     $null -eq $script:Fake.Task
 }
 Check 'dtray-cli of another version than the tag: the run throws before anything is stopped or installed' {
@@ -319,13 +416,23 @@ Check 'dtray-cli of another version than the tag: the run throws before anything
     (Throws { Run } '*0.6.263*v0.6.264*') -and $null -eq $script:Fake.Task -and @(Calls 'Stop-*').Count -eq 0 -and
     -not (Test-Path (Join-Path $script:Folder 'dsend.exe'))
 }
-Check 'autostart refused: the run throws' {
+Check 'an update that fails after the old task was disabled enables it again' {
+    Reset-Fake
+    [void](Run)
+    $script:Fake.Calls.Clear()
+    $script:Fake.Autostart = 1
+    (Throws { Run } '*autostart*') -and @(Calls 'Disable-ScheduledTask dsend-far').Count -eq 1 -and
+    @(Calls 'Enable-ScheduledTask dsend-far').Count -eq 1 -and @(Calls 'Register-ScheduledTask *').Count -eq 0
+}
+Check 'autostart refused on a first run: the run throws, nothing to enable' {
     Reset-Fake
     $script:Fake.Autostart = 1
-    (Throws { Run } '*autostart*')
+    (Throws { Run } '*autostart*') -and @(Calls 'Enable-ScheduledTask *').Count -eq 0
 }
-Check 'a task that reads back in another shape is disabled and the run throws, never started' {
+Check 'a task that reads back in another shape is disabled and the run throws, never started nor enabled' {
     Reset-Fake
+    [void](Run)
+    $script:Fake.Calls.Clear()
     $real = ${function:Register-DsendFarTask}
     function Register-DsendFarTask {
         param([string]$Execute, [string]$Argument, [string]$UserId)
@@ -333,24 +440,26 @@ Check 'a task that reads back in another shape is disabled and the run throws, n
         $script:Fake.Task.Settings.StopIfGoingOnBatteries = $true
     }
     $threw = Throws { Run } '*battery*'
-    $threw -and @(Calls 'Disable-ScheduledTask dsend-far').Count -eq 1 -and @(Calls 'Start-ScheduledTask *').Count -eq 0
+    $threw -and @(Calls 'Disable-ScheduledTask dsend-far').Count -eq 2 -and @(Calls 'Start-ScheduledTask *').Count -eq 0 -and
+    @(Calls 'Enable-ScheduledTask *').Count -eq 0
 }
-Check 'no far line in dtray''s print: exit 1, the setup stays in place' {
+Check 'no far status of this PC''s dsend: exit 1, the setup stays in place' {
     Reset-Fake
+    $script:Fake.Status = $null
     $script:Fake.Print = @()
     $r = Run
-    $r.Exit -eq 1 -and @($r.Lines | Where-Object { $_ -like 'FAIL: *no far line*' }).Count -eq 1 -and $null -ne $script:Fake.Task
+    $r.Exit -eq 1 -and @($r.Lines | Where-Object { $_ -like 'FAIL: no far status*' }).Count -eq 1 -and
+    ($r.Lines -contains 'dtray shows no far line of NB1-dsend') -and $null -ne $script:Fake.Task
 }
-Check 'a waiting far line: exit 1, the line is printed' {
+Check 'a far status that does not send (capturing, nothing sent): exit 1 with dsend''s line' {
     Reset-Fake
-    $script:Fake.Print = @('ZBYNEK-NB-dsend: far to 100.64.0.7:4791; waiting for the route to the bridge')
+    $script:Fake.Status = Status @{ state = 'warn'; line = 'Speakers (48000 Hz) to 100.64.0.7:4791: capturing, nothing sent, resent 0, unavailable 0, send errors 0' }
     $r = Run
-    $r.Exit -eq 1 -and ($r.Lines -contains 'ZBYNEK-NB-dsend: far to 100.64.0.7:4791; waiting for the route to the bridge') -and
-    @($r.Lines | Where-Object { $_ -like 'FAIL: *not sending yet*' }).Count -eq 1
+    $r.Exit -eq 1 -and @($r.Lines | Where-Object { $_ -like 'FAIL: the far sender does not send: *capturing, nothing sent*' }).Count -eq 1
 }
 Check 'a wrong bridge: the run throws before any download' {
     Reset-Fake
-    (Throws { Invoke-FarSetup -Bridge 'bridge.lan' -Tag $script:Tag -Folder $script:Folder -ComputerName 'NB' } '*host:port*') -and
+    (Throws { Invoke-FarSetup -Bridge 'bridge.lan' -Tag $script:Tag -Folder $script:Folder -ComputerName 'NB1' } '*host:port*') -and
     @(Calls 'Save-Url *').Count -eq 0
 }
 
