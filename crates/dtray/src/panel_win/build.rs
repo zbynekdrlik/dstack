@@ -2,19 +2,23 @@
 
 //! The panel's controls (Win32 glue, split from `panel_win.rs`): built
 //! again when the content's shape changes (`panel::content_shape`: a
-//! picker's items, a button), else their texts set; every picker's
-//! selection set to what the app or device reports, unless its list is
-//! open. A combobox is sized once here and only moved by `layout` (a
-//! resize closes an open list, dstack #507).
+//! picker's items, a button), else only the texts that changed set
+//! (`panel::refresh::texts_to_set`, dstack #565: a static repaints on
+//! every text, and setting all each second made the panel flicker); every
+//! picker's selection set to what the app or device reports when it
+//! differs, unless its list is open. A combobox is sized once here and
+//! only moved by `layout` (a resize closes an open list, dstack #507).
 
-use dtray::panel::{self, Content, Row};
+use dtray::panel::{self, Content, Row, refresh};
 use windows_sys::Win32::Foundation::LPARAM;
-use windows_sys::Win32::Graphics::Gdi::{DeleteObject, HFONT, HGDIOBJ};
+use windows_sys::Win32::Graphics::Gdi::{
+    DeleteObject, HFONT, HGDIOBJ, RDW_ALLCHILDREN, RDW_INVALIDATE, RedrawWindow,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BM_SETCHECK, BS_AUTOCHECKBOX, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETDROPPEDSTATE, CB_SETCURSEL,
-    CBS_DROPDOWNLIST, CBS_HASSTRINGS, DestroyWindow, MoveWindow, SendMessageW, WS_TABSTOP,
-    WS_VSCROLL,
+    BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL,
+    CB_GETDROPPEDSTATE, CB_SETCURSEL, CBS_DROPDOWNLIST, CBS_HASSTRINGS, DestroyWindow, MoveWindow,
+    SendMessageW, WS_TABSTOP, WS_VSCROLL,
 };
 
 use super::{
@@ -100,23 +104,53 @@ pub(super) fn statics(c: &Content) -> Vec<Static> {
     out
 }
 
+/// The ids and texts of `c`'s statics ([`statics`] without the font).
+fn texts(c: &Content) -> Vec<(usize, String)> {
+    statics(c).into_iter().map(|(id, t, _)| (id, t)).collect()
+}
+
 /// The panel set to `new`: its controls built again when the shape
-/// changed, else their texts set; the selections set; then laid out and
-/// placed.
-pub(super) fn update(st: &mut State, new: Content) {
+/// changed, else only the texts that changed set; the selections set;
+/// then laid out and placed, only when something was built or set (an
+/// unchanged status touches no control, dstack #565). A colour change
+/// repaints the statics once (their colour is the window's answer to
+/// `WM_CTLCOLORSTATIC`, read from the content set here). Whether it laid
+/// the panel out (an open lays it out anyway: a new anchor).
+pub(super) fn update(st: &mut State, new: Content) -> bool {
     let shape = panel::content_shape(&new);
-    if st.shape.as_ref() != Some(&shape) {
+    let rebuilt = st.shape.as_ref() != Some(&shape);
+    let set = if rebuilt {
         destroy(st);
         create(st, &new);
         st.shape = Some(shape);
+        0
     } else {
-        for (id, text, _) in statics(&new) {
-            set_text(item(st.hwnd, id), &text);
+        let (was, now) = (texts(&st.content), texts(&new));
+        let changed = refresh::texts_to_set(&was, &now);
+        for &(id, text) in &changed {
+            set_text(item(st.hwnd, id), text);
         }
-    }
+        changed.len()
+    };
+    let recolour = !rebuilt && refresh::colours_changed(&st.content, &new);
     select(st, &new);
     st.content = new;
-    layout::layout(st);
+    let laid_out = rebuilt || set > 0;
+    if laid_out {
+        layout::layout(st);
+    }
+    if recolour {
+        // SAFETY: our window; the statics drawn again in the new colours.
+        unsafe {
+            RedrawWindow(
+                st.hwnd,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                RDW_INVALIDATE | RDW_ALLCHILDREN,
+            )
+        };
+    }
+    laid_out
 }
 
 /// Every control of the content shown destroyed.
@@ -213,7 +247,11 @@ fn select(st: &mut State, c: &Content) {
         let pick = item(h, id);
         // SAFETY: our combobox.
         let dropped = unsafe { SendMessageW(pick, CB_GETDROPPEDSTATE, 0, 0) } != 0;
-        if !dropped {
+        // SAFETY: our combobox; CB_ERR (-1) when nothing is selected.
+        let shown = unsafe { SendMessageW(pick, CB_GETCURSEL, 0, 0) };
+        let want = sel.map_or(-1, |s| isize::try_from(s).unwrap_or(-1));
+        // Only a different item: a set repaints the field (dstack #565).
+        if !dropped && shown != want {
             // SAFETY: our combobox; usize::MAX is -1, no selection.
             unsafe { SendMessageW(pick, CB_SETCURSEL, sel.unwrap_or(usize::MAX), 0) };
         }
@@ -240,9 +278,13 @@ fn select(st: &mut State, c: &Content) {
         set(SWITCH + j * SW_IDS + SW_PICK, s.selected);
     }
     let check = item(h, ID_SIGN_IN);
-    // SAFETY: our check box.
+    // SAFETY: our check box; set only when it differs (a set repaints it,
+    // dstack #565); EnableWindow of the same state changes nothing.
     unsafe {
-        SendMessageW(check, BM_SETCHECK, usize::from(c.sign_in.checked), 0);
+        let checked = SendMessageW(check, BM_GETCHECK, 0, 0) != 0;
+        if checked != c.sign_in.checked {
+            SendMessageW(check, BM_SETCHECK, usize::from(c.sign_in.checked), 0);
+        }
         EnableWindow(check, i32::from(c.sign_in.enabled));
     }
 }
@@ -261,7 +303,8 @@ pub(super) fn rescale(st: &mut State, dpi: u32) {
     (st.font, st.bold) = fonts(dpi);
     st.shape = None;
     let content = st.content.clone();
-    update(st, content);
+    // Rebuilt (no shape), so laid out.
+    let _laid_out = update(st, content);
     for f in old {
         if !f.is_null() {
             // SAFETY: a font this panel made, no longer set on a control.

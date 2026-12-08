@@ -20,15 +20,21 @@ pub fn texts_to_set<'a>(
     was: &[(usize, String)],
     now: &'a [(usize, String)],
 ) -> Vec<(usize, &'a str)> {
-    let _ = was;
-    now.iter().map(|(id, text)| (*id, text.as_str())).collect()
+    now.iter()
+        .filter(|(id, text)| !was.iter().any(|(w, shown)| w == id && shown == text))
+        .map(|(id, text)| (*id, text.as_str()))
+        .collect()
 }
 
 /// Whether the header's colour or a row's colour differs between `was`
 /// and `now` (a row added or gone counts as a change).
 pub fn colours_changed(was: &Content, now: &Content) -> bool {
-    let _ = (was, now);
-    false
+    was.colour != now.colour
+        || !was
+            .rows
+            .iter()
+            .map(|r| r.colour)
+            .eq(now.rows.iter().map(|r| r.colour))
 }
 
 #[cfg(test)]
