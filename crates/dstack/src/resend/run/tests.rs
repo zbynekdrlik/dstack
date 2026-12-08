@@ -70,6 +70,9 @@ fn flow(tx: &TxShared, rx: SocketAddrV4, fpp: u16) -> usize {
     slot
 }
 
+/// The server's address in the test that checks its port is freed.
+const SERVER_IP: Ipv4Addr = Ipv4Addr::new(127, 0, 67, 1);
+
 #[test]
 fn a_receiver_of_ours_gets_its_lost_packets_again_and_a_stranger_nothing() {
     let tx = shared();
@@ -78,8 +81,12 @@ fn a_receiver_of_ours_gets_its_lost_packets_again_and_a_stranger_nothing() {
     let asker = socket();
     let stranger = socket();
     let slot = flow(&tx, v4(&flow_rx), 32);
-    let server = ResendServer::start(Arc::clone(&tx), Ipv4Addr::LOCALHOST, 0).unwrap();
-    let to_server = SocketAddr::from((Ipv4Addr::LOCALHOST, server.port()));
+    // On an address of its own: the port check at the end must not meet
+    // another test's socket that took the freed port on 127.0.0.1 (the lib
+    // run binds hundreds of OS-chosen ports there at once). A test's
+    // wildcard bind can still take it: narrowed, not gone.
+    let server = ResendServer::start(Arc::clone(&tx), SERVER_IP, 0).unwrap();
+    let to_server = SocketAddr::from((SERVER_IP, server.port()));
     let flow_port = v4(&flow_rx).port();
 
     // A HELLO from our receiver's address: the lease.

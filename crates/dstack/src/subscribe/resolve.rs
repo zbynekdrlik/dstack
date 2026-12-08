@@ -166,6 +166,17 @@ pub trait Resolver {
         let _ = (tx_device, tx_channel, a);
         MulticastLookup::None
     }
+
+    /// The resend port of `tx_device` (dstack #524, the first check) when
+    /// its `_netaudio-arc` record, fresh now, carries
+    /// [`crate::announce::VERSION_KEY`] and lists `src` (the flow's source
+    /// address): its slot's ([`crate::device::ports::resend_port`]).
+    /// `None` otherwise (Dante hardware, no record yet). The manager asks
+    /// it only for a flow whose link is on; the default knows of none.
+    fn resend_port(&self, tx_device: &str, src: Ipv4Addr) -> Option<u16> {
+        let _ = (tx_device, src);
+        None
+    }
 }
 
 /// A transmitter's multicast flow that carries a channel: where it is sent
@@ -210,6 +221,13 @@ impl<A: Resolver, B: Resolver> Resolver for (A, B) {
         } else {
             self.1.multicast(tx_device, tx_channel, a)
         }
+    }
+
+    /// The first that knows one.
+    fn resend_port(&self, tx_device: &str, src: Ipv4Addr) -> Option<u16> {
+        self.0
+            .resend_port(tx_device, src)
+            .or_else(|| self.1.resend_port(tx_device, src))
     }
 }
 

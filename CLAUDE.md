@@ -48,5 +48,5 @@ Start from `docs/HANDOVER.md`, then `docs/design/2026-10-30-shared-dstack.md`.
 - Windows media waits (the one timer CPU, the fallback wake, Windows test builds) → `.claude/rules/windows-waits.md` (auto-loads on its `paths:`)
 - a kept dlink device (dlink::Kept: wait, start, start again) → `.claude/rules/kept.md` (auto-loads on its `paths:`)
 - UDP read loops with a wait (`dstack::recv`, no read timeout on Windows) → `.claude/rules/udp-reads.md` (auto-loads on its `paths:`)
-- resend on request (the TX resend server, its port, the leases, the kept packets) → `.claude/rules/resend.md` (auto-loads on its `paths:`)
+- resend on request (the TX resend server, the receiver's asks and leases, its port, the kept packets, the links) → `.claude/rules/resend.md` (auto-loads on its `paths:`)
 - the far sender (dstack-far: the far buffer, NACK, the release line, the lossy stand-in; dsend --bridge, dtray's far lines) → `.claude/rules/far.md` (auto-loads on its `paths:`)

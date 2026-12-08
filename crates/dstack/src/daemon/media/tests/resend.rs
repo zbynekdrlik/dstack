@@ -140,3 +140,44 @@ async fn a_resend_port_already_taken_leaves_the_device_running() {
     );
     assert!(threads.stop(&media, THREADS_WAIT).await);
 }
+
+/// dstack #524: the state's links count on the `normal` profile only; a
+/// `low_latency` device never asks.
+#[test]
+fn links_ask_on_the_normal_profile_only() {
+    use crate::device::TimingProfile;
+    let links = vec!["program-sender".to_string()];
+    assert_eq!(resend_links(TimingProfile::Normal, &links), &links[..]);
+    assert!(resend_links(TimingProfile::LowLatency, &links).is_empty());
+    assert!(resend_links(TimingProfile::Normal, &[]).is_empty());
+}
+
+/// dstack #524: a device whose state turns a link on (`normal` profile)
+/// knows the link and starts its endpoint on its resend port even when it
+/// serves none; with every link off it makes no resend state.
+#[tokio::test]
+async fn a_linked_device_asks_from_its_resend_port_and_an_unlinked_one_makes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let mut device = device_with(dir.path(), false, port);
+    device.cfg.timing = crate::device::TimingProfile::Normal;
+    device.state.resend_from = vec!["Program-Sender".to_string()];
+    let media = media_on(&device, Arc::new(Unready));
+    assert!(media.manager.lock().unwrap().resend_from("program-sender"));
+    let threads = media.spawn_threads().unwrap();
+    assert!(
+        std::net::UdpSocket::bind(("127.0.0.1", port)).is_err(),
+        "the endpoint holds the resend port"
+    );
+    assert!(threads.stop(&media, THREADS_WAIT).await);
+    // Every link off, serving none: no port, no resend state.
+    let dir = tempfile::tempdir().unwrap();
+    let mut device = device_with(dir.path(), false, port);
+    device.cfg.timing = crate::device::TimingProfile::Normal;
+    let media = media_on(&device, Arc::new(Unready));
+    let threads = media.spawn_threads().unwrap();
+    std::net::UdpSocket::bind(("127.0.0.1", port)).expect("no endpoint");
+    media.publish(&media.manager.lock().unwrap());
+    assert!(media.rx.asking().is_none());
+    assert!(threads.stop(&media, THREADS_WAIT).await);
+}

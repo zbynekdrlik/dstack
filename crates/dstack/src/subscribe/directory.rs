@@ -1151,6 +1151,25 @@ impl Resolver for Network {
     fn multicast(&self, tx_device: &str, tx_channel: &str, a: &Advertised) -> MulticastLookup {
         self.arc.multicast(tx_device, tx_channel, a)
     }
+
+    /// From the device's `_netaudio-arc` record, by its direct query (SRV
+    /// and TXT, [`Instances::record`]; asked from now on while it is
+    /// wanted).
+    fn resend_port(&self, tx_device: &str, src: Ipv4Addr) -> Option<u16> {
+        resend_port_of(&self.instances.record(tx_device, ARC_SERVICE)?, src)
+    }
+}
+
+/// The resend port a device's `_netaudio-arc` record `r` gives for a flow
+/// from `src` (dstack #524, the first check): its slot's, when its TXT
+/// carries [`crate::announce::VERSION_KEY`] and its addresses hold `src`;
+/// `None` otherwise (Dante hardware, another address, a port outside every
+/// slot).
+pub fn resend_port_of(r: &super::instance::Srv, src: Ipv4Addr) -> Option<u16> {
+    if !(r.txt.contains_key(crate::announce::VERSION_KEY) && r.ips.contains(&src)) {
+        return None;
+    }
+    crate::device::ports::resend_port(None, r.port)
 }
 
 #[cfg(test)]

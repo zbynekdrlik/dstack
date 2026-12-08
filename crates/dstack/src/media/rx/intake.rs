@@ -89,6 +89,7 @@ use crate::media::ring::Ring;
 use crate::media::tx::{MAX_CHANNELS, ns_of};
 use crate::wire::MAX_DATAGRAM;
 
+mod resend;
 mod shape;
 pub use shape::{DrainShape, SLOW_READ_NS};
 
@@ -132,6 +133,9 @@ pub struct Intake {
     datagrams: usize,
     /// The last pump drain's shape (dstack #526, [`Intake::shape`]).
     shape: DrainShape,
+    /// A NACK's datagram (dstack #524, [`Intake::ask`]): made once at
+    /// its largest, so a NACK never allocates.
+    nack: Vec<u8>,
 }
 
 /// A packet placed by a read: its first frame and its wake delay (the
@@ -160,6 +164,7 @@ impl Intake {
             seen: Box::new([Seen::default(); PUMP_DRAIN]),
             datagrams: 0,
             shape: DrainShape::default(),
+            nack: Vec::with_capacity(MAX_DATAGRAM),
         }
     }
 
@@ -258,7 +263,12 @@ impl Intake {
         }
         shape.datagrams = u64::try_from(self.datagrams).unwrap_or(u64::MAX);
         self.shape = shape;
+        // dstack #524: the queued resends, after the reads (an original
+        // that waited in its socket wins and counts reordered), and what
+        // is still open is asked once it is judged.
+        self.take_resends(now_ns);
         self.expire(now_ns);
+        self.ask(now_ns, mono);
         self.shared.handles.ack(moves);
         emptied
     }
@@ -313,7 +323,10 @@ impl Intake {
         }
         // Holes behind the playout are lost before and after the reads: a
         // packet for a hole the pump already read is late, no reorder.
+        // dstack #524: the resends first, the asks after.
+        self.take_resends(now_ns);
         self.expire(now_ns);
+        self.ask(now_ns, at.1);
         self.shared.handles.ack(moves);
         left
     }
@@ -350,6 +363,8 @@ impl Intake {
                     lane.end = None;
                     lane.restart = false;
                     lane.read_at = None;
+                    lane.asks.clear();
+                    lane.fpp = 0;
                     if let Some(stats) = shared.lanes.get(slot) {
                         stats.source.store(0, Ordering::Relaxed);
                         stats.heard.store(0, Ordering::Release);
@@ -440,6 +455,8 @@ impl Intake {
         let since = now_ns
             .zip(lane.read_at.filter(|&(_, s)| s == socket))
             .map(|(n, (t, _))| n.saturating_sub(t));
+        // dstack #524: the test's wire loss, read once a read.
+        let drop_every = shared.resend.drop_every.load(Ordering::Relaxed);
         let mut placed = 0;
         let mut done = false;
         let mut emptied = false;
@@ -473,6 +490,9 @@ impl Intake {
             };
             if lane.plan.src != Some(*from.ip()) {
                 count(&stats.stray);
+                continue;
+            }
+            if shared.test_drops(drop_every) {
                 continue;
             }
             let nslots = usize::from(lane.plan.nslots);
@@ -708,6 +728,8 @@ fn place(p: PlaceArgs<'_>) -> Option<u64> {
         if lane.end != was {
             lane.end_mono = mono;
         }
+        // dstack #524: a NACK counts its holes' packets by this.
+        lane.fpp = u16::try_from(nframes).unwrap_or(u16::MAX);
         placed
     };
     if placed.out_of_order {

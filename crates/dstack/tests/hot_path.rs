@@ -611,6 +611,107 @@ fn the_pump_s_drain_of_the_rx_flows_does_not_allocate() {
 }
 
 #[test]
+fn the_pump_s_drain_asking_and_placing_resends_does_not_allocate() {
+    // dstack #524: with a link's lease live the pump's drain also places
+    // the resends the endpoint queued and sends the NACKs due: no
+    // allocation either.
+    let mut cfg = DeviceConfig::from_toml(include_str!("../../../config/test-device.toml"))
+        .expect("config/test-device.toml");
+    cfg.timing = dstack::device::TimingProfile::Normal;
+    let rings: Arc<[Ring]> = (0..cfg.rx.len())
+        .map(|_| Ring::new())
+        .collect::<Vec<_>>()
+        .into();
+    let rx = Arc::new(RxShared::new(RATE, Ipv4Addr::LOCALHOST, Arc::clone(&rings)).unwrap());
+    let plan = RxPlan {
+        src: Some(Ipv4Addr::LOCALHOST),
+        bps: 3,
+        nslots: 2,
+        // 10 ms: a hole lives long enough to be asked and filled.
+        latency: 960,
+        delay: 0,
+        block: BLOCK as u16,
+        live: true,
+        generation: 1,
+        group: None,
+    };
+    rx.publish(
+        |slot| if slot == 0 { plan } else { RxPlan::default() },
+        |c| (c < 2).then_some(RxRoute { flow: 0, slot: c }),
+    );
+    // The source's resend socket: the NACKs' destination.
+    let (source, source_at) = receiver();
+    rx.publish_resend(|slot| (slot == 0).then_some(source_at));
+    let asking = rx.asking().expect("a link with a target");
+    asking.set_socket(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+    asking.set_lease(0, Some(source_at), u64::MAX);
+    let tx = Arc::new(TxShared::new(cfg, Ipv4Addr::LOCALHOST, rings, 1, &[]).unwrap());
+    let timing = Timing::new(BLOCK, 96, WORK_MARGIN);
+    let stats = Arc::new(PumpStats::new(timing, RATE));
+    let map = Map {
+        rx: vec![0, 1],
+        tx: Vec::new(),
+    };
+    let mut pump = Pump::new(
+        Copy,
+        map,
+        timing,
+        24,
+        Arc::clone(&rx),
+        tx,
+        Arc::clone(&stats),
+    );
+    let (transmitter, _) = receiver();
+    let dest = rx.local_addr(0).unwrap();
+    let packets: Vec<Vec<u8>> = (0..200u64)
+        .map(|k| {
+            let mut out = vec![0u8; 1500];
+            let (secs, sub) = clock::stamp(T + 32 * k, RATE);
+            let n = packet::write(&mut out, secs, sub, 2, 3, FPP, |f, s| {
+                ((f as i32 + 1) << 8) * if s == 0 { 1 } else { -1 }
+            });
+            out.truncate(n);
+            out
+        })
+        .collect();
+    pump.free();
+    // Every 20th packet is lost on the wire; its resend comes 6 blocks
+    // later, after its NACK (the grace is 3 blocks). The packets come 20
+    // blocks before the pump reads them, so a resend lands ahead of the
+    // reader (one behind it is too late).
+    let lost = |k: usize| k % 20 == 10;
+    let mut now = T + BLOCK + 96 - 20 * BLOCK;
+    reset_violation_count();
+    assert_no_alloc(|| {
+        for (k, p) in packets.iter().enumerate() {
+            if !lost(k) {
+                transmitter.send_to(p, dest).unwrap();
+            }
+            if k >= 6 && lost(k - 6) {
+                assert!(asking.push(0, source_at, &packets[k - 6]));
+            }
+            std::thread::sleep(Duration::from_micros(200));
+            now = pump.media(now, 0);
+        }
+    });
+    assert_eq!(violation_count(), 0, "the pump's drain allocated");
+    let a = asking.counts(0);
+    let c = rx.lane(0);
+    assert_eq!((a.recovered, a.too_late, c.gaps), (10, 0, 0), "{a:?} {c:?}");
+    assert!(a.nacks >= 10 && a.lost == 10, "{a:?}");
+    source.set_nonblocking(false).unwrap();
+    source
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let mut buf = [0u8; 2048];
+    let (n, _) = source.recv_from(&mut buf).expect("a NACK");
+    assert!(matches!(
+        dstack::resend::wire::parse(&buf[..n]),
+        Ok(dstack::resend::wire::Datagram::Nack { .. })
+    ));
+}
+
+#[test]
 fn the_pump_s_late_wakes_with_their_oversleep_do_not_allocate() {
     // dstack #370: a late wake goes into the recent ring with its wall
     // time and its own sleep's oversleep, re-bootstrap or not.
