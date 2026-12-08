@@ -8,9 +8,11 @@
 The `ethtool -g` texts carry camera-box's read of 8.12.2026 08:3x CET
 (camera-box#1543, #465): atlantic (strih-snv enp7s0, AQC113, fw 1.5.45) RX
 2048 of a maximum 8184, ixgbe (strih-pp enp5s0f0/f1, fw 0x000161c1) RX 512
-of 8192, in ethtool 6.7's layout (as read on dev1). Their TX lines were not
-part of the read (the drivers' defaults); no entry judges TX. The PCI ids
-were not read either: the entries match the driver, whatever the id."""
+of 8192, in ethtool 6.7's layout (as read on dev1). The atlantic's TX 4096
+is that read (camera-box#1543 issuecomment-7509714349); the ixgbe's TX 512
+(the driver's default) and both TX maxima are stand-ins, never read; no
+entry judges TX. The PCI ids were not read either: the entries match the
+driver, whatever the id."""
 
 import contextlib
 import copy

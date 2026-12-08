@@ -317,7 +317,7 @@
         "evidence": "none yet: fleet value (the kernel's atlantic on strih-snv, read 8.12.2026 by camera-box, camera-box#1543; dstack #465). Driver version and firmware: no standard yet."
       },
       "values": [
-        {"key": "ring:rx", "name": "RX ring", "expected": "8184", "status": "open", "plan": "zero InDroppedDma / rx_missed_errors steps across the E2E JXS-start window and one service, with the ring at the driver's maximum (camera-box applies ethtool -G at a time it picks: it restarts the link)", "evidence": "strih-snv enp7s0 read 8.12.2026 08:3x CET: RX 2048 of 8184 (the driver's pre-set maximum), ethtool -S InDroppedDma 3430 (drops in the NIC's RX DMA, below the socket); at 06:44:12 CET a Dante burst (160 frames of one flow) never reached our socket in the same second the E2E started 5 JPEG XS senders, whose slices were lost too (camera-box#1543 issuecomment-7508898179, dstack #465)"}
+        {"key": "ring:rx", "name": "RX ring", "expected": "8184", "status": "open", "plan": "zero InDroppedDma / rx_missed_errors steps across the E2E JXS-start window and one service, with the ring at the driver's maximum (camera-box applies ethtool -G at a time it picks: it restarts the link)", "evidence": "strih-snv enp7s0 read 8.12.2026 ~08:45 CET: RX 2048 of 8184 (the driver's pre-set maximum), TX 4096, ethtool -S InDroppedDma 3430 (no free RX descriptor when a burst came: dropped in the NIC's RX DMA, below the socket); at 06:44:12 CET a Dante burst (160 frames of one flow) never reached our socket while the E2E was starting the JPEG XS senders one after another, and 5 JXS inputs lost slices in that second (camera-box#1543 issuecomment-7508898179 and issuecomment-7509714349, dstack #465)"}
       ]
     },
     {
@@ -332,7 +332,7 @@
         "evidence": "none yet: fleet value (the kernel's ixgbe on strih-pp, read 8.12.2026 by camera-box, camera-box#1543; dstack #465). Driver version and firmware: no standard yet."
       },
       "values": [
-        {"key": "ring:rx", "name": "RX ring", "expected": "8192", "status": "open", "plan": "zero InDroppedDma / rx_missed_errors steps across the E2E JXS-start window and one service, with the ring at the driver's maximum (camera-box applies ethtool -G at a time it picks: it restarts the link)", "evidence": "strih-pp enp5s0f0/f1 read 8.12.2026 08:3x CET: RX 512 of 8192 (the driver's pre-set maximum), enp5s0f1 rx_missed_errors 2145 and rx_dropped 960 (frames the NIC had no RX descriptor for); the same E2E window as strih-snv's atlantic (camera-box#1543 issuecomment-7508898179, dstack #465)"}
+        {"key": "ring:rx", "name": "RX ring", "expected": "8192", "status": "open", "plan": "zero InDroppedDma / rx_missed_errors steps across the E2E JXS-start window and one service, with the ring at the driver's maximum (camera-box applies ethtool -G at a time it picks: it restarts the link)", "evidence": "strih-pp enp5s0f0/f1 read 8.12.2026 08:3x CET by camera-box (dstack #465): RX 512 of 8192 (the driver's pre-set maximum), enp5s0f1 rx_missed_errors 2145 and rx_dropped 960 (frames the NIC had no RX descriptor for), cumulative counters at the read: no time window established for them; checked with strih-snv's ring after its burst (camera-box#1543 issuecomment-7508898179 and issuecomment-7509714349)"}
       ]
     }
   ]

@@ -95,16 +95,16 @@ Decided 7.12.2026 on camera-box#1577's questions (#465, ROZHODNUTÉ). The Linux 
 
 ## The rig's 10G NICs (version 14)
 
-camera-box asked on 8.12.2026 (camera-box#1543 issuecomment-7508898179) for entries for the editing PCs' 10G NICs, which are no Realtek chips. Read 8.12 08:3x CET:
+camera-box asked on 8.12.2026 (camera-box#1543 issuecomment-7508898179, the ring read issuecomment-7509714349) for entries for the editing PCs' 10G NICs, which are no Realtek chips. Read 8.12 08:3x CET:
 
 | PC | NIC | Driver | Firmware | RX ring (current of max) | Drops |
 |---|---|---|---|---|---|
-| strih-snv | enp7s0, AQC113 | `atlantic` | 1.5.45 | 2048 of 8184 | `InDroppedDma` 3430; the 06:44:12 Dante burst (160 frames of one flow never reached our socket) in the second the E2E started 5 JPEG XS senders, whose slices were lost too |
-| strih-pp | enp5s0f0/f1 | `ixgbe` | 0x000161c1 | 512 of 8192 | f1 `rx_missed_errors` 2145, `rx_dropped` 960 |
+| strih-snv | enp7s0, AQC113 | `atlantic` | 1.5.45 | 2048 of 8184 | `InDroppedDma` 3430; the 06:44:12 Dante burst (160 frames of one flow never reached our socket) while the E2E was starting the JPEG XS senders one after another; 5 JXS inputs lost slices in that second |
+| strih-pp | enp5s0f0/f1 | `ixgbe` | 0x000161c1 | 512 of 8192 | f1 `rx_missed_errors` 2145, `rx_dropped` 960 (cumulative counters at the read, no time window established) |
 
 - **Matched by driver** (`"match": {"driver": ["atlantic"]}`, the name of the NIC's sysfs `device/driver`): one entry covers every chip of the driver (AQC107/AQC113; 82599/X540/X550), whatever its PCI id, which nobody read. A USB/PCI id entry still wins over a driver entry. Another vendor's NIC that no entry matches gets the two every-NIC rules only (no FAIL for the missing entry, unlike a Realtek chip).
 - **One value each, `ring:rx` = the driver's pre-set maximum** (atlantic 8184, ixgbe 8192), `"status": "open"`, plan: zero `InDroppedDma` / `rx_missed_errors` steps across the E2E JXS-start window and one service. Until then the 8.12 rings FAIL: `FAIL  enp7s0  ring:rx  expected=8184  actual=2048  (open: ...)`. Pause stays the `every_nic` rule's (the entries have no pause row), EEE the `eee` rule's. TX ring, offloads, coalescing and the driver's version and firmware have no standard yet (not judged; the driver row checks the module only).
-- **Setting it:** the setter runs `ethtool -G <nic> rx 8184|8192`, only when it differs, with the link-reset `WARN` (`--dry-run` shows the plan). `ethtool -G` restarts the link (an atlantic NIC once took its PC off the network on one, 24.11.2026), so camera-box applies it on its boxes at a time it picks and proves it with the checker.
+- **Setting it:** the setter runs `ethtool -G <nic> rx 8184|8192`, only when it differs, with the link-reset `WARN` (`--dry-run` shows the plan). `ethtool -G` restarts the link (an atlantic NIC once took its PC off the network on one, 24.11.2026), and camera-box runs the setter from its install, boot and device-add hooks: moving its pin to this release sets the ring at its next install or device add, so camera-box picks the time by moving the pin, then proves it with the checker.
 - **The lines** name both kinds: `--    enp7s0  Aquantia AQC113 (atlantic-linux)`, then `N Realtek or driver-matched NIC(s) checked, F FAIL` (was `N Realtek NIC(s) checked`).
 
 ## The Linux setter (version 11)
