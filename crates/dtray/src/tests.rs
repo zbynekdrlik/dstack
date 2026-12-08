@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{Mode, USAGE, mode_of, run_value, version_line, wants_console};
+use super::{Mode, USAGE, mode_of, run_value, tray_log_for, version_line, wants_console};
 
 fn args(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| s.to_string()).collect()
@@ -159,4 +159,22 @@ fn every_command_line_mode_takes_the_shell_s_console_the_tray_none() {
     assert!(!wants_console(Some(&Mode::Settings)));
     assert!(!wants(&["--settings"]));
     assert!(wants_console(None));
+}
+
+#[test]
+fn the_tray_s_log_is_in_the_user_s_local_app_data() {
+    let local = std::path::PathBuf::from("C:/Users/a/AppData/Local");
+    let temp = std::path::PathBuf::from("C:/Temp");
+    assert_eq!(
+        tray_log_for(Some(local.clone().into_os_string()), temp),
+        local.join("dstack").join("dtray").join("dtray.log")
+    );
+}
+
+#[test]
+fn without_local_app_data_the_tray_s_log_is_in_the_temp_folder() {
+    let temp = std::path::PathBuf::from("C:/Temp");
+    let in_temp = temp.join("dstack").join("dtray").join("dtray.log");
+    assert_eq!(tray_log_for(None, temp.clone()), in_temp);
+    assert_eq!(tray_log_for(Some("".into()), temp), in_temp);
 }

@@ -76,7 +76,7 @@
 //! `Start-Process dtray.exe -ArgumentList '--autostart','on' -Wait -PassThru`
 //! and read the returned process's `ExitCode` (dasio's installer).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub mod arc;
 pub mod cli;
@@ -93,6 +93,7 @@ pub mod model;
 pub mod output;
 pub mod panel;
 pub use dstack::ctl::probe;
+pub mod retry;
 pub mod set;
 pub mod switches;
 
@@ -199,6 +200,17 @@ pub const RUN_VALUE_NAME: &str = "dtray";
 /// that is not valid Unicode (never a lossy, wrong path).
 pub fn run_value(exe: &Path) -> Option<String> {
     exe.to_str().map(|p| format!("\"{p}\""))
+}
+
+/// The tray's log file on Windows (dstack #571): `dtray.log` in
+/// `dstack\dtray` under the user's local app data (`LOCALAPPDATA`,
+/// `local_app_data`), or under the temp folder (`temp`) when it is unset or
+/// empty, beside dsend's `dstack\dsend`. The tray is a GUI-subsystem
+/// program with no console, so its log goes there (rotated as dlisten's
+/// and dsend's, [`dlink::logfile`]).
+pub fn tray_log_for(local_app_data: Option<std::ffi::OsString>, temp: PathBuf) -> PathBuf {
+    let _ = local_app_data;
+    temp
 }
 
 #[cfg(test)]
