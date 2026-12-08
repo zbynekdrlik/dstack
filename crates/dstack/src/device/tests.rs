@@ -2130,3 +2130,41 @@ fn the_stated_minimum_latency_is_one_the_device_accepts() {
     assert!(fixed_tx.with_latency(fixed_min).is_ok());
     assert!(fixed_min < min);
 }
+
+/// dstack #524: `resend_serve` left out lets the profile decide
+/// (`ports::resend_serving`); a `resend_port` under 1024 or inside the
+/// flow range is refused.
+#[test]
+fn the_resend_keys_default_to_the_profile_and_check_the_port() {
+    let cfg = config();
+    assert_eq!(cfg.resend_serve, None, "the profile decides");
+    assert_eq!(cfg.resend_port, None);
+    let set = DeviceConfig::from_toml(&format!(
+        "resend_serve = false\nresend_port = 40000\n{TEST_DEVICE}"
+    ))
+    .unwrap();
+    assert_eq!(set.resend_serve, Some(false));
+    assert_eq!(set.resend_port, Some(40_000));
+    for (port, problems) in [
+        (0, vec!["resend_port: 1024 to 65535"]),
+        (1023, vec!["resend_port: 1024 to 65535"]),
+        (1024, vec![]),
+        (29_799, vec![]),
+        (
+            29_800,
+            vec!["resend_port: outside the dstack flow range 29800-31847"],
+        ),
+        (
+            31_847,
+            vec!["resend_port: outside the dstack flow range 29800-31847"],
+        ),
+        (31_848, vec![]),
+        (65_535, vec![]),
+    ] {
+        let cfg = DeviceConfig {
+            resend_port: Some(port),
+            ..config()
+        };
+        assert_eq!(cfg.problems(), problems, "port {port}");
+    }
+}

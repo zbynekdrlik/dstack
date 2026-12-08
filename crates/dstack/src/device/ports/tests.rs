@@ -140,3 +140,104 @@ fn rx_and_tx_blocks_that_overlap_are_refused_and_touching_ones_are_not() {
     assert!(flow_bases(Some(30_000), Some(30_032), 4440).is_ok());
     assert!(flow_bases(Some(30_032), Some(30_000), 4440).is_ok());
 }
+
+#[test]
+fn a_slot_s_resend_port_follows_the_flow_range() {
+    assert_eq!((RESEND_PORT_FIRST, RESEND_PORT_LAST), (31_848, 31_879));
+    assert_eq!(resend_port(None, crate::arc::PORT), Some(31_848));
+    assert_eq!(resend_port(None, crate::arc::PORT + 1), Some(31_849));
+    assert_eq!(resend_port(None, crate::arc::PORT + 31), Some(31_879));
+    // No slot, nothing configured: no resend port.
+    assert_eq!(resend_port(None, crate::arc::PORT + 32), None);
+    assert_eq!(resend_port(None, 9_999), None);
+    // A configured port wins over the slot's.
+    assert_eq!(resend_port(Some(40_001), crate::arc::PORT), Some(40_001));
+    assert_eq!(resend_port(Some(40_002), 9_999), Some(40_002));
+}
+
+#[test]
+fn a_device_serves_resends_on_its_port_unless_off_or_without_one() {
+    use crate::device::TimingProfile::{LowLatency, Normal};
+    let slot2 = crate::arc::PORT + 2;
+    // Set true: on either profile.
+    assert_eq!(resend_serving(Some(true), Normal, None, slot2), Ok(31_850));
+    assert_eq!(
+        resend_serving(Some(true), LowLatency, None, slot2),
+        Ok(31_850)
+    );
+    assert_eq!(
+        resend_serving(Some(true), Normal, Some(40_000), 9_999),
+        Ok(40_000)
+    );
+    // Left out: the normal profile serves, the low-latency one does not.
+    assert_eq!(resend_serving(None, Normal, None, slot2), Ok(31_850));
+    assert_eq!(
+        resend_serving(None, LowLatency, None, slot2),
+        Err("the low_latency profile serves none unless resend_serve = true")
+    );
+    // Set false: off on either.
+    for profile in [Normal, LowLatency] {
+        assert_eq!(
+            resend_serving(Some(false), profile, Some(40_000), crate::arc::PORT),
+            Err("resend_serve = false")
+        );
+    }
+    // No slot, no port.
+    assert_eq!(
+        resend_serving(Some(true), Normal, None, 9_999),
+        Err("the ARC port is no device slot's and no resend_port is set")
+    );
+}
+
+#[test]
+fn a_configured_resend_port_stays_clear_of_the_flow_range_and_other_slots() {
+    let slot1 = crate::arc::PORT + 1;
+    for (port, arc, problem) in [
+        (1023, slot1, Some("resend_port: 1024 to 65535".to_string())),
+        (1024, slot1, None),
+        (29_799, slot1, None),
+        (
+            29_800,
+            slot1,
+            Some("resend_port: outside the dstack flow range 29800-31847".to_string()),
+        ),
+        (
+            31_847,
+            slot1,
+            Some("resend_port: outside the dstack flow range 29800-31847".to_string()),
+        ),
+        // Its own slot's port, at the range's edges for slots 0 and 31.
+        (31_849, slot1, None),
+        (31_848, crate::arc::PORT, None),
+        (31_879, crate::arc::PORT + 31, None),
+        (
+            31_848,
+            slot1,
+            Some(
+                "resend_port: 31848 is another device slot's resend port (31848-31879, one a slot)"
+                    .to_string(),
+            ),
+        ),
+        (
+            31_879,
+            slot1,
+            Some(
+                "resend_port: 31879 is another device slot's resend port (31848-31879, one a slot)"
+                    .to_string(),
+            ),
+        ),
+        // A device outside every slot: no resend port of its own there.
+        (
+            31_850,
+            9_999,
+            Some(
+                "resend_port: 31850 is another device slot's resend port (31848-31879, one a slot)"
+                    .to_string(),
+            ),
+        ),
+        (31_880, 9_999, None),
+        (65_535, slot1, None),
+    ] {
+        assert_eq!(resend_port_problem(port, arc), problem, "{port} {arc}");
+    }
+}

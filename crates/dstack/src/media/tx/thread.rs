@@ -359,6 +359,10 @@ impl Transmitter {
                 .and_then(|_| shared.host_mac(slot))
                 .filter(|_| outbox.is_none_or(|o| !o.pending(slot)));
             let src = SocketAddrV4::new(shared.ip, shared.ports[slot]);
+            // The slot's ring while a receiver holds a resend lease on it
+            // (dstack #524): each packet is kept as written, before its
+            // send. None: one atomic read a pass, nothing kept.
+            let kept = shared.resend.get().and_then(|h| h.keeping(slot));
             let schedule = lane.schedule.get_or_insert_with(|| Schedule {
                 slot,
                 block: shared.cfg.block,
@@ -400,7 +404,10 @@ impl Transmitter {
                     // The plan is sendable (TxTable::plan), so the packet
                     // is whole and fits the frame.
                     batch.push(&clock, shared, queued, ip_id, |buf| {
-                        packet::write(buf, secs, sub, nch, usize::from(plan.bps), fpp, samples)
+                        let n =
+                            packet::write(buf, secs, sub, nch, usize::from(plan.bps), fpp, samples);
+                        keep_for_resend(kept, stamp, plan.fpp, dest, &buf[..n]);
+                        n
                     });
                     continue;
                 }
@@ -409,7 +416,10 @@ impl Transmitter {
                 // qdisc (Linux) stays the pass's own.
                 if let Some(outbox) = outbox.filter(|_| direct.is_none()) {
                     if outbox.push(&clock, slot, stamp, plan.fpp, dest, |buf| {
-                        packet::write(buf, secs, sub, nch, usize::from(plan.bps), fpp, samples)
+                        let n =
+                            packet::write(buf, secs, sub, nch, usize::from(plan.bps), fpp, samples);
+                        keep_for_resend(kept, stamp, plan.fpp, dest, &buf[..n]);
+                        n
                     }) {
                         continue;
                     }
@@ -430,6 +440,9 @@ impl Transmitter {
                     shared.serve_socket_stall();
                     send_one(direct, socket, &mut packet[..], src, dest, ip_id, n)
                 });
+                // Kept after its send, so a leased flow's packet is not later
+                // for it; the send leaves the packet's bytes as they were.
+                keep_for_resend(kept, stamp, plan.fpp, dest, &packet[HEADROOM..HEADROOM + n]);
                 account(stats, &clock, stamp, plan.fpp, &sent, n, receiver_ns);
             }
             stats.holes.fetch_add(holes as u64, Ordering::Relaxed);
@@ -443,6 +456,20 @@ impl Transmitter {
         if let Some(outbox) = outbox.filter(|_| publish) {
             outbox.publish();
         }
+    }
+}
+
+/// Keeps the packet just written for resends when its slot is leased
+/// (`kept`, dstack #524): the TX pass's only part in resending.
+fn keep_for_resend(
+    kept: Option<&crate::resend::history::Kept>,
+    stamp: u64,
+    fpp: u16,
+    dest: SocketAddrV4,
+    packet: &[u8],
+) {
+    if let Some(kept) = kept {
+        kept.keep(stamp, fpp, dest, packet);
     }
 }
 

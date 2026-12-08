@@ -34,7 +34,7 @@ second="$(nft list table inet dstack_dante_leg)"
 tables="$(nft list tables | grep -cx 'table inet dstack_dante_leg' || true)"
 [ "$tables" = "1" ] || fail "expected one dstack_dante_leg table, got $tables"
 grep -q 'iifname != "lo" accept' <<<"$second" || fail "the interface did not reach the in chain"
-grep -q '29800-31847' <<<"$second" || fail "the dstack flow range is not in the set"
+grep -q '29800-31879' <<<"$second" || fail "the dstack flow range is not in the set"
 
 if nft -f "$rules" 2>/dev/null; then
     fail "a load without -D dante_leg=<iface> succeeded"

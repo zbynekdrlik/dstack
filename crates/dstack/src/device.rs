@@ -251,6 +251,22 @@ pub struct DeviceConfig {
     /// suspected of lengthening a WFP receive DPC (dstack #1, dasio#1).
     #[serde(default = "default_flow_slots")]
     pub flow_slots: usize,
+    /// Whether the device serves resends of its unicast TX flows to dstack
+    /// receivers that ask (dstack #524, [`crate::resend`]): a thread and a
+    /// UDP port of its own that answer only a receiver of ours, and keep a
+    /// flow's packets only while that receiver holds a lease. Left out, a
+    /// device of the `normal` timing profile serves and a `low_latency` one
+    /// does not (a sender there needs its own proof first, the design of
+    /// #524); `true` or `false` decides for either
+    /// ([`ports::resend_serving`]).
+    #[serde(default)]
+    pub resend_serve: Option<bool>,
+    /// The UDP port the resend server reads on: the device's slot's
+    /// (31848 plus k, [`ports::resend_port`]) when left out, which the generic
+    /// Dante-leg filter accepts; a device outside every slot serves none
+    /// unless this is set. 1024 to 65535.
+    #[serde(default)]
+    pub resend_port: Option<u16>,
     /// TEST ONLY (dstack #305): the TEST system clock's skew, ppm, -1000 to
     /// 1000 ([`crate::clock::skewed`]). Only with the system clock
     /// (`host::ClockSource::System`, `--clock system`): any other source
@@ -495,6 +511,12 @@ impl DeviceConfig {
         }
         if !(1..=crate::media::rx::MAX_FLOWS).contains(&self.flow_slots) {
             out.push(format!("flow_slots: 1 to {}", crate::media::rx::MAX_FLOWS));
+        }
+        if let Some(problem) = self
+            .resend_port
+            .and_then(|p| ports::resend_port_problem(p, self.arc_port))
+        {
+            out.push(problem);
         }
         let mut seen = Vec::new();
         for d in &self.subscribe {
@@ -1373,6 +1395,8 @@ const CONFIG_KEYS: &[&str] = &[
     "tx_port_base",
     "subscribe",
     "flow_slots",
+    "resend_serve",
+    "resend_port",
     "test_clock_ppm",
     "state_file",
     "tx_channel",

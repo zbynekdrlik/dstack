@@ -519,7 +519,11 @@ impl Media {
             self.tx.cfg.rx_thread_cpu(),
             Arc::clone(self.tx.scheduling()),
         ) {
-            Ok(rx) => Ok(Threads { tx, rx }),
+            Ok(rx) => Ok(Threads {
+                tx,
+                rx,
+                resend: start_resend(&self.tx),
+            }),
             Err(e) => {
                 self.tx.stop();
                 let _ended = tx.join();
@@ -529,27 +533,67 @@ impl Media {
     }
 }
 
-/// The TX and RX threads.
+/// The resend server of `tx`'s device (dstack #524) as its config says:
+/// `None` when it serves none (logged with why) or its port cannot be
+/// bound (a WARN: the device runs on, its flows unchanged, and a receiver
+/// that asks reads it as not supported). Glue: the decision is
+/// [`crate::device::ports::resend_serving`].
+fn start_resend(tx: &Arc<TxShared>) -> Option<crate::resend::ResendServer> {
+    let cfg = &tx.cfg;
+    let port = match crate::device::ports::resend_serving(
+        cfg.resend_serve,
+        cfg.timing,
+        cfg.resend_port,
+        cfg.arc_port,
+    ) {
+        Ok(port) => port,
+        Err(why) => {
+            info!(why, "resend server: off (dstack #524)");
+            return None;
+        }
+    };
+    match crate::resend::ResendServer::start(Arc::clone(tx), tx.ip(), port) {
+        Ok(server) => Some(server),
+        Err(error) => {
+            warn!(
+                port,
+                %error,
+                "resend server: its port cannot be bound, no resends served (dstack #524)"
+            );
+            None
+        }
+    }
+}
+
+/// The TX and RX threads, and the resend server's (dstack #524).
 #[derive(Debug)]
 pub struct Threads {
     tx: JoinHandle<()>,
     rx: JoinHandle<()>,
+    resend: Option<crate::resend::ResendServer>,
 }
 
 impl Threads {
-    /// Asks both threads to end and waits up to `within` for them; `false`,
-    /// and a warning, when one still runs then (it is left to end, never
-    /// killed). Glue: the threads' loops end at their own stop flags.
+    /// Asks the TX and RX threads and the resend server's to end and waits
+    /// up to `within` for them; `false`, and a warning, when one still runs
+    /// then (it is left to end, never killed). Glue: the threads' loops end
+    /// at their own stop flags.
     pub async fn stop(self, media: &Media, within: Duration) -> bool {
         media.tx.stop();
         media.rx.stop();
+        if let Some(resend) = &self.resend {
+            resend.ask_stop();
+        }
         let deadline = tokio::time::Instant::now() + within;
-        while !(self.tx.is_finished() && self.rx.is_finished()) {
+        let resend_done = |t: &Threads| t.resend.as_ref().is_none_or(|r| r.is_finished());
+        while !(self.tx.is_finished() && self.rx.is_finished() && resend_done(&self)) {
             if tokio::time::Instant::now() >= deadline {
                 warn!(
                     wait_ms = within.as_millis(),
                     "a media thread did not end within the wait: left to end"
                 );
+                // The resend server is left too: its drop asks it to end
+                // and never waits.
                 return false;
             }
             tokio::time::sleep(Duration::from_millis(1)).await;

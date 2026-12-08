@@ -9,7 +9,10 @@
 
 use std::ops::RangeInclusive;
 
-use dstack::device::ports::{FLOW_PORT_FIRST, FLOW_PORT_LAST, PORT_SLOTS, TX_OFFSET, slot_bases};
+use dstack::device::ports::{
+    FLOW_PORT_FIRST, FLOW_PORT_LAST, PORT_SLOTS, RESEND_PORT_FIRST, RESEND_PORT_LAST, TX_OFFSET,
+    resend_port, slot_bases,
+};
 use dstack::media::rx::MAX_FLOWS;
 
 const NFT: &str = include_str!("../../../tools/linux/dante-leg.nft");
@@ -111,6 +114,10 @@ fn every_bound_port() -> Vec<(String, u16)> {
             dstack::flows::control::PORT + k,
         ));
         all.push((format!("slot {k} CMC"), dstack::cmc::PORT + k));
+        all.push((
+            format!("slot {k} resend"),
+            resend_port(None, dstack::arc::PORT + k).expect("a slot's resend port"),
+        ));
         let (rx, tx) = slot_bases(k);
         for n in 0..MAX_FLOWS as u16 {
             all.push((format!("slot {k} RX flow {n}"), rx + n));
@@ -125,8 +132,9 @@ fn both_rulesets_accept_every_port_any_device_slot_can_bind() {
     let linux = ports(&nft_set("dante_udp"));
     let windows = ports(&ps1_list("DanteUdpPorts"));
     let all = every_bound_port();
-    // 32 slots: 3 control ports and 64 flow ports each, and Dante's own ones.
-    assert_eq!(all.len(), 6 + 9 + 2 + 32 * (3 + 64));
+    // 32 slots: 3 control ports, a resend port (dstack #524) and 64 flow
+    // ports each, and Dante's own ones.
+    assert_eq!(all.len(), 6 + 9 + 2 + 32 * (3 + 1 + 64));
     for (what, p) in &all {
         assert!(accepts(&linux, p), "dante-leg.nft drops {what} (UDP {p})");
         assert!(
@@ -139,14 +147,17 @@ fn both_rulesets_accept_every_port_any_device_slot_can_bind() {
 #[test]
 fn both_rulesets_name_the_code_s_flow_range_exactly() {
     assert_eq!(slot_bases(PORT_SLOTS - 1).1 + TX_OFFSET - 1, FLOW_PORT_LAST);
-    let range = format!("{FLOW_PORT_FIRST}-{FLOW_PORT_LAST}");
+    // The resend ports (dstack #524) follow the flow range in one range.
+    assert_eq!(RESEND_PORT_FIRST, FLOW_PORT_LAST + 1);
+    assert_eq!(RESEND_PORT_LAST, RESEND_PORT_FIRST + PORT_SLOTS - 1);
+    let range = format!("{FLOW_PORT_FIRST}-{RESEND_PORT_LAST}");
     for (file, set) in [
         ("nft", nft_set("dante_udp")),
         ("ps1", ps1_list("DanteUdpPorts")),
     ] {
         assert!(set.contains(&range), "{file}: {set:?} lacks {range}");
         let accepted = ports(&set);
-        for outside in [FLOW_PORT_FIRST - 1, FLOW_PORT_LAST + 1] {
+        for outside in [FLOW_PORT_FIRST - 1, RESEND_PORT_LAST + 1] {
             assert!(
                 !accepted.contains(&(outside..=outside)) && !accepts(&accepted, &outside),
                 "{file} accepts {outside}, outside the dstack flow range"
