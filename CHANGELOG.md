@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.269
+
+- **dtray: one click model (#565).** Both mouse buttons open the same panel on Windows (details below as the lane lands).
+
 ## 0.6.266
 
 - **New: dtray's far sender line has the Output picker (#543, owner 8.12.2026: "v dtray nevidim ziadne moznosti nastavenia").** A far dsend's status (`<state>.far.json`) now carries `picker` (an app status part's shape: `outputs` by the names a status shows, `output` the index of the one captured, null while the start waits; the top-level `output`, the captured output's name, is unchanged). dtray's panel row for it (left click on the icon) shows the picker a Dante-mode dsend's row has, its first line reading `Captures: <output>`; a pick writes `output <n> <name>` to `<state stem>.far.pick` beside the status (written, then renamed over), and dsend takes it at its next wake (within a second: renamed to `.taking`, then read, so a pick written meanwhile waits for the next take), checks the name against its list (a list that changed is refused, as the app command does) and captures that output at once (a new far stream) and saves it, so the next start keeps it. A pick left from an earlier run is dropped at a far start (logged). The panel keeps showing a pick until the app reports it, up to 3 s (`panel::shown_selection`), for a far dsend and a device alike: the 1 s refresh no longer puts the picker back on the old output while the pick is on its way. Each pick, applied, refused or the output captured already, is a log line (`dsend: dtray picked another output` / `... refused` / `... captured already`). The native right-click menu gets no far submenu (operator controls live in the panel since #507).
