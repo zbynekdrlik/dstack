@@ -189,6 +189,7 @@ fn write_waiting(name: &str, bridge: &str, status: &Path, what: &str) {
         dante_name: None,
         outputs: &[],
         current: None,
+        rename_plan: None,
         rename: None,
     });
     if let Err(e) = far::write_status(status, &text) {
@@ -240,10 +241,10 @@ impl Session {
         }
     }
 
-    /// Far mode: dtray's request to rename the bridge's Dante device
-    /// (`rename <id> <name>` in [`far::rename_path`], dstack #543), taken
-    /// by [`far::Renamer::take`]; each outcome logged. A request that will
-    /// be sent forgets the bridge's last answer first.
+    /// Far mode: dtray's rename requests (`plan <id> <name>`,
+    /// `rename <id> <name> [reroute]` in [`far::rename_path`], dstack #543),
+    /// taken by [`far::Renamer::take`]; each outcome logged. A request that
+    /// will be sent forgets the bridge's last answers first.
     pub(super) fn take_rename(&mut self) {
         let Sink::Far(f) = &mut self.sink else {
             return;
@@ -261,57 +262,65 @@ impl Session {
                 return;
             }
         };
-        let (replaced, line) = match f.renamer.take(&words, dstack::clock::app_monotonic_ns()) {
-            far::Took::NoRequest(e) => (None, format!("dtray's rename request refused: {e}")),
-            far::Took::Refused { id, why, replaced } => (
-                replaced,
-                format!("dtray's rename {id} refused here (not sent): {why}"),
-            ),
-            far::Took::Asked { id, name, replaced } => {
+        let replaced = match f.renamer.take(&words, dstack::clock::app_monotonic_ns()) {
+            far::Took::NoRequest(e) => {
+                tracing::warn!("dsend: dtray's rename request refused: {e}");
+                None
+            }
+            far::Took::Refused { req, why, replaced } => {
+                tracing::warn!(request = ?req, "dsend: dtray's rename request refused here (not sent): {why}");
+                replaced
+            }
+            far::Took::Asked { req, replaced } => {
                 f.far.forget_rename();
-                tracing::info!(id, name = %name, bridge = %f.to, "dsend: dtray asks the far bridge to rename this sender's Dante device");
-                (replaced, String::new())
+                tracing::info!(request = ?req, bridge = %f.to, "dsend: dtray asks the far bridge a rename step");
+                replaced
             }
         };
-        if let Some((id, name)) = replaced {
-            tracing::warn!(id, name = %name, "dsend: a rename still without an answer is given up for a newer request");
-        }
-        if !line.is_empty() {
-            tracing::warn!("dsend: {line}");
+        if let Some(old) = replaced {
+            tracing::warn!(request = ?old, "dsend: a rename step still without an answer is given up for a newer request");
         }
     }
 
-    /// Far mode: the rename in flight ([`far::Renamer::follow`]): sent
+    /// Far mode: the rename step in flight ([`far::Renamer::follow`]): sent
     /// again at each wake until its answer comes, given up after 20 s (an
     /// older bridge never answers). Each step is logged.
     pub(super) fn follow_rename(&mut self) {
         let Sink::Far(f) = &mut self.sink else {
             return;
         };
-        let heard = f.far.rename_result();
-        match f
-            .renamer
-            .follow(dstack::clock::app_monotonic_ns(), heard.as_ref())
-        {
+        let (plan, renamed) = (f.far.plan_result(), f.far.rename_result());
+        match f.renamer.follow(
+            dstack::clock::app_monotonic_ns(),
+            plan.as_ref(),
+            renamed.as_ref(),
+        ) {
             far::Follow::Nothing => {}
-            far::Follow::Send { id, name, first } => {
+            far::Follow::Send { req, first } => {
                 if first {
-                    tracing::info!(id, name = %name, "dsend: the rename request sent to the far bridge");
+                    tracing::info!(request = ?req, "dsend: the rename step sent to the far bridge");
                 } else {
-                    tracing::debug!(id, "dsend: the rename request sent again");
+                    tracing::debug!(request = ?req, "dsend: the rename step sent again");
                 }
-                if let Err(e) = f.far.rename(id, name) {
-                    tracing::warn!("dsend: the rename request: {e}");
+                let sent = match req {
+                    far::Request::Plan { id, name } => f.far.plan(id, name),
+                    far::Request::Rename { id, name, reroute } => f.far.rename(id, name, reroute),
+                };
+                if let Err(e) = sent {
+                    tracing::warn!("dsend: the rename step: {e}");
                 }
             }
-            far::Follow::Answered(r) if r.ok => {
-                tracing::info!(id = r.id, name = %r.name, reason = r.reason.as_deref().unwrap_or("-"), "dsend: the far bridge renamed this sender's Dante device");
+            far::Follow::Planned(p) => {
+                tracing::info!(id = p.id, ok = p.ok, name = %p.name, receivers = ?p.receivers, reason = p.reason.as_deref().unwrap_or("-"), "dsend: the far bridge answered the rename plan");
             }
-            far::Follow::Answered(r) => {
+            far::Follow::Renamed(r) if r.ok => {
+                tracing::info!(id = r.id, name = %r.name, rerouted = ?r.rerouted, reason = r.reason.as_deref().unwrap_or("-"), "dsend: the far bridge renamed this sender's Dante device");
+            }
+            far::Follow::Renamed(r) => {
                 tracing::warn!(id = r.id, name = %r.name, reason = r.reason.as_deref().unwrap_or("-"), "dsend: the far bridge refused the rename");
             }
-            far::Follow::GaveUp { id, name, sends } => {
-                tracing::warn!(id, name = %name, sends, "dsend: the rename given up: {}", dstack_far::rename::NO_ANSWER);
+            far::Follow::GaveUp { req, sends } => {
+                tracing::warn!(request = ?req, sends, "dsend: the rename step given up: {}", dstack_far::rename::NO_ANSWER);
             }
         }
     }
@@ -447,7 +456,8 @@ impl Session {
             dante_name: f.dante_name.as_deref(),
             outputs: &s.names,
             current: Some(self.current),
-            rename: f.renamer.shown(),
+            rename_plan: f.renamer.plan(),
+            rename: f.renamer.rename(),
         })
     }
 }

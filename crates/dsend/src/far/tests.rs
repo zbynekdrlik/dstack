@@ -128,6 +128,7 @@ fn view<'a>() -> FarView<'a> {
         dante_name: Some("nb-bridge"),
         outputs: OUTPUTS,
         current: Some(0),
+        rename_plan: None,
         rename: None,
     }
 }
@@ -251,6 +252,7 @@ fn the_status_json_carries_every_field() {
             "unix_ms": 1_765_000_000_123u64,
             "dante_name": "nb-bridge",
             "picker": { "outputs": [], "output": 0 },
+            "rename_plan": null,
             "rename": null,
         })
     );
@@ -311,20 +313,23 @@ fn dsend_writes_every_key_dtray_s_fixture_holds() {
     };
     assert_eq!(keys(&fixture), keys(&ours));
     assert_eq!(fixture["version"], ours["version"]);
-    // The objects inside too (dstack #543): `picker`, and `rename` as dsend
-    // writes it once a request was made.
+    // The objects inside too (dstack #543): `picker`, and `rename_plan` and
+    // `rename` as dsend writes them once a request was made.
     assert_eq!(keys(&fixture["picker"]), keys(&ours["picker"]));
-    let asked = RenameShown {
+    let asked = StepShown {
         id: 7,
         asked: "nb-choir".into(),
-        state: RenameState::Sending,
+        reroute: true,
+        state: StepState::Sending,
     };
-    let renamed: serde_json::Value = serde_json::from_str(&status_json(&FarView {
+    let steps: serde_json::Value = serde_json::from_str(&status_json(&FarView {
+        rename_plan: Some(&asked),
         rename: Some(&asked),
         ..view()
     }))
     .unwrap();
-    assert_eq!(keys(&fixture["rename"]), keys(&renamed["rename"]));
+    assert_eq!(keys(&fixture["rename_plan"]), keys(&steps["rename_plan"]));
+    assert_eq!(keys(&fixture["rename"]), keys(&steps["rename"]));
 }
 
 #[test]
@@ -658,150 +663,4 @@ fn a_far_place_s_wait_names_the_far_stream() {
         place_words(&Place::Iface("Tailscale".into())),
         "the interface the far stream is sent from"
     );
-}
-
-/// dstack #543: dtray's rename request sits beside the status, as its
-/// pick (`dtray` writes it there, dsend takes it at its next wake).
-#[test]
-fn the_rename_file_sits_beside_the_state_file() {
-    assert_eq!(
-        rename_path(Path::new("/s/dstack/dsend/nb-dsend.toml")),
-        PathBuf::from("/s/dstack/dsend/nb-dsend.far.rename")
-    );
-}
-
-#[test]
-fn a_rename_request_is_rename_an_id_and_one_name() {
-    let req = |id: u32, name: &str| RenameRequest {
-        id,
-        name: name.to_string(),
-    };
-    assert_eq!(rename_of("rename 7 choir"), Ok(req(7, "choir")));
-    assert_eq!(rename_of("rename 7 choir\r\n"), Ok(req(7, "choir")));
-    assert_eq!(rename_of("rename 4294967295 x"), Ok(req(u32::MAX, "x")));
-    for bad in [
-        "",
-        "rename",
-        "rename 7",
-        "rename choir",
-        "rename x choir",
-        "rename -1 choir",
-        "rename 4294967296 choir",
-        "rename 7 a b",
-        "output 7 choir",
-    ] {
-        assert!(rename_of(bad).is_err(), "{bad:?}");
-    }
-    // The error names the words (the log's line).
-    assert!(
-        rename_of("rename x choir")
-            .unwrap_err()
-            .contains("rename x choir")
-    );
-}
-
-#[test]
-fn a_name_that_is_no_dante_device_name_is_refused_before_a_send() {
-    assert_eq!(name_refusal("choir-2"), None);
-    assert_eq!(name_refusal(&"a".repeat(31)), None);
-    for bad in ["-a", "a-", "a_b", "ž", &"a".repeat(32)] {
-        assert_eq!(
-            name_refusal(bad),
-            Some(dstack_far::rename::NOT_A_NAME),
-            "{bad:?}"
-        );
-    }
-}
-
-#[test]
-fn a_rename_s_answer_is_renamed_or_refused_with_why() {
-    let renamed = RenameResult {
-        id: 7,
-        ok: true,
-        name: "choir".into(),
-        reason: Some("moved 2 receivers".into()),
-    };
-    assert_eq!(
-        RenameShown::answered(7, "choir", &renamed),
-        RenameShown {
-            id: 7,
-            asked: "choir".into(),
-            state: RenameState::Renamed {
-                name: "choir".into()
-            },
-        }
-    );
-    let refused = RenameResult::refused(8, "nb-bridge", "taken");
-    assert_eq!(
-        RenameShown::answered(8, "band", &refused).state,
-        RenameState::Refused {
-            name: Some("nb-bridge".into()),
-            reason: "taken".into()
-        }
-    );
-    // A refusal with no name and no reason (a host's bare `false`).
-    let bare = RenameResult {
-        id: 9,
-        ok: false,
-        name: String::new(),
-        reason: None,
-    };
-    assert_eq!(
-        RenameShown::answered(9, "band", &bare).state,
-        RenameState::Refused {
-            name: None,
-            reason: "refused by the bridge".into()
-        }
-    );
-}
-
-#[test]
-fn a_rename_shows_its_state_in_the_status() {
-    let shown = |state| RenameShown {
-        id: 7,
-        asked: "choir".into(),
-        state,
-    };
-    assert_eq!(
-        shown(RenameState::Sending).json(),
-        serde_json::json!({"id": 7, "asked": "choir", "state": "sending", "name": null, "reason": null})
-    );
-    assert_eq!(
-        shown(RenameState::Renamed {
-            name: "choir".into()
-        })
-        .json(),
-        serde_json::json!({"id": 7, "asked": "choir", "state": "renamed", "name": "choir", "reason": null})
-    );
-    assert_eq!(
-        shown(RenameState::Refused {
-            name: Some("nb-bridge".into()),
-            reason: "taken".into()
-        })
-        .json(),
-        serde_json::json!({"id": 7, "asked": "choir", "state": "refused", "name": "nb-bridge", "reason": "taken"})
-    );
-    assert_eq!(
-        shown(RenameState::Refused {
-            name: None,
-            reason: "taken".into()
-        })
-        .json(),
-        serde_json::json!({"id": 7, "asked": "choir", "state": "refused", "name": null, "reason": "taken"})
-    );
-    assert_eq!(
-        shown(RenameState::NoAnswer).json(),
-        serde_json::json!({"id": 7, "asked": "choir", "state": "no answer", "name": null, "reason": dstack_far::rename::NO_ANSWER})
-    );
-    // In the far status: null before the first request, then the object.
-    let none: serde_json::Value = serde_json::from_str(&status_json(&view())).unwrap();
-    assert_eq!(none["rename"], serde_json::Value::Null);
-    assert!(none.as_object().unwrap().contains_key("rename"));
-    let r = shown(RenameState::Sending);
-    let with: serde_json::Value = serde_json::from_str(&status_json(&FarView {
-        rename: Some(&r),
-        ..view()
-    }))
-    .unwrap();
-    assert_eq!(with["rename"], r.json());
 }

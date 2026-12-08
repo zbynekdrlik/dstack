@@ -347,56 +347,67 @@ fn the_bridge_s_name_is_kept_and_no_nack() {
     assert_eq!(p.stats().dante_name().as_deref(), Some("renamed"));
 }
 
-/// dstack #543: the sender keeps its bridge's answer to a rename request,
-/// and only its bridge's; it is no NACK.
+/// dstack #543: the sender keeps its bridge's answers to a plan and a
+/// rename, and only its bridge's; they are no NACK; a new request forgets
+/// them.
 #[test]
-fn the_bridge_s_rename_answer_is_kept_and_no_nack() {
+fn the_bridge_s_rename_answers_are_kept_and_no_nack() {
     let mut p = Packets::new(7, 96_000, 32);
     let bridge: SocketAddr = "10.0.0.1:5000".parse().unwrap();
     let other: SocketAddr = "10.0.0.2:5000".parse().unwrap();
-    let mut answered = Vec::new();
-    wire::write_renamed(&mut answered, 4, false, "nb-bridge", Some("taken"));
+    let rx = vec!["rx-a".to_string()];
+    let mut planned = Vec::new();
+    wire::write_planned(&mut planned, 4, true, "nb-bridge", Some("why"), &rx);
     let mut sent = 0;
-    assert!(!answer(&mut p, &answered, other, bridge, |_| sent += 1));
-    assert_eq!(p.stats().rename_result(), None, "another address's");
-    assert!(!answer(&mut p, &answered, bridge, bridge, |_| sent += 1));
+    assert!(!answer(&mut p, &planned, other, bridge, |_| sent += 1));
+    assert_eq!(p.stats().plan_result(), None, "another address's");
+    assert!(!answer(&mut p, &planned, bridge, bridge, |_| sent += 1));
     assert_eq!(
-        p.stats().rename_result(),
-        Some(RenameResult {
+        p.stats().plan_result(),
+        Some(PlanResult {
             id: 4,
-            ok: false,
+            ok: true,
             name: "nb-bridge".into(),
-            reason: Some("taken".into()),
+            receivers: rx.clone(),
+            reason: Some("why".into()),
         })
     );
-    // The newest wins.
-    wire::write_renamed(&mut answered, 5, true, "choir", None);
-    answer(&mut p, &answered, bridge, bridge, |_| sent += 1);
+    assert_eq!(p.stats().rename_result(), None, "a plan is no rename");
+    let mut renamed = Vec::new();
+    wire::write_renamed(&mut renamed, 5, true, "choir", None, &rx);
+    answer(&mut p, &renamed, bridge, bridge, |_| sent += 1);
     assert_eq!(
         p.stats().rename_result(),
         Some(RenameResult {
             id: 5,
             ok: true,
             name: "choir".into(),
+            rerouted: rx.clone(),
             reason: None,
         })
     );
+    assert_eq!(p.stats().plan_result().map(|r| r.id), Some(4));
     assert_eq!(sent, 0);
     assert_eq!(p.stats().nacks.load(Ordering::Relaxed), 0);
     // A request (which only a bridge reads) is nothing to a sender.
     let mut ask = Vec::new();
-    wire::write_rename(&mut ask, 6, "band");
+    wire::write_rename(&mut ask, 6, "band", false);
     assert!(!answer(&mut p, &ask, bridge, bridge, |_| sent += 1));
     assert_eq!(p.stats().rename_result().map(|r| r.id), Some(5));
-    // A new request forgets it; the next answer is kept again.
+    // A new request forgets both; the next answers are kept again.
     p.stats().forget_rename();
-    assert_eq!(p.stats().rename_result(), None);
-    answer(&mut p, &answered, bridge, bridge, |_| sent += 1);
+    assert_eq!(
+        (p.stats().plan_result(), p.stats().rename_result()),
+        (None, None)
+    );
+    answer(&mut p, &renamed, bridge, bridge, |_| sent += 1);
+    answer(&mut p, &planned, bridge, bridge, |_| sent += 1);
     assert_eq!(p.stats().rename_result().map(|r| r.id), Some(5));
+    assert_eq!(p.stats().plan_result().map(|r| r.id), Some(4));
 }
 
 #[test]
-fn a_sender_s_rename_request_goes_to_its_bridge_on_the_wire() {
+fn a_sender_s_rename_steps_go_to_its_bridge_on_the_wire() {
     let bridge = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
     bridge
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -404,20 +415,30 @@ fn a_sender_s_rename_request_goes_to_its_bridge_on_the_wire() {
     let to = bridge.local_addr().unwrap();
     let mut s = Sender::new(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0), to, 48_000).unwrap();
     let from = s.local_addr().unwrap();
-    s.rename(11, "choir");
     let mut buf = [0u8; 2048];
+    s.plan(11, "choir");
     let (n, src) = bridge.recv_from(&mut buf).unwrap();
     assert_eq!(src, from);
     assert_eq!(
         wire::parse(&buf[..n]),
-        Ok(Packet::Rename {
+        Ok(Packet::Plan {
             id: 11,
             name: "choir"
         })
     );
+    s.rename(11, "choir", true);
+    let (n, _) = bridge.recv_from(&mut buf).unwrap();
+    assert_eq!(
+        wire::parse(&buf[..n]),
+        Ok(Packet::Rename {
+            id: 11,
+            name: "choir",
+            reroute: true
+        })
+    );
     // Its answer is kept once the sender reads.
     let mut answered = Vec::new();
-    wire::write_renamed(&mut answered, 11, true, "choir", None);
+    wire::write_renamed(&mut answered, 11, true, "choir", None, &[]);
     bridge.send_to(&answered, from).unwrap();
     let end = std::time::Instant::now() + Duration::from_secs(5);
     while s.stats().rename_result().is_none() && std::time::Instant::now() < end {
