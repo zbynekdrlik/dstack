@@ -107,7 +107,11 @@ impl Asks {
             let mut kept = false;
             for old in &self.asks[..self.len] {
                 if overlap((start, end), (old.start, old.end)) {
-                    ask.next = if kept { ask.next.min(old.next) } else { old.next };
+                    ask.next = if kept {
+                        ask.next.min(old.next)
+                    } else {
+                        old.next
+                    };
                     ask.asked |= old.asked;
                     kept = true;
                 }

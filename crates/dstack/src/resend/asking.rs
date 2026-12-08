@@ -273,7 +273,9 @@ impl Asking {
         }
         let e = &self.entries[head % QUEUE];
         let meta = e.meta.load(Ordering::Relaxed);
-        let len = ((meta & 0xffff) as usize).min(MAX_RESENT_PACKET).min(out.len());
+        let len = ((meta & 0xffff) as usize)
+            .min(MAX_RESENT_PACKET)
+            .min(out.len());
         for (chunk, word) in out[..len].chunks_mut(8).zip(&e.words) {
             let w = word.load(Ordering::Relaxed).to_le_bytes();
             chunk.copy_from_slice(&w[..chunk.len()]);

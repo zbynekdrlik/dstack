@@ -45,6 +45,12 @@ pub(super) struct Lane {
     /// without a kernel stamp. `None` before one, after a flow change, and
     /// after a read that left datagrams or failed.
     pub(super) read_at: Option<(u64, u64)>,
+    /// The asks of the open holes while the flow's resend link is live
+    /// (dstack #524, [`crate::resend::asks`]).
+    pub(super) asks: crate::resend::asks::Asks,
+    /// The frames of the flow's last placed packet (0: none yet): a NACK
+    /// counts its holes' packets by it.
+    pub(super) fpp: u16,
 }
 
 impl Lane {
@@ -59,6 +65,8 @@ impl Lane {
             restart: false,
             holes: Holes::default(),
             read_at: None,
+            asks: crate::resend::asks::Asks::default(),
+            fpp: 0,
         }
     }
 }

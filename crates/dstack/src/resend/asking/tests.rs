@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use super::*;
 
 fn bytes(n: usize, seed: u8) -> Vec<u8> {
-    (0..n).map(|k| (k as u8).wrapping_mul(31).wrapping_add(seed)).collect()
+    (0..n)
+        .map(|k| (k as u8).wrapping_mul(31).wrapping_add(seed))
+        .collect()
 }
 
 #[test]

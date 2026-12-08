@@ -81,7 +81,11 @@ fn a_hole_over_two_asks_where_the_later_is_due_first() {
     let mut one = [(0, 0); 1];
     assert_eq!(a.due(5000 + GRACE, RETRY, FPP, &mut one).ranges, 1);
     a.follow(&[(1000, 1096)], 5000 + GRACE + 1, GRACE, 0);
-    assert_eq!(due(&mut a, 5000 + GRACE + 1).1.ranges, 1, "the earliest next");
+    assert_eq!(
+        due(&mut a, 5000 + GRACE + 1).1.ranges,
+        1,
+        "the earliest next"
+    );
 }
 
 #[test]
