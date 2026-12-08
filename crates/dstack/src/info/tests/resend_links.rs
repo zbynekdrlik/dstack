@@ -115,7 +115,13 @@ fn a_state_page_of_every_count_walks_and_reads_back() {
                 h.get("after"),
                 h.get("started_unix_ms")
             ),
-            (u64::from(n), 0x1112_1314, 0x2122_2324, 0x3132_3334, 0x0102_0304_0506)
+            (
+                u64::from(n),
+                0x1112_1314,
+                0x2122_2324,
+                0x3132_3334,
+                0x0102_0304_0506
+            )
         );
         assert_eq!(
             (
@@ -186,16 +192,29 @@ fn a_state_writes_one_page_eight_links_and_no_target_as_zeros() {
     let body = state_body(&s);
     assert_eq!(body.len(), MAX_BODY);
     let read = parse_state(&body).unwrap();
-    assert_eq!((read.slots.len(), read.links.len(), read.links_total), (PAGE, 8, 10));
-    assert_eq!((read.slots[0].target, read.ability), (None, Ability::NoEndpoint));
+    assert_eq!(
+        (read.slots.len(), read.links.len(), read.links_total),
+        (PAGE, 8, 10)
+    );
+    assert_eq!(
+        (read.slots[0].target, read.ability),
+        (None, Ability::NoEndpoint)
+    );
     let w = walk::state(&packet(STATE_REPLY_OPCODE, &body)).unwrap();
     assert_eq!(
-        (w.entries[0].get("target_ip"), w.entries[0].get("target_port")),
+        (
+            w.entries[0].get("target_ip"),
+            w.entries[0].get("target_port")
+        ),
         (0, 0)
     );
     assert_eq!(w.head.get("ability"), 2);
     // The longest reply goes through the share relay.
-    assert!(HEADER_LEN + MAX_BODY + share::ADDRESSED_LEN <= RECV_BUFFER);
+    assert_eq!(
+        HEADER_LEN + MAX_BODY + share::ADDRESSED_LEN,
+        1383,
+        "under the relay's 1500"
+    );
     assert_eq!(MAX_BODY, 288 + 8 * 132);
 }
 
@@ -207,11 +226,20 @@ fn the_state_reader_refuses_what_no_version_writes() {
         x[o] = b;
         parse_state(&x)
     };
-    assert_eq!(parse_state(&good[..HEAD_LEN - 1]), Err(ResendLinksError::Length(HEAD_LEN - 1)));
-    assert_eq!(parse_state(&good[..good.len() - 1]), Err(ResendLinksError::Length(good.len() - 1)));
+    assert_eq!(
+        parse_state(&good[..HEAD_LEN - 1]),
+        Err(ResendLinksError::Length(HEAD_LEN - 1))
+    );
+    assert_eq!(
+        parse_state(&good[..good.len() - 1]),
+        Err(ResendLinksError::Length(good.len() - 1))
+    );
     let mut longer = good.clone();
     longer.push(0);
-    assert_eq!(parse_state(&longer), Err(ResendLinksError::Length(good.len() + 1)));
+    assert_eq!(
+        parse_state(&longer),
+        Err(ResendLinksError::Length(good.len() + 1))
+    );
     assert_eq!(at(1, 2), Err(ResendLinksError::Version(2)));
     assert_eq!(at(3, 9), Err(ResendLinksError::Count(9)));
     for (o, what) in [
@@ -308,7 +336,12 @@ fn a_switch_request_and_its_reply_read_by_their_bytes() {
     );
     // Our writer writes the walker's bytes.
     assert_eq!(
-        switch_body(0x0102_0304, true, &Name::new("Stream-Obs"), &Name::new("dsg"))[..],
+        switch_body(
+            0x0102_0304,
+            true,
+            &Name::new("Stream-Obs"),
+            &Name::new("dsg")
+        )[..],
         walk::switch_request(0x0102_0304, 1, "Stream-Obs", "dsg")[..]
     );
     assert_eq!(
@@ -366,7 +399,10 @@ fn a_switch_request_and_its_reply_read_by_their_bytes() {
         x[o] = b;
         parse_switched(&x)
     };
-    assert_eq!(parse_switched(&body[..SWITCHED_LEN - 1]), Err(ResendLinksError::Length(SWITCHED_LEN - 1)));
+    assert_eq!(
+        parse_switched(&body[..SWITCHED_LEN - 1]),
+        Err(ResendLinksError::Length(SWITCHED_LEN - 1))
+    );
     assert_eq!(at(1, 2), Err(ResendLinksError::Version(2)));
     assert_eq!(
         at(2, 7),
@@ -420,7 +456,10 @@ fn the_requests_are_known_by_their_opcodes_and_their_words() {
     let d = state_ask(0x0a0b_0c0d, 0x0102_0304);
     assert_eq!((after_of(&d), tag_of(&d)), (0x0a0b_0c0d, 0x0102_0304));
     assert_eq!((after_of(&d[..35]), tag_of(&d[..39])), (0, 0));
-    assert_eq!((after_of(&d[..36]), tag_of(&d[..40])), (0x0a0b_0c0d, 0x0102_0304));
+    assert_eq!(
+        (after_of(&d[..36]), tag_of(&d[..40])),
+        (0x0a0b_0c0d, 0x0102_0304)
+    );
     assert_eq!(SWITCH_LEN, 0x48);
 }
 
@@ -443,10 +482,15 @@ fn only_the_unicast_path_answers_each_within_its_own_bound() {
             })
             .expect("within the bound");
         let w = walk::state(&reply).unwrap();
-        assert_eq!((w.head.get("sequence"), w.head.get("tag")), (u64::from(k), u64::from(40 + k)));
+        assert_eq!(
+            (w.head.get("sequence"), w.head.get("tag")),
+            (u64::from(k), u64::from(40 + k))
+        );
     }
     assert_eq!(
-        mc.resend_state_within(&mut limit, now, &state_ask(0, 0), || panic!("not read past the bound")),
+        mc.resend_state_within(&mut limit, now, &state_ask(0, 0), || panic!(
+            "not read past the bound"
+        )),
         None
     );
     assert_eq!(read_count, limit::PER_SPAN);
@@ -464,12 +508,19 @@ fn only_the_unicast_path_answers_each_within_its_own_bound() {
         })
     };
     for k in 1..=limit::PER_SPAN as u32 {
-        let reply = mc.resend_switch_within(&mut limit, now, &ask, switched).unwrap();
+        let reply = mc
+            .resend_switch_within(&mut limit, now, &ask, switched)
+            .unwrap();
         let (_, w) = walk::switched(&reply).unwrap();
-        assert_eq!((w.get("sequence"), w.get("tag"), w.get("on")), (u64::from(k), 5, 1));
+        assert_eq!(
+            (w.get("sequence"), w.get("tag"), w.get("on")),
+            (u64::from(k), 5, 1)
+        );
     }
     assert_eq!(
-        mc.resend_switch_within(&mut limit, now, &ask, |_| panic!("no switch past the bound")),
+        mc.resend_switch_within(&mut limit, now, &ask, |_| panic!(
+            "no switch past the bound"
+        )),
         None
     );
     // Neither answers the other's request or another device's.
@@ -479,11 +530,19 @@ fn only_the_unicast_path_answers_each_within_its_own_bound() {
         None
     );
     assert_eq!(
-        mc.resend_switch_within(&mut fresh, now, &state_ask(0, 0), |_| panic!("not a switch")),
+        mc.resend_switch_within(&mut fresh, now, &state_ask(0, 0), |_| panic!(
+            "not a switch"
+        )),
         None
     );
-    assert_eq!(mc.resend_switch_within(&mut fresh, now, &ask, |_| None), None);
-    assert_eq!(mc.resend_state_within(&mut fresh, now, &state_ask(0, 0), || None), None);
+    assert_eq!(
+        mc.resend_switch_within(&mut fresh, now, &ask, |_| None),
+        None
+    );
+    assert_eq!(
+        mc.resend_state_within(&mut fresh, now, &state_ask(0, 0), || None),
+        None
+    );
     // A switch that does not read is not answered and switches nothing.
     let short = &ask[..ask.len() - 1];
     assert_eq!(
@@ -497,10 +556,15 @@ fn the_state_read_answers_the_page_past_the_asker_s_slot() {
     let mut mc = InfoBuilder::new(identity());
     let mut limit = Limit::default();
     let reply = mc
-        .resend_state_within(&mut limit, Instant::now(), &state_ask(8, 3), || Some(full(11)))
+        .resend_state_within(&mut limit, Instant::now(), &state_ask(8, 3), || {
+            Some(full(11))
+        })
         .unwrap();
     let w = walk::state(&reply).unwrap();
-    assert_eq!((w.head.get("count"), w.head.get("more"), w.head.get("after")), (3, 0, 8));
+    assert_eq!(
+        (w.head.get("count"), w.head.get("more"), w.head.get("after")),
+        (3, 0, 8)
+    );
     assert_eq!(w.entries[0].get("slot"), 9);
 }
 
@@ -529,13 +593,22 @@ fn both_replies_go_through_the_share_relay_and_nothing_else_of_their_opcode() {
     start[1] = 0xfe;
     let mut bad = switched.clone();
     bad[HEADER_LEN + 2] = 9;
-    for p in [&state[..state.len() - 1], &lies[..], &start[..], &bad[..], &switched[..40]] {
+    for p in [
+        &state[..state.len() - 1],
+        &lies[..],
+        &start[..],
+        &bad[..],
+        &switched[..40],
+    ] {
         assert!(!share::is_resend_reply(p) && !share::is_direct_reply(p));
     }
     // The manager relays both requests with their asker.
     let peer: SocketAddr = "127.0.0.9:4000".parse().unwrap();
     for d in [state_ask(0, 0), switch_ask(1, 1, "a", "b")] {
-        assert_eq!(server::relay_of(&d, peer), share::Msg::Ask(v4(peer), d.clone()));
+        assert_eq!(
+            server::relay_of(&d, peer),
+            share::Msg::Ask(v4(peer), d.clone())
+        );
     }
 }
 
@@ -585,7 +658,10 @@ impl Beat for Linked {
 #[test]
 fn a_beat_has_no_resend_links_by_default() {
     assert_eq!(NoClock.resend_state(), None);
-    assert_eq!(NoClock.resend_switch(&parse_switch(&switch_ask(1, 1, "a", "b")).unwrap(), None), None);
+    assert_eq!(
+        NoClock.resend_switch(&parse_switch(&switch_ask(1, 1, "a", "b")).unwrap(), None),
+        None
+    );
 }
 
 /// The server answers the state and the switch to the asker alone, and
@@ -632,7 +708,11 @@ async fn the_server_answers_the_links_to_the_asker_alone() {
     assert_eq!((w.get("tag"), w.get("outcome"), w.get("linked")), (5, 0, 1));
     let got = beat.switched.lock().unwrap().clone();
     assert_eq!(got.len(), 1, "another device's switch is not ours");
-    assert_eq!(got[0].1, Some(v4(asker.local_addr().unwrap())), "the asker named");
+    assert_eq!(
+        got[0].1,
+        Some(v4(asker.local_addr().unwrap())),
+        "the asker named"
+    );
     assert!(
         tokio::time::timeout(Duration::from_millis(200), info_rx.recv_from(&mut buf))
             .await
@@ -732,8 +812,15 @@ async fn the_client_reads_every_page_and_switches_a_link() {
         let state = client::resend_state(&s, ip, id, BOUND);
         let other = client::resend_state(&s, ip, [7; 8], Duration::from_millis(300));
         let on = client::resend_switch(&s, ip, Some(id), "Test-Device", "DSG", true, BOUND);
-        let not_ours =
-            client::resend_switch(&s, ip, Some(id), "nobody", "dsg", true, Duration::from_millis(300));
+        let not_ours = client::resend_switch(
+            &s,
+            ip,
+            Some(id),
+            "nobody",
+            "dsg",
+            true,
+            Duration::from_millis(300),
+        );
         (state, other, on, not_ours)
     })
     .await
@@ -742,7 +829,12 @@ async fn the_client_reads_every_page_and_switches_a_link() {
     let mut want = full(19);
     want.sequence = 3;
     assert_eq!(
-        (state.slots.len(), state.more, state.links_total, state.links.len()),
+        (
+            state.slots.len(),
+            state.more,
+            state.links_total,
+            state.links.len()
+        ),
         (19, false, 3, 3)
     );
     assert_eq!(state.slots, want.slots);

@@ -22,11 +22,12 @@
 use std::io;
 use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use super::client::State;
 use super::history::dest_word;
 use super::wire::MAX_RESENT_PACKET;
+use super::wire::Status;
 use crate::media::rx::MAX_FLOWS;
 
 /// The resent packets the queue holds at once: about 20 ms of a 96 kHz
@@ -155,6 +156,9 @@ pub struct Asking {
     /// and its end (module doc, [`Asking::leased`]).
     lease_for: [AtomicU64; MAX_FLOWS],
     leases: [AtomicU64; MAX_FLOWS],
+    /// Each slot's link as the endpoint's client sees it
+    /// ([`state_code`]).
+    states: [AtomicU8; MAX_FLOWS],
     socket: OnceLock<UdpSocket>,
     entries: Box<[Entry]>,
     /// Packets popped (the writer's).
@@ -187,6 +191,7 @@ impl Asking {
             targets: std::array::from_fn(|_| AtomicU64::new(0)),
             lease_for: std::array::from_fn(|_| AtomicU64::new(0)),
             leases: std::array::from_fn(|_| AtomicU64::new(0)),
+            states: std::array::from_fn(|_| AtomicU8::new(0)),
             socket: OnceLock::new(),
             entries: (0..QUEUE)
                 .map(|_| Entry {
@@ -252,20 +257,22 @@ impl Asking {
     /// yet), for the info port's state read. A slot past [`MAX_FLOWS`] is
     /// ignored.
     pub fn set_state(&self, slot: usize, state: Option<State>) {
-        let _ = (slot, state);
+        if let Some(s) = self.states.get(slot) {
+            s.store(state_code(state), Ordering::Relaxed);
+        }
     }
 
     /// Slot `slot`'s link as the endpoint last set it.
     pub fn state(&self, slot: usize) -> Option<State> {
-        let _ = slot;
-        None
+        state_of_code(self.states.get(slot)?.load(Ordering::Relaxed))
     }
 
     /// The end of slot `slot`'s lease as last set (the RX clock, ns; 0:
     /// none), whatever target granted it: read it with [`Asking::leased`].
     pub fn lease_until(&self, slot: usize) -> u64 {
-        let _ = slot;
-        0
+        self.leases
+            .get(slot)
+            .map_or(0, |l| l.load(Ordering::Acquire))
     }
 
     /// The endpoint's socket (once): the writer's NACKs leave from it.
@@ -338,6 +345,32 @@ impl Asking {
         }
         self.head.store(head.wrapping_add(1), Ordering::Release);
         Some(((meta >> 16) as usize, from, len))
+    }
+}
+
+/// A client state as a byte ([`Asking::set_state`]): 0 none, 1 asking, 2
+/// granted, 3 and 4 refused no flow and too wide, 5 silent.
+pub fn state_code(state: Option<State>) -> u8 {
+    match state {
+        None | Some(State::Refused(Status::Granted)) => 0,
+        Some(State::Asking) => 1,
+        Some(State::Granted) => 2,
+        Some(State::Refused(Status::NoFlow)) => 3,
+        Some(State::Refused(Status::TooWide)) => 4,
+        Some(State::Silent) => 5,
+    }
+}
+
+/// The client state of byte `b` ([`state_code`]); `None` for 0 and past
+/// the table.
+pub fn state_of_code(b: u8) -> Option<State> {
+    match b {
+        1 => Some(State::Asking),
+        2 => Some(State::Granted),
+        3 => Some(State::Refused(Status::NoFlow)),
+        4 => Some(State::Refused(Status::TooWide)),
+        5 => Some(State::Silent),
+        _ => None,
     }
 }
 

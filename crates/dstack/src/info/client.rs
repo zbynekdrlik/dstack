@@ -431,8 +431,21 @@ pub fn request(seq: u16, from: [u8; 8], ask: Ask) -> Vec<u8> {
         }
     }
     out.resize(HEADER_LEN + body, 0);
-    if let Ask::SubChanges { after, tag } = ask {
-        out[HEADER_LEN..].copy_from_slice(&[after.to_be_bytes(), tag.to_be_bytes()].concat());
+    match ask {
+        Ask::SubChanges { after, tag } | Ask::ResendState { after, tag } => {
+            out[HEADER_LEN..].copy_from_slice(&[after.to_be_bytes(), tag.to_be_bytes()].concat());
+        }
+        Ask::ResendSwitch {
+            tag,
+            on,
+            receiver,
+            source,
+        } => {
+            out[HEADER_LEN..].copy_from_slice(&super::resend_links::switch_body(
+                tag, on, &receiver, &source,
+            ));
+        }
+        _ => {}
     }
     out
 }
@@ -991,73 +1004,8 @@ pub fn sub_changes(
     }
 }
 
-/// The pages one [`resend_state`] asks for at most: every flow slot's,
-/// and one page more for slots listed while it reads. A literal, tied to
-/// the slots below.
-pub const MAX_RESEND_PAGES: usize = 5;
-const _: () = assert!(
-    MAX_RESEND_PAGES == crate::media::rx::MAX_FLOWS.div_ceil(super::resend_links::PAGE) + 1
-);
-
-/// The resend links of the dstack device at `device` with the device id
-/// `id` (several devices can share one address, each with its own links):
-/// its links and every listed slot's state, target, lease and counters
-/// ([`super::resend_links`]'s tables), asked from `sock`
-/// ([`unicast_socket`]) page after page until a page says no more, at most
-/// [`MAX_RESEND_PAGES`], each page with a tag of its own (a late reply to
-/// an earlier ask is skipped), all within `wait`. The head is the last
-/// page's; `more` is false. dcontroller polls it every few seconds per
-/// device with a link, and diffs the counts of two reads.
-///
-/// [`InfoError::Timeout`] from a device that is no dstack device or runs a
-/// dstack older than v0.6.267, from a device whose address's 8700 is held
-/// by such an older dstack app on the same PC, or none within `wait`;
-/// [`InfoError::Malformed`] for a reply that is no version 1 body
-/// ([`super::resend_links::parse_state`] says why), or pages from two
-/// starts of the device.
-pub fn resend_state(
-    sock: &UdpSocket,
-    device: Ipv4Addr,
-    id: [u8; 8],
-    wait: Duration,
-) -> Result<super::resend_links::ResendState, InfoError> {
-    let _ = (sock, device, id);
-    std::thread::sleep(wait);
-    Err(InfoError::Timeout {
-        ask: Ask::ResendState { after: 0, tag: 0 },
-    })
-}
-
-/// Switches the resend link of the dstack device `receiver` (any case) at
-/// `device` (with the device id `id`, when given) from the device `source`
-/// (any case) on or off, asked from `sock` ([`unicast_socket`]) and resent
-/// every [`RESEND`] for up to `wait` (a switch is idempotent: a resent one
-/// reads `unchanged`); the reply's `outcome` says what it came to
-/// ([`super::resend_links`]). Read the state again before showing it.
-///
-/// [`InfoError::Timeout`] from a device of another name, a device that is
-/// no dstack device or older than v0.6.267, or none within `wait`;
-/// [`InfoError::Malformed`] for a reply that is no version 1 body.
-pub fn resend_switch(
-    sock: &UdpSocket,
-    device: Ipv4Addr,
-    id: Option<[u8; 8]>,
-    receiver: &str,
-    source: &str,
-    on: bool,
-    wait: Duration,
-) -> Result<super::resend_links::Switched, InfoError> {
-    let _ = (sock, device, id);
-    std::thread::sleep(wait);
-    Err(InfoError::Timeout {
-        ask: Ask::ResendSwitch {
-            tag: 0,
-            on,
-            receiver: super::resend_links::Name::new(receiver),
-            source: super::resend_links::Name::new(source),
-        },
-    })
-}
+mod resend;
+pub use resend::{MAX_RESEND_PAGES, resend_state, resend_switch};
 
 #[cfg(test)]
 mod tests;

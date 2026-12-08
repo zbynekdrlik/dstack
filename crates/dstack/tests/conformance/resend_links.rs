@@ -211,7 +211,7 @@ fn tiled(covered: &[bool], what: &str) -> Result<(), String> {
 
 /// The header: the start code, its length field the datagram's, `opcode`;
 /// the device id and the body.
-fn header<'a>(datagram: &'a [u8], opcode: [u8; 8]) -> Result<([u8; 8], &'a [u8]), String> {
+fn header(datagram: &[u8], opcode: [u8; 8]) -> Result<([u8; 8], &[u8]), String> {
     if datagram.len() < HEADER {
         return Err("shorter than the header".to_string());
     }
@@ -237,7 +237,11 @@ pub fn state(datagram: &[u8]) -> Result<State, String> {
     }
     let mut covered = vec![false; HEAD];
     let mut f = fields(body, &HEAD_FIELDS, &mut covered)?;
-    f.extend(fields(body, &[("links_total", LINKS_TOTAL.0, LINKS_TOTAL.1)], &mut covered)?);
+    f.extend(fields(
+        body,
+        &[("links_total", LINKS_TOTAL.0, LINKS_TOTAL.1)],
+        &mut covered,
+    )?);
     let mut head = Walked {
         fields: f,
         names: Vec::new(),
@@ -278,7 +282,11 @@ pub fn state(datagram: &[u8]) -> Result<State, String> {
             names: vec![source],
         };
         if !(1..=32).contains(&w.get("slot")) || w.get("state") > 7 {
-            return Err(format!("entry {k}: slot {} state {}", w.get("slot"), w.get("state")));
+            return Err(format!(
+                "entry {k}: slot {} state {}",
+                w.get("slot"),
+                w.get("state")
+            ));
         }
         entries.push(w);
     }

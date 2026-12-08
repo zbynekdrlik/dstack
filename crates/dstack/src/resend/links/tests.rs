@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use super::*;
 use crate::daemon::media::tests::device_at;
-use crate::resend::asking::AskStats;
 use crate::info::sub_changes::Name;
+use crate::resend::asking::AskStats;
 
 fn ask(on: u8, source: Option<&str>) -> SwitchAsk {
     SwitchAsk {
@@ -145,10 +145,7 @@ fn a_slot_s_state_follows_the_table() {
         slot_state(false, true, true, Some(State::Granted)),
         SlotState::Off
     );
-    assert_eq!(
-        slot_state(true, true, false, None),
-        SlotState::Multicast
-    );
+    assert_eq!(slot_state(true, true, false, None), SlotState::Multicast);
     assert_eq!(slot_state(true, false, false, None), SlotState::NoDstack);
     assert_eq!(
         slot_state(true, false, false, Some(State::Granted)),
@@ -233,9 +230,15 @@ fn a_switch_is_saved_then_handed_to_the_manager_and_moves_no_latency() {
         );
     });
     assert!(log.contains("a link switched over the info port"), "{log}");
-    assert!(log.contains("127.0.0.9:40000") && log.contains("stream-snd"), "{log}");
+    assert!(
+        log.contains("127.0.0.9:40000") && log.contains("stream-snd"),
+        "{log}"
+    );
     assert!(log.contains("from=off") && log.contains("to=on"), "{log}");
-    assert_eq!(device.lock().unwrap().state.resend_from, names(&["stream-snd"]));
+    assert_eq!(
+        device.lock().unwrap().state.resend_from,
+        names(&["stream-snd"])
+    );
     assert!(file_of(&device).contains("resend_from = [\"stream-snd\"]"));
     assert!(manager.lock().unwrap().resend_from("stream-snd"));
     assert_eq!(device.lock().unwrap().cfg.latency_ns, latency);
@@ -243,14 +246,28 @@ fn a_switch_is_saved_then_handed_to_the_manager_and_moves_no_latency() {
 
     // Asked again (a resend of the request): unchanged, nothing written.
     std::fs::remove_file(device.lock().unwrap().cfg.state_file.clone()).unwrap();
-    let again = switch(&links, &device, &manager, &ask(1, Some("STREAM-SND")), asker()).unwrap();
+    let again = switch(
+        &links,
+        &device,
+        &manager,
+        &ask(1, Some("STREAM-SND")),
+        asker(),
+    )
+    .unwrap();
     assert_eq!(
         (again.outcome, again.linked, again.links_total),
         (Outcome::Unchanged, true, 1)
     );
     assert_eq!(file_of(&device), "", "an unchanged link writes no file");
 
-    let off = switch(&links, &device, &manager, &ask(0, Some("stream-snd")), asker()).unwrap();
+    let off = switch(
+        &links,
+        &device,
+        &manager,
+        &ask(0, Some("stream-snd")),
+        asker(),
+    )
+    .unwrap();
     assert_eq!(
         (off.outcome, off.linked, off.links_total),
         (Outcome::Done, false, 0)
@@ -284,7 +301,14 @@ fn a_switch_that_cannot_be_saved_is_undone_and_refused() {
     let (device, manager, links) = rig(dir.path());
     device.lock().unwrap().cfg.state_file = dir.path().join("gone").join("state.toml");
     let log = crate::test_log::capture_at(tracing::Level::INFO, || {
-        let s = switch(&links, &device, &manager, &ask(1, Some("stream-snd")), asker()).unwrap();
+        let s = switch(
+            &links,
+            &device,
+            &manager,
+            &ask(1, Some("stream-snd")),
+            asker(),
+        )
+        .unwrap();
         assert_eq!(
             (s.outcome, s.linked, s.links_total),
             (Outcome::NotSaved, false, 0)
@@ -301,16 +325,29 @@ fn a_refused_switch_changes_nothing_and_says_why() {
     let (device, manager, _) = rig(dir.path());
     let low = Links::new(TimingProfile::LowLatency, 1);
     let log = crate::test_log::capture_warnings(|| {
-        let s = switch(&low, &device, &manager, &ask(1, Some("stream-snd")), asker()).unwrap();
+        let s = switch(
+            &low,
+            &device,
+            &manager,
+            &ask(1, Some("stream-snd")),
+            asker(),
+        )
+        .unwrap();
         assert_eq!(
             (s.outcome, s.linked, s.source),
             (Outcome::LowLatency, false, Name::new("stream-snd"))
         );
     });
-    assert!(log.contains("refused") && log.contains("LowLatency"), "{log}");
+    assert!(
+        log.contains("refused") && log.contains("LowLatency"),
+        "{log}"
+    );
     assert_eq!(file_of(&device), "", "nothing written");
     let bad = switch(&low, &device, &manager, &ask(1, None), asker()).unwrap();
-    assert_eq!((bad.outcome, bad.source), (Outcome::BadRequest, Name::new("")));
+    assert_eq!(
+        (bad.outcome, bad.source),
+        (Outcome::BadRequest, Name::new(""))
+    );
 }
 
 /// A resolver with the peer's TX 1 at 10.0.0.11 that serves resends at
@@ -319,17 +356,19 @@ struct Peer;
 
 impl crate::subscribe::resolve::Resolver for Peer {
     fn lookup(&self, tx_device: &str, _: &str) -> Option<crate::subscribe::resolve::Advertised> {
-        tx_device.eq_ignore_ascii_case("peer-device").then_some(crate::subscribe::resolve::Advertised {
-            control: SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 11), 4455),
-            tx_channel_id: 1,
-            nchan: 4,
-            bits: 24,
-            rate: 96_000,
-            dbcp1: 0x1102,
-            fpp_min: 4,
-            fpp_max: 16,
-            latency_ns: 2_000_000,
-        })
+        tx_device.eq_ignore_ascii_case("peer-device").then_some(
+            crate::subscribe::resolve::Advertised {
+                control: SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 11), 4455),
+                tx_channel_id: 1,
+                nchan: 4,
+                bits: 24,
+                rate: 96_000,
+                dbcp1: 0x1102,
+                fpp_min: 4,
+                fpp_max: 16,
+                latency_ns: 2_000_000,
+            },
+        )
     }
 
     fn resend_port(&self, _: &str, _: Ipv4Addr) -> Option<u16> {
@@ -376,7 +415,10 @@ fn the_state_lists_each_linked_slot_and_each_slot_with_counts() {
     }
     let m = media.manager.lock().unwrap();
     let s = state_of(&links, &m, &media.rx);
-    assert_eq!(s.links, vec![Name::new("b-other"), Name::new("peer-device")]);
+    assert_eq!(
+        s.links,
+        vec![Name::new("b-other"), Name::new("peer-device")]
+    );
     assert_eq!(s.links_total, 2);
     assert_eq!(s.slots.len(), 2, "{s:?}");
     let first = &s.slots[0];

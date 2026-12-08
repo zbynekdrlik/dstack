@@ -15,12 +15,12 @@
 //! device whose resend endpoint does not ask ([`Ability::NoEndpoint`]).
 
 use std::net::SocketAddrV4;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use tracing::{debug, error, info, warn};
 
-use super::asking::AskCounts;
+use super::asking::{AskCounts, Asking};
 use super::client::State;
 use super::wire::Status;
 use crate::device::{Device, TimingProfile};
@@ -249,31 +249,136 @@ pub enum Decision {
 /// The switch `ask` on a device that can do `ability`, whose state names
 /// the links `stored` (any case).
 pub fn decide(ability: Ability, stored: &[String], ask: &SwitchAsk) -> Decision {
-    let _ = (ability, stored, ask);
-    Decision::Keep(Outcome::Unchanged)
+    let source = ask.source.filter(|s| !s.as_str().is_empty());
+    let on = match ask.on {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    };
+    let (Some(source), Some(on)) = (source, on) else {
+        return Decision::Keep(Outcome::BadRequest);
+    };
+    match ability {
+        Ability::Asks => {}
+        Ability::LowLatency => return Decision::Keep(Outcome::LowLatency),
+        Ability::NoEndpoint => return Decision::Keep(Outcome::NoEndpoint),
+    }
+    let name = source.as_str().to_ascii_lowercase();
+    let mut links: Vec<String> = stored.iter().map(|n| n.to_ascii_lowercase()).collect();
+    links.sort();
+    links.dedup();
+    if links.contains(&name) == on {
+        return Decision::Keep(Outcome::Unchanged);
+    }
+    if on {
+        if links.len() >= MAX_LINKS {
+            return Decision::Keep(Outcome::TooMany);
+        }
+        links.push(name);
+        links.sort();
+    } else {
+        links.retain(|n| *n != name);
+    }
+    Decision::Change(links)
 }
 
 /// Where a slot's link stands: `linked` (its flow's source is), its flow
 /// `multicast`, a `target` found (the first check), and the endpoint's
-/// `client` state of it.
+/// `client` state of it (read only with a target: the endpoint's state of
+/// a target gone is not the slot's).
 pub fn slot_state(linked: bool, multicast: bool, target: bool, client: Option<State>) -> SlotState {
-    let _ = (linked, multicast, target, client);
-    SlotState::Off
+    if !linked {
+        return SlotState::Off;
+    }
+    if multicast {
+        return SlotState::Multicast;
+    }
+    if !target {
+        return SlotState::NoDstack;
+    }
+    match client {
+        Some(State::Granted) => SlotState::Granted,
+        Some(State::Refused(Status::NoFlow)) => SlotState::NoFlow,
+        Some(State::Refused(Status::TooWide)) => SlotState::TooWide,
+        Some(State::Silent) => SlotState::Silent,
+        Some(State::Asking | State::Refused(Status::Granted)) | None => SlotState::Asking,
+    }
+}
+
+/// The time left of slot `slot`'s lease at `now` (the RX clock, ns), ms:
+/// 0 unless a lease of the slot's own target lives.
+fn lease_left_ms(asking: &Asking, slot: usize, now: u64) -> u32 {
+    if asking.leased(slot, now).is_none() {
+        return 0;
+    }
+    let ms = asking.lease_until(slot).saturating_sub(now) / 1_000_000;
+    u32::try_from(ms).unwrap_or(u32::MAX)
 }
 
 /// The device's links and each listed slot's state, target, lease and
 /// counts (the state read, all slots, `sequence` 0): a slot is listed
 /// when its flow's source is linked or its counts are not all 0.
 pub fn state_of(links: &Links, manager: &Manager, rx: &RxShared) -> ResendState {
-    let _ = (links, manager, rx, MAX_FLOWS);
-    ResendState::default()
+    let on = manager.resend_links();
+    let asking = rx.asking();
+    let now = rx.now_ns();
+    let mut slots = Vec::new();
+    for slot in 0..MAX_FLOWS {
+        let flow = manager.flow(slot);
+        let linked = flow
+            .as_ref()
+            .is_some_and(|f| manager.resend_from(&f.device));
+        let counts = asking.map_or_else(AskCounts::default, |a| a.counts(slot));
+        if !linked && counts.is_zero() {
+            continue;
+        }
+        let target = manager.resend_target(slot);
+        let multicast = flow.as_ref().is_some_and(|f| f.group.is_some());
+        slots.push(SlotEntry {
+            slot: u8::try_from(slot + 1).unwrap_or(u8::MAX),
+            state: slot_state(
+                linked,
+                multicast,
+                target.is_some(),
+                asking.and_then(|a| a.state(slot)),
+            ),
+            target,
+            lease_left_ms: asking.map_or(0, |a| lease_left_ms(a, slot, now)),
+            source: flow
+                .as_ref()
+                .map_or(Name::new(""), |f| Name::new(&f.device)),
+            counts,
+        });
+    }
+    ResendState {
+        started_unix_ms: links.started_unix_ms(),
+        ability: links.ability(),
+        serves: links.serves(),
+        resend_port: links.port(),
+        links: on.iter().map(|n| Name::new(n)).collect(),
+        links_total: u16::try_from(on.len()).unwrap_or(u16::MAX),
+        slots,
+        ..ResendState::default()
+    }
+}
+
+/// A link's state in a log line.
+fn word(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+/// Whether `links` holds `source` (any case).
+fn holds(links: &[String], source: Option<&str>) -> bool {
+    source.is_some_and(|s| links.iter().any(|n| n.eq_ignore_ascii_case(s)))
 }
 
 /// The switch `ask` from `asker` on the device in `device`, whose manager
 /// is `manager`: `None` (no reply) when it names another device. A change
 /// is saved to the state file before it is answered (a failed save is
 /// undone: [`Outcome::NotSaved`]) and then handed to the manager, which
-/// checks the flows at its next tick. Every switch is logged.
+/// checks the flows at its next tick. Every switch is logged: a change
+/// and an unchanged link at INFO, a refusal at WARN, a failed save at
+/// ERROR, each with the asker, the receiver, the source and on/off.
 pub fn switch(
     links: &Links,
     device: &Mutex<Device>,
@@ -281,8 +386,88 @@ pub fn switch(
     ask: &SwitchAsk,
     asker: Option<SocketAddrV4>,
 ) -> Option<Switched> {
-    let _ = (links, device, manager, ask, asker);
-    None
+    let mut d = device.lock().unwrap_or_else(PoisonError::into_inner);
+    if !ask.receiver.as_str().eq_ignore_ascii_case(&d.state.name) {
+        debug!(
+            receiver = %ask.receiver,
+            "resend: a link switch for another device on this address, not ours (dstack #524)"
+        );
+        return None;
+    }
+    let asker = asker.map_or_else(|| "-".to_string(), |a| a.to_string());
+    let source = ask.source.map(|s| s.as_str().to_ascii_lowercase());
+    let was = holds(&d.state.resend_from, source.as_deref());
+    let outcome = match decide(links.ability(), &d.state.resend_from, ask) {
+        Decision::Keep(o) => o,
+        Decision::Change(new) => {
+            let before = std::mem::replace(&mut d.state.resend_from, new);
+            match d.state.save(&d.cfg.state_file) {
+                Ok(()) => {
+                    manager
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .set_resend_from(&d.state.resend_from);
+                    Outcome::Done
+                }
+                Err(e) => {
+                    error!(
+                        error = %e,
+                        asker = %asker,
+                        receiver = %d.state.name,
+                        source = source.as_deref().unwrap_or("-"),
+                        "resend: a link switch could not be saved to the state file: undone and \
+                         refused (dstack #524)"
+                    );
+                    d.state.resend_from = before;
+                    Outcome::NotSaved
+                }
+            }
+        }
+    };
+    let now = holds(&d.state.resend_from, source.as_deref());
+    let named = source.as_deref().unwrap_or("-");
+    match outcome {
+        Outcome::Done => info!(
+            asker = %asker,
+            receiver = %d.state.name,
+            source = named,
+            from = %word(was),
+            to = %word(now),
+            links = ?d.state.resend_from,
+            "resend: a link switched over the info port; its flows are checked at the next \
+             manager tick, no latency moves (dstack #524)"
+        ),
+        Outcome::Unchanged => info!(
+            asker = %asker,
+            receiver = %d.state.name,
+            source = named,
+            state = %word(now),
+            "resend: a link switch over the info port changed nothing, the link already was so \
+             (dstack #524)"
+        ),
+        Outcome::NotSaved => {}
+        refused => warn!(
+            asker = %asker,
+            receiver = %d.state.name,
+            source = named,
+            on = ask.on,
+            outcome = ?refused,
+            "resend: a link switch over the info port refused (dstack #524)"
+        ),
+    }
+    let source = match outcome {
+        Outcome::BadRequest => Name::new(""),
+        _ => Name::new(source.as_deref().unwrap_or("")),
+    };
+    Some(Switched {
+        outcome,
+        on: ask.on,
+        sequence: 0,
+        tag: ask.tag,
+        linked: now,
+        links_total: u16::try_from(d.state.resend_from.len()).unwrap_or(u16::MAX),
+        source,
+    })
 }
 
 #[cfg(test)]

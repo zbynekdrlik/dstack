@@ -67,6 +67,7 @@ use crate::subscribe::{Action, Answer, FlowId, Manager};
 pub mod app;
 mod resend;
 
+use crate::resend::links::Links;
 use resend::{resend_links, start_resend};
 
 pub use app::AppStatus;
@@ -127,12 +128,13 @@ pub struct Media {
     pub who: Arc<crate::arc::who::Record>,
     /// The leg's NIC load the status shows (dstack #425).
     pub leg_load: crate::host::leg_load::Shown,
-    /// A resend link is on (dstack #524, the state's `resend_from` on the
-    /// `normal` profile): the resend endpoint asks as well as serves.
-    asks_resends: bool,
+    /// A resend link is on at the start (dstack #524, the state's
+    /// `resend_from` on the `normal` profile): the resend endpoint starts
+    /// even when the device serves none, to ask from its port.
+    linked_at_start: bool,
     /// What the device can do with its resend links over the info port
     /// (dstack #524): its ability, its endpoint, its start.
-    pub resend_links: Arc<crate::resend::links::Links>,
+    pub resend_links: Arc<Links>,
 }
 
 /// One RX channel's state ([`Media::rx_channels`]).
@@ -229,11 +231,8 @@ impl Media {
             bridge: Arc::default(),
             who: Arc::default(),
             leg_load: crate::host::leg_load::Shown::default(),
-            asks_resends: !resend_from.is_empty(),
-            resend_links: Arc::new(crate::resend::links::Links::new(
-                cfg.timing,
-                crate::resend::links::unix_ms_now(),
-            )),
+            linked_at_start: !resend_from.is_empty(),
+            resend_links: Arc::new(Links::new(cfg.timing, crate::resend::links::unix_ms_now())),
         })
     }
 
@@ -543,7 +542,7 @@ impl Media {
             Ok(rx) => Ok(Threads {
                 tx,
                 rx,
-                resend: start_resend(&self.tx, self.asks_resends.then_some(&self.rx)),
+                resend: start_resend(&self.tx, &self.rx, self.linked_at_start, &self.resend_links),
             }),
             Err(e) => {
                 self.tx.stop();

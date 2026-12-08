@@ -10,14 +10,19 @@ use tracing::{info, warn};
 use crate::media::rx::RxShared;
 use crate::media::tx::TxShared;
 
-/// The resend server of `tx`'s device (dstack #524) as its config says:
-/// `None` when it serves none (logged with why) or its port cannot be
-/// bound (a WARN: the device runs on, its flows unchanged, and a receiver
-/// that asks reads it as not supported). Glue: the decision is
-/// [`crate::device::ports::resend_serving`].
+/// The resend endpoint of `tx`'s device (dstack #524) as its config says,
+/// asking for `rx`'s links on the `normal` profile (a link switched on at
+/// run time is asked by it, [`crate::resend::links`]): `None` when
+/// it serves none and no link was on at the start (`linked`; logged with
+/// why), or its port cannot be bound (a WARN: the device runs on, its
+/// flows unchanged, and a receiver that asks reads it as not supported).
+/// A started endpoint is noted in `links` (its port, whether it serves and
+/// asks). Glue: the decision is [`crate::device::ports::resend_serving`].
 pub(super) fn start_resend(
     tx: &Arc<TxShared>,
-    asks: Option<&Arc<RxShared>>,
+    rx: &Arc<RxShared>,
+    linked: bool,
+    links: &crate::resend::links::Links,
 ) -> Option<crate::resend::ResendServer> {
     let cfg = &tx.cfg;
     let serving = crate::device::ports::resend_serving(
@@ -30,9 +35,9 @@ pub(super) fn start_resend(
         info!(why, "resend server: off (dstack #524)");
     }
     // dstack #524: a receiver with a link on asks from the same port.
-    let port = match (serving, asks) {
+    let port = match (serving, linked) {
         (Ok(port), _) => port,
-        (Err(_), Some(_)) => {
+        (Err(_), true) => {
             let Some(port) = crate::device::ports::resend_port(cfg.resend_port, cfg.arc_port)
             else {
                 warn!(
@@ -43,7 +48,7 @@ pub(super) fn start_resend(
             };
             port
         }
-        (Err(_), None) => return None,
+        (Err(_), false) => return None,
     };
     let serve = serving.is_ok();
     if serve && !crate::device::ports::resend_port_found(cfg.resend_port, cfg.arc_port) {
@@ -53,9 +58,13 @@ pub(super) fn start_resend(
              ARC record: no dstack receiver finds it (dstack #524)"
         );
     }
-    let rx = asks.map(Arc::clone);
+    let asking = cfg.timing == crate::device::TimingProfile::Normal;
+    let rx = asking.then(|| Arc::clone(rx));
     match crate::resend::ResendServer::start_with(Arc::clone(tx), rx, tx.ip(), port, serve) {
-        Ok(server) => Some(server),
+        Ok(server) => {
+            links.set_endpoint(server.port(), serve, asking);
+            Some(server)
+        }
         Err(error) => {
             warn!(
                 port,

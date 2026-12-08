@@ -225,14 +225,26 @@ pub fn is_sub_changes_reply(packet: &[u8]) -> bool {
 /// dstack #524): the info start code, its length field the datagram's,
 /// a state or switch reply opcode, and a body that reads as one.
 pub fn is_resend_reply(packet: &[u8]) -> bool {
-    let _ = packet;
-    false
+    use super::resend_links as r;
+    let Some((head, body)) = packet.split_first_chunk::<{ super::HEADER_LEN }>() else {
+        return false;
+    };
+    let framed = head[0..2] == super::START_INFO.to_be_bytes()
+        && usize::from(u16::from_be_bytes([head[2], head[3]])) == packet.len();
+    let opcode = &head[24..32];
+    framed
+        && (opcode == r::STATE_REPLY_OPCODE && r::parse_state(body).is_ok()
+            || opcode == r::SWITCH_REPLY_OPCODE && r::parse_switched(body).is_ok())
 }
 
 /// Whether `packet` is a reply a member may hand to one asker
-/// ([`Msg::SendTo`]): a bridge, a clock or a subscription-changes reply.
+/// ([`Msg::SendTo`]): a bridge, a clock, a subscription-changes or a
+/// resend-links reply.
 pub fn is_direct_reply(packet: &[u8]) -> bool {
-    is_bridge_reply(packet) || is_clock_reply(packet) || is_sub_changes_reply(packet)
+    is_bridge_reply(packet)
+        || is_clock_reply(packet)
+        || is_sub_changes_reply(packet)
+        || is_resend_reply(packet)
 }
 
 /// The manager's members, by their loopback address.

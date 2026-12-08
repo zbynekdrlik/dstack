@@ -40,6 +40,8 @@
 //! | `07 xx d5 b1 00 00 00 00` | `07 2a d5 b0 00 00 00 00` | dstack's own: a bridge device's figures, 192 bytes ([`bridge`], dstack #391, version 2 since #419), UNICAST to the asker, only from a device that holds them |
 //! | `07 xx d5 b3 00 00 00 00` | `07 2a d5 b2 00 00 00 00` | dstack's own: the device's clock figures, 66 bytes ([`clock_figures`], dstack #429), UNICAST to the asker |
 //! | `07 xx d5 b5 00 00 00 00` | `07 2a d5 b4 00 00 00 00` | dstack's own: who changed the device's RX subscriptions, a page of its record ([`sub_changes`], dstack #533), UNICAST to the asker |
+//! | `07 xx d5 b7 00 00 00 00` | `07 2a d5 b6 00 00 00 00` | dstack's own: the device's resend links, each slot's state and counters, a page by slot ([`resend_links`], dstack #524), UNICAST to the asker |
+//! | `07 xx d5 b9 00 00 00 00` | `07 2a d5 b8 00 00 00 00` | dstack's own: one resend link switched on or off by the device it names ([`resend_links`], dstack #524), UNICAST to the asker |
 //!
 //! Any other opcode gets no reply and is logged by its opcode; a datagram
 //! shorter than the header is dropped. As inferno, neither the start code
@@ -718,6 +720,12 @@ pub struct InfoBuilder {
     /// The subscription-changes replies sent
     /// ([`InfoBuilder::sub_changes_within`]), as `bridge_replies`.
     sub_changes_replies: u32,
+    /// The resend-links state replies sent
+    /// ([`InfoBuilder::resend_state_within`]), as `bridge_replies`.
+    resend_replies: u32,
+    /// The resend switch replies sent
+    /// ([`InfoBuilder::resend_switch_within`]), as `bridge_replies`.
+    switch_replies: u32,
 }
 
 impl InfoBuilder {
@@ -730,6 +738,8 @@ impl InfoBuilder {
             bridge_replies: 0,
             clock_replies: 0,
             sub_changes_replies: 0,
+            resend_replies: 0,
+            switch_replies: 0,
         }
     }
 

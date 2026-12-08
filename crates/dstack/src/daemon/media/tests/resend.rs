@@ -225,13 +225,19 @@ async fn a_serving_normal_device_takes_a_link_switched_at_run_time() {
     let s = beat
         .resend_switch(&switch_ask(1, "Program-Sender"), None)
         .expect("our name");
-    assert_eq!((s.outcome, s.linked, s.links_total), (Outcome::Done, true, 1));
+    assert_eq!(
+        (s.outcome, s.linked, s.links_total),
+        (Outcome::Done, true, 1)
+    );
     assert!(media.manager.lock().unwrap().resend_from("program-sender"));
     let after = beat.resend_state().unwrap();
     assert_eq!(after.links_total, 1);
     assert_eq!(after.links[0].as_str(), "program-sender");
     let saved = std::fs::read_to_string(dir.path().join("state.toml")).unwrap();
-    assert!(saved.contains("resend_from = [\"program-sender\"]"), "{saved}");
+    assert!(
+        saved.contains("resend_from = [\"program-sender\"]"),
+        "{saved}"
+    );
     assert_eq!(media.manager.lock().unwrap().latency_ns(), latency);
     assert!(threads.stop(&media, THREADS_WAIT).await);
 }
@@ -245,8 +251,16 @@ async fn a_device_whose_endpoint_does_not_ask_refuses_a_switch() {
     use crate::info::Beat;
     use crate::resend::links::{Ability, Outcome};
     for (timing, serve, ability) in [
-        (crate::device::TimingProfile::Normal, false, Ability::NoEndpoint),
-        (crate::device::TimingProfile::LowLatency, true, Ability::LowLatency),
+        (
+            crate::device::TimingProfile::Normal,
+            false,
+            Ability::NoEndpoint,
+        ),
+        (
+            crate::device::TimingProfile::LowLatency,
+            true,
+            Ability::LowLatency,
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut device = device_with(dir.path(), serve, free_port());
@@ -255,7 +269,12 @@ async fn a_device_whose_endpoint_does_not_ask_refuses_a_switch() {
         let threads = media.spawn_threads().unwrap();
         assert_eq!(media.resend_links.ability(), ability);
         assert_eq!(media.resend_links.serves(), serve);
-        assert!(media.beat().resend_switch(&switch_ask(1, "x"), None).is_none());
+        assert!(
+            media
+                .beat()
+                .resend_switch(&switch_ask(1, "x"), None)
+                .is_none()
+        );
         let beat = crate::info::Sources {
             device: Some(Arc::new(std::sync::Mutex::new(device))),
             ..media.beat()

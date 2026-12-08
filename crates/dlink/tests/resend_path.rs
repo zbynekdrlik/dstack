@@ -201,7 +201,10 @@ fn run(how: Linking) -> Run {
             "{s:?}"
         );
         let saved = std::fs::read_to_string(&state).unwrap();
-        assert!(saved.contains(&format!("resend_from = [\"{TX}\"]")), "{saved}");
+        assert!(
+            saved.contains(&format!("resend_from = [\"{TX}\"]")),
+            "{saved}"
+        );
     }
     // With the link on, wait for its lease (a HELLO answered Granted).
     let lived =

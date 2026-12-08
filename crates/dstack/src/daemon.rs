@@ -775,7 +775,12 @@ pub async fn serve<R: Registry>(
         sockets.info,
         InfoBuilder::new(identity),
         multicast,
-        Arc::new(media.beat()),
+        // The resend links' switch saves to the device's state file (dstack
+        // #524).
+        Arc::new(info::Sources {
+            device: Some(Arc::clone(&shared)),
+            ..media.beat()
+        }),
         rx_changes,
         Arc::clone(&requests),
     );
