@@ -142,16 +142,34 @@ pub fn wait_for_route(
     wait_until(&ROUTE, route, sleep, None)
 }
 
-/// The default route's address from a UDP socket's `connect` and
-/// `local_addr` (`connected`): `None` while there is no route (the
-/// network unreachable or still down, the host unreachable, no address to
-/// send from) or no address given yet (0.0.0.0); an IPv6 address and any
-/// other error are refused.
-pub(crate) fn route_answer(connected: io::Result<SocketAddr>) -> Result<Option<Ipv4Addr>, String> {
+/// [`wait_for_route`] for another route's address, logged as `what` ("the
+/// address the PC sends to the far bridge from": dsend's far mode, #543,
+/// whose bind follows the route to the bridge, not the default route).
+pub fn wait_for_route_as(
+    what: &'static str,
+    route: impl FnMut() -> Result<Option<Ipv4Addr>, String>,
+    sleep: impl FnMut(Duration),
+) -> Result<Ipv4Addr, String> {
+    let words = Waited {
+        what,
+        comes: ROUTE.comes,
+    };
+    wait_until(&words, route, sleep, None)
+}
+
+/// A route's address (`route` names it: "the default route") from a UDP
+/// socket's `connect` and `local_addr` (`connected`): `None` while there
+/// is no route (the network unreachable or still down, the host
+/// unreachable, no address to send from) or no address given yet
+/// (0.0.0.0); an IPv6 address and any other error are refused.
+pub(crate) fn route_answer(
+    route: &str,
+    connected: io::Result<SocketAddr>,
+) -> Result<Option<Ipv4Addr>, String> {
     match connected {
         Ok(SocketAddr::V4(a)) if a.ip().is_unspecified() => Ok(None),
         Ok(SocketAddr::V4(a)) => Ok(Some(*a.ip())),
-        Ok(other) => Err(format!("no IPv4 address on the default route ({other})")),
+        Ok(other) => Err(format!("no IPv4 address on {route} ({other})")),
         Err(e)
             if matches!(
                 e.kind(),
@@ -163,7 +181,7 @@ pub(crate) fn route_answer(connected: io::Result<SocketAddr>) -> Result<Option<I
         {
             Ok(None)
         }
-        Err(e) => Err(format!("the default route: {e}")),
+        Err(e) => Err(format!("{route}: {e}")),
     }
 }
 

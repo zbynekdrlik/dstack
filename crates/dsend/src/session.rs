@@ -362,7 +362,8 @@ fn start_far_on(
             IpAddr::V4(found.ip)
         }
         None => {
-            let ip = dstack::daemon::wait_for_route(
+            let ip = dstack::daemon::wait_for_route_as(
+                "the address the PC sends to the far bridge from",
                 || far::route_for(to),
                 |d| {
                     waiting("the route to the bridge");

@@ -477,7 +477,7 @@ fn the_log_line_reads_the_second_the_status_was_written_with() {
     assert_eq!(s.tick(counts(30)), Counts::default());
 }
 
-/// #543 (zbynek-nb, 8.12.2026): the far stream goes from the address the
+/// #543 (a far notebook, 8.12.2026): the far stream goes from the address the
 /// OS sends to the BRIDGE from, not the default route's: a bridge reached
 /// over another interface (Tailscale) refuses the default route's address.
 /// Loopback is routed through `lo`, never the default route.

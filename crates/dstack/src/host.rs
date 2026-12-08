@@ -171,7 +171,10 @@ pub fn interfaces() -> std::io::Result<Vec<IfAddr>> {
 /// UDP socket connected to a TEST-NET-1 address picks the route and sends
 /// nothing. An IPv6 route and a socket that cannot be opened are errors.
 pub fn default_route() -> Result<Option<Ipv4Addr>, String> {
-    route_to(SocketAddr::from((Ipv4Addr::new(192, 0, 2, 1), 9)))
+    route_named(
+        "the default route",
+        SocketAddr::from((Ipv4Addr::new(192, 0, 2, 1), 9)),
+    )
 }
 
 /// The address the box sends to `dest` from, looked up once, as
@@ -180,9 +183,14 @@ pub fn default_route() -> Result<Option<Ipv4Addr>, String> {
 /// VPN): a UDP socket connected to `dest` picks the route and sends
 /// nothing. `None` while there is no route to it.
 pub fn route_to(dest: SocketAddr) -> Result<Option<Ipv4Addr>, String> {
+    route_named(&format!("the route to {dest}"), dest)
+}
+
+/// [`route_to`] with its errors naming the route `route`.
+fn route_named(route: &str, dest: SocketAddr) -> Result<Option<Ipv4Addr>, String> {
     let probe = std::net::UdpSocket::bind("0.0.0.0:0")
-        .map_err(|e| format!("the route's probe socket: {e}"))?;
-    daemon::route_answer(probe.connect(dest).and_then(|()| probe.local_addr()))
+        .map_err(|e| format!("{route}'s probe socket: {e}"))?;
+    daemon::route_answer(route, probe.connect(dest).and_then(|()| probe.local_addr()))
 }
 
 /// What the info server says about the interface, from its files: the MAC

@@ -248,7 +248,7 @@ mod tests {
         assert!(NONE.starts_with("no audio output device found"));
     }
 
-    /// #543 (zbynek-nb, 8.12.2026): with no output marked default (cpal
+    /// #543 (a far notebook, 8.12.2026): with no output marked default (cpal
     /// 0.18's WASAPI equality never matched the default handle), a start
     /// with no name took nothing and exited. It takes the first listed
     /// output (cpal lists active endpoints only) and says so.

@@ -298,9 +298,12 @@ fn a_default_route_there_is_taken_and_an_error_ends_the_wait() {
 #[test]
 fn a_route_answer_is_the_address_not_yet_or_an_error() {
     let v4 = |ip: Ipv4Addr| Ok(SocketAddr::V4(SocketAddrV4::new(ip, 40_000)));
-    assert_eq!(route_answer(v4(IP)), Ok(Some(IP)));
+    assert_eq!(route_answer("the default route", v4(IP)), Ok(Some(IP)));
     // An address not given yet, and no route yet: not there.
-    assert_eq!(route_answer(v4(Ipv4Addr::UNSPECIFIED)), Ok(None));
+    assert_eq!(
+        route_answer("the default route", v4(Ipv4Addr::UNSPECIFIED)),
+        Ok(None)
+    );
     for kind in [
         io::ErrorKind::NetworkUnreachable,
         io::ErrorKind::HostUnreachable,
@@ -309,15 +312,48 @@ fn a_route_answer_is_the_address_not_yet_or_an_error() {
         io::ErrorKind::NetworkDown,
     ] {
         assert_eq!(
-            route_answer(Err(io::Error::from(kind))),
+            route_answer("the default route", Err(io::Error::from(kind))),
             Ok(None),
             "{kind:?}"
         );
     }
     // Any other error, and an IPv6 address, fail at once.
-    let e = route_answer(Err(io::Error::other("no socket"))).unwrap_err();
+    let e = route_answer("the default route", Err(io::Error::other("no socket"))).unwrap_err();
     assert_eq!(e, "the default route: no socket");
     let v6 = SocketAddr::new(std::net::Ipv6Addr::LOCALHOST.into(), 9);
-    let e = route_answer(Ok(v6)).unwrap_err();
+    let e = route_answer("the default route", Ok(v6)).unwrap_err();
     assert!(e.starts_with("no IPv4 address on the default route"), "{e}");
+}
+
+/// dstack #543: a route other than the default one names itself in its
+/// errors and in the wait's lines (dsend's far bind waits for the route to
+/// the bridge).
+#[test]
+fn another_route_is_named_in_its_errors_and_its_wait() {
+    let e = route_answer("the route to 192.0.2.7:4791", Err(io::Error::other("x"))).unwrap_err();
+    assert_eq!(e, "the route to 192.0.2.7:4791: x");
+    let v6 = SocketAddr::new(std::net::Ipv6Addr::LOCALHOST.into(), 9);
+    let e = route_answer("the route to b", Ok(v6)).unwrap_err();
+    assert!(e.starts_with("no IPv4 address on the route to b ("), "{e}");
+    let mut answers = vec![Ok(None), Ok(Some(IP))].into_iter();
+    let log = capture_at(tracing::Level::INFO, || {
+        let got = wait_for_route_as(
+            "the address the PC sends to the far bridge from",
+            || answers.next().expect("looked up again after it came"),
+            |_| {},
+        );
+        assert_eq!(got, Ok(IP));
+    });
+    assert!(
+        log.contains(
+            "waiting for the address the PC sends to the far bridge from to appear \
+             (looked up every second, no time limit)"
+        ),
+        "{log}"
+    );
+    assert!(
+        log.contains("the address the PC sends to the far bridge from is there now"),
+        "{log}"
+    );
+    assert!(!log.contains("default route"), "{log}");
 }
