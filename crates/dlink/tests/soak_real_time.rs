@@ -28,7 +28,7 @@
 //! as a dlink start sets it (dstack #567): on Windows the pump at
 //! THREAD_PRIORITY_HIGHEST (in MMCSS where it raises the thread), waiting
 //! on the high-resolution timer.
-//! Before v0.6.270 the case ran the default low-latency profile, whose
+//! Before v0.6.267 the case ran the default low-latency profile, whose
 //! pump on Windows spins every wait whole and yields its CPU each turn.
 //! windows-2025 failed the case three times in 6.-8.12.2026 with the app's
 //! thread not run for about one 15.6 ms clock tick between its depth read
