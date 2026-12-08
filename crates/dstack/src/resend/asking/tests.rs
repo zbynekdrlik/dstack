@@ -117,7 +117,7 @@ fn a_target_and_a_lease_are_read_back() {
     assert_eq!(a.target(MAX_FLOWS), None);
     a.set_target(MAX_FLOWS, Some(to));
     a.set_lease(MAX_FLOWS, Some(to), 100);
-    assert!(!a.live(MAX_FLOWS, 0));
+    assert!(a.leased(MAX_FLOWS, 0).is_none());
 }
 
 #[test]
@@ -125,27 +125,27 @@ fn a_lease_lives_only_for_the_target_that_granted_it() {
     let a = Asking::new();
     let (one, two) = (src(1), src(2));
     a.set_target(4, Some(one));
-    assert!(!a.live(4, 0), "no lease yet");
+    assert!(a.leased(4, 0).is_none(), "no lease yet");
     a.set_lease(4, Some(one), 100);
-    assert!(a.live(4, 99) && !a.live(4, 100));
+    assert!(a.leased(4, 99).is_some() && a.leased(4, 100).is_none());
     // The control side moved the slot to another source: the lease of the
     // first never counts for it, until the second grants its own.
     a.set_target(4, Some(two));
-    assert!(!a.live(4, 0), "another source");
+    assert!(a.leased(4, 0).is_none(), "another source");
     a.set_lease(4, Some(two), 0);
-    assert!(!a.live(4, 0), "not granted yet");
+    assert!(a.leased(4, 0).is_none(), "not granted yet");
     a.set_lease(4, Some(two), 50);
-    assert!(a.live(4, 49));
+    assert!(a.leased(4, 49).is_some());
     // Back to the first: its old lease does not come back with it.
     a.set_target(4, Some(one));
-    assert!(!a.live(4, 0));
+    assert!(a.leased(4, 0).is_none());
     // A lease of no target never lives, even for a target of no address.
     let zero = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
     a.set_target(5, Some(zero));
     a.set_lease(5, None, 100);
-    assert!(!a.live(5, 0));
+    assert!(a.leased(5, 0).is_none());
     a.set_lease(5, Some(zero), 100);
-    assert!(a.live(5, 0));
+    assert!(a.leased(5, 0).is_some());
 }
 
 #[test]

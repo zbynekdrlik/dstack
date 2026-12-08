@@ -36,7 +36,7 @@ pub const MAX_ASKS: usize = 16;
 pub const GIVEN_UP: usize = 16;
 
 /// One open hole's ask state.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default)]
 struct Ask {
     start: u64,
     end: u64,
@@ -57,8 +57,9 @@ pub struct Due {
     pub first: u64,
 }
 
-/// A flow's asks (module doc).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// A flow's asks (module doc). No equality: a clear leaves stale entries
+/// past its counts, which no reader sees.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Asks {
     asks: [Ask; MAX_ASKS],
     len: usize,

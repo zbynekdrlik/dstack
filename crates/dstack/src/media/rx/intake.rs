@@ -228,9 +228,6 @@ impl Intake {
         // it reads now: a group socket the RX thread joins later is new
         // and holds nothing of an older flow.
         let fresh = self.refresh();
-        // dstack #524: the resends queued since the last drain fill their
-        // holes before any is judged lost.
-        self.take_resends(now_ns);
         self.expire(now_ns);
         let mut emptied = true;
         // dstack #526: each read timed, each slot's count and cap noted.
@@ -266,7 +263,8 @@ impl Intake {
         }
         shape.datagrams = u64::try_from(self.datagrams).unwrap_or(u64::MAX);
         self.shape = shape;
-        // dstack #524: the resends that came during the reads too, and what
+        // dstack #524: the queued resends, after the reads (an original
+        // that waited in its socket wins and counts reordered), and what
         // is still open is asked once it is judged.
         self.take_resends(now_ns);
         self.expire(now_ns);
@@ -306,8 +304,6 @@ impl Intake {
         self.datagrams = 0;
         let moves = self.shared.handles.moves();
         self.refresh();
-        // dstack #524: as the drain (resends before any hole is lost).
-        self.take_resends(now_ns);
         self.expire(now_ns);
         let mut left = ready;
         let mut todo = ready;

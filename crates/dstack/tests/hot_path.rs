@@ -676,9 +676,11 @@ fn the_pump_s_drain_asking_and_placing_resends_does_not_allocate() {
         .collect();
     pump.free();
     // Every 20th packet is lost on the wire; its resend comes 6 blocks
-    // later, after its NACK (the grace is 3 blocks).
+    // later, after its NACK (the grace is 3 blocks). The packets come 20
+    // blocks before the pump reads them, so a resend lands ahead of the
+    // reader (one behind it is too late).
     let lost = |k: usize| k % 20 == 10;
-    let mut now = T + BLOCK + 96;
+    let mut now = T + BLOCK + 96 - 20 * BLOCK;
     reset_violation_count();
     assert_no_alloc(|| {
         for (k, p) in packets.iter().enumerate() {

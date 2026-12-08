@@ -183,8 +183,9 @@ struct Resend<'a> {
 /// open hole, its samples go into the rings routed to its slots and the
 /// hole is filled; it never counts as a flow packet (no `packets`, `late`,
 /// ages, reorder or source), so what the flow socket shows is unchanged.
-/// Late, it is too late for a hole still open or given up after an ask,
-/// else a duplicate. No allocation, no lock, no log.
+/// Late (by the flow's latency and the step, or behind the reader's read
+/// of a ring), it is too late for a hole still open or asked, else a
+/// duplicate. No allocation, no lock, no log.
 fn place_resent(
     lane: &mut Lane,
     stats: &RxStats,
@@ -227,17 +228,31 @@ fn place_resent(
             Resent::Duplicate
         };
     }
-    let (filled, lost) = lane.holes.fill(pos, pos.saturating_add(nframes as u64));
-    count_lost(stats, lost);
-    if !filled {
+    let end = pos.saturating_add(nframes as u64);
+    if !lane
+        .holes
+        .open_holes()
+        .iter()
+        .any(|&(s, e)| pos < e && s < end)
+    {
         return Resent::Duplicate;
     }
+    // Written before its hole is filled: a resend that lands behind the
+    // reader (it reads a flow whole blocks late, so within the latency
+    // and step) played nothing, so its hole stays and is lost at the
+    // playout point, a gap as the audio was missing.
+    let mut read_before = false;
     for &(s, rx) in &lane.targets {
         if s < nslots
             && let Some(ring) = rings.get(rx)
         {
-            ring.write_at(pos, &frames[s][..nframes]);
+            read_before |= ring.write_at(pos, &frames[s][..nframes]).late > 0;
         }
     }
+    if read_before {
+        return Resent::TooLate;
+    }
+    let (_, lost) = lane.holes.fill(pos, end);
+    count_lost(stats, lost);
     Resent::Recovered
 }

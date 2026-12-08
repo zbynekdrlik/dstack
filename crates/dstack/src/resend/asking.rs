@@ -147,7 +147,7 @@ impl AskCounts {
 pub struct Asking {
     targets: [AtomicU64; MAX_FLOWS],
     /// Each slot's lease: the target it was granted by ([`dest_word`]),
-    /// and its end (module doc, [`Asking::live`]).
+    /// and its end (module doc, [`Asking::leased`]).
     lease_for: [AtomicU64; MAX_FLOWS],
     leases: [AtomicU64; MAX_FLOWS],
     socket: OnceLock<UdpSocket>,
@@ -223,12 +223,6 @@ impl Asking {
             f.store(word, Ordering::Release);
         }
         l.store(until, Ordering::Release);
-    }
-
-    /// Whether slot `slot`'s lease lives at `now` (the RX clock, ns) for
-    /// its current target ([`Asking::leased`]).
-    pub fn live(&self, slot: usize, now: u64) -> bool {
-        self.leased(slot, now).is_some()
     }
 
     /// The target whose lease on slot `slot` lives at `now` (the RX clock,
