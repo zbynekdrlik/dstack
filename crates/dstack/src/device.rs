@@ -254,10 +254,13 @@ pub struct DeviceConfig {
     /// Whether the device serves resends of its unicast TX flows to dstack
     /// receivers that ask (dstack #524, [`crate::resend`]): a thread and a
     /// UDP port of its own that answer only a receiver of ours, and keep a
-    /// flow's packets only while that receiver holds a lease. `true` when
-    /// left out; `false` opens no port and keeps nothing.
-    #[serde(default = "default_resend_serve")]
-    pub resend_serve: bool,
+    /// flow's packets only while that receiver holds a lease. Left out, a
+    /// device of the `normal` timing profile serves and a `low_latency` one
+    /// does not (a sender there needs its own proof first, the design of
+    /// #524); `true` or `false` decides for either
+    /// ([`ports::resend_serving`]).
+    #[serde(default)]
+    pub resend_serve: Option<bool>,
     /// The UDP port the resend server reads on: the device's slot's
     /// (31848 plus k, [`ports::resend_port`]) when left out, which the generic
     /// Dante-leg filter accepts; a device outside every slot serves none
@@ -509,8 +512,16 @@ impl DeviceConfig {
         if !(1..=crate::media::rx::MAX_FLOWS).contains(&self.flow_slots) {
             out.push(format!("flow_slots: 1 to {}", crate::media::rx::MAX_FLOWS));
         }
-        if self.resend_port.is_some_and(|p| p < 1024) {
-            out.push("resend_port: 1024 to 65535".to_string());
+        if let Some(p) = self.resend_port {
+            if p < 1024 {
+                out.push("resend_port: 1024 to 65535".to_string());
+            } else if (ports::FLOW_PORT_FIRST..=ports::FLOW_PORT_LAST).contains(&p) {
+                out.push(format!(
+                    "resend_port: outside the dstack flow range {}-{}",
+                    ports::FLOW_PORT_FIRST,
+                    ports::FLOW_PORT_LAST
+                ));
+            }
         }
         let mut seen = Vec::new();
         for d in &self.subscribe {
@@ -595,10 +606,6 @@ fn default_flows_port() -> u16 {
 
 fn default_flow_slots() -> usize {
     crate::media::rx::MAX_FLOWS
-}
-
-fn default_resend_serve() -> bool {
-    true
 }
 
 fn default_block() -> u64 {

@@ -8,6 +8,7 @@ use crate::flows::control::FlowRequest;
 use crate::media::packet::read_header;
 use crate::media::source::Source;
 use crate::media::tx::{EVENTS_EVERY_NS, Transmitter};
+use crate::resend::server::Flow;
 use crate::resend::wire::{self, Datagram, Range, Status};
 
 const TEST_DEVICE: &str = include_str!("../../../../../config/test-device.toml");
@@ -156,7 +157,15 @@ fn flows_of_reads_each_slot_s_destination_and_frames() {
     let dest = SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 9), 29_801);
     let slot = flow(&tx, dest, 16);
     let flows = flows_of(&tx);
-    assert_eq!(flows[slot], Some(Flow { dest, fpp: 16 }));
+    // One 24-bit channel, 16 frames: the header and 48 bytes.
+    assert_eq!(
+        flows[slot],
+        Some(Flow {
+            dest,
+            fpp: 16,
+            bytes: 9 + 48
+        })
+    );
     assert_eq!(flows.iter().flatten().count(), 1);
 }
 

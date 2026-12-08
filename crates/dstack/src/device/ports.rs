@@ -57,15 +57,22 @@ pub fn resend_port(configured: Option<u16>, arc_port: u16) -> Option<u16> {
 }
 
 /// The port a device's resend server reads on (dstack #524), or why it
-/// serves none: `serve` off (`resend_serve = false`), or no port
+/// serves none: `serve` off (`resend_serve = false`), left out on the
+/// `low_latency` profile (a sender there serves only once proved and set
+/// `true`: dsg's SoundGrid bridge must not be delayed), or no port
 /// ([`resend_port`]: no slot and no `resend_port`).
 pub fn resend_serving(
-    serve: bool,
+    serve: Option<bool>,
+    profile: crate::device::TimingProfile,
     configured: Option<u16>,
     arc_port: u16,
 ) -> Result<u16, &'static str> {
-    if !serve {
-        return Err("resend_serve = false");
+    match (serve, profile) {
+        (Some(false), _) => return Err("resend_serve = false"),
+        (None, crate::device::TimingProfile::LowLatency) => {
+            return Err("the low_latency profile serves none unless resend_serve = true");
+        }
+        (Some(true), _) | (None, crate::device::TimingProfile::Normal) => {}
     }
     resend_port(configured, arc_port)
         .ok_or("the ARC port is no device slot's and no resend_port is set")

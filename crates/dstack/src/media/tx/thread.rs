@@ -436,11 +436,13 @@ impl Transmitter {
                     fpp,
                     samples,
                 );
-                keep_for_resend(kept, stamp, plan.fpp, dest, &packet[HEADROOM..HEADROOM + n]);
                 let sent = send_timed(&clock, stamp, plan.fpp, || {
                     shared.serve_socket_stall();
                     send_one(direct, socket, &mut packet[..], src, dest, ip_id, n)
                 });
+                // Kept after its send, so a leased flow's packet is not later
+                // for it; the send leaves the packet's bytes as they were.
+                keep_for_resend(kept, stamp, plan.fpp, dest, &packet[HEADROOM..HEADROOM + n]);
                 account(stats, &clock, stamp, plan.fpp, &sent, n, receiver_ns);
             }
             stats.holes.fetch_add(holes as u64, Ordering::Relaxed);

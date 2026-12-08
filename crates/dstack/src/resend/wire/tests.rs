@@ -44,8 +44,15 @@ fn a_welcome_carries_the_status_the_history_and_the_lease() {
     write_welcome(&mut out, &granted);
     assert_eq!(out[8], 0);
     assert_eq!(parse(&out), Ok(Datagram::Welcome(granted)));
+    let wide = Welcome {
+        status: Status::TooWide,
+        ..w
+    };
+    write_welcome(&mut out, &wide);
+    assert_eq!(out[8], 2);
+    assert_eq!(parse(&out), Ok(Datagram::Welcome(wide)));
     // An unknown status, or another length, is refused.
-    out[8] = 2;
+    out[8] = 3;
     assert_eq!(parse(&out), Err(WireError::Malformed));
     out[8] = 0;
     assert_eq!(parse(&out[..15]), Err(WireError::Malformed));

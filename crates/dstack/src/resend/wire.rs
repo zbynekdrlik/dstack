@@ -13,7 +13,8 @@
 //! - [`KIND_HELLO`] (receiver to sender): the head alone. Asks for a lease
 //!   on the flow, or renews it.
 //! - [`KIND_WELCOME`] (sender to receiver, the answer to a HELLO), 16
-//!   bytes: 8 the status ([`Status`]), 9 0, 10..12 the history (packets
+//!   bytes: 8 the status ([`Status`]: 0 granted, 1 no such flow, 2 too
+//!   wide), 9 0, 10..12 the history (packets
 //!   kept), 12..16 the lease, ms.
 //! - [`KIND_NACK`] (receiver to sender): 8..10 the range count (at most
 //!   [`MAX_RANGES`]), then per range 10 bytes: the first missing packet's
@@ -66,6 +67,9 @@ pub enum Status {
     /// None of our live unicast flows goes to the asker at that port: no
     /// lease.
     NoFlow,
+    /// The flow's packets are too wide for a RESEND (over
+    /// [`MAX_RESENT_PACKET`]): no lease.
+    TooWide,
 }
 
 impl Status {
@@ -73,6 +77,7 @@ impl Status {
         match self {
             Status::Granted => 0,
             Status::NoFlow => 1,
+            Status::TooWide => 2,
         }
     }
 
@@ -80,6 +85,7 @@ impl Status {
         match byte {
             0 => Some(Status::Granted),
             1 => Some(Status::NoFlow),
+            2 => Some(Status::TooWide),
             _ => None,
         }
     }

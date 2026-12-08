@@ -24,15 +24,18 @@ fn asker() -> SocketAddr {
 /// Slot 2 sends to the receiver; slot 0 to someone else.
 fn flows() -> Vec<Option<Flow>> {
     let mut f = vec![None; MAX_FLOWS];
-    f[0] = Some(Flow {
-        dest: SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 7), 29_801),
-        fpp: FPP,
-    });
-    f[2] = Some(Flow {
-        dest: flow_dest(),
-        fpp: FPP,
-    });
+    f[0] = Some(flow(SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 7), 29_801)));
+    f[2] = Some(flow(flow_dest()));
     f
+}
+
+/// A flow to `dest` of `packet`'s shape (201 bytes).
+fn flow(dest: SocketAddrV4) -> Flow {
+    Flow {
+        dest,
+        fpp: FPP,
+        bytes: 201,
+    }
 }
 
 fn hello(port: u16) -> Vec<u8> {
@@ -71,6 +74,8 @@ struct Rig {
     history: History,
     flows: Vec<Option<Flow>>,
     sent: Sent,
+    /// The leases ended while a datagram was handled.
+    ended: Vec<(usize, SocketAddrV4, Ended)>,
 }
 
 impl Rig {
@@ -80,16 +85,24 @@ impl Rig {
             history: History::new(),
             flows: flows(),
             sent: Vec::new(),
+            ended: Vec::new(),
         }
     }
 
     fn on(&mut self, now: u64, from: SocketAddr, d: &[u8]) -> Event {
-        let sent = &mut self.sent;
-        self.server
-            .on_datagram(now, from, d, &self.flows, &self.history, |b, to| {
+        let (sent, ended) = (&mut self.sent, &mut self.ended);
+        self.server.on_datagram(
+            now,
+            from,
+            d,
+            &self.flows,
+            &self.history,
+            |b, to| {
                 sent.push((b.to_vec(), to));
                 true
-            })
+            },
+            |slot, lease, why| ended.push((slot, lease.dest, why)),
+        )
     }
 
     /// A lease on slot 2 at `now`, the WELCOME taken.
@@ -162,54 +175,117 @@ fn a_hello_from_the_flow_s_receiver_grants_a_lease() {
 #[test]
 fn a_hello_naming_no_flow_of_ours_gets_no_lease() {
     let mut rig = Rig::new();
-    // The right address with another port, and another address with the
+    // Our receiver's address with another port: answered NoFlow.
+    assert_eq!(
+        rig.on(T, asker(), &hello(29_802)),
+        Event::NoFlow {
+            asker: asker(),
+            flow_port: 29_802
+        }
+    );
+    assert_eq!(rig.sent.len(), 1);
+    assert_eq!(rig.sent[0].1, asker());
+    assert_eq!(welcome_of(&rig.sent[0].0).status, Status::NoFlow);
+    assert_eq!(welcome_of(&rig.sent[0].0).flow_port, 29_802);
+    // Slot 0's receiver (another address of ours) is answered too.
+    let other = SocketAddr::from((Ipv4Addr::new(10, 0, 0, 7), 31_849));
+    assert!(matches!(rig.on(T, other, &hello(1)), Event::NoFlow { .. }));
+    assert_eq!(rig.sent.len(), 2);
+    // An address none of our flows goes to: nothing at all, even with a
     // flow's port.
     let stranger = SocketAddr::from((Ipv4Addr::new(10, 0, 0, 8), 31_849));
-    for (from, port) in [(asker(), 29_802), (stranger, 29_801)] {
-        rig.sent.clear();
-        assert_eq!(
-            rig.on(T, from, &hello(port)),
-            Event::NoFlow {
-                asker: from,
-                flow_port: port
-            }
-        );
-        assert_eq!(rig.sent.len(), 1);
-        assert_eq!(rig.sent[0].1, from);
-        assert_eq!(welcome_of(&rig.sent[0].0).status, Status::NoFlow);
-        assert_eq!(welcome_of(&rig.sent[0].0).flow_port, port);
-    }
+    assert_eq!(
+        rig.on(T, stranger, &hello(29_801)),
+        Event::Stranger {
+            asker: stranger,
+            flow_port: 29_801
+        }
+    );
+    assert_eq!(rig.sent.len(), 2, "no reply to a stranger");
     assert!(rig.server.leases().iter().all(Option::is_none));
     assert!((0..MAX_FLOWS).all(|s| !rig.history.leased(s)));
     let c = rig.counts();
-    assert_eq!((c.hellos, c.granted, c.no_flow), (2, 0, 2));
+    assert_eq!((c.hellos, c.granted, c.no_flow, c.strangers), (3, 0, 2, 1));
 }
 
 #[test]
-fn an_ipv6_asker_gets_no_lease() {
+fn an_ipv6_asker_is_a_stranger() {
     let mut rig = Rig::new();
     let v6 = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 31_849));
     assert!(matches!(
         rig.on(T, v6, &hello(29_801)),
-        Event::NoFlow { .. }
+        Event::Stranger { .. }
     ));
+    assert!(rig.sent.is_empty());
     assert!(!rig.history.leased(2));
 }
 
 #[test]
-fn a_hello_renews_the_lease_and_follows_the_asker_s_port() {
-    let mut rig = Rig::leased(T);
-    let moved = SocketAddr::V4(SocketAddrV4::new(receiver(), 40_000));
+fn a_flow_too_wide_to_resend_gets_no_lease() {
+    let mut rig = Rig::new();
+    rig.flows[2] = Some(Flow {
+        bytes: MAX_RESENT_PACKET + 1,
+        ..flow(flow_dest())
+    });
     assert_eq!(
-        rig.on(T + 1_000, moved, &hello(29_801)),
+        rig.on(T, asker(), &hello(29_801)),
+        Event::TooWide {
+            slot: 2,
+            bytes: MAX_RESENT_PACKET + 1
+        }
+    );
+    assert_eq!(welcome_of(&rig.sent[0].0).status, Status::TooWide);
+    assert!(!rig.history.leased(2));
+    assert_eq!(rig.counts().too_wide, 1);
+    // The widest a RESEND carries is leased.
+    rig.flows[2] = Some(Flow {
+        bytes: MAX_RESENT_PACKET,
+        ..flow(flow_dest())
+    });
+    assert!(matches!(
+        rig.on(T, asker(), &hello(29_801)),
+        Event::Granted { slot: 2, .. }
+    ));
+}
+
+#[test]
+fn only_the_lease_s_asker_renews_it() {
+    let mut rig = Rig::leased(T);
+    assert_eq!(
+        rig.on(T + 1_000, asker(), &hello(29_801)),
         Event::Renewed { slot: 2 }
     );
-    let lease = rig.server.leases()[2].unwrap();
-    assert_eq!(lease.until_ns, T + 1_000 + LEASE_NS);
-    assert_eq!(lease.asker, moved);
-    assert_eq!(rig.sent[0].1, moved);
+    assert_eq!(
+        rig.server.leases()[2].unwrap().until_ns,
+        T + 1_000 + LEASE_NS
+    );
+    assert_eq!(rig.sent[0].1, asker());
     assert_eq!(welcome_of(&rig.sent[0].0).status, Status::Granted);
-    assert_eq!(rig.counts().granted, 1, "a renewal is no new lease");
+    // Another port of the same receiver: nothing, the lease stays the
+    // asker's.
+    rig.sent.clear();
+    let moved = SocketAddr::V4(SocketAddrV4::new(receiver(), 40_000));
+    assert_eq!(
+        rig.on(T + 2_000, moved, &hello(29_801)),
+        Event::Held {
+            slot: 2,
+            asker: moved
+        }
+    );
+    assert!(rig.sent.is_empty());
+    let lease = rig.server.leases()[2].unwrap();
+    assert_eq!(
+        (lease.asker, lease.until_ns),
+        (asker(), T + 1_000 + LEASE_NS)
+    );
+    // Once the lease ended, the other port takes it.
+    assert!(matches!(
+        rig.on(T + 1_000 + LEASE_NS, moved, &hello(29_801)),
+        Event::Granted { slot: 2, .. }
+    ));
+    assert_eq!(rig.ended, [(2, flow_dest(), Ended::Expired)]);
+    let c = rig.counts();
+    assert_eq!((c.granted, c.refused, c.ended), (2, 1, 1));
 }
 
 #[test]
@@ -307,10 +383,7 @@ fn a_nack_of_a_flow_gone_elsewhere_gets_nothing() {
     let mut rig = Rig::leased(T);
     rig.keep(0, 4);
     // The slot's flow now goes to another port of the same receiver.
-    rig.flows[2] = Some(Flow {
-        dest: SocketAddrV4::new(receiver(), 29_805),
-        fpp: FPP,
-    });
+    rig.flows[2] = Some(flow(SocketAddrV4::new(receiver(), 29_805)));
     assert!(matches!(
         rig.on(T + 1, asker(), &nack(29_805, &[range(0, 1)])),
         Event::Refused { .. }
@@ -319,19 +392,76 @@ fn a_nack_of_a_flow_gone_elsewhere_gets_nothing() {
 }
 
 #[test]
-fn a_range_past_the_ring_is_counted_unavailable_and_not_walked() {
+fn a_range_past_the_ring_walks_its_newest_packets() {
     let mut rig = Rig::leased(T);
     rig.keep(0, 300);
-    // 300 packets asked from packet 0: the ring keeps 44..300, the range
-    // walks 256 of them (0..256: 44..256 found) and counts 44 never
-    // walked.
+    // 300 packets asked from packet 0: the ring keeps 44..300; the range's
+    // newest 256 (44..300) are walked and resent, its oldest 44 counted
+    // unavailable with no lookup.
     let event = rig.on(T + 1, asker(), &nack(29_801, &[range(0, 300)]));
     assert_eq!(
         event,
         Event::Nack {
             slot: 2,
-            resent: 212,
-            unavailable: 44 + 44,
+            resent: 256,
+            unavailable: 44,
+            capped: 0
+        }
+    );
+    let first = match wire::parse(&rig.sent[0].0) {
+        Ok(Datagram::Resend { packet, .. }) => packet.to_vec(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        first,
+        packet(44 * 32),
+        "the walk starts at the ring's oldest"
+    );
+}
+
+#[test]
+fn an_empty_budget_ends_the_walk_without_looking_up() {
+    let mut rig = Rig::leased(T);
+    rig.keep(0, 256);
+    assert!(matches!(
+        rig.on(T, asker(), &nack(29_801, &[range(0, 256)])),
+        Event::Nack { resent: 256, .. }
+    ));
+    // Packets never kept: looked up they would read unavailable; with the
+    // budget empty they are capped, every range of the NACK.
+    let never = 10_000 * 32;
+    let event = rig.on(
+        T,
+        asker(),
+        &nack(29_801, &[range(never, 256), range(never + 256 * 32, 300)]),
+    );
+    assert_eq!(
+        event,
+        Event::Nack {
+            slot: 2,
+            resent: 0,
+            unavailable: 44,
+            capped: 512
+        }
+    );
+}
+
+#[test]
+fn a_missing_packet_spends_no_budget() {
+    let mut rig = Rig::leased(T);
+    rig.keep(300, 556);
+    // 200 never kept, then 256 kept: all 256 go out on the full budget.
+    let event = rig.on(
+        T,
+        asker(),
+        &nack(29_801, &[range(100 * 32, 200), range(300 * 32, 256)]),
+    );
+    assert_eq!(
+        event,
+        Event::Nack {
+            slot: 2,
+            resent: 256,
+            unavailable: 200,
             capped: 0
         }
     );
@@ -401,9 +531,15 @@ fn a_failed_send_is_counted_not_resent() {
     let mut rig = Rig::leased(T);
     rig.keep(0, 4);
     let n = nack(29_801, &[range(0, 3)]);
-    let event = rig
-        .server
-        .on_datagram(T, asker(), &n, &rig.flows, &rig.history, |_, _| false);
+    let event = rig.server.on_datagram(
+        T,
+        asker(),
+        &n,
+        &rig.flows,
+        &rig.history,
+        |_, _| false,
+        |_, _, _| {},
+    );
     assert_eq!(
         event,
         Event::Nack {
@@ -420,6 +556,7 @@ fn a_failed_send_is_counted_not_resent() {
         &rig.flows,
         &rig.history,
         |_, _| false,
+        |_, _, _| {},
     );
     assert_eq!(failed_hello, Event::Renewed { slot: 2 });
     let c = rig.counts();
@@ -490,14 +627,12 @@ fn a_lease_ends_at_its_time_and_when_its_flow_changes() {
 }
 
 #[test]
-fn a_hello_after_the_flow_moved_grants_a_new_lease() {
+fn a_hello_after_the_flow_moved_ends_the_old_lease_and_grants_a_new_one() {
     let mut rig = Rig::leased(T);
     let moved = SocketAddrV4::new(receiver(), 29_805);
-    rig.flows[2] = Some(Flow {
-        dest: moved,
-        fpp: FPP,
-    });
-    // Not expired yet: the HELLO for the new port replaces the old lease.
+    rig.flows[2] = Some(flow(moved));
+    // Not expired yet: the old lease ends (counted and reported) before the
+    // HELLO for the new port grants a new one.
     assert_eq!(
         rig.on(T + 1, asker(), &hello(29_805)),
         Event::Granted {
@@ -506,8 +641,10 @@ fn a_hello_after_the_flow_moved_grants_a_new_lease() {
             dest: moved
         }
     );
+    assert_eq!(rig.ended, [(2, flow_dest(), Ended::FlowChanged)]);
     assert_eq!(rig.server.leases()[2].unwrap().dest, moved);
-    assert_eq!(rig.counts().granted, 2);
+    let c = rig.counts();
+    assert_eq!((c.granted, c.ended), (2, 1));
 }
 
 #[test]
@@ -564,6 +701,8 @@ fn the_minute_s_counts_are_the_rises() {
         granted: 1,
         ended: 1,
         no_flow: 3,
+        strangers: 12,
+        too_wide: 13,
         nacks: 4,
         resent: 15,
         unavailable: 6,
@@ -579,6 +718,8 @@ fn the_minute_s_counts_are_the_rises() {
             granted: 1,
             ended: 1,
             no_flow: 3,
+            strangers: 12,
+            too_wide: 13,
             nacks: 4,
             resent: 5,
             unavailable: 6,
@@ -594,13 +735,15 @@ fn the_minute_s_counts_are_the_rises() {
     // A count lower than before (never in a run) reads 0, never a wrap.
     assert!(before.since(&now).is_zero());
     // Every field alone makes it non-zero.
-    for f in 0..11 {
+    for f in 0..13 {
         let mut c = ResendCounts::default();
         let field = [
             &mut c.hellos,
             &mut c.granted,
             &mut c.ended,
             &mut c.no_flow,
+            &mut c.strangers,
+            &mut c.too_wide,
             &mut c.nacks,
             &mut c.resent,
             &mut c.unavailable,
@@ -633,6 +776,8 @@ fn the_counts_read_every_stat() {
         &s.granted,
         &s.ended,
         &s.no_flow,
+        &s.strangers,
+        &s.too_wide,
         &s.nacks,
         &s.resent,
         &s.unavailable,
@@ -651,13 +796,15 @@ fn the_counts_read_every_stat() {
             granted: 2,
             ended: 3,
             no_flow: 4,
-            nacks: 5,
-            resent: 6,
-            unavailable: 7,
-            capped: 8,
-            refused: 9,
-            malformed: 10,
-            send_errors: 11,
+            strangers: 5,
+            too_wide: 6,
+            nacks: 7,
+            resent: 8,
+            unavailable: 9,
+            capped: 10,
+            refused: 11,
+            malformed: 12,
+            send_errors: 13,
         }
     );
 }

@@ -7,21 +7,30 @@
 //! - A HELLO from the receiver one of our live unicast flows goes to (its
 //!   address, and the flow port the HELLO names) grants that flow a lease,
 //!   or renews it, for [`LEASE_NS`]; the answer is a WELCOME
-//!   ([`Status::Granted`]). A HELLO that names no such flow gets a WELCOME
-//!   [`Status::NoFlow`] and no lease.
+//!   ([`Status::Granted`]). Only the lease's asker renews it; another port
+//!   of the same receiver gets nothing until the lease ends (`refused`). A
+//!   HELLO from a receiver of ours that names none of its flows gets a
+//!   WELCOME [`Status::NoFlow`], one for a flow whose packets are too wide
+//!   for a RESEND [`Status::TooWide`]; neither takes a lease. A HELLO from
+//!   an address none of our flows goes to gets nothing (`strangers`).
 //! - While a lease lives the TX pass keeps the flow's packets
 //!   ([`History::lease`]); a NACK from the lease's asker, of that flow, is
 //!   answered with a RESEND of each packet asked that the ring still holds,
 //!   sent to the asker only. A NACK from anyone else, or of a flow without
 //!   a live lease, gets nothing (`refused`).
 //! - A lease's resends are capped ([`Budget`]): a quarter of the flow's
-//!   packet rate, with a burst of the ring; past it a packet is not sent
-//!   (`capped`).
+//!   packet rate, with a burst of the ring. Once the budget is empty the
+//!   rest of the NACK is counted `capped` and not even looked up, so a
+//!   flood of NACKs costs the thread nothing past the budget. A range
+//!   longer than the ring is walked from its newest [`HISTORY`] packets
+//!   (the older ones are `unavailable`).
 //! - A lease ends [`LEASE_NS`] after its last HELLO, or when its slot's
 //!   flow goes elsewhere (or ends): the TX pass then keeps nothing for it.
+//!   Every datagram first ends the leases that are over
+//!   ([`Server::expire`]), so a HELLO never replaces a lease unseen.
 //!
-//! The server never sends first, never to a group, and never from the
-//! flow's own socket.
+//! The server never sends first, never to a group, never from a flow's
+//! socket, and replies only to an address one of our flows goes to.
 
 use std::net::{SocketAddr, SocketAddrV4};
 use std::sync::Arc;
@@ -30,7 +39,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::history::{Found, HISTORY, History};
 use super::wire::{self, Datagram, MAX_RESENT_PACKET, Status, Welcome};
 use crate::clock;
-use crate::media::tx::MAX_FLOWS;
+use crate::media::packet::MEDIA_HEADER;
+use crate::media::tx::{MAX_FLOWS, TxShared};
 
 /// A lease lasts this long after its last HELLO (a receiver renews it
 /// every second or so).
@@ -70,30 +80,50 @@ impl Budget {
     }
 
     /// Refills for the time since the last call at `per_s` packets a
-    /// second, then takes one packet: `false` when none is left.
-    pub fn take(&mut self, now_ns: u64, per_s: u64) -> bool {
+    /// second: whether a packet is left (none is taken).
+    pub fn ready(&mut self, now_ns: u64, per_s: u64) -> bool {
         let since = now_ns.saturating_sub(self.at_ns);
         self.at_ns = self.at_ns.max(now_ns);
         self.units = self
             .units
             .saturating_add(since.saturating_mul(per_s))
             .min(BURST);
-        match self.units.checked_sub(UNIT) {
-            Some(left) => {
-                self.units = left;
-                true
-            }
-            None => false,
+        self.units >= UNIT
+    }
+
+    /// [`Budget::ready`], then takes one packet: `false` when none is left.
+    pub fn take(&mut self, now_ns: u64, per_s: u64) -> bool {
+        if !self.ready(now_ns, per_s) {
+            return false;
         }
+        self.units -= UNIT;
+        true
     }
 }
 
-/// What the server reads of a TX slot: where its flow goes and its
-/// packets' frames (`None`: the slot sends nothing).
+/// What the server reads of a TX slot: where its flow goes, its packets'
+/// frames and their length (`None`: the slot sends nothing).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Flow {
     pub dest: SocketAddrV4,
     pub fpp: u16,
+    /// A packet's bytes (the Dante header and the frames).
+    pub bytes: usize,
+}
+
+/// Each TX slot's flow as the server reads it from `tx`: its destination
+/// (unicast or a group), frames and packet length, `None` for a slot that
+/// sends nothing.
+pub fn flows_of(tx: &TxShared) -> [Option<Flow>; MAX_FLOWS] {
+    std::array::from_fn(|slot| {
+        let plan = tx.sent_plan(slot);
+        plan.dest.map(|dest| Flow {
+            dest,
+            fpp: plan.fpp,
+            bytes: MEDIA_HEADER
+                + usize::from(plan.nch) * usize::from(plan.bps) * usize::from(plan.fpp),
+        })
+    })
 }
 
 /// A live lease.
@@ -115,6 +145,10 @@ pub struct ResendStats {
     pub granted: AtomicU64,
     pub ended: AtomicU64,
     pub no_flow: AtomicU64,
+    /// HELLOs from an address none of our flows goes to (not answered).
+    pub strangers: AtomicU64,
+    /// HELLOs for a flow whose packets are too wide for a RESEND.
+    pub too_wide: AtomicU64,
     pub nacks: AtomicU64,
     pub resent: AtomicU64,
     pub unavailable: AtomicU64,
@@ -131,6 +165,10 @@ pub struct ResendCounts {
     pub granted: u64,
     pub ended: u64,
     pub no_flow: u64,
+    /// HELLOs from an address none of our flows goes to (not answered).
+    pub strangers: u64,
+    /// HELLOs for a flow whose packets are too wide for a RESEND.
+    pub too_wide: u64,
     pub nacks: u64,
     pub resent: u64,
     pub unavailable: u64,
@@ -153,6 +191,8 @@ impl ResendStats {
             granted: r(&self.granted),
             ended: r(&self.ended),
             no_flow: r(&self.no_flow),
+            strangers: r(&self.strangers),
+            too_wide: r(&self.too_wide),
             nacks: r(&self.nacks),
             resent: r(&self.resent),
             unavailable: r(&self.unavailable),
@@ -173,6 +213,8 @@ impl ResendCounts {
             granted: d(self.granted, before.granted),
             ended: d(self.ended, before.ended),
             no_flow: d(self.no_flow, before.no_flow),
+            strangers: d(self.strangers, before.strangers),
+            too_wide: d(self.too_wide, before.too_wide),
             nacks: d(self.nacks, before.nacks),
             resent: d(self.resent, before.resent),
             unavailable: d(self.unavailable, before.unavailable),
@@ -219,8 +261,15 @@ pub enum Event {
     },
     /// A live lease renewed.
     Renewed { slot: usize },
-    /// A HELLO for a flow we do not send to its asker.
+    /// A HELLO from a receiver of ours for a flow we do not send it.
     NoFlow { asker: SocketAddr, flow_port: u16 },
+    /// A HELLO from an address none of our flows goes to: not answered.
+    Stranger { asker: SocketAddr, flow_port: u16 },
+    /// A HELLO for `slot`'s flow, whose packets are too wide for a RESEND.
+    TooWide { slot: usize, bytes: usize },
+    /// A HELLO for `slot`'s leased flow from another port than the
+    /// lease's asker: not answered until the lease ends.
+    Held { slot: usize, asker: SocketAddr },
     /// A NACK answered.
     Nack {
         slot: usize,
@@ -268,7 +317,9 @@ impl Server {
 
     /// Handles one datagram from `from` at `now_ns`: `flows` holds each TX
     /// slot's flow now, `history` the kept packets; each reply goes to
-    /// `send` (bytes, address; `false` when the send failed).
+    /// `send` (bytes, address; `false` when the send failed). The leases
+    /// that are over end first ([`Server::expire`], each to `ended`).
+    #[allow(clippy::too_many_arguments)]
     pub fn on_datagram(
         &mut self,
         now_ns: u64,
@@ -277,7 +328,9 @@ impl Server {
         flows: &[Option<Flow>],
         history: &History,
         mut send: impl FnMut(&[u8], SocketAddr) -> bool,
+        ended: impl FnMut(usize, Lease, Ended),
     ) -> Event {
+        self.expire(now_ns, flows, history, ended);
         let parsed = match wire::parse(datagram) {
             Ok(d) => d,
             Err(wire::WireError::NotOurs) => return Event::Ignored,
@@ -318,6 +371,17 @@ impl Server {
     ) -> Event {
         ResendStats::add(&self.stats.hellos, 1);
         let Some(slot) = Self::slot_of(from, flow_port, flows) else {
+            let ours = flows
+                .iter()
+                .flatten()
+                .any(|f| SocketAddr::V4(f.dest).ip() == from.ip());
+            if !ours {
+                ResendStats::add(&self.stats.strangers, 1);
+                return Event::Stranger {
+                    asker: from,
+                    flow_port,
+                };
+            }
             ResendStats::add(&self.stats.no_flow, 1);
             self.welcome(from, flow_port, Status::NoFlow, send);
             return Event::NoFlow {
@@ -325,18 +389,31 @@ impl Server {
                 flow_port,
             };
         };
-        let dest = flows[slot].map(|f| f.dest).expect("slot_of found a flow");
+        let flow = flows[slot].expect("slot_of found a flow");
+        if flow.bytes > MAX_RESENT_PACKET {
+            ResendStats::add(&self.stats.too_wide, 1);
+            self.welcome(from, flow_port, Status::TooWide, send);
+            return Event::TooWide {
+                slot,
+                bytes: flow.bytes,
+            };
+        }
         let until_ns = now_ns.saturating_add(LEASE_NS);
+        // A lease on another destination was ended by `expire`, so a held
+        // lease is this flow's.
         let event = match &mut self.leases[slot] {
-            Some(lease) if lease.dest == dest => {
+            Some(lease) if lease.asker == from => {
                 lease.until_ns = until_ns;
-                lease.asker = from;
                 Event::Renewed { slot }
             }
-            held => {
+            Some(_) => {
+                ResendStats::add(&self.stats.refused, 1);
+                return Event::Held { slot, asker: from };
+            }
+            held @ None => {
                 *held = Some(Lease {
                     asker: from,
-                    dest,
+                    dest: flow.dest,
                     until_ns,
                     budget: Budget::full(now_ns),
                 });
@@ -345,7 +422,7 @@ impl Server {
                 Event::Granted {
                     slot,
                     asker: from,
-                    dest,
+                    dest: flow.dest,
                 }
             }
         };
@@ -404,20 +481,32 @@ impl Server {
         let per_s = per_second(self.rate, flow.fpp);
         let fpp = u64::from(flow.fpp);
         let (mut resent, mut unavailable, mut capped) = (0, 0, 0);
+        let mut empty = false;
         for r in wire::ranges(ranges) {
-            // A range past the ring holds packets it cannot have: counted
-            // at once, never walked.
-            let walked = usize::from(r.count).min(HISTORY);
-            unavailable += (usize::from(r.count) - walked) as u64;
-            let first = clock::from_stamp(r.secs, r.sub, self.rate, kept.newest());
-            for k in 0..walked as u64 {
+            // A range past the ring holds packets it cannot have: its
+            // oldest are counted at once, never walked; its newest
+            // HISTORY are, the ones most likely still kept and in time.
+            let walked = u64::from(r.count).min(HISTORY as u64);
+            let older = u64::from(r.count) - walked;
+            unavailable += older;
+            if empty {
+                capped += walked;
+                continue;
+            }
+            let first = clock::from_stamp(r.secs, r.sub, self.rate, kept.newest())
+                .wrapping_add(older * fpp);
+            for k in 0..walked {
+                // An empty budget ends the walk: the rest is capped, not
+                // looked up.
+                if !lease.budget.ready(now_ns, per_s) {
+                    empty = true;
+                    capped += walked - k;
+                    break;
+                }
                 let stamp = first.wrapping_add(k * fpp);
                 match kept.find(stamp, flow.fpp, flow.dest, &mut self.packet) {
                     Found::Kept(len) => {
-                        if !lease.budget.take(now_ns, per_s) {
-                            capped += 1;
-                            continue;
-                        }
+                        lease.budget.take(now_ns, per_s);
                         wire::write_resend(&mut self.out, flow_port, &self.packet[..len]);
                         if send(&self.out, lease.asker) {
                             resent += 1;

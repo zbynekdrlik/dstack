@@ -21,11 +21,14 @@
 //! The rules (the design of #524, issuecomment-7276026719): nothing new
 //! is ever sent first and nothing to a group; only a reply to a datagram
 //! that came on our resend port (a WELCOME to a HELLO, RESENDs to a NACK),
-//! only to the receiver the flow goes to, only while its lease lives; the
-//! flow's own packets, ports and Dante answers are unchanged; the TX pass
-//! never sends a resend; a lease's resends are capped
-//! ([`server::Budget`]). A device with `resend_serve = false` opens no
-//! socket and keeps nothing.
+//! only to an address one of our flows goes to, resends only to the
+//! lease's asker while its lease lives; the flow's own packets, ports and
+//! Dante answers are unchanged; the TX pass never sends a resend; a
+//! lease's resends are capped ([`server::Budget`]). A receiver asks from
+//! its own device's resend port, which the leg filters accept, and the
+//! replies come from ours. Left out, `resend_serve` serves on the `normal`
+//! timing profile only ([`crate::device::ports::resend_serving`]); `false`
+//! opens no socket and keeps nothing.
 
 pub mod history;
 pub mod run;

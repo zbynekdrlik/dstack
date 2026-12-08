@@ -540,15 +540,18 @@ impl Media {
 /// [`crate::device::ports::resend_serving`].
 fn start_resend(tx: &Arc<TxShared>) -> Option<crate::resend::ResendServer> {
     let cfg = &tx.cfg;
-    let port =
-        match crate::device::ports::resend_serving(cfg.resend_serve, cfg.resend_port, cfg.arc_port)
-        {
-            Ok(port) => port,
-            Err(why) => {
-                info!(why, "resend server: off (dstack #524)");
-                return None;
-            }
-        };
+    let port = match crate::device::ports::resend_serving(
+        cfg.resend_serve,
+        cfg.timing,
+        cfg.resend_port,
+        cfg.arc_port,
+    ) {
+        Ok(port) => port,
+        Err(why) => {
+            info!(why, "resend server: off (dstack #524)");
+            return None;
+        }
+    };
     match crate::resend::ResendServer::start(Arc::clone(tx), tx.ip(), port) {
         Ok(server) => Some(server),
         Err(error) => {
@@ -571,9 +574,10 @@ pub struct Threads {
 }
 
 impl Threads {
-    /// Asks both threads to end and waits up to `within` for them; `false`,
-    /// and a warning, when one still runs then (it is left to end, never
-    /// killed). Glue: the threads' loops end at their own stop flags.
+    /// Asks the TX and RX threads and the resend server's to end and waits
+    /// up to `within` for them; `false`, and a warning, when one still runs
+    /// then (it is left to end, never killed). Glue: the threads' loops end
+    /// at their own stop flags.
     pub async fn stop(self, media: &Media, within: Duration) -> bool {
         media.tx.stop();
         media.rx.stop();
@@ -588,9 +592,8 @@ impl Threads {
                     wait_ms = within.as_millis(),
                     "a media thread did not end within the wait: left to end"
                 );
-                if let Some(resend) = self.resend {
-                    resend.leave();
-                }
+                // The resend server is left too: its drop asks it to end
+                // and never waits.
                 return false;
             }
             tokio::time::sleep(Duration::from_millis(1)).await;

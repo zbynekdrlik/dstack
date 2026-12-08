@@ -4,12 +4,15 @@
 //! [`super::server::Server`], out of the mutation gate (as the far
 //! bridge's `bridge/run.rs`); every decision it applies is the server's.
 //!
-//! Two sockets on the device's address: the resend port's, which reads
-//! (through [`crate::recv`], waiting [`READ_WAIT`] at a time so the stop
-//! flag is seen), and one on an OS port that sends the WELCOMEs and
-//! RESENDs: on Windows the read leaves its socket non-blocking, where a
-//! burst of sends could fail with would-block (`.claude/rules/udp-reads.md`).
-//! Neither is ever a flow's socket.
+//! One socket on the device's address and resend port: it reads (through
+//! [`crate::recv`], waiting [`READ_WAIT`] at a time so the stop flag is
+//! seen) and sends the WELCOMEs and RESENDs, so a reply comes from the
+//! port the receiver asked (the receiver's filter and its source check
+//! see one address and port). On Windows the read leaves it non-blocking,
+//! so its send buffer is asked [`SEND_BUFFER_BYTES`]: a whole burst of the
+//! budget (256 packets of at most 1472 bytes) fits, and a send that still
+//! would block is counted a send error, never waited for. It is never a
+//! flow's socket.
 //!
 //! The thread asks the RX thread's priority ([`RESEND_PRIORITY`]), below
 //! the TX thread's: the 8.12.2026 trial on a Windows dasio PC measured a
@@ -26,8 +29,8 @@ use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 use super::history::History;
-use super::server::{Event, Flow, ResendCounts, ResendStats, Server};
-use crate::media::tx::{MAX_FLOWS, TxShared};
+use super::server::{Event, ResendCounts, ResendStats, Server, flows_of};
+use crate::media::tx::{SEND_BUFFER_BYTES, TxShared};
 
 /// How long one read waits before the thread looks at its stop flag and
 /// its leases again.
@@ -40,18 +43,6 @@ pub const LINE_EVERY: Duration = Duration::from_secs(60);
 /// profile asks real time; THREAD_PRIORITY_HIGHEST on Windows), below the
 /// TX thread's 47.
 pub const RESEND_PRIORITY: i32 = crate::media::rx::RX_PRIORITY;
-
-/// Each TX slot's flow as the server reads it: a unicast or multicast
-/// destination with its frames, `None` for a slot that sends nothing.
-pub fn flows_of(tx: &TxShared) -> [Option<Flow>; MAX_FLOWS] {
-    std::array::from_fn(|slot| {
-        let plan = tx.sent_plan(slot);
-        plan.dest.map(|dest| Flow {
-            dest,
-            fpp: plan.fpp,
-        })
-    })
-}
 
 /// A running resend server (module doc).
 #[derive(Debug)]
@@ -69,8 +60,9 @@ impl ResendServer {
     pub fn start(tx: Arc<TxShared>, ip: Ipv4Addr, port: u16) -> io::Result<ResendServer> {
         let socket = UdpSocket::bind(SocketAddrV4::new(ip, port))?;
         crate::winsock::no_connreset(&socket)?;
-        let sender = UdpSocket::bind(SocketAddrV4::new(ip, 0))?;
-        crate::winsock::no_connreset(&sender)?;
+        let sock = socket2::SockRef::from(&socket);
+        let _refused = sock.set_send_buffer_size(SEND_BUFFER_BYTES);
+        let send_buffer = sock.send_buffer_size().unwrap_or(0);
         let port = socket.local_addr()?.port();
         let history = tx.serve_resends();
         let server = Server::new(tx.cfg.sample_rate);
@@ -80,11 +72,12 @@ impl ResendServer {
             let stop = Arc::clone(&stop);
             std::thread::Builder::new()
                 .name("dstack-resend".into())
-                .spawn(move || serve(&tx, &history, server, &socket, &sender, &stop))?
+                .spawn(move || serve(&tx, &history, server, &socket, &stop))?
         };
         info!(
             address = %ip,
             port,
+            send_buffer,
             "resend server: answering HELLOs and NACKs of our unicast flows (dstack #524)"
         );
         Ok(ResendServer {
@@ -115,13 +108,6 @@ impl ResendServer {
         self.thread.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
-    /// Asks the thread to end and leaves it to end on its own (never
-    /// waited for: a bounded stop that already gave up on another thread).
-    pub fn leave(mut self) {
-        self.ask_stop();
-        drop(self.thread.take());
-    }
-
     /// Asks the thread to end and waits for it.
     pub fn stop(mut self) {
         self.ask_stop();
@@ -132,11 +118,11 @@ impl ResendServer {
 }
 
 impl Drop for ResendServer {
+    /// Asks the thread to end and leaves it (it ends within [`READ_WAIT`]):
+    /// a drop never blocks its caller, which may be an async task. Wait for
+    /// it with [`ResendServer::stop`] or [`ResendServer::is_finished`].
     fn drop(&mut self) {
         self.ask_stop();
-        if let Some(t) = self.thread.take() {
-            let _ended = t.join();
-        }
     }
 }
 
@@ -146,7 +132,6 @@ fn serve(
     history: &History,
     mut server: Server,
     socket: &UdpSocket,
-    sender: &UdpSocket,
     stop: &AtomicBool,
 ) {
     let asked =
@@ -159,19 +144,19 @@ fn serve(
     let mut buf = vec![0u8; 2048];
     let mut line_at = Instant::now();
     let mut lined = ResendCounts::default();
-    let mut no_flow_last: Option<(SocketAddr, u16)> = None;
-    let mut refused_last: Option<(SocketAddr, u16)> = None;
+    let mut once = Once::default();
     let mut read_failed = false;
+    let ended = |slot: usize, lease: super::server::Lease, why: super::server::Ended| {
+        info!(
+            slot,
+            asker = %lease.asker,
+            flow = %lease.dest,
+            why = ?why,
+            "resend server: lease ended, the flow's packets are no longer kept"
+        );
+    };
     while !stop.load(Ordering::Acquire) {
-        server.expire(now_ns(), &flows_of(tx), history, |slot, lease, why| {
-            info!(
-                slot,
-                asker = %lease.asker,
-                flow = %lease.dest,
-                why = ?why,
-                "resend server: lease ended, the flow's packets are no longer kept"
-            );
-        });
+        server.expire(now_ns(), &flows_of(tx), history, ended);
         match crate::recv::recv_from_within(socket, &mut buf, READ_WAIT) {
             Ok(Some((n, from))) => {
                 read_failed = false;
@@ -181,9 +166,10 @@ fn serve(
                     &buf[..n],
                     &flows_of(tx),
                     history,
-                    |bytes, to| sender.send_to(bytes, to).is_ok(),
+                    |bytes, to| socket.send_to(bytes, to).is_ok(),
+                    ended,
                 );
-                log_event(event, &mut no_flow_last, &mut refused_last);
+                log_event(event, &mut once);
             }
             Ok(None) => {}
             Err(e) => {
@@ -208,6 +194,8 @@ fn serve(
                     granted = d.granted,
                     ended = d.ended,
                     no_flow = d.no_flow,
+                    strangers = d.strangers,
+                    too_wide = d.too_wide,
                     nacks = d.nacks,
                     resent = d.resent,
                     unavailable = d.unavailable,
@@ -229,14 +217,21 @@ fn serve(
     info!("resend server: stopped");
 }
 
-/// Logs one datagram's event: a lease at once, the first NoFlow and
-/// refusal of each asker and port, the rest at debug (the minute line
-/// counts them).
-fn log_event(
-    event: Event,
-    no_flow_last: &mut Option<(SocketAddr, u16)>,
-    refused_last: &mut Option<(SocketAddr, u16)>,
-) {
+/// The last asker and port each once-only line named.
+#[derive(Debug, Default)]
+struct Once {
+    no_flow: Option<(SocketAddr, u16)>,
+    stranger: Option<(SocketAddr, u16)>,
+    refused: Option<(SocketAddr, u16)>,
+    held: Option<(SocketAddr, usize)>,
+    too_wide: Option<usize>,
+}
+
+/// Logs one datagram's event: a lease at once, the first of each other
+/// kind per asker and port (or slot), NACKs at debug (the minute line
+/// counts them all).
+fn log_event(event: Event, once: &mut Once) {
+    use super::server::first_of;
     match event {
         Event::Granted { slot, asker, dest } => info!(
             slot,
@@ -245,12 +240,40 @@ fn log_event(
             "resend server: lease granted, the flow's packets are kept for resends"
         ),
         Event::NoFlow { asker, flow_port } => {
-            if super::server::first_of(no_flow_last, (asker, flow_port)) {
-                info!(asker = %asker, flow_port, "resend server: a HELLO for no flow of ours");
+            if first_of(&mut once.no_flow, (asker, flow_port)) {
+                info!(asker = %asker, flow_port, "resend server: a HELLO for no flow of ours to it");
+            }
+        }
+        Event::Stranger { asker, flow_port } => {
+            if first_of(&mut once.stranger, (asker, flow_port)) {
+                warn!(
+                    asker = %asker,
+                    flow_port,
+                    "resend server: a HELLO from an address none of our flows goes to, not answered"
+                );
+            }
+        }
+        Event::TooWide { slot, bytes } => {
+            if first_of(&mut once.too_wide, slot) {
+                info!(
+                    slot,
+                    bytes,
+                    max = super::wire::MAX_RESENT_PACKET,
+                    "resend server: a HELLO for a flow too wide to resend, no lease"
+                );
+            }
+        }
+        Event::Held { slot, asker } => {
+            if first_of(&mut once.held, (asker, slot)) {
+                warn!(
+                    slot,
+                    asker = %asker,
+                    "resend server: a HELLO from another port than the lease's asker, not answered until the lease ends"
+                );
             }
         }
         Event::Refused { asker, flow_port } => {
-            if super::server::first_of(refused_last, (asker, flow_port)) {
+            if first_of(&mut once.refused, (asker, flow_port)) {
                 warn!(
                     asker = %asker,
                     flow_port,
