@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! What a receiver's resend endpoint and its RX rings' writer share (dstack
+//! #524, the receiver's half): made only once a link has a target
+//! ([`crate::media::rx::RxShared::publish_resend`]), so with every link off
+//! the writer reads one empty `OnceLock` a drain and nothing else.
+//!
+//! - Each RX slot's target (the control side's: the source's address at
+//!   its resend port, [`Asking::set_target`]) and its lease's end on the
+//!   RX clock ([`crate::media::rx::RxShared::now_ns`]; the endpoint's,
+//!   [`Asking::set_lease`]). The writer asks only while both hold.
+//! - The endpoint's socket, cloned ([`Asking::set_socket`]): the writer's
+//!   NACKs leave from the device's own resend port, where the lease was
+//!   taken, with a send that never waits ([`send_now`]).
+//! - The resent packets on their way from the endpoint (their one
+//!   producer) to the writer (their one consumer): a fixed queue of
+//!   [`QUEUE`] packets as atomic words ([`Asking::push`], [`Asking::pop`]);
+//!   a full queue drops the packet (counted `dropped`). No lock, no
+//!   allocation after it is made.
+//! - Each slot's counts ([`AskCounts`]).
+
+use std::io;
+use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+use super::history::dest_word;
+use super::wire::MAX_RESENT_PACKET;
+use crate::media::rx::MAX_FLOWS;
+
+/// The resent packets the queue holds at once: about 20 ms of a 96 kHz
+/// flow of 32-frame packets; the writer empties it at every drain.
+pub const QUEUE: usize = 64;
+
+/// A queued packet's words.
+const WORDS: usize = MAX_RESENT_PACKET.div_ceil(8);
+
+/// One queued packet: its slot and length, its bytes.
+#[derive(Debug)]
+struct Entry {
+    /// `(slot << 16) + len`.
+    meta: AtomicU64,
+    words: [AtomicU64; WORDS],
+}
+
+/// One slot's counts, as atomics (module doc).
+#[derive(Debug, Default)]
+pub struct AskStats {
+    pub asked: AtomicU64,
+    pub lost: AtomicU64,
+    pub recovered: AtomicU64,
+    pub duplicated: AtomicU64,
+    pub too_late: AtomicU64,
+    pub nacks: AtomicU64,
+    pub nack_errors: AtomicU64,
+    pub dropped: AtomicU64,
+    pub hellos: AtomicU64,
+    pub granted: AtomicU64,
+    pub refused: AtomicU64,
+}
+
+/// One slot's counts, read at once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AskCounts {
+    /// Packets asked, each ask of each packet.
+    pub asked: u64,
+    /// Packets still missing at their first ask: the wire's loss, whatever
+    /// came back (dstack #408 stays visible).
+    pub lost: u64,
+    /// Resent packets that filled a hole in time.
+    pub recovered: u64,
+    /// Resent packets in time that filled nothing (the original came, or
+    /// an earlier resend did).
+    pub duplicated: u64,
+    /// Resent packets that came after their hole was given up.
+    pub too_late: u64,
+    /// NACK datagrams sent.
+    pub nacks: u64,
+    /// NACK sends that failed (or would have waited).
+    pub nack_errors: u64,
+    /// Resent packets dropped: the queue to the writer was full.
+    pub dropped: u64,
+    /// HELLOs sent.
+    pub hellos: u64,
+    /// WELCOMEs `Granted` read.
+    pub granted: u64,
+    /// WELCOMEs that refused read.
+    pub refused: u64,
+}
+
+impl AskStats {
+    /// Adds `n` to `c`.
+    pub fn add(c: &AtomicU64, n: u64) {
+        c.fetch_add(n, Ordering::Relaxed);
+    }
+
+    /// The counts now.
+    pub fn counts(&self) -> AskCounts {
+        let r = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        AskCounts {
+            asked: r(&self.asked),
+            lost: r(&self.lost),
+            recovered: r(&self.recovered),
+            duplicated: r(&self.duplicated),
+            too_late: r(&self.too_late),
+            nacks: r(&self.nacks),
+            nack_errors: r(&self.nack_errors),
+            dropped: r(&self.dropped),
+            hellos: r(&self.hellos),
+            granted: r(&self.granted),
+            refused: r(&self.refused),
+        }
+    }
+}
+
+impl AskCounts {
+    /// Each count's rise since `before`.
+    pub fn since(&self, before: &AskCounts) -> AskCounts {
+        let d = |a: u64, b: u64| a.saturating_sub(b);
+        AskCounts {
+            asked: d(self.asked, before.asked),
+            lost: d(self.lost, before.lost),
+            recovered: d(self.recovered, before.recovered),
+            duplicated: d(self.duplicated, before.duplicated),
+            too_late: d(self.too_late, before.too_late),
+            nacks: d(self.nacks, before.nacks),
+            nack_errors: d(self.nack_errors, before.nack_errors),
+            dropped: d(self.dropped, before.dropped),
+            hellos: d(self.hellos, before.hellos),
+            granted: d(self.granted, before.granted),
+            refused: d(self.refused, before.refused),
+        }
+    }
+
+    /// Whether every count is 0.
+    pub fn is_zero(&self) -> bool {
+        *self == AskCounts::default()
+    }
+}
+
+/// The shared state (module doc).
+#[derive(Debug)]
+pub struct Asking {
+    targets: [AtomicU64; MAX_FLOWS],
+    leases: [AtomicU64; MAX_FLOWS],
+    socket: OnceLock<UdpSocket>,
+    entries: Box<[Entry]>,
+    /// Packets popped (the writer's).
+    head: AtomicUsize,
+    /// Packets pushed (the endpoint's).
+    tail: AtomicUsize,
+    stats: Box<[AskStats]>,
+}
+
+impl Default for Asking {
+    fn default() -> Asking {
+        Asking::new()
+    }
+}
+
+/// A target from its word ([`dest_word`]; 0: none).
+fn target_of(word: u64) -> Option<SocketAddrV4> {
+    (word != 0).then(|| {
+        SocketAddrV4::new(
+            std::net::Ipv4Addr::from_bits((word >> 16) as u32),
+            word as u16,
+        )
+    })
+}
+
+impl Asking {
+    /// No target, no lease, no socket, an empty queue.
+    pub fn new() -> Asking {
+        Asking {
+            targets: std::array::from_fn(|_| AtomicU64::new(0)),
+            leases: std::array::from_fn(|_| AtomicU64::new(0)),
+            socket: OnceLock::new(),
+            entries: (0..QUEUE)
+                .map(|_| Entry {
+                    meta: AtomicU64::new(0),
+                    words: std::array::from_fn(|_| AtomicU64::new(0)),
+                })
+                .collect(),
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+            stats: (0..MAX_FLOWS).map(|_| AskStats::default()).collect(),
+        }
+    }
+
+    /// Slot `slot`'s target is `to` now (the control side). A slot past
+    /// [`MAX_FLOWS`] is ignored.
+    pub fn set_target(&self, slot: usize, to: Option<SocketAddrV4>) {
+        if let Some(t) = self.targets.get(slot) {
+            t.store(to.map_or(0, dest_word), Ordering::Release);
+        }
+    }
+
+    /// Slot `slot`'s target.
+    pub fn target(&self, slot: usize) -> Option<SocketAddrV4> {
+        target_of(self.targets.get(slot)?.load(Ordering::Acquire))
+    }
+
+    /// Slot `slot`'s lease ends at `until` (the RX clock, ns; 0: none).
+    pub fn set_lease(&self, slot: usize, until: u64) {
+        if let Some(l) = self.leases.get(slot) {
+            l.store(until, Ordering::Release);
+        }
+    }
+
+    /// Whether slot `slot`'s lease lives at `now` (the RX clock, ns).
+    pub fn live(&self, slot: usize, now: u64) -> bool {
+        self.leases
+            .get(slot)
+            .is_some_and(|l| now < l.load(Ordering::Acquire))
+    }
+
+    /// The endpoint's socket (once): the writer's NACKs leave from it.
+    pub fn set_socket(&self, socket: UdpSocket) {
+        let _set_once = self.socket.set(socket);
+    }
+
+    /// The endpoint's socket, once set.
+    pub fn socket(&self) -> Option<&UdpSocket> {
+        self.socket.get()
+    }
+
+    /// Slot `slot`'s counts, as atomics (a slot past [`MAX_FLOWS`] reads
+    /// the last slot's, which no caller asks).
+    pub fn stats(&self, slot: usize) -> &AskStats {
+        &self.stats[slot.min(MAX_FLOWS - 1)]
+    }
+
+    /// Slot `slot`'s counts.
+    pub fn counts(&self, slot: usize) -> AskCounts {
+        self.stats
+            .get(slot)
+            .map_or(AskCounts::default(), AskStats::counts)
+    }
+
+    /// Queues the resent packet `packet` of slot `slot` for the writer (the
+    /// endpoint only): `false`, and nothing queued, when the queue is full,
+    /// the packet is longer than [`MAX_RESENT_PACKET`] or the slot past
+    /// [`MAX_FLOWS`].
+    pub fn push(&self, slot: usize, packet: &[u8]) -> bool {
+        if slot >= MAX_FLOWS || packet.len() > MAX_RESENT_PACKET {
+            return false;
+        }
+        let tail = self.tail.load(Ordering::Relaxed);
+        if tail.wrapping_sub(self.head.load(Ordering::Acquire)) >= QUEUE {
+            return false;
+        }
+        let e = &self.entries[tail % QUEUE];
+        for (word, chunk) in e.words.iter().zip(packet.chunks(8)) {
+            let mut w = [0u8; 8];
+            w[..chunk.len()].copy_from_slice(chunk);
+            word.store(u64::from_le_bytes(w), Ordering::Relaxed);
+        }
+        e.meta.store(
+            ((slot as u64) << 16) + packet.len() as u64,
+            Ordering::Relaxed,
+        );
+        self.tail.store(tail.wrapping_add(1), Ordering::Release);
+        true
+    }
+
+    /// The next queued packet (the writer only), copied into `out` (at
+    /// least [`MAX_RESENT_PACKET`] bytes): its slot and length; `None` when
+    /// the queue is empty.
+    pub fn pop(&self, out: &mut [u8]) -> Option<(usize, usize)> {
+        let head = self.head.load(Ordering::Relaxed);
+        if head == self.tail.load(Ordering::Acquire) {
+            return None;
+        }
+        let e = &self.entries[head % QUEUE];
+        let meta = e.meta.load(Ordering::Relaxed);
+        let len = ((meta & 0xffff) as usize).min(MAX_RESENT_PACKET).min(out.len());
+        for (chunk, word) in out[..len].chunks_mut(8).zip(&e.words) {
+            let w = word.load(Ordering::Relaxed).to_le_bytes();
+            chunk.copy_from_slice(&w[..chunk.len()]);
+        }
+        self.head.store(head.wrapping_add(1), Ordering::Release);
+        Some(((meta >> 16) as usize, len))
+    }
+}
+
+/// Sends `bytes` to `to` on `socket` without ever waiting: a send that
+/// would block fails (Linux `MSG_DONTWAIT`; on Windows the endpoint's
+/// socket is non-blocking). Glue over the OS call.
+pub fn send_now(socket: &UdpSocket, bytes: &[u8], to: SocketAddrV4) -> io::Result<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        socket2::SockRef::from(socket).send_to_with_flags(
+            bytes,
+            &SocketAddr::V4(to).into(),
+            libc::MSG_DONTWAIT,
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        socket.send_to(bytes, SocketAddr::V4(to))
+    }
+}
+
+#[cfg(test)]
+mod tests;
