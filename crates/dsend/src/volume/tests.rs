@@ -449,4 +449,15 @@ fn the_status_shows_the_level_in_db_and_the_mute() {
         })),
         serde_json::Value::Null
     );
+    // A level that rounds to 0 is written 0.0, never "-0.0" (dtray would
+    // show "Volume: -0.0 dB"; JSON values compare -0.0 equal, the text
+    // does not).
+    assert_eq!(
+        status(Some(Heard {
+            db: -0.04,
+            muted: false
+        }))
+        .to_string(),
+        r#"{"db":0.0,"muted":false}"#
+    );
 }

@@ -211,6 +211,13 @@ fn the_dasio_settings_button_sits_in_the_instance_s_row_else_the_footer() {
     assert!(c.footer_settings, "an instance no row shows");
     let unread: Vec<String> = Vec::new();
     assert!(content(&input(&f, Some(&unread), &s)).footer_settings);
+    // A stopped instance's device (its expected row, right after the
+    // readings) gets no button: the footer has it.
+    let stopped = vec!["stopped ONE".to_string()];
+    let c = content(&input(&f, Some(&stopped), &s));
+    assert_eq!(c.rows[2].name, "Stopped one");
+    assert!(c.rows.iter().all(|r| !r.settings));
+    assert!(c.footer_settings);
 }
 
 /// dstack #565: the Switches section is the native menu's submenus: one

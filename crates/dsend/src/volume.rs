@@ -117,7 +117,7 @@ impl Gain {
     /// a level and a mute of two reads.
     fn hear(&self, level: Level) {
         let muted = if level.muted { HEARD_MUTED } else { 0 };
-        let word = HEARD_KNOWN + muted + u64::from(level.db.to_bits());
+        let word = muted + HEARD_KNOWN + u64::from(level.db.to_bits());
         self.heard.store(word, Ordering::Relaxed);
     }
 }
@@ -142,7 +142,7 @@ pub struct Heard {
 pub fn status(heard: Option<Heard>) -> serde_json::Value {
     match heard {
         Some(h) if h.db.is_finite() => serde_json::json!({
-            "db": (f64::from(h.db) * 10.0).round() / 10.0,
+            "db": (f64::from(h.db) * 10.0).round() / 10.0 + 0.0,
             "muted": h.muted,
         }),
         _ => serde_json::Value::Null,

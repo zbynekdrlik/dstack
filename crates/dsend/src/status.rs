@@ -98,6 +98,8 @@ pub fn app_status(v: &AppView<'_>) -> String {
     let base = serde_json::json!({
         "line": short_line(v),
         "state": state,
+        // dtray also reads this key's presence as "an app that captures
+        // its output" (its row says "Captures:", dstack #565): keep it.
         "capturing": v.capturing,
         "depth_ms": (s.depth_ms * 10.0).round() / 10.0,
         "ppm": (s.ppm * 10.0).round() / 10.0,

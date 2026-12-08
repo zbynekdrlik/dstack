@@ -228,6 +228,11 @@ pub(super) fn layout(st: &mut State) {
         f.gap(ROW_GAP);
         f.text(ID_SW_HEAD, "Switches", true);
         f.text(ID_SW_ERR, c.switch_error.as_deref().unwrap_or(""), true);
+    } else {
+        // Built with no text: placed with no height, never left at the
+        // corner it was made in.
+        f.text(ID_SW_HEAD, "", true);
+        f.text(ID_SW_ERR, "", true);
     }
     for (j, s) in c.switches.iter().enumerate() {
         let base = SWITCH + j * SW_IDS;

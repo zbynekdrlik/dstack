@@ -14,7 +14,7 @@
 //!   every device with its latency and output pickers, the switches, the
 //!   dasio settings button, start at sign-in, Copy status, Quit) and hands
 //!   its clicks back as [`Command`]s to [`Tray::act`].
-//! - **Linux** (`tray/menu.rs`): AppIndicator shows only a menu on a click,
+//! - **Linux** (`tray/menu_linux.rs`): AppIndicator shows only a menu on a click,
 //!   never a window, so the native menu stays: a submenu per device (its
 //!   latency values, an app's Output list), a line per expected device not
 //!   running, a submenu per switch, Copy status, Exit.
