@@ -12,8 +12,10 @@
 //! silence), so dsend leaves it, or the level would be applied twice.
 //!
 //! - [`gain`]: the factor dsend applies for a [`Level`] read on an output
-//!   with [`Hardware`] support: the master scalar as the amplitude (0.5
-//!   halves the samples), 0 when muted.
+//!   with [`Hardware`] support: the master level in dB as Windows plays a
+//!   speaker (`10^(dB/20)`: -10 dB is 0.3162 of the samples, the
+//!   coordinator's decision of 8.12.2026, never the slider's position), 0
+//!   when muted.
 //! - [`Follow`]: reads the output's [`EndpointVolume`] (the binary's
 //!   WASAPI glue, a fake in the tests) every look, sets the [`Gain`] the
 //!   capture callback reads, and says what changed ([`Note`], for the
@@ -55,13 +57,15 @@ pub trait EndpointVolume {
 }
 
 /// The factor dsend applies to the captured samples for `level` on an
-/// output with `hw` support: 0 when muted in hardware, the scalar (0 to
-/// 1) when the volume is the hardware's, else 1 (Windows applied it).
+/// output with `hw` support: 0 when muted in hardware, the level in dB as
+/// an amplitude (`10^(dB/20)`, at most 1: a driver's boost over 0 dB is
+/// not applied) when the volume is the hardware's, else 1 (Windows
+/// applied it).
 pub fn gain(level: Level, hw: Hardware) -> f32 {
     if hw.mute && level.muted {
         0.0
-    } else if hw.volume && !level.scalar.is_nan() {
-        level.scalar.clamp(0.0, 1.0)
+    } else if hw.volume && !level.db.is_nan() {
+        10f32.powf(level.db / 20.0).min(1.0)
     } else {
         1.0
     }
@@ -141,9 +145,10 @@ pub fn push_scaled<T: Copy>(
     written
 }
 
-/// The level as the log says it: `50 %`, `50 %, muted`.
+/// The level as the log says it: `50 % (-10.0 dB)`, `50 % (-10.0 dB),
+/// muted`.
 fn level_words(l: Level) -> String {
-    let pct = format!("{:.0} %", l.scalar * 100.0);
+    let pct = format!("{:.0} % ({:.1} dB)", l.scalar * 100.0, l.db);
     if l.muted {
         format!("{pct}, muted")
     } else {

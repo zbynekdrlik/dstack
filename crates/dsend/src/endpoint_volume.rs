@@ -7,7 +7,8 @@
 //! A `dsend-volume` thread per capture opens the output's
 //! `IAudioEndpointVolume` by its endpoint id in its own COM apartment
 //! (MTA), reads which of the volume and mute are the hardware's once, then
-//! the master scalar and mute every [`LOOK`] into the [`Gain`] the
+//! the master level (dB, and its slider position for the log) and mute
+//! every [`LOOK`] into the [`Gain`] the
 //! capture callback reads ([`dsend::volume::Follow`]), and logs what
 //! changed. An output whose volume cannot be opened is warned and
 //! captured at full level, as before.
@@ -54,10 +55,13 @@ impl EndpointVolume for Wasapi {
         let scalar = unsafe { self.0.GetMasterVolumeLevelScalar() }
             .map_err(|e| format!("its volume: {e}"))?;
         // SAFETY: as above.
+        let db = unsafe { self.0.GetMasterVolumeLevel() }
+            .map_err(|e| format!("its level in dB: {e}"))?;
+        // SAFETY: as above.
         let muted = unsafe { self.0.GetMute() }.map_err(|e| format!("its mute: {e}"))?;
         Ok(Level {
             scalar,
-            db: 0.0,
+            db,
             muted: muted.as_bool(),
         })
     }
