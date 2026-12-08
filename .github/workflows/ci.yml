@@ -197,6 +197,11 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - uses: taiki-e/install-action@7623a79cdfecb99d681017af368ca353d9f49bb5 # v2.87.19
+        # Authenticated downloads: the mutation gate starts one job per
+        # 14 mutants (#568), and that many unauthenticated release
+        # downloads at once were refused with 403 (PR #566, 8.12.2026).
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         with:
           tool: cargo-llvm-cov@0.9.1
       - name: The runner image (the apt package cache's key)
@@ -314,6 +319,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: taiki-e/install-action@7623a79cdfecb99d681017af368ca353d9f49bb5 # v2.87.19
+        # Authenticated downloads: the mutation gate starts one job per
+        # 14 mutants (#568), and that many unauthenticated release
+        # downloads at once were refused with 403 (PR #566, 8.12.2026).
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         with:
           tool: cargo-mutants@27.1.0
       - name: The plan's own tests
@@ -365,6 +375,11 @@ jobs:
         with:
           shared-key: mutation
       - uses: taiki-e/install-action@7623a79cdfecb99d681017af368ca353d9f49bb5 # v2.87.19
+        # Authenticated downloads: the mutation gate starts one job per
+        # 14 mutants (#568), and that many unauthenticated release
+        # downloads at once were refused with 403 (PR #566, 8.12.2026).
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         if: needs.mutation-plan.outputs.count != '0'
         with:
           tool: cargo-mutants@27.1.0,cargo-nextest@0.9.146
