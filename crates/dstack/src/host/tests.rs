@@ -187,6 +187,16 @@ fn the_box_s_interfaces_include_the_loopback_address() {
     );
 }
 
+/// dstack #543: the route to a destination is the one the OS picks for
+/// it, not the default route's: loopback goes from 127.0.0.1.
+#[test]
+fn the_route_to_loopback_goes_from_loopback() {
+    let dest = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, 9));
+    assert_eq!(route_to(dest), Ok(Some(Ipv4Addr::LOCALHOST)));
+    let other = std::net::SocketAddr::from((Ipv4Addr::new(127, 0, 43, 7), 9));
+    assert_eq!(route_to(other), Ok(Some(Ipv4Addr::LOCALHOST)));
+}
+
 /// dstack #230: the default route's address, read as the tests' own
 /// routed IPv4 is (every box that runs the tests has a default route).
 #[test]

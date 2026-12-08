@@ -43,7 +43,10 @@
 pub mod cli;
 pub mod media;
 mod place;
-pub use place::{PLACE_LOG_EVERY, PLACE_RETRY, PlaceWait, wait_for_interface, wait_for_route};
+pub use place::{
+    PLACE_LOG_EVERY, PLACE_RETRY, PlaceWait, wait_for_interface, wait_for_interface_as,
+    wait_for_route, wait_for_route_as,
+};
 pub(crate) use place::{resolve_place, route_answer};
 
 use std::future::Future;
