@@ -1,12 +1,8 @@
 # Changelog
 
-## 0.6.267
-
-- **CI: the coverage job runs the socket-stall timing tests alone.** `media::tx::tests::socket_stall` (#485, a 250 us budget) failed the coverage job twice on 8.12.2026 with its own `VERDICT RUNNER` (the TX thread held off its CPU) while it shared the 4-core runner with the rest of the `dstack` lib tests under instrumentation. The job now runs the workspace's tests without them, then them alone on one test thread, both instrumented, and judges the merged report against the same `.github/coverage-floor`.
-- **No latency change** for any dlink app (no library code changed). Nobody has anything to port.
-
 ## 0.6.265
 
+- **CI: the coverage job runs the socket-stall timing tests alone (#563).** `media::tx::tests::socket_stall` (#485, a 250 us budget) failed the coverage job twice on 8.12.2026 with its own `VERDICT RUNNER` (the TX thread held off its CPU) while it shared the 4-core runner with the rest of the `dstack` lib tests under instrumentation. The job now runs the workspace's tests without them, then them alone on one test thread, both instrumented, and judges the merged report against the same `.github/coverage-floor`.
 - **The generic Dante-leg filter lets TCP in to dsync's status port 8898 through (#264, dsync#179).** dsync's node watch on dev1 reads `/status` on TCP 8898 of every node; on a PC with only its Dante leg the filter refused it (Windows: the "dstack Dante leg: TCP in" Block rule beats dsync's own Allow rule). Inbound only: TCP out to 8898 stays blocked (the reply to an inbound read belongs to that connection: `established` on Linux, the stateful firewall on Windows). Every other rule is unchanged.
   - **Linux** (`tools/linux/dante-leg.nft`): a new set `inbound_tcp = { 8898 }`, accepted in chain `in` only; reload the file (`nft -D dante_leg=<iface> -f ...`) to take it.
   - **Windows** (`tools/windows/dante-leg.ps1`): the TCP in rule blocks local `1-21, 23-8091, 8093-8897, 8899-65535` (was `..., 8093-65535`); the group keeps its 10 rules. **An installed PC fails `-Mode check` until it reinstalls** (`dante-leg.ps1 -InterfaceAlias <Dante adapter>`): its TCP in rule's port list differs. songplayer's environment gate (songplayer#322) expects exactly the group's rules, so its PCs reinstall too.
