@@ -419,6 +419,9 @@ fn a_sender_s_rename_request_goes_to_its_bridge_on_the_wire() {
         std::thread::sleep(Duration::from_millis(5));
         s.serve_nacks();
     }
-    assert_eq!(s.stats().rename_result().map(|r| (r.id, r.ok)), Some((11, true)));
+    assert_eq!(
+        s.stats().rename_result().map(|r| (r.id, r.ok)),
+        Some((11, true))
+    );
     assert_eq!(s.stats().send_errors.load(Ordering::Relaxed), 0);
 }

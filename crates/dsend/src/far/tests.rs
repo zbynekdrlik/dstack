@@ -664,10 +664,7 @@ fn a_rename_request_is_rename_an_id_and_one_name() {
     };
     assert_eq!(rename_of("rename 7 choir"), Ok(req(7, "choir")));
     assert_eq!(rename_of("rename 7 choir\r\n"), Ok(req(7, "choir")));
-    assert_eq!(
-        rename_of("rename 4294967295 x"),
-        Ok(req(u32::MAX, "x"))
-    );
+    assert_eq!(rename_of("rename 4294967295 x"), Ok(req(u32::MAX, "x")));
     for bad in [
         "",
         "rename",
@@ -682,7 +679,11 @@ fn a_rename_request_is_rename_an_id_and_one_name() {
         assert!(rename_of(bad).is_err(), "{bad:?}");
     }
     // The error names the words (the log's line).
-    assert!(rename_of("rename x choir").unwrap_err().contains("rename x choir"));
+    assert!(
+        rename_of("rename x choir")
+            .unwrap_err()
+            .contains("rename x choir")
+    );
 }
 
 #[test]

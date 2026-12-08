@@ -24,6 +24,14 @@
 //!   ([`pick_path`]), which the session takes at its next wake
 //!   ([`take_pick`], [`pick_of`]) and captures and saves as a Dante run's
 //!   choice (dstack #543).
+//! - dtray's request to rename the bridge's Dante device goes the same
+//!   way: `rename <id> <name>` in `<state stem>.far.rename`
+//!   ([`rename_path`], [`rename_of`]), taken at the next wake; a name that
+//!   is no Dante device name is refused here ([`name_refusal`]), a good
+//!   one is asked of the bridge until its answer comes
+//!   ([`dstack_far::rename::Asking`], through [`Far::rename`]) and the
+//!   status shows where it stands ([`RenameShown`], dstack #543,
+//!   dcontroller#217).
 //! - The UDP socket binds the address the PC sends to the bridge from
 //!   ([`route_for`], #543; `--ip` or `--iface` name another), so it works
 //!   with no Dante leg and over a VPN the bridge is reached through. The
@@ -419,7 +427,8 @@ pub fn line(v: &FarView<'_>) -> String {
 /// (dtray's Output picker, the shape of an app status's part: `outputs`
 /// by the names a status shows, `output` the index of the one captured,
 /// null while the start waits; `output` beside it stays the captured
-/// output's name).
+/// output's name), and `rename` (dtray's last rename request and where it
+/// stands, [`RenameShown::json`]; null before the first, dstack #543).
 pub fn status_json(v: &FarView<'_>) -> String {
     let c = &v.counts;
     let addr = |a: Option<SocketAddr>| a.map(|a| a.to_string());
@@ -448,6 +457,7 @@ pub fn status_json(v: &FarView<'_>) -> String {
             "outputs": v.outputs.iter().map(|o| status_name(o)).collect::<Vec<_>>(),
             "output": v.current,
         },
+        "rename": v.rename.map(RenameShown::json),
     })
     .to_string()
 }
@@ -512,21 +522,33 @@ pub fn pick_of(words: &str, outputs: &[String], current: usize) -> Result<Option
 /// `rename <id> <name>` there, dsend takes it at its next wake with
 /// [`take_pick`]: dstack #543).
 pub fn rename_path(state: &Path) -> PathBuf {
-    state.with_extension(PICK_EXTENSION)
+    state.with_extension(RENAME_EXTENSION)
 }
 
 /// dtray's rename request `words`: `rename <id> <name>` (the id dtray's,
 /// a u32; the name one word). An error for anything else.
 pub fn rename_of(words: &str) -> Result<RenameRequest, String> {
-    Err(format!("not a rename request: {words}"))
+    let bad = || format!("not `rename <id> <name>`: {}", words.trim());
+    let mut w = words.split_whitespace();
+    let (Some("rename"), Some(id), Some(name), None) = (w.next(), w.next(), w.next(), w.next())
+    else {
+        return Err(bad());
+    };
+    let id = id.parse::<u32>().map_err(|_| bad())?;
+    Ok(RenameRequest {
+        id,
+        name: name.to_string(),
+    })
 }
 
 /// Why `name` cannot be asked of the bridge (it is no Dante device name),
 /// `None` when it can: dsend refuses it without a send.
 pub fn name_refusal(name: &str) -> Option<&'static str> {
-    let _ = name;
-    None
+    (!dstack::device::valid_device_name(name)).then_some(dstack_far::rename::NOT_A_NAME)
 }
+
+/// A bridge's refusal that gave no reason.
+pub const REFUSED: &str = "refused by the bridge";
 
 /// Where a rename request stands, as the far status shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -536,7 +558,10 @@ pub enum RenameState {
     /// The bridge's device is named `name` now.
     Renamed { name: String },
     /// Not renamed: why, and the device's name now when the bridge said it.
-    Refused { name: Option<String>, reason: String },
+    Refused {
+        name: Option<String>,
+        reason: String,
+    },
     /// No answer in [`dstack_far::rename::ASK_TIMEOUT_NS`].
     NoAnswer,
 }
@@ -554,11 +579,20 @@ pub struct RenameShown {
 impl RenameShown {
     /// The request `id` for `asked` as the bridge answered it (`r`).
     pub fn answered(id: u32, asked: &str, r: &RenameResult) -> RenameShown {
-        let _ = r;
+        let state = if r.ok {
+            RenameState::Renamed {
+                name: r.name.clone(),
+            }
+        } else {
+            RenameState::Refused {
+                name: (!r.name.is_empty()).then(|| r.name.clone()),
+                reason: r.reason.clone().unwrap_or_else(|| REFUSED.to_string()),
+            }
+        };
         RenameShown {
             id,
             asked: asked.to_string(),
-            state: RenameState::Sending,
+            state,
         }
     }
 
@@ -566,7 +600,21 @@ impl RenameShown {
     /// `renamed`, `refused`, `no answer`), `name` (the device's name now
     /// when known, else null) and `reason` (null when none).
     pub fn json(&self) -> serde_json::Value {
-        serde_json::Value::Null
+        let (state, name, reason) = match &self.state {
+            RenameState::Sending => ("sending", None, None),
+            RenameState::Renamed { name } => ("renamed", Some(name.as_str()), None),
+            RenameState::Refused { name, reason } => {
+                ("refused", name.as_deref(), Some(reason.as_str()))
+            }
+            RenameState::NoAnswer => ("no answer", None, Some(dstack_far::rename::NO_ANSWER)),
+        };
+        serde_json::json!({
+            "id": self.id,
+            "asked": self.asked,
+            "state": state,
+            "name": name,
+            "reason": reason,
+        })
     }
 }
 

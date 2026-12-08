@@ -83,7 +83,18 @@ impl SendStats {
     /// The bridge's last answer to a rename request (of any id: the asker
     /// matches its own, [`crate::rename::Asking`]); `None` before the first.
     pub fn rename_result(&self) -> Option<RenameResult> {
-        None
+        self.renamed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The bridge answered a rename request with `r`.
+    fn rename_answered(&self, r: RenameResult) {
+        *self
+            .renamed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(r);
     }
 
     /// The counts as JSON (for a status).
@@ -309,7 +320,9 @@ impl Sender {
     /// until the answer comes ([`crate::rename::Asking`]); the answer is
     /// kept in [`SendStats::rename_result`] as NACKs are read.
     pub fn rename(&mut self, id: u32, name: &str) {
-        let _ = (id, name);
+        let mut out = Vec::with_capacity(wire::RENAME_HEAD + wire::MAX_NAME);
+        wire::write_rename(&mut out, id, name);
+        send_to(&self.socket, &out, self.bridge, &self.packets.stats);
     }
 
     /// Reads the NACKs waiting (only the bridge's, only this stream's; at
@@ -336,7 +349,8 @@ impl Sender {
 /// stream from `bridge` ([`from_bridge`]) is counted in
 /// [`SendStats::nacks`] and what it asks goes to `send` again
 /// ([`Packets::resend`]); the bridge's NAME is kept
-/// ([`SendStats::dante_name`], dstack #543); anything else is ignored.
+/// ([`SendStats::dante_name`], dstack #543), and its answer to a rename
+/// request ([`SendStats::rename_result`]); anything else is ignored.
 /// Returns whether it was such a NACK. [`Sender::serve_nacks`] calls it for each datagram it
 /// reads; the SNV trial's sender from its own NACK reader thread (dstack
 /// #524).
@@ -354,6 +368,20 @@ pub fn answer(
         Ok(Packet::Nack { stream, ranges }) => (stream, ranges),
         Ok(Packet::Name(name)) => {
             packets.stats.named(name);
+            return false;
+        }
+        Ok(Packet::Renamed {
+            id,
+            ok,
+            name,
+            reason,
+        }) => {
+            packets.stats.rename_answered(RenameResult {
+                id,
+                ok,
+                name: name.to_string(),
+                reason: reason.map(str::to_string),
+            });
             return false;
         }
         _ => return false,

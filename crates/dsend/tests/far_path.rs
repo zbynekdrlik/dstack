@@ -281,12 +281,14 @@ fn dsend_s_far_thread_carries_the_capture_into_the_bridge_s_dante_device_sample_
     // every second (the relay drops datagrams).
     let end = Instant::now() + Duration::from_secs(5);
     let mut asked = Instant::now();
-    far.rename(1, "choir".into()).expect("the far thread takes a rename");
+    far.rename(1, "choir".into())
+        .expect("the far thread takes a rename");
     while far.rename_result().is_none_or(|r| r.id != 1) && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(10));
         if asked.elapsed() >= Duration::from_millis(200) {
             asked = Instant::now();
-            far.rename(1, "choir".into()).expect("the far thread takes a rename");
+            far.rename(1, "choir".into())
+                .expect("the far thread takes a rename");
         }
     }
     let renamed = far.rename_result();

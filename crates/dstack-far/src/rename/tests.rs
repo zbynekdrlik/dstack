@@ -51,18 +51,9 @@ fn a_bridge_with_no_host_answers_not_supported() {
 #[test]
 fn a_name_that_is_no_dante_device_name_never_reaches_the_host() {
     let mut r = Renames::default();
-    for (id, bad) in [
-        "",
-        "-a",
-        "a-",
-        "a b",
-        "a.b",
-        "a_b",
-        "ž",
-        &"a".repeat(32),
-    ]
-    .into_iter()
-    .enumerate()
+    for (id, bad) in ["", "-a", "a-", "a b", "a.b", "a_b", "ž", &"a".repeat(32)]
+        .into_iter()
+        .enumerate()
     {
         assert_eq!(
             r.on_request(0, req(id as u32, bad), true, "nb-bridge"),
@@ -198,7 +189,10 @@ fn a_sender_asks_at_once_again_every_second_and_gives_up_after_the_timeout() {
     assert_eq!(a.step(10 * S + ASK_EVERY_NS, None), AskStep::Send);
     assert_eq!(a.sends(), 2);
     // Another request's answer is not this one's.
-    assert_eq!(a.step(10 * S + ASK_EVERY_NS + 1, Some(&ok(2, "x"))), AskStep::Wait);
+    assert_eq!(
+        a.step(10 * S + ASK_EVERY_NS + 1, Some(&ok(2, "x"))),
+        AskStep::Wait
+    );
     assert_eq!(
         a.step(10 * S + ASK_TIMEOUT_NS - 1, Some(&ok(2, "x"))),
         AskStep::Send
@@ -211,7 +205,10 @@ fn a_sender_s_answer_ends_its_asking() {
     let mut a = Asking::new(3, "choir".into(), 0);
     assert_eq!(a.step(0, None), AskStep::Send);
     let refused = RenameResult::refused(3, "nb-bridge", TOO_SOON);
-    assert_eq!(a.step(1, Some(&refused)), AskStep::Answered(refused.clone()));
+    assert_eq!(
+        a.step(1, Some(&refused)),
+        AskStep::Answered(refused.clone())
+    );
     // An answer even past the timeout is the answer.
     let mut late = Asking::new(4, "choir".into(), 0);
     assert_eq!(

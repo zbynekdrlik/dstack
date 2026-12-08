@@ -188,21 +188,31 @@ pub fn write_nack(out: &mut Vec<u8>, stream: u32, ranges: &[Range]) {
 /// Writes a NAME datagram of `name` into `out` (cleared first): cut to
 /// [`MAX_NAME`] bytes at a character's edge.
 pub fn write_name(out: &mut Vec<u8>, name: &str) {
-    let mut end = name.len().min(MAX_NAME);
-    while !name.is_char_boundary(end) {
-        end -= 1;
-    }
+    let name = cut(name, MAX_NAME);
     out.clear();
     out.extend_from_slice(&MAGIC);
-    out.extend_from_slice(&[VERSION, KIND_NAME, end as u8, 0]);
-    out.extend_from_slice(&name.as_bytes()[..end]);
+    out.extend_from_slice(&[VERSION, KIND_NAME, name.len() as u8, 0]);
+    out.extend_from_slice(name.as_bytes());
+}
+
+/// `text` cut to at most `max` bytes at a character's edge.
+fn cut(text: &str, max: usize) -> &str {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 /// Writes a RENAME datagram of request `id` for `name` into `out`
 /// (cleared first): cut to [`MAX_NAME`] bytes at a character's edge.
 pub fn write_rename(out: &mut Vec<u8>, id: u32, name: &str) {
-    let _ = (id, name);
+    let name = cut(name, MAX_NAME);
     out.clear();
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&[VERSION, KIND_RENAME, name.len() as u8, 0]);
+    out.extend_from_slice(&id.to_be_bytes());
+    out.extend_from_slice(name.as_bytes());
 }
 
 /// Writes a RENAMED datagram into `out` (cleared first): the answer to
@@ -210,8 +220,16 @@ pub fn write_rename(out: &mut Vec<u8>, id: u32, name: &str) {
 /// and the reason (cut to [`MAX_REASON`] bytes; none or empty: length 0),
 /// each cut at a character's edge.
 pub fn write_renamed(out: &mut Vec<u8>, id: u32, ok: bool, name: &str, reason: Option<&str>) {
-    let _ = (id, ok, name, reason);
+    let name = cut(name, MAX_NAME);
+    let reason = cut(reason.unwrap_or(""), MAX_REASON);
     out.clear();
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&[VERSION, KIND_RENAMED, u8::from(ok), name.len() as u8]);
+    out.extend_from_slice(&id.to_be_bytes());
+    out.extend_from_slice(&(reason.len() as u16).to_be_bytes());
+    out.extend_from_slice(&[0, 0]);
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(reason.as_bytes());
 }
 
 fn u16_at(b: &[u8], at: usize) -> u16 {
@@ -282,8 +300,46 @@ pub fn parse(b: &[u8]) -> Result<Packet<'_>, WireError> {
                 .map(Packet::Name)
                 .map_err(|_| WireError::Malformed)
         }
+        KIND_RENAME => {
+            if b.len() < RENAME_HEAD {
+                return Err(WireError::Malformed);
+            }
+            let name = &b[RENAME_HEAD..];
+            if name.is_empty() || name.len() > MAX_NAME || name.len() != usize::from(b[6]) {
+                return Err(WireError::Malformed);
+            }
+            Ok(Packet::Rename {
+                id: u32_at(b, 8),
+                name: text(name)?,
+            })
+        }
+        KIND_RENAMED => {
+            if b.len() < RENAMED_HEAD {
+                return Err(WireError::Malformed);
+            }
+            let (name_len, reason_len) = (usize::from(b[7]), usize::from(u16_at(b, 12)));
+            if name_len > MAX_NAME
+                || reason_len > MAX_REASON
+                || b.len() != RENAMED_HEAD + name_len + reason_len
+            {
+                return Err(WireError::Malformed);
+            }
+            let (name, reason) = b[RENAMED_HEAD..].split_at(name_len);
+            let reason = text(reason)?;
+            Ok(Packet::Renamed {
+                id: u32_at(b, 8),
+                ok: b[6] & 1 != 0,
+                name: text(name)?,
+                reason: (!reason.is_empty()).then_some(reason),
+            })
+        }
         _ => Err(WireError::Malformed),
     }
+}
+
+/// `bytes` as UTF-8, else malformed.
+fn text(bytes: &[u8]) -> Result<&str, WireError> {
+    std::str::from_utf8(bytes).map_err(|_| WireError::Malformed)
 }
 
 /// The ranges of a NACK's range bytes ([`Packet::Nack`]).

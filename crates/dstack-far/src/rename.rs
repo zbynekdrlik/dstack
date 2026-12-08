@@ -73,24 +73,22 @@ pub struct RenameResult {
 impl RenameResult {
     /// A refusal of request `id` for `reason`, the device still `name_now`.
     pub fn refused(id: u32, name_now: &str, reason: &str) -> RenameResult {
-        let _ = (name_now, reason);
         RenameResult {
             id,
-            ok: true,
-            name: String::new(),
-            reason: None,
+            ok: false,
+            name: name_now.to_string(),
+            reason: Some(reason.to_string()),
         }
     }
 }
 
-/// The host's rename: called on the bridge's own thread (never the
-/// stream's reader), one request at a time; it may block for as long as
-/// the rename takes. The bridge sends its `ok`, `name` and `reason` back
-/// with the request's id.
+/// The host's rename handler's type ([`RenameHost`]).
 type HostFn = dyn Fn(&RenameRequest) -> RenameResult + Send + Sync;
 
-/// The host's rename handler ([`HostFn`]), cloneable with the bridge's
-/// options.
+/// The host's rename handler, cloneable with the bridge's options: called
+/// on the bridge's own thread (never the stream's reader), one request at
+/// a time; it may block for as long as the rename takes. The bridge sends
+/// its `ok`, `name` and `reason` back with the request's id.
 #[derive(Clone)]
 pub struct RenameHost(Arc<HostFn>);
 
@@ -109,7 +107,16 @@ impl RenameHost {
     /// The host's answer to `req`, with `req`'s id; a host that panics
     /// answers [`HOST_FAILED`] (the device's name unknown: empty).
     pub fn call(&self, req: &RenameRequest) -> RenameResult {
-        (self.0)(req)
+        // The host is another project's code: a panic in it must not end
+        // the bridge's rename thread (later requests would read "still
+        // running" for ever).
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.0)(req))) {
+            Ok(answer) => RenameResult {
+                id: req.id,
+                ..answer
+            },
+            Err(_) => RenameResult::refused(req.id, "", HOST_FAILED),
+        }
     }
 }
 
@@ -142,14 +149,51 @@ impl Renames {
         hosted: bool,
         name_now: &str,
     ) -> Decision {
-        let _ = (now_ns, hosted, name_now);
+        if let Some(a) = self.answered.iter().find(|a| a.id == req.id) {
+            return Decision::Answer(a.clone());
+        }
+        if self.running == Some(req.id) {
+            return Decision::Running;
+        }
+        let refusal = if !hosted {
+            Some(NOT_SUPPORTED)
+        } else if !dstack::device::valid_device_name(&req.name) {
+            Some(NOT_A_NAME)
+        } else if self.running.is_some() {
+            Some(BUSY)
+        } else if self
+            .last_ask_ns
+            .is_some_and(|at| now_ns - at < RENAME_EVERY_NS)
+        {
+            Some(TOO_SOON)
+        } else {
+            None
+        };
+        if let Some(why) = refusal {
+            let r = RenameResult::refused(req.id, name_now, why);
+            self.keep(r.clone());
+            return Decision::Answer(r);
+        }
+        self.running = Some(req.id);
+        self.last_ask_ns = Some(now_ns);
         Decision::Ask(req)
     }
 
     /// The host answered (or the bridge did for it): kept for retries, and
     /// its id no longer running.
     pub fn answered(&mut self, result: RenameResult) {
-        let _ = result;
+        if self.running == Some(result.id) {
+            self.running = None;
+        }
+        self.keep(result);
+    }
+
+    /// Keeps `result` among the last [`ANSWERS_KEPT`].
+    fn keep(&mut self, result: RenameResult) {
+        if self.answered.len() == ANSWERS_KEPT {
+            self.answered.pop_front();
+        }
+        self.answered.push_back(result);
     }
 }
 
@@ -196,8 +240,18 @@ impl Asking {
     /// The step at `now_ns`, the last answer the sender `heard` (of any
     /// id: only this one's counts).
     pub fn step(&mut self, now_ns: i64, heard: Option<&RenameResult>) -> AskStep {
-        let _ = (now_ns, heard);
-        AskStep::Wait
+        if let Some(r) = heard.filter(|r| r.id == self.id) {
+            return AskStep::Answered(r.clone());
+        }
+        if now_ns - self.started_ns >= ASK_TIMEOUT_NS {
+            return AskStep::NoAnswer;
+        }
+        if self.sent_ns.is_some_and(|at| now_ns - at < ASK_EVERY_NS) {
+            return AskStep::Wait;
+        }
+        self.sent_ns = Some(now_ns);
+        self.sends += 1;
+        AskStep::Send
     }
 }
 

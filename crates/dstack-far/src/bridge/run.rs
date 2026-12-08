@@ -8,6 +8,7 @@
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ use dlink::{Clock, Link, Map, Place, Stopped};
 use super::{
     BridgeStatus, Options, Release, Shared, Taken, name_due, next_release, player_for, warn_due,
 };
+use crate::rename::{Decision, HOST_FAILED, RenameHost, RenameRequest, RenameResult, Renames};
 use crate::wire::{self, CHANNELS};
 
 /// The stream reader's wait for a datagram.
@@ -94,6 +96,7 @@ impl Bridge {
             clock,
         )
         .map_err(|e| format!("far bridge: the Dante device {name} did not start: {e}"))?;
+        let renaming = Renaming::start(options.rename.clone())?;
         let shared = Arc::new(Shared::new(options.far, stats));
         let release = Release::new(Arc::clone(&shared), switch, fifo, options, buffer, now());
         let mut bridge = Bridge {
@@ -116,7 +119,7 @@ impl Bridge {
             })
         };
         bridge.spawn("dstack-far-rx", move || {
-            read_stream(&reader, &socket, sender, device_name)
+            read_stream(&reader, &socket, sender, device_name, renaming)
         })?;
         bridge.spawn("dstack-far-play", move || play(release))?;
         let shown = Arc::clone(&bridge.shared);
@@ -130,6 +133,7 @@ impl Bridge {
             dante_rate = options.dante_rate,
             far_rate = options.far_rate,
             buffer_ms = options.far.buffer_ns as f64 / 1e6,
+            rename = if options.rename.is_some() { "the host's" } else { "not supported" },
             "far bridge: running (the Dante device on the leg, the stream on its own address)"
         );
         Ok(bridge)
@@ -197,13 +201,121 @@ impl Drop for Bridge {
     }
 }
 
+/// A request handed to the host, and where its answer goes.
+type Ask = (RenameRequest, SocketAddr);
+/// The host's answer, and where it goes.
+type Answer = (RenameResult, SocketAddr);
+
+/// The reader's renames (the module doc of `bridge`): the decisions
+/// ([`Renames`]) and, with a host, the channels to and from its thread.
+struct Renaming {
+    renames: Renames,
+    host: Option<(SyncSender<Ask>, Receiver<Answer>)>,
+    out: Vec<u8>,
+}
+
+impl Renaming {
+    /// With `host`, its `dstack-far-rename` thread: it calls the host for
+    /// each request handed to it and hands the answer back. It is never
+    /// joined (a host held in its rename must not hold the bridge's stop):
+    /// it ends after its call once the reader has dropped its channel.
+    fn start(host: Option<RenameHost>) -> Result<Renaming, String> {
+        let mut r = Renaming {
+            renames: Renames::default(),
+            host: None,
+            out: Vec::with_capacity(wire::RENAMED_HEAD + wire::MAX_NAME + wire::MAX_REASON),
+        };
+        let Some(host) = host else {
+            return Ok(r);
+        };
+        // One at a time: `Renames` hands the host one request until it
+        // answered.
+        let (asks, asked) = mpsc::sync_channel::<Ask>(1);
+        let (answers, answered) = mpsc::channel::<Answer>();
+        std::thread::Builder::new()
+            .name("dstack-far-rename".into())
+            .spawn(move || {
+                while let Ok((req, to)) = asked.recv() {
+                    let answer = host.call(&req);
+                    if answers.send((answer, to)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| format!("far bridge: the thread dstack-far-rename: {e}"))?;
+        r.host = Some((asks, answered));
+        Ok(r)
+    }
+
+    /// The sender's request `req` from `from` at `now_ns`, the device
+    /// named `name_now`: answered at once, handed to the host, or left
+    /// (the host runs it).
+    fn on_request(
+        &mut self,
+        socket: &UdpSocket,
+        now_ns: i64,
+        req: RenameRequest,
+        from: SocketAddr,
+        name_now: &str,
+    ) {
+        tracing::info!(id = req.id, name = %req.name, from = %from, now = name_now, "far bridge: the sender asks to rename the Dante device");
+        match self
+            .renames
+            .on_request(now_ns, req, self.host.is_some(), name_now)
+        {
+            Decision::Answer(r) => self.send(socket, &r, from),
+            Decision::Running => {
+                tracing::debug!("far bridge: that rename is still with the host");
+            }
+            Decision::Ask(req) => {
+                let id = req.id;
+                let handed = self
+                    .host
+                    .as_ref()
+                    .is_some_and(|(asks, _)| asks.try_send((req, from)).is_ok());
+                if handed {
+                    tracing::info!(id, "far bridge: the rename handed to the host");
+                } else {
+                    tracing::warn!(id, "far bridge: the rename host's thread is gone");
+                    let r = RenameResult::refused(id, name_now, HOST_FAILED);
+                    self.renames.answered(r.clone());
+                    self.send(socket, &r, from);
+                }
+            }
+        }
+    }
+
+    /// The host's answers that came: kept for retries and sent.
+    fn answers(&mut self, socket: &UdpSocket) {
+        let mut came = Vec::new();
+        if let Some((_, answered)) = &self.host {
+            came.extend(answered.try_iter());
+        }
+        for (r, to) in came {
+            self.renames.answered(r.clone());
+            self.send(socket, &r, to);
+        }
+    }
+
+    /// Sends the answer `r` to `to`, logged.
+    fn send(&mut self, socket: &UdpSocket, r: &RenameResult, to: SocketAddr) {
+        tracing::info!(id = r.id, ok = r.ok, name = %r.name, reason = r.reason.as_deref().unwrap_or("-"), to = %to, "far bridge: a rename answered");
+        wire::write_renamed(&mut self.out, r.id, r.ok, &r.name, r.reason.as_deref());
+        if let Err(e) = socket.send_to(&self.out, to) {
+            tracing::warn!(id = r.id, "far bridge: a rename's answer not sent: {e}");
+        }
+    }
+}
+
 /// The stream reader (the module doc of `bridge`): the audio into the far
-/// buffer, the NACKs and the device's name (`device_name`) back.
+/// buffer, the NACKs and the device's name (`device_name`) back, the
+/// sender's rename requests through `renaming`.
 fn read_stream(
     shared: &Shared,
     socket: &UdpSocket,
     sender: IpAddr,
     device_name: impl Fn() -> Option<String>,
+    mut renaming: Renaming,
 ) {
     // A whole UDP datagram, so no size is an error on Windows.
     let mut buf = vec![0u8; 65_536];
@@ -217,6 +329,10 @@ fn read_stream(
         match dstack::recv::recv_from_within(socket, &mut buf, READ_WAIT) {
             Ok(Some((n, from))) => match shared.on_datagram(now(), &buf[..n], from, sender) {
                 Taken::Audio => reply = Some(from),
+                Taken::Rename(req) => {
+                    let name_now = device_name().unwrap_or_default();
+                    renaming.on_request(socket, now(), req, from, &name_now);
+                }
                 Taken::Other if warn_due(&mut warned_other, now()) => tracing::warn!(
                     from = %from.ip(),
                     sender = %sender,
@@ -243,6 +359,7 @@ fn read_stream(
                 Err(e) => tracing::debug!("far bridge: a NACK not sent: {e}"),
             }
         }
+        renaming.answers(socket);
         if let Some(to) = name_due(&mut name_sent, now(), reply)
             && shared.streaming()
             && let Some(name) = device_name()

@@ -31,6 +31,8 @@ pub struct Feed {
 enum Change {
     Feed(Feed),
     Bind(IpAddr),
+    /// A rename request to send (dstack #543): no new stream.
+    Rename(u32, String),
 }
 
 /// What the status reads of the thread.
@@ -45,6 +47,9 @@ struct Sending {
     /// The bridge's Dante name as the streams before the current one last
     /// heard it (dstack #543).
     named_before: Option<String>,
+    /// The bridge's last answer to a rename request as the streams before
+    /// the current one heard it (dstack #543).
+    renamed_before: Option<RenameResult>,
 }
 
 /// A reading of the far thread ([`Far::reading`]).
@@ -94,6 +99,9 @@ fn new_sender(
         g.before = g.before.plus(Counts::of(&old));
         if let Some(name) = old.dante_name() {
             g.named_before = Some(name);
+        }
+        if let Some(r) = old.rename_result() {
+            g.renamed_before = Some(r);
         }
     }
     g.current = Some(s.stats());
@@ -173,14 +181,17 @@ impl Far {
     /// stream); the caller asks again until the answer comes
     /// ([`dstack_far::rename::Asking`]).
     pub fn rename(&self, id: u32, name: String) -> Result<(), String> {
-        let _ = (id, name);
-        Ok(())
+        self.change(Change::Rename(id, name))
     }
 
     /// The bridge's last answer to a rename request over the run's
     /// streams (dstack #543); `None` before the first.
     pub fn rename_result(&self) -> Option<RenameResult> {
-        None
+        let g = lock(&self.sending);
+        g.current
+            .as_deref()
+            .and_then(SendStats::rename_result)
+            .or_else(|| g.renamed_before.clone())
     }
 
     /// Whether the thread ended by itself (a panic).
@@ -236,6 +247,7 @@ fn run(
             match c {
                 Change::Feed(f) => next.feed(f),
                 Change::Bind(ip) => next.bind(ip),
+                Change::Rename(id, name) => sender.rename(id, &name),
             }
         }
         if next.due() {

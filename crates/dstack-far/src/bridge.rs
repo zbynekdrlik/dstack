@@ -30,6 +30,13 @@
 //!   name (a Dante Controller rename too) to where the audio comes from,
 //!   once a second ([`name_due`]); dsend's far status carries it and dtray
 //!   shows it.
+//! - **Its Dante name renamed from the sender** (dstack #543,
+//!   dcontroller#217): a RENAME datagram from the sender is decided by
+//!   [`crate::rename::Renames`] on the reader thread; one that goes on is
+//!   handed to the host ([`Options::rename`]) on a `dstack-far-rename`
+//!   thread of its own (the host may take seconds; the reader keeps the far
+//!   buffer fed), and the host's answer goes back to the address the
+//!   request came from as RENAMED. The bridge never renames by itself.
 //! - **Status:** [`Bridge::status`] (buffer fill and the counters) for
 //!   dcontroller, the same as JSON in the device's status (`app`, for
 //!   dtray), and a log line every minute.
@@ -337,6 +344,10 @@ impl Shared {
                 lock(&self.far).on_packet(now_ns, &head, pcm);
                 Taken::Audio
             }
+            Ok(Packet::Rename { id, name }) => Taken::Rename(RenameRequest {
+                id,
+                name: name.to_string(),
+            }),
             _ => {
                 self.malformed.fetch_add(1, Ordering::Relaxed);
                 Taken::Malformed
