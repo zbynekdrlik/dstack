@@ -19,8 +19,11 @@
 //!   handed to the thread ([`Far::feed`]) and starts a new stream (a new
 //!   `Sender`, a new stream id), which the bridge counts and buffers
 //!   again. The counts ([`Counts`]) add up over the streams. A far dsend
-//!   has no Dante device, so dtray's Output menu cannot reach it: its
-//!   output is `--output`'s or the saved choice.
+//!   has no Dante device for dtray's picker to reach: its status lists the
+//!   outputs, and dtray writes a pick to `<state stem>.far.pick`
+//!   ([`pick_path`]), which the session takes at its next wake
+//!   ([`take_pick`], [`pick_of`]) and captures and saves as a Dante run's
+//!   choice (dstack #543).
 //! - The UDP socket binds the address the PC sends to the bridge from
 //!   ([`route_for`], #543; `--ip` or `--iface` name another), so it works
 //!   with no Dante leg and over a VPN the bridge is reached through. The
@@ -403,8 +406,10 @@ pub fn line(v: &FarView<'_>) -> String {
 /// The status as one JSON object (the file dtray reads): `version`,
 /// `name`, `bridge`, `to`, `from`, `output`, `in_rate`, `capturing`,
 /// `state` ([`state`]), `line` ([`short_line`]), `stream`, `streams`, the
-/// counts, `overflows`, `unix_ms` and `dante_name` (the bridge's name for
-/// this sender, null before it sent one, dstack #543).
+/// counts, `overflows`, `unix_ms`, `dante_name` (the bridge's name for
+/// this sender, null before it sent one, dstack #543), and the picker's
+/// `outputs` (by the names a status shows) and `output` (the one captured,
+/// null while the start waits).
 pub fn status_json(v: &FarView<'_>) -> String {
     let c = &v.counts;
     let addr = |a: Option<SocketAddr>| a.map(|a| a.to_string());
@@ -429,6 +434,8 @@ pub fn status_json(v: &FarView<'_>) -> String {
         "overflows": v.overflows,
         "unix_ms": v.unix_ms,
         "dante_name": v.dante_name,
+        "outputs": v.outputs.iter().map(|o| status_name(o)).collect::<Vec<_>>(),
+        "output": v.current,
     })
     .to_string()
 }
@@ -442,14 +449,18 @@ pub fn status_path(state: &Path) -> PathBuf {
 /// The pick file of the run whose state file is `state` (dtray writes it,
 /// dsend takes it at its next wake: dstack #543).
 pub fn pick_path(state: &Path) -> PathBuf {
-    let _ = state;
-    PathBuf::new()
+    state.with_extension(PICK_EXTENSION)
 }
 
 /// The pick at `path`, read and removed (`None` when there is none).
 pub fn take_pick(path: &Path) -> io::Result<Option<String>> {
-    let _ = path;
-    Ok(None)
+    let words = match std::fs::read_to_string(path) {
+        Ok(w) => w,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    std::fs::remove_file(path)?;
+    Ok(Some(words))
 }
 
 /// The output dtray's pick `words` (`output <n> <name>`, the app
@@ -457,8 +468,8 @@ pub fn take_pick(path: &Path) -> io::Result<Option<String>> {
 /// already; an error for words that are no pick or name an output the
 /// list no longer has there.
 pub fn pick_of(words: &str, outputs: &[String], current: usize) -> Result<Option<usize>, String> {
-    let _ = (words, outputs, current);
-    Ok(None)
+    let n = crate::status::parse_command(words, outputs)?;
+    Ok((n != current).then_some(n))
 }
 
 /// The file a status is written to before it is renamed over `path`:

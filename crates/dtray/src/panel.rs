@@ -168,7 +168,8 @@ pub struct OutputRow {
 /// line is the view's `whole` one (the app's part never cut, dstack #507;
 /// the panel wraps it), else its menu line.
 pub fn rows(readings: &[Reading], view: &View, far: &[far::Shown]) -> Vec<Row> {
-    let _ = far;
+    // The view's last lines are the far senders', in their order.
+    let far_from = view.lines.len().saturating_sub(far.len());
     let mut out = Vec::with_capacity(view.lines.len());
     for (i, menu) in view.lines.iter().enumerate() {
         let line = view.whole.get(i).unwrap_or(menu);
@@ -189,12 +190,16 @@ pub fn rows(readings: &[Reading], view: &View, far: &[far::Shown]) -> Vec<Row> {
             .strip_prefix(&format!("{name}: "))
             .unwrap_or(line)
             .to_string();
+        let (output, pick) = match i.checked_sub(far_from).and_then(|k| far.get(k)) {
+            Some(f) if readings.get(i).is_none() => (f.output.clone(), f.pick.clone()),
+            _ => (output, None),
+        };
         out.push(Row {
             name,
             colour,
             line,
             output,
-            pick: None,
+            pick,
         });
     }
     out

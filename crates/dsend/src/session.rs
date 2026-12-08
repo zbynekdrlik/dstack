@@ -16,8 +16,10 @@
 //! main thread, which owns the streams (cpal's streams stay on the thread
 //! that made them) and hands the new player to the TX thread. A far
 //! dsend has no device for dtray to find: it writes its status to
-//! `<state file>.far.json` once a second (`watch`), which dtray reads, and
-//! its output is chosen by `--output` or the saved choice.
+//! `<state file>.far.json` once a second (`watch`), which dtray reads,
+//! with the outputs it offers; dtray's pick comes as `<state
+//! file>.far.pick`, which the main thread takes at its next wake and
+//! applies as a Dante run's choice (dstack #543).
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -125,6 +127,10 @@ struct FarSink {
     /// The bridge's Dante name for this sender as last heard (dstack #543;
     /// each new one logged).
     dante_name: Option<String>,
+    /// dtray's pick file, `<state file>.far.pick` (dstack #543).
+    pick: PathBuf,
+    /// A pick that could not be taken (logged once until one is taken).
+    pick_failed: bool,
 }
 
 /// A running dsend (module doc).
@@ -336,7 +342,7 @@ fn start_far(
     first: &First<'_>,
 ) -> Result<Started, String> {
     let status = far::status_path(state);
-    let started = start_far_on(o, bridge, name, &status, first);
+    let started = start_far_on(o, bridge, name, state, &status, first);
     if started.is_err()
         && let Err(e) = far::remove_status(&status)
     {
@@ -345,11 +351,13 @@ fn start_far(
     started
 }
 
-/// [`start_far`] with its status file `status`.
+/// [`start_far`] with its state file `state` (the pick file beside it)
+/// and its status file `status`.
 fn start_far_on(
     o: &Options,
     bridge: &str,
     name: &str,
+    state: &Path,
     status: &Path,
     first: &First<'_>,
 ) -> Result<Started, String> {
@@ -382,6 +390,11 @@ fn start_far_on(
             IpAddr::V4(ip)
         }
     };
+    // A pick dtray left for an earlier run chose from that run's list.
+    let pick = far::pick_path(state);
+    if let Err(e) = far::remove_status(&pick) {
+        tracing::warn!(file = %pick.display(), "dsend: an old output pick from dtray: {e}");
+    }
     let opened = open(first.device, first.failed, |_, _| Ok(()))?;
     tracing::info!(output = %first.output, "dsend: the output captured");
     let far = Far::start(
@@ -412,6 +425,8 @@ fn start_far_on(
         route_note: None,
         unwritten: false,
         dante_name: None,
+        pick,
+        pick_failed: false,
     });
     Ok((sink, opened.capturing, opened.fifo, opened.in_rate))
 }
@@ -589,7 +604,51 @@ impl Session {
         }
         self.follow_address();
         self.follow_dante_name();
+        self.take_pick();
         self.write_far_status();
+    }
+
+    /// Far mode: dtray's Output pick ([`far::take_pick`]), captured and
+    /// saved as a Dante run's choice ([`Session::choose_output`]); a pick
+    /// of the output captured already, or one the list refuses, changes
+    /// nothing. Each is logged.
+    fn take_pick(&mut self) {
+        let Sink::Far(f) = &mut self.sink else {
+            return;
+        };
+        let words = match far::take_pick(&f.pick) {
+            Ok(Some(w)) => {
+                f.pick_failed = false;
+                w
+            }
+            Ok(None) => return,
+            Err(e) => {
+                if !std::mem::replace(&mut f.pick_failed, true) {
+                    tracing::warn!(file = %f.pick.display(), "dsend: dtray's output pick: {e}");
+                }
+                return;
+            }
+        };
+        let names = lock(&self.shown).names.clone();
+        match far::pick_of(&words, &names, self.current) {
+            Ok(Some(n)) => {
+                tracing::info!(
+                    from = %self.outputs[self.current].name,
+                    to = %self.outputs[n].name,
+                    "dsend: dtray picked another output"
+                );
+                if let Err(e) = self.choose_output(n) {
+                    tracing::warn!("dsend: the output {n}: {e}");
+                }
+            }
+            Ok(None) => tracing::info!(
+                output = %self.outputs[self.current].name,
+                "dsend: dtray picked the output captured already"
+            ),
+            Err(e) => {
+                tracing::warn!(pick = %words.trim(), "dsend: dtray's output pick refused: {e}")
+            }
+        }
     }
 
     /// Far mode: the bridge's Dante name for this sender, logged when it

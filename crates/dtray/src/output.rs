@@ -83,8 +83,10 @@ pub fn request(index: usize, name: &str) -> String {
 /// A far dsend's pick (dstack #543): the words of [`request`] without
 /// `app`, which dtray writes to the sender's pick file.
 pub fn pick_words(index: usize, name: &str) -> String {
-    let _ = (index, name);
-    String::new()
+    let words = request(index, name);
+    words
+        .strip_prefix("app ")
+        .map_or(words.clone(), str::to_string)
 }
 
 #[cfg(test)]

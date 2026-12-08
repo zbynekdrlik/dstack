@@ -26,7 +26,7 @@ use serde_json::Value;
 use tracing::warn;
 
 use crate::model::{self, AppState, Colour};
-use crate::panel::OutputRow;
+use crate::panel::{self, OutputRow};
 
 /// dsend's folder under the user's state folder (`dstack/dsend`).
 pub const APP: &str = "dsend";
@@ -112,7 +112,7 @@ pub fn parse(text: &str) -> Option<Sender> {
         dante_name: text_of("dante_name")
             .map(model::app_flat)
             .filter(|n| !n.trim().is_empty()),
-        output: None,
+        output: panel::output_part(&v).filter(|o| !o.choices.is_empty()),
     })
 }
 
@@ -176,7 +176,7 @@ pub fn shown(s: &Sender, now_ms: u64) -> Shown {
         line: with(s.line.as_deref().map(model::app_line)),
         whole: with(s.line.clone()),
         colour,
-        output: None,
+        output: s.output.clone(),
         pick: None,
     }
 }
@@ -198,15 +198,21 @@ pub fn unreadable(file: &str, why: &str) -> Shown {
 /// The pick file beside the status file `status` (its [`SUFFIX`] made
 /// [`PICK_SUFFIX`]; dsend's `far::pick_path` of the same state file).
 pub fn pick_for(status: &Path) -> PathBuf {
-    let _ = status;
-    PathBuf::new()
+    let name = status
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stem = name.strip_suffix(SUFFIX).unwrap_or(&name);
+    status.with_file_name(format!("{stem}{PICK_SUFFIX}"))
 }
 
 /// Writes the pick `words` ([`crate::output::pick_words`]) to `path`
 /// whole: into `<path>.tmp`, then renamed over it.
 pub fn write_pick(path: &Path, words: &str) -> std::io::Result<()> {
-    let _ = (path, words);
-    Ok(())
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    std::fs::write(&tmp, words)?;
+    std::fs::rename(&tmp, path)
 }
 
 /// The warning for dsend's state folder that could not be read with `e`;
@@ -242,7 +248,12 @@ pub fn read(dir: &Path, now_ms: u64) -> Vec<Shown> {
         .map(|(name, path)| match std::fs::read_to_string(path) {
             Ok(text) => parse(&text).map_or_else(
                 || unreadable(name, "not a far status"),
-                |s| shown(&s, now_ms),
+                |s| {
+                    let mut seen = shown(&s, now_ms);
+                    // A running sender's picker writes beside its status.
+                    seen.pick = seen.output.is_some().then(|| pick_for(path));
+                    seen
+                },
             ),
             Err(e) => unreadable(name, &e.to_string()),
         })
