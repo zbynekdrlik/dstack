@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.266
+## 0.6.265
 
 - **The generic Dante-leg filter lets TCP in to dsync's status port 8898 through (#264, dsync#179).** dsync's node watch on dev1 reads `/status` on TCP 8898 of every node; on a PC with only its Dante leg the filter refused it (Windows: the "dstack Dante leg: TCP in" Block rule beats dsync's own Allow rule). Inbound only: TCP out to 8898 stays blocked (the reply to an inbound read belongs to that connection: `established` on Linux, the stateful firewall on Windows). Every other rule is unchanged.
   - **Linux** (`tools/linux/dante-leg.nft`): a new set `inbound_tcp = { 8898 }`, accepted in chain `in` only; reload the file (`nft -D dante_leg=<iface> -f ...`) to take it.
