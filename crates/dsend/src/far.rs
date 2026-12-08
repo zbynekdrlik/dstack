@@ -24,6 +24,11 @@
 //!   ([`pick_path`]), which the session takes at its next wake
 //!   ([`take_pick`], [`pick_of`]) and captures and saves as a Dante run's
 //!   choice (dstack #543).
+//! - dtray's requests to rename the bridge's Dante device (a plan, then
+//!   the rename with or without re-routing the planned receivers) go the
+//!   same way, through `<state stem>.far.rename` ([`rename_path`]); every
+//!   decision is [`Renamer`]'s, the status's `rename_plan` and `rename`
+//!   show where they stand (dstack #543, dcontroller#217).
 //! - The UDP socket binds the address the PC sends to the bridge from
 //!   ([`route_for`], #543; `--ip` or `--iface` name another), so it works
 //!   with no Dante leg and over a VPN the bridge is reached through. The
@@ -57,7 +62,12 @@ use dstack_endpoint::status::status_name;
 use dstack_far::send::{FRAMES, SendStats};
 use dstack_far::wire::CHANNELS;
 
+mod rename;
 mod run;
+pub use rename::{
+    Follow, REFUSED, RENAME_EXTENSION, REPLACED, Renamer, Request, StepShown, StepState, Took,
+    name_refusal, rename_path, request_of,
+};
 pub use run::{Far, Feed, Reading, resolve};
 
 /// The far thread's wake: one datagram of [`FRAMES`] frames at 48 kHz.
@@ -345,6 +355,10 @@ pub struct FarView<'a> {
     /// #543; none while the start waits).
     pub outputs: &'a [String],
     pub current: Option<usize>,
+    /// dtray's last rename plan and rename, and where they stand (dstack
+    /// #543; none before the first).
+    pub rename_plan: Option<&'a StepShown>,
+    pub rename: Option<&'a StepShown>,
 }
 
 /// The status's `state`: `warn` while the start waits or the capture
@@ -411,7 +425,9 @@ pub fn line(v: &FarView<'_>) -> String {
 /// (dtray's Output picker, the shape of an app status's part: `outputs`
 /// by the names a status shows, `output` the index of the one captured,
 /// null while the start waits; `output` beside it stays the captured
-/// output's name).
+/// output's name), `rename_plan` and `rename` (dtray's last rename plan
+/// and rename and where they stand, [`StepShown::plan_json`],
+/// [`StepShown::rename_json`]; null before the first, dstack #543).
 pub fn status_json(v: &FarView<'_>) -> String {
     let c = &v.counts;
     let addr = |a: Option<SocketAddr>| a.map(|a| a.to_string());
@@ -440,6 +456,8 @@ pub fn status_json(v: &FarView<'_>) -> String {
             "outputs": v.outputs.iter().map(|o| status_name(o)).collect::<Vec<_>>(),
             "output": v.current,
         },
+        "rename_plan": v.rename_plan.map(StepShown::plan_json),
+        "rename": v.rename.map(StepShown::rename_json),
     })
     .to_string()
 }

@@ -13,6 +13,7 @@ use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::rename::{PlanResult, RenameResult};
 use crate::wire::{self, Audio, CHANNELS, Packet, Range};
 
 /// The frames of one datagram: 5 ms at 48 kHz.
@@ -49,6 +50,15 @@ pub struct SendStats {
     /// The Dante name the bridge last sent ([`wire::KIND_NAME`], dstack
     /// #543).
     name: Mutex<Option<String>>,
+    /// The bridge's last answers to a rename plan and a rename
+    /// ([`wire::KIND_PLANNED`], [`wire::KIND_RENAMED`], dstack #543).
+    planned: Mutex<Option<PlanResult>>,
+    renamed: Mutex<Option<RenameResult>>,
+}
+
+/// `m`'s value, a poisoned lock's too.
+fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl SendStats {
@@ -74,6 +84,24 @@ impl SendStats {
         if held.as_deref() != Some(name) {
             *held = Some(name.to_string());
         }
+    }
+
+    /// The bridge's last answer to a rename plan (of any id: the asker
+    /// matches its own, [`crate::rename::Asking`]); `None` before the first.
+    pub fn plan_result(&self) -> Option<PlanResult> {
+        held(&self.planned).clone()
+    }
+
+    /// The bridge's last answer to a rename, as [`SendStats::plan_result`].
+    pub fn rename_result(&self) -> Option<RenameResult> {
+        held(&self.renamed).clone()
+    }
+
+    /// Forgets the bridge's last answers (a new request starts: an answer
+    /// to an earlier one must not be read as its).
+    pub fn forget_rename(&self) {
+        *held(&self.planned) = None;
+        *held(&self.renamed) = None;
     }
 
     /// The counts as JSON (for a status).
@@ -294,6 +322,25 @@ impl Sender {
         self.serve_nacks();
     }
 
+    /// Asks the bridge what renaming its Dante device `name` would do
+    /// (request `id`, a PLAN; dstack #543): sent once, the asker sends it
+    /// again until the answer comes ([`crate::rename::Asking`]); the answer
+    /// is kept in [`SendStats::plan_result`] as NACKs are read.
+    pub fn plan(&mut self, id: u32, name: &str) {
+        let mut out = Vec::with_capacity(wire::ASK_HEAD + wire::MAX_NAME);
+        wire::write_plan(&mut out, id, name);
+        send_to(&self.socket, &out, self.bridge, &self.packets.stats);
+    }
+
+    /// Asks the bridge to rename its Dante device `name`, re-routing the
+    /// receivers its plan `id` returned when `reroute` (a RENAME), as
+    /// [`Sender::plan`]; the answer is kept in [`SendStats::rename_result`].
+    pub fn rename(&mut self, id: u32, name: &str, reroute: bool) {
+        let mut out = Vec::with_capacity(wire::ASK_HEAD + wire::MAX_NAME);
+        wire::write_rename(&mut out, id, name, reroute);
+        send_to(&self.socket, &out, self.bridge, &self.packets.stats);
+    }
+
     /// Reads the NACKs waiting (only the bridge's, only this stream's; at
     /// most [`MAX_NACK_READS`] datagrams) and sends again what they ask.
     pub fn serve_nacks(&mut self) {
@@ -318,7 +365,9 @@ impl Sender {
 /// stream from `bridge` ([`from_bridge`]) is counted in
 /// [`SendStats::nacks`] and what it asks goes to `send` again
 /// ([`Packets::resend`]); the bridge's NAME is kept
-/// ([`SendStats::dante_name`], dstack #543); anything else is ignored.
+/// ([`SendStats::dante_name`], dstack #543), and its answers to a rename
+/// plan and a rename ([`SendStats::plan_result`],
+/// [`SendStats::rename_result`]); anything else is ignored.
 /// Returns whether it was such a NACK. [`Sender::serve_nacks`] calls it for each datagram it
 /// reads; the SNV trial's sender from its own NACK reader thread (dstack
 /// #524).
@@ -336,6 +385,26 @@ pub fn answer(
         Ok(Packet::Nack { stream, ranges }) => (stream, ranges),
         Ok(Packet::Name(name)) => {
             packets.stats.named(name);
+            return false;
+        }
+        Ok(Packet::Planned(a)) => {
+            *held(&packets.stats.planned) = Some(PlanResult {
+                id: a.id,
+                ok: a.ok,
+                name: a.name.to_string(),
+                receivers: a.names.to_vec(),
+                reason: a.reason.map(str::to_string),
+            });
+            return false;
+        }
+        Ok(Packet::Renamed(a)) => {
+            *held(&packets.stats.renamed) = Some(RenameResult {
+                id: a.id,
+                ok: a.ok,
+                name: a.name.to_string(),
+                rerouted: a.names.to_vec(),
+                reason: a.reason.map(str::to_string),
+            });
             return false;
         }
         _ => return false,

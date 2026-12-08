@@ -128,6 +128,8 @@ fn view<'a>() -> FarView<'a> {
         dante_name: Some("nb-bridge"),
         outputs: OUTPUTS,
         current: Some(0),
+        rename_plan: None,
+        rename: None,
     }
 }
 
@@ -250,6 +252,8 @@ fn the_status_json_carries_every_field() {
             "unix_ms": 1_765_000_000_123u64,
             "dante_name": "nb-bridge",
             "picker": { "outputs": [], "output": 0 },
+            "rename_plan": null,
+            "rename": null,
         })
     );
     // The picker's list, by the names a status shows; while the start
@@ -309,6 +313,23 @@ fn dsend_writes_every_key_dtray_s_fixture_holds() {
     };
     assert_eq!(keys(&fixture), keys(&ours));
     assert_eq!(fixture["version"], ours["version"]);
+    // The objects inside too (dstack #543): `picker`, and `rename_plan` and
+    // `rename` as dsend writes them once a request was made.
+    assert_eq!(keys(&fixture["picker"]), keys(&ours["picker"]));
+    let asked = StepShown {
+        id: 7,
+        asked: "nb-choir".into(),
+        reroute: true,
+        state: StepState::Sending,
+    };
+    let steps: serde_json::Value = serde_json::from_str(&status_json(&FarView {
+        rename_plan: Some(&asked),
+        rename: Some(&asked),
+        ..view()
+    }))
+    .unwrap();
+    assert_eq!(keys(&fixture["rename_plan"]), keys(&steps["rename_plan"]));
+    assert_eq!(keys(&fixture["rename"]), keys(&steps["rename"]));
 }
 
 #[test]
