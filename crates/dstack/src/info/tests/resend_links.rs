@@ -860,12 +860,14 @@ async fn the_client_reads_every_page_and_switches_a_link() {
     task.abort();
 }
 
-/// Against a stand-in device (127.0.39.6:8700) whose every page says
-/// `more` (the same slot each time, or none), the client stops: a read that
-/// does not move past its last slot, or still has more at its page bound,
-/// is refused, never a silent partial state (the review's finding).
+/// Against a stand-in device (127.0.39.6:8700), the client refuses a read
+/// that never ends or does not belong together, at the page where it
+/// shows, never a silent partial state (the reviews' findings): the same
+/// slot again, an empty page that says more, pages from two starts, more
+/// still at the page bound; a read that moves on and ends is taken whole.
 #[test]
 fn the_client_refuses_pages_that_never_end() {
+    use std::sync::atomic::{AtomicU8, AtomicU32};
     let ip = Ipv4Addr::new(127, 0, 39, 6);
     let device = std::net::UdpSocket::bind((ip, REQUEST_PORT)).unwrap();
     device
@@ -873,10 +875,10 @@ fn the_client_refuses_pages_that_never_end() {
         .unwrap();
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stopped = Arc::clone(&stop);
-    // 0: the same slot 1 every page; 1: a new slot every page, always
-    // more; 2: an empty page that says more.
-    let mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let mode = Arc::new(AtomicU8::new(0));
     let shape = Arc::clone(&mode);
+    let asks = Arc::new(AtomicU32::new(0));
+    let asked = Arc::clone(&asks);
     let stand_in = std::thread::spawn(move || {
         let mut buf = [0u8; 2048];
         while !stopped.load(Ordering::Relaxed) {
@@ -884,29 +886,56 @@ fn the_client_refuses_pages_that_never_end() {
                 continue;
             };
             let d = &buf[..n];
+            let first = asked.fetch_add(1, Ordering::Relaxed) == 0;
             let mut page = full(0);
             page.tag = tag_of(d);
             page.after = after_of(d);
-            page.more = true;
-            page.slots = match shape.load(Ordering::Relaxed) {
-                0 => vec![entry(1)],
-                1 => vec![entry(u8::try_from(after_of(d)).unwrap() + 1)],
-                _ => Vec::new(),
+            let next = u8::try_from(after_of(d)).unwrap() + 1;
+            let (slots, more, restarted) = match (shape.load(Ordering::Relaxed), first) {
+                // The same slot 1 every page, always more.
+                (0, _) => (vec![1], true, false),
+                // A new slot every page, always more.
+                (1, _) => (vec![next], true, false),
+                // An empty page that says more, always.
+                (2, _) => (vec![], true, false),
+                // Slot 1 with more, then slot 1 again as the last page.
+                (3, true) => (vec![1], true, false),
+                (3, false) => (vec![1], false, false),
+                // An empty page that says more, then a last page.
+                (4, true) => (vec![], true, false),
+                (4, false) => (vec![2], false, false),
+                // Slot 1 with more, then a last page of another start.
+                (5, true) => (vec![1], true, false),
+                (5, false) => (vec![2], false, true),
+                // Slot 1 with more, then slot 2 as the last page.
+                (_, true) => (vec![1], true, false),
+                (_, false) => (vec![2], false, false),
             };
+            page.slots = slots.into_iter().map(entry).collect();
+            page.more = more;
+            page.started_unix_ms += u64::from(restarted);
             let reply = packet(STATE_REPLY_OPCODE, &state_body(&page));
             device.send_to(&reply, from).unwrap();
         }
     });
     let s = client::unicast_socket(Ipv4Addr::LOCALHOST).unwrap();
     let id = identity().device_id;
-    for k in 0..3u8 {
+    // Each refused shape and the ask it is refused at.
+    for (k, at) in [(0u8, 2), (1, 5), (2, 1), (3, 2), (4, 1), (5, 2)] {
         mode.store(k, Ordering::Relaxed);
+        asks.store(0, Ordering::Relaxed);
         let read = client::resend_state(&s, ip, id, BOUND);
         assert!(
             matches!(read, Err(client::InfoError::Malformed { .. })),
             "shape {k}: {read:?}"
         );
+        assert_eq!(asks.load(Ordering::Relaxed), at, "shape {k}");
     }
+    mode.store(6, Ordering::Relaxed);
+    asks.store(0, Ordering::Relaxed);
+    let whole = client::resend_state(&s, ip, id, BOUND).expect("a read that ends");
+    let slots: Vec<u8> = whole.slots.iter().map(|e| e.slot).collect();
+    assert_eq!((slots, whole.more), (vec![1, 2], false));
     stop.store(true, Ordering::Relaxed);
     stand_in.join().unwrap();
 }

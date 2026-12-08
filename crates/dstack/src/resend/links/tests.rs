@@ -348,6 +348,19 @@ fn a_refused_switch_changes_nothing_and_says_why() {
         (bad.outcome, bad.source),
         (Outcome::BadRequest, Name::new(""))
     );
+    // A bad request names no source back, even one that read.
+    let bad = switch(
+        &low,
+        &device,
+        &manager,
+        &ask(2, Some("Stream-Snd")),
+        asker(),
+    )
+    .unwrap();
+    assert_eq!(
+        (bad.outcome, bad.source),
+        (Outcome::BadRequest, Name::new(""))
+    );
 }
 
 /// A resolver with the peer's TX 1 at 10.0.0.11 that serves resends at

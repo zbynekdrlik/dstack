@@ -95,7 +95,9 @@ pub fn resend_state(
 /// (any case) on or off, asked from `sock` ([`super::unicast_socket`]) and resent
 /// every [`super::RESEND`] for up to `wait` (a switch is idempotent: a resent one
 /// reads `unchanged`); the reply's `outcome` says what it came to
-/// ([`crate::info::resend_links`]). Read the state again before showing it.
+/// ([`crate::info::resend_links`]). Read the state again before showing it:
+/// the device applies the last switch that reaches it, so a late copy of an
+/// earlier request (a resend delayed on the network) can set the link back.
 ///
 /// [`InfoError::Timeout`] from a device of another name, a device that is
 /// no dstack device or older than v0.6.267, or none within `wait`;

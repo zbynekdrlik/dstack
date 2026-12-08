@@ -12,13 +12,15 @@
 //!   the packet back ([`Msg::Send`]), and the manager sends it from 8700,
 //!   as it sends its own. A member's heartbeats and notifications go the
 //!   same way.
-//! - A bridge-figures, clock-figures or subscription-changes request
-//!   (dstack #391, #429, #533, [`super::bridge`], [`super::clock_figures`],
-//!   [`super::sub_changes`]) is relayed with its
+//! - A bridge-figures, clock-figures, subscription-changes or resend-links
+//!   request (dstack #391, #429, #533, #524, [`super::bridge`],
+//!   [`super::clock_figures`], [`super::sub_changes`],
+//!   [`super::resend_links`]) is relayed with its
 //!   sender's address instead ([`Msg::Ask`]): its reply goes back to the
 //!   asker alone, so a member hands it over with that address
 //!   ([`Msg::SendTo`]) and the manager sends it from 8700 unicast, only a
-//!   bridge, clock or subscription-changes reply ([`is_direct_reply`]), only
+//!   bridge, clock, subscription-changes or resend-links reply
+//!   ([`is_direct_reply`]), only
 //!   to one host ([`is_unicast`]) it relayed a request from within
 //!   [`ASK_HOLD_NS`] ([`Asks`]). An older member or manager reads neither
 //!   message and drops it: that device answers no bridge figures until
