@@ -363,3 +363,41 @@ fn a_test_drop_loses_every_nth_packet_before_it_counts() {
     assert_eq!((r.ring(2).1, r.ring(5).1), (32, 32), "never written");
     assert_eq!(r.ring(1), (want(1), 0));
 }
+
+#[test]
+fn a_resend_that_comes_in_the_drain_its_hole_is_lost_is_too_late() {
+    let mut r = rig();
+    let seen = P0 + 32 * 4 + 10;
+    r.send(&[0, 1, 3], seen);
+    r.pass(seen + GRACE);
+    assert!(r.nack().is_some());
+    // Queued before the pass whose first look gives the hole up: it came
+    // too late to play, never a duplicate.
+    r.resend(2);
+    r.pass(P0 + 32 * 3 + u64::from(LATENCY));
+    let c = r.counts();
+    assert_eq!((c.too_late, c.duplicated, c.recovered), (1, 0, 0), "{c:?}");
+    assert_eq!(r.s.lane(0).gap_frames, 32, "lost");
+}
+
+#[test]
+fn a_hole_asked_before_a_lease_ended_is_asked_again_a_grace_after_it_returns() {
+    let mut r = rig();
+    let seen = P0 + 32 * 4 + 10;
+    r.send(&[0, 1, 3], seen);
+    r.pass(seen + GRACE);
+    assert!(r.nack().is_some());
+    let s = Arc::clone(&r.s);
+    let asking = s.asking().unwrap();
+    asking.set_lease(0, Some(r.to), 0);
+    let back = seen + GRACE + 2 * RETRY;
+    r.pass(back);
+    assert!(r.quiet(), "no lease");
+    asking.set_lease(0, Some(r.to), u64::MAX);
+    // Its asks were forgotten with the lease: seen anew, after a grace.
+    r.pass(back + 1);
+    r.pass(back + GRACE);
+    assert!(r.quiet(), "within the new grace");
+    r.pass(back + 1 + GRACE);
+    assert!(r.nack().is_some(), "asked again");
+}
