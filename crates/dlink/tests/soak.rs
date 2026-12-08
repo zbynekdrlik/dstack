@@ -880,7 +880,9 @@ fn gate_ten_minutes_of_the_rx_bridge_with_short_wakes_and_a_rebootstrap() {
 /// pump the way its thread does.
 #[test]
 fn the_harness_s_first_wake_runs_the_first_block() {
-    let p = path();
+    // The simulated path: the real one sets the process's timing profile
+    // (dstack #567), which this binary's gate never runs on.
+    let p = simulated_path(false);
     let mut blocks = Blocks::bootstrap(to_samples(T0, DEVICE_RATE), p.ends.timing);
     let due = blocks.due();
     assert!(ns_of(due, DEVICE_RATE) >= T0);
