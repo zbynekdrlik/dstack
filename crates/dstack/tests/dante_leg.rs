@@ -192,6 +192,30 @@ fn both_rulesets_carry_the_same_sets() {
     assert_eq!(ps1_list("EphemeralPorts"), ["49152-65535"]);
 }
 
+/// dsync's status port (dsync#179: the node watch on dev1 reads `/status` on
+/// TCP 8898 of every node, #264) is open INBOUND only: its own set in both
+/// files, accepted in the Linux chain `in` and never in chain `out`, and
+/// never in the remote-access set, which opens both directions.
+#[test]
+fn both_rulesets_open_dsync_s_status_port_inbound_only() {
+    assert_eq!(nft_set("inbound_tcp"), ["8898"]);
+    assert_eq!(ps1_list("InboundTcpPorts"), ["8898"]);
+    assert!(!nft_set("remote_tcp").contains(&"8898".to_string()));
+    assert!(!ps1_list("RemoteTcpPorts").contains(&"8898".to_string()));
+    let chain_in = NFT.find("chain in {").expect("chain in");
+    let chain_out = NFT.find("chain out {").expect("chain out");
+    assert!(chain_in < chain_out, "chain in comes before chain out");
+    let accepts_in = |part: &str| {
+        part.lines()
+            .any(|l| l.trim() == "tcp dport @inbound_tcp accept")
+    };
+    assert!(accepts_in(&NFT[chain_in..chain_out]), "chain in accepts 8898");
+    assert!(
+        !NFT[chain_out..].contains("@inbound_tcp"),
+        "chain out names the inbound set"
+    );
+}
+
 #[test]
 fn both_rulesets_accept_dante_s_groups() {
     let linux = addresses(&nft_set("dante_groups"));

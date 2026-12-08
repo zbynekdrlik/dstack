@@ -44,6 +44,93 @@ after="$(nft list table inet dstack_dante_leg)"
 
 echo "dante-leg.nft: loads, reloads idempotently, refuses a load without the interface"
 
+# TCP on the leg (#239, #264): in only to 22 (ssh), 8092 (the remoteos MCP)
+# and 8898 (dsync's status, read by dsync#179's node watch); out only to 22
+# and 8092 (8898 is served here, never asked of another PC). The leg is one
+# end of a veth pair (TEST-NET-3), the other end in a peer namespace with no
+# filter. A connect that gets no answer was dropped; a listener on every
+# port tried tells a drop from a refusal. The reply to an accepted inbound
+# connect leaves through chain out (established), so "open" proves it too.
+dir="$(mktemp -d)"
+cat >"$dir/listen.py" <<'PY'
+import select, socket, sys, time
+ready, addr, ports = sys.argv[1], sys.argv[2], [int(p) for p in sys.argv[3:]]
+socks = []
+for p in ports:
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind((addr, p))
+    s.listen(8)
+    socks.append(s)
+open(ready, "w").close()
+end = time.monotonic() + 60
+while time.monotonic() < end:
+    for s in select.select(socks, [], [], 0.1)[0]:
+        s.accept()[0].close()
+PY
+cat >"$dir/connect.py" <<'PY'
+import socket, sys
+src, dst, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+s = socket.socket()
+s.bind((src, 0))
+s.settimeout(1.0)
+try:
+    s.connect((dst, port))
+    print("open")
+except ConnectionRefusedError:
+    print("refused")
+except (TimeoutError, PermissionError):
+    print("dropped")
+PY
+unshare --net sleep 120 &
+peer=$!
+for _ in $(seq 100); do
+    [ "$(readlink "/proc/$peer/ns/net")" != "$(readlink /proc/self/ns/net)" ] && break
+    sleep 0.05
+done
+[ "$(readlink "/proc/$peer/ns/net")" != "$(readlink /proc/self/ns/net)" ] || fail "the peer namespace did not start"
+ip link add tl0 type veth peer name tl1
+ip link set tl1 netns "$peer"
+ip addr add 203.0.113.1/24 dev tl0
+ip link set tl0 up
+nsenter -t "$peer" -n ip link set lo up
+nsenter -t "$peer" -n ip addr add 203.0.113.2/24 dev tl1
+nsenter -t "$peer" -n ip link set tl1 up
+nft -D dante_leg=tl0 -f "$rules"
+python3 "$dir/listen.py" "$dir/here.ready" 203.0.113.1 22 8092 8897 8898 8899 &
+here=$!
+nsenter -t "$peer" -n python3 "$dir/listen.py" "$dir/peer.ready" 203.0.113.2 22 8092 8898 &
+there=$!
+for _ in $(seq 100); do
+    [ -e "$dir/here.ready" ] && [ -e "$dir/peer.ready" ] && break
+    sleep 0.05
+done
+if [ ! -e "$dir/here.ready" ] || [ ! -e "$dir/peer.ready" ]; then
+    fail "the TCP listeners did not start"
+fi
+for port in 22 8092 8898; do
+    got="$(nsenter -t "$peer" -n python3 "$dir/connect.py" 203.0.113.2 203.0.113.1 "$port")"
+    [ "$got" = "open" ] || fail "TCP in to $port on the leg: $got, not open"
+done
+for port in 8897 8899; do
+    got="$(nsenter -t "$peer" -n python3 "$dir/connect.py" 203.0.113.2 203.0.113.1 "$port")"
+    [ "$got" = "dropped" ] || fail "TCP in to $port on the leg: $got, not dropped"
+done
+for port in 22 8092; do
+    got="$(python3 "$dir/connect.py" 203.0.113.1 203.0.113.2 "$port")"
+    [ "$got" = "open" ] || fail "TCP out to $port on the leg: $got, not open"
+done
+got="$(python3 "$dir/connect.py" 203.0.113.1 203.0.113.2 8898)"
+[ "$got" = "dropped" ] || fail "TCP out to 8898 on the leg: $got, not dropped"
+kill "$here" "$there" "$peer" 2>/dev/null || true
+wait "$here" 2>/dev/null || true
+wait "$there" 2>/dev/null || true
+wait "$peer" 2>/dev/null || true
+ip link del tl0
+rm -r "$dir"
+
+echo "dante-leg.nft: TCP in to 22, 8092 and 8898 only, out to 22 and 8092 only"
+
 # The notrack table, with a dummy interface as the leg (192.0.2.0/24 is
 # TEST-NET-1) and lo as the other NIC.
 ip link set lo up
