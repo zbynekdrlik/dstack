@@ -72,7 +72,9 @@ Set-StrictMode -Version 2.0
 
 $script:NicSchema = 'dstack-nic-standard/2'
 $script:NicExit = 0
-$script:NicMatchKeys = @{ windows = @('hardware_id'); linux = @('usb', 'pci') }
+# A Linux entry may also match by kernel driver (version 14); Linux entries are
+# validated here, never matched (this checker reads Windows adapters only).
+$script:NicMatchKeys = @{ windows = @('hardware_id'); linux = @('usb', 'pci', 'driver') }
 
 # A property of a parsed JSON object, or $Default when it has none (StrictMode
 # throws on a missing property).

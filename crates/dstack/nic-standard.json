@@ -1,12 +1,12 @@
 {
   "schema": "dstack-nic-standard/2",
-  "version": 13,
-  "updated": "2026-12-07",
+  "version": 14,
+  "updated": "2026-12-08",
   "issue": "https://github.com/zbynekdrlik/dstack/issues/465",
   "doc": "docs/nic-standard.md",
-  "scope": "Every Realtek NIC that is up on a production PC with a Dante leg (docs/two-networks.md, scope). One entry per chip and OS; a Realtek adapter without an entry fails until it is measured and added. Read-only checkers: tools/windows/nic-standard-check.ps1, tools/linux/nic-standard-check.py.",
+  "scope": "Every Realtek NIC that is up on a production PC with a Dante leg (docs/two-networks.md, scope). One entry per chip and OS; a Realtek adapter without an entry fails until it is measured and added. On Linux an entry may also match another vendor's NIC by its kernel driver (atlantic, ixgbe: the rig's 10G NICs, version 14); a non-Realtek NIC that no entry matches gets only the eee and every_nic rules. Read-only checkers: tools/windows/nic-standard-check.ps1, tools/linux/nic-standard-check.py.",
   "fields": {
-    "match": "windows: hardware_id prefixes of the device's first hardware id (case-insensitive); linux: usb or pci vendor:product ids (lowercase hex)",
+    "match": "windows: hardware_id prefixes of the device's first hardware id (case-insensitive); linux: usb or pci vendor:product ids (lowercase hex), or driver: kernel driver names (the NIC's sysfs device/driver), for a NIC of any vendor; a usb or pci id match wins over a driver match (dstack #465, version 14)",
     "driver": "windows: allowed, a list of objects, each a file (an allowed DriverFileName, any case, named once) with its own optional min_version and evidence; linux: modules and an optional firmware; both: bad (a file, a version, or both, that fails, with evidence), status, evidence, plan. Every object takes only its documented keys: an unknown key is refused",
     "expected": "a string, or a list of strings any of which passes; null with status report",
     "compare": "equals (default), bits (every bit of expected is set), contains (the value holds the expected text)",
@@ -304,6 +304,36 @@
         "evidence": "none yet: fleet value (resolume-snv, resolume-pp, dsg). Never disable or restart one (dstack #239)."
       },
       "values": []
+    },
+    {
+      "id": "atlantic-linux",
+      "chip": "Aquantia AQC113",
+      "covers": "NICs on the kernel's atlantic driver (Aquantia/Marvell AQtion 10GbE: AQC107, AQC113), matched by the driver, whatever the PCI id. One in the fleet (8.12.2026): strih-snv's AQC113 (firmware 1.5.45), its Dante NIC; its values are that read. The driver's RX ring maximum is 8184",
+      "os": "linux",
+      "match": {"driver": ["atlantic"]},
+      "driver": {
+        "modules": ["atlantic"],
+        "status": "settled",
+        "evidence": "none yet: fleet value (the kernel's atlantic on strih-snv, read 8.12.2026 by camera-box, camera-box#1543; dstack #465). Driver version and firmware: no standard yet."
+      },
+      "values": [
+        {"key": "ring:rx", "name": "RX ring", "expected": "8184", "status": "open", "plan": "zero InDroppedDma / rx_missed_errors steps across the E2E JXS-start window and one service, with the ring at the driver's maximum (camera-box applies ethtool -G at a time it picks: it restarts the link)", "evidence": "strih-snv enp7s0 read 8.12.2026 08:3x CET: RX 2048 of 8184 (the driver's pre-set maximum), ethtool -S InDroppedDma 3430 (drops in the NIC's RX DMA, below the socket); at 06:44:12 CET a Dante burst (160 frames of one flow) never reached our socket in the same second the E2E started 5 JPEG XS senders, whose slices were lost too (camera-box#1543 issuecomment-7508898179, dstack #465)"}
+      ]
+    },
+    {
+      "id": "ixgbe-linux",
+      "chip": "Intel 10GbE",
+      "covers": "NICs on the kernel's ixgbe driver (Intel 82599, X540, X550: one RX ring maximum, 8192), matched by the driver, whatever the PCI id. One PC in the fleet (8.12.2026): strih-pp's dual port (firmware 0x000161c1), enp5s0f0 and enp5s0f1; its values are that read",
+      "os": "linux",
+      "match": {"driver": ["ixgbe"]},
+      "driver": {
+        "modules": ["ixgbe"],
+        "status": "settled",
+        "evidence": "none yet: fleet value (the kernel's ixgbe on strih-pp, read 8.12.2026 by camera-box, camera-box#1543; dstack #465). Driver version and firmware: no standard yet."
+      },
+      "values": [
+        {"key": "ring:rx", "name": "RX ring", "expected": "8192", "status": "open", "plan": "zero InDroppedDma / rx_missed_errors steps across the E2E JXS-start window and one service, with the ring at the driver's maximum (camera-box applies ethtool -G at a time it picks: it restarts the link)", "evidence": "strih-pp enp5s0f0/f1 read 8.12.2026 08:3x CET: RX 512 of 8192 (the driver's pre-set maximum), enp5s0f1 rx_missed_errors 2145 and rx_dropped 960 (frames the NIC had no RX descriptor for); the same E2E window as strih-snv's atlantic (camera-box#1543 issuecomment-7508898179, dstack #465)"}
+      ]
     }
   ]
 }
