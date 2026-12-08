@@ -319,7 +319,7 @@ struct Peer;
 
 impl crate::subscribe::resolve::Resolver for Peer {
     fn lookup(&self, tx_device: &str, _: &str) -> Option<crate::subscribe::resolve::Advertised> {
-        (tx_device == "peer-device").then_some(crate::subscribe::resolve::Advertised {
+        tx_device.eq_ignore_ascii_case("peer-device").then_some(crate::subscribe::resolve::Advertised {
             control: SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 11), 4455),
             tx_channel_id: 1,
             nchan: 4,
