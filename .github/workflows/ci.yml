@@ -295,58 +295,107 @@ jobs:
             echo "::endgroup::"
           done
 
-  mutation:
-    # Mutants of the PR's own diff only (.cargo/mutants.toml), 16 shards of at
-    # most 20 minutes (4 overran with dlisten's 380 mutants, dstack #139; 8
-    # overran with #305's 322, 40 a shard at about a minute each with two at
-    # once: .config/nextest.toml also runs the slow tests last); a
-    # mutant the tests miss fails the PR (kill it with an assertion). An overrun is a setup bug: shard more or narrow, never a
-    # longer timeout.
+  mutation-plan:
+    # The mutation gate's plan (dstack #568, scripts/mutation_plan.py): the
+    # PR's mutants listed (no build), one shard per 14 of them, and the tests
+    # each mutant runs (the mutated packages and their dependents, the per-mutant
+    # integration tests only where those packages are). A fixed 16 shards
+    # overran 20 minutes at 361 mutants (PR #566).
     if: github.event_name == 'pull_request'
-    needs: [test]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    timeout-minutes: 10
+    outputs:
+      count: ${{ steps.plan.outputs.count }}
+      shards: ${{ steps.plan.outputs.shards }}
+      args: ${{ steps.plan.outputs.args }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: taiki-e/install-action@7623a79cdfecb99d681017af368ca353d9f49bb5 # v2.87.19
+        with:
+          tool: cargo-mutants@27.1.0
+      - name: The plan's own tests
+        run: python3 -m unittest scripts/mutation_plan_test.py
+      - name: Plan the shards
+        id: plan
+        run: |
+          set -euo pipefail
+          git diff "origin/${{ github.base_ref }}...HEAD" -- '*.rs' > "$RUNNER_TEMP/pr.diff"
+          if [ -s "$RUNNER_TEMP/pr.diff" ]; then
+            cargo mutants --list --json --in-diff "$RUNNER_TEMP/pr.diff" \
+              --package dstack --package dstack-audio-io --package dlink --package dstack-resample --package dtray --package dlisten --package dstack-endpoint --package dsend --package dstack-asio --package dstack-far \
+              > "$RUNNER_TEMP/mutants.json"
+          else
+            echo "No Rust changes against ${{ github.base_ref }}: no mutants to test."
+            echo '[]' > "$RUNNER_TEMP/mutants.json"
+          fi
+          cargo metadata --no-deps --format-version 1 --locked > "$RUNNER_TEMP/metadata.json"
+          python3 scripts/mutation_plan.py --metadata "$RUNNER_TEMP/metadata.json" --mutants "$RUNNER_TEMP/mutants.json" | tee -a "$GITHUB_OUTPUT"
+
+  mutation:
+    # Mutants of the PR's own diff only (.cargo/mutants.toml), sharded by the
+    # plan above (14 a shard, two at once: about 11 minutes, 16 with every
+    # mutant a timeout), at most 20 minutes a shard; a mutant the tests miss
+    # fails the PR (kill it with an assertion). An overrun is a setup bug:
+    # fix the plan or the per-mutant tests, never a longer timeout.
+    # .config/nextest.toml also runs the slow tests last.
+    if: github.event_name == 'pull_request'
+    needs: [test, mutation-plan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.mutation-plan.outputs.shards) }}
+    steps:
+      - name: Nothing to mutate
+        if: needs.mutation-plan.outputs.count == '0'
+        run: echo "The diff has no mutants (no Rust change, or only excluded code)."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.mutation-plan.outputs.count != '0'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: needs.mutation-plan.outputs.count != '0'
         with:
           shared-key: mutation
       - uses: taiki-e/install-action@7623a79cdfecb99d681017af368ca353d9f49bb5 # v2.87.19
+        if: needs.mutation-plan.outputs.count != '0'
         with:
           tool: cargo-mutants@27.1.0,cargo-nextest@0.9.146
       - name: The runner image (the apt package cache's key)
+        if: needs.mutation-plan.outputs.count != '0'
         id: image
         run: echo "id=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
         shell: bash
       - name: The apt packages of the last good install (no mirror needed on a hit)
+        if: needs.mutation-plan.outputs.count != '0'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ci-apt-debs
           key: ci-apt-debs-${{ steps.image.outputs.id }}-${{ hashFiles('scripts/ci-apt-deps.sh') }}
       - name: GTK, AppIndicator and ALSA headers (dtray's Linux tray, dlisten's output)
+        if: needs.mutation-plan.outputs.count != '0'
         run: scripts/ci-apt-deps.sh
       - name: Mutants of the diff
+        if: needs.mutation-plan.outputs.count != '0'
         env:
           NEXTEST_PROFILE: mutants
+          # The plan's cargo-mutants args (--test-package, --cargo-arg), no
+          # spaces inside one.
+          PLAN_ARGS: ${{ needs.mutation-plan.outputs.args }}
         run: |
           set -euo pipefail
           git diff "origin/${{ github.base_ref }}...HEAD" -- '*.rs' > "$RUNNER_TEMP/pr.diff"
-          if [ ! -s "$RUNNER_TEMP/pr.diff" ]; then
-            echo "No Rust changes against ${{ github.base_ref }}: no mutants to test."
-            exit 0
-          fi
+          read -r -a plan_args <<< "$PLAN_ARGS"
           status=0
           # Round-robin: a diff's mutants come sorted by file, and a slice
           # of dstack's own (each rebuilds every crate above it) overran one
           # shard's 20 minutes while the others idled (dstack #139).
-          cargo mutants --in-diff "$RUNNER_TEMP/pr.diff" --baseline=skip --timeout 60 --jobs 2 --test-workspace=true \
+          cargo mutants --in-diff "$RUNNER_TEMP/pr.diff" --baseline=skip --timeout 60 --jobs 2 "${plan_args[@]}" \
             --shard "${{ matrix.shard }}/${{ strategy.job-total }}" --sharding round-robin \
             --package dstack --package dstack-audio-io --package dlink --package dstack-resample --package dtray --package dlisten --package dstack-endpoint --package dsend --package dstack-asio --package dstack-far || status=$?
           if [ -s mutants.out/missed.txt ]; then

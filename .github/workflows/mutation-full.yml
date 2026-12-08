@@ -32,12 +32,29 @@ jobs:
       - uses: taiki-e/install-action@7623a79cdfecb99d681017af368ca353d9f49bb5 # v2.87.19
         with:
           tool: cargo-mutants@27.1.0,cargo-nextest@0.9.146
+      - name: The runner image (the apt package cache's key)
+        id: image
+        run: echo "id=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
+        shell: bash
+      - name: The apt packages of the last good install (no mirror needed on a hit)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ci-apt-debs
+          key: ci-apt-debs-${{ steps.image.outputs.id }}-${{ hashFiles('scripts/ci-apt-deps.sh') }}
+      - name: GTK, AppIndicator and ALSA headers (dtray and dlisten are tested per mutant, dstack #568)
+        run: scripts/ci-apt-deps.sh
       - name: Full-tree mutants
         env:
           NEXTEST_PROFILE: mutants
+        # The per-mutant tests are the PR gate's (scripts/mutation_plan.py,
+        # dstack #568): these packages and their dependents, `--lib` and the
+        # per-mutant integration tests where those packages are.
         run: |
           set -uo pipefail
-          cargo mutants --baseline=skip --timeout 60 --jobs 2 \
+          cargo metadata --no-deps --format-version 1 --locked > "$RUNNER_TEMP/metadata.json" || exit 1
+          plan_args="$(python3 scripts/mutation_plan.py --metadata "$RUNNER_TEMP/metadata.json" --args --packages dstack dstack-audio-io dlink)" || exit 1
+          read -r -a plan_args <<< "$plan_args"
+          cargo mutants --baseline=skip --timeout 60 --jobs 2 "${plan_args[@]}" \
             --shard "${{ matrix.shard }}/${{ strategy.job-total }}" \
             --package dstack --package dstack-audio-io --package dlink
           code=$?

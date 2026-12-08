@@ -2,7 +2,8 @@
 
 ## 0.6.271
 
-- **CI: the mutation gate's time scales with the diff (#568).**
+- **CI: the mutation gate's time scales with the diff (#568).** PR #566's 361 mutants overran the gate's 20-minute shards (16 fixed shards, ~93 s a mutant a slot). A new `mutation-plan` job lists the diff's mutants (no build) and runs `scripts/mutation_plan.py`: one shard per 14 mutants (26 for PR #566), and per mutant the tests of the mutated packages and of every workspace package that depends on one (before: the whole workspace's), with `--lib` and `--test hot_path`/`resample_timing` only where their packages are tested. These now reach cargo-mutants' build phase too (`--cargo-arg`), so a mutant no longer builds and links the 52 integration tests and 7 bins it never runs (about half the build, measured on dev1 at 2 cores). `.cargo/mutants.toml` drops `additional_cargo_test_args`; `mutation-full.yml` takes the same args, which also stops its dlink and dstack-audio-io mutants counting CAUGHT on a `--test hot_path` their package lacks. No timeout, mutant or exclusion changed.
+- **No latency change** for any dlink app (CI only). Nobody has anything to port.
 
 ## 0.6.267
 
