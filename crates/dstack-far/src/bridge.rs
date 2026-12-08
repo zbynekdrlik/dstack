@@ -30,6 +30,15 @@
 //!   name (a Dante Controller rename too) to where the audio comes from,
 //!   once a second ([`name_due`]); dsend's far status carries it and dtray
 //!   shows it.
+//! - **Its Dante name renamed from the sender** (dstack #543,
+//!   dcontroller#217 shape v3, [`crate::rename`]): a PLAN or RENAME from
+//!   the sender is decided by [`crate::rename::Renames`] on the reader
+//!   thread; a job goes to a `dstack-far-rename` thread of its own (the
+//!   name's checks, the device's own ARC rename and the host
+//!   ([`Options::host`]) may take seconds; the reader keeps the far buffer
+//!   fed), which answers to the address the request came from. The bridge
+//!   renames itself (it works with no host); the host only plans and
+//!   re-routes what the user confirmed.
 //! - **Status:** [`Bridge::status`] (buffer fill and the counters) for
 //!   dcontroller, the same as JSON in the device's status (`app`, for
 //!   dtray), and a log line every minute.
@@ -43,6 +52,7 @@ use dlink::bridge::{AppBuffer, Fifo, Player, Stats, Switch, fifo_for};
 use dlink::{Config, Ports};
 
 use crate::receive::{Counts, Due, FarBuffer, Settings, Status};
+use crate::rename::{Ask, PlanRequest, RenameHost, RenameRequest};
 use crate::wire::{self, CHANNELS, Packet, Range};
 
 mod run;
@@ -85,6 +95,11 @@ pub struct Options {
     /// the leg's address holds Dante's defaults.
     pub ports: Option<Ports>,
     pub process_id: Option<u16>,
+    /// The host that plans and re-routes the receivers of a rename the
+    /// sender asks (dstack #543, dcontroller#217; [`crate::rename::Host`]):
+    /// called on the bridge's rename thread. `None`: a plan says
+    /// [`crate::rename::NO_HOST`], a rename is made without a re-route.
+    pub host: Option<RenameHost>,
 }
 
 impl Options {
@@ -99,6 +114,7 @@ impl Options {
             far: Settings::default(),
             ports: None,
             process_id: None,
+            host: None,
         }
     }
 
@@ -205,7 +221,7 @@ fn round1(x: f64) -> f64 {
 
 /// What the stream reader did with a datagram, the bridge taking only its
 /// sender's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Taken {
     /// From another address: dropped.
     Other,
@@ -213,6 +229,9 @@ pub enum Taken {
     Malformed,
     /// Audio, given to the far buffer.
     Audio,
+    /// A plan or rename request (dstack #543), for the reader's
+    /// [`crate::rename::Renames`].
+    Ask(Ask),
 }
 
 /// Whether `from` is `sender`'s address (an IPv4 sender also as an
@@ -328,6 +347,15 @@ impl Shared {
                 lock(&self.far).on_packet(now_ns, &head, pcm);
                 Taken::Audio
             }
+            Ok(Packet::Plan { id, name }) => Taken::Ask(Ask::Plan(PlanRequest {
+                id,
+                name: name.to_string(),
+            })),
+            Ok(Packet::Rename { id, name, reroute }) => Taken::Ask(Ask::Rename(RenameRequest {
+                id,
+                name: name.to_string(),
+                reroute,
+            })),
             _ => {
                 self.malformed.fetch_add(1, Ordering::Relaxed);
                 Taken::Malformed

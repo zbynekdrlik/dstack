@@ -31,6 +31,16 @@
 //! then the name, UTF-8.
 //! A sender before it refuses the kind ([`WireError::Malformed`]) and
 //! ignores it.
+//!
+//! The rename's datagrams (PLAN, PLANNED, RENAME, RENAMED, kinds 4 to
+//! 7, dstack #543): see `wire/rename.rs`, laid out there; [`write_plan`],
+//! [`write_rename`], [`write_planned`], [`write_renamed`] write them.
+
+mod rename;
+pub use rename::{
+    ANSWER_HEAD, ASK_HEAD, Answer, KIND_PLAN, KIND_PLANNED, KIND_RENAME, KIND_RENAMED, MAX_NAMES,
+    MAX_REASON, Names, write_plan, write_planned, write_rename, write_renamed,
+};
 
 /// Every datagram's first bytes: "dstack far".
 pub const MAGIC: [u8; 4] = *b"DSFR";
@@ -50,8 +60,8 @@ pub const AUDIO_HEAD: usize = 32;
 pub const NACK_HEAD: usize = 12;
 /// A NAME datagram's head, bytes.
 pub const NAME_HEAD: usize = 8;
-/// The longest name a NAME datagram carries, bytes (a Dante device name
-/// is at most 31 characters).
+/// The longest name a NAME or a rename's datagram carries, bytes (a
+/// Dante device name is at most 31 characters).
 pub const MAX_NAME: usize = 63;
 /// One NACK range, bytes.
 pub const RANGE_BYTES: usize = 6;
@@ -93,6 +103,20 @@ pub enum Packet<'a> {
     Nack { stream: u32, ranges: &'a [u8] },
     /// The bridge's Dante name for this sender.
     Name(&'a str),
+    /// A sender asks what renaming the bridge's device `name` would do
+    /// (dstack #543).
+    Plan { id: u32, name: &'a str },
+    /// The bridge's answer to a plan.
+    Planned(Answer<'a>),
+    /// A sender asks the bridge's device to be named `name`, re-routing
+    /// the planned receivers when `reroute`.
+    Rename {
+        id: u32,
+        name: &'a str,
+        reroute: bool,
+    },
+    /// The bridge's answer to a rename.
+    Renamed(Answer<'a>),
 }
 
 /// Why a datagram was refused.
@@ -152,21 +176,27 @@ pub fn write_nack(out: &mut Vec<u8>, stream: u32, ranges: &[Range]) {
 /// Writes a NAME datagram of `name` into `out` (cleared first): cut to
 /// [`MAX_NAME`] bytes at a character's edge.
 pub fn write_name(out: &mut Vec<u8>, name: &str) {
-    let mut end = name.len().min(MAX_NAME);
-    while !name.is_char_boundary(end) {
-        end -= 1;
-    }
+    let name = cut(name, MAX_NAME);
     out.clear();
     out.extend_from_slice(&MAGIC);
-    out.extend_from_slice(&[VERSION, KIND_NAME, end as u8, 0]);
-    out.extend_from_slice(&name.as_bytes()[..end]);
+    out.extend_from_slice(&[VERSION, KIND_NAME, name.len() as u8, 0]);
+    out.extend_from_slice(name.as_bytes());
 }
 
-fn u16_at(b: &[u8], at: usize) -> u16 {
+/// `text` cut to at most `max` bytes at a character's edge.
+pub(crate) fn cut(text: &str, max: usize) -> &str {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+pub(crate) fn u16_at(b: &[u8], at: usize) -> u16 {
     u16::from_be_bytes([b[at], b[at + 1]])
 }
 
-fn u32_at(b: &[u8], at: usize) -> u32 {
+pub(crate) fn u32_at(b: &[u8], at: usize) -> u32 {
     u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
@@ -219,10 +249,11 @@ pub fn parse(b: &[u8]) -> Result<Packet<'_>, WireError> {
             })
         }
         KIND_NAME => {
-            if b.len() < NAME_HEAD {
+            // No comparison to mutate: a head alone is refused as an empty
+            // name below anyway.
+            let Some(name) = b.get(NAME_HEAD..) else {
                 return Err(WireError::Malformed);
-            }
-            let name = &b[NAME_HEAD..];
+            };
             if name.is_empty() || name.len() > MAX_NAME || name.len() != usize::from(b[6]) {
                 return Err(WireError::Malformed);
             }
@@ -230,8 +261,15 @@ pub fn parse(b: &[u8]) -> Result<Packet<'_>, WireError> {
                 .map(Packet::Name)
                 .map_err(|_| WireError::Malformed)
         }
+        KIND_PLAN | KIND_RENAME => rename::parse_ask(b),
+        KIND_PLANNED | KIND_RENAMED => rename::parse_answer(b),
         _ => Err(WireError::Malformed),
     }
+}
+
+/// `bytes` as UTF-8, else malformed.
+pub(crate) fn text(bytes: &[u8]) -> Result<&str, WireError> {
+    std::str::from_utf8(bytes).map_err(|_| WireError::Malformed)
 }
 
 /// The ranges of a NACK's range bytes ([`Packet::Nack`]).

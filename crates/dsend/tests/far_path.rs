@@ -25,6 +25,7 @@ use dsend::far::{Far, Feed};
 use dstack_endpoint::fifo::Fifo;
 use dstack_endpoint::player::fifo_for;
 use dstack_far::bridge::{Bridge, Options};
+use dstack_far::rename::{NO_HOST, PlanResult};
 
 const RATE: u32 = 48_000;
 /// The capture's channels: the tone on 1 and 2, a third that must not
@@ -274,6 +275,27 @@ fn dsend_s_far_thread_carries_the_capture_into_the_bridge_s_dante_device_sample_
     let rebound = bridge.status().far.counts.restarts - restarts_before;
     let after_move = far.reading();
     let named_after_move = far.dante_name();
+    // dstack #543: a rename plan reaches the bridge through the far thread
+    // and its answer comes back (this bridge has no host: a rename can be
+    // made, nothing re-routed). Asked again every 200 ms, as dsend's
+    // session does every second (the relay drops datagrams; the bridge's
+    // name check waits 2 s).
+    let end = Instant::now() + Duration::from_secs(8);
+    let mut asked = Instant::now();
+    far.plan(1, "far-dsend-renamed".into())
+        .expect("the far thread takes a plan");
+    while far.plan_result().is_none_or(|r| r.id != 1) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+        if asked.elapsed() >= Duration::from_millis(200) {
+            asked = Instant::now();
+            far.plan(1, "far-dsend-renamed".into())
+                .expect("the far thread takes a plan");
+        }
+    }
+    let planned = far.plan_result();
+    // A new request forgets it (dsend's session does so before the send).
+    far.forget_rename();
+    let forgotten = (far.plan_result(), far.rename_result());
     assert!(!far.ended());
 
     stop.store(true, Ordering::Relaxed);
@@ -341,4 +363,15 @@ fn dsend_s_far_thread_carries_the_capture_into_the_bridge_s_dante_device_sample_
     // stream keeps it until the bridge sends it again.
     assert_eq!(named.as_deref(), Some("far-dsend-bridge"));
     assert_eq!(named_after_move.as_deref(), Some("far-dsend-bridge"));
+    assert_eq!(
+        planned,
+        Some(PlanResult {
+            id: 1,
+            ok: true,
+            name: "far-dsend-bridge".into(),
+            receivers: Vec::new(),
+            reason: Some(NO_HOST.into()),
+        })
+    );
+    assert_eq!(forgotten, (None, None));
 }

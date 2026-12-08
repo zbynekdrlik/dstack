@@ -91,7 +91,7 @@ struct Shown {
 /// doc).
 enum Sink {
     Dante(Dante),
-    Far(FarSink),
+    Far(Box<FarSink>),
 }
 
 /// A Dante run's device and its player's switch.
@@ -135,6 +135,14 @@ struct FarSink {
     pick: PathBuf,
     /// A pick that could not be taken (logged once until one is taken).
     pick_failed: bool,
+    /// dtray's rename file, `<state file>.far.rename` (dstack #543,
+    /// dcontroller#217).
+    rename_file: PathBuf,
+    /// A rename request that could not be taken (logged once until one is).
+    rename_failed: bool,
+    /// dtray's rename requests: the one in flight and the last one shown
+    /// (the status's `rename`).
+    renamer: far::Renamer,
 }
 
 /// A running dsend (module doc).
@@ -451,6 +459,8 @@ impl Session {
         self.follow_address();
         self.follow_dante_name();
         self.take_pick();
+        self.take_rename();
+        self.follow_rename();
         self.write_far_status();
     }
 

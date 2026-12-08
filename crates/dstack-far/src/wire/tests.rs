@@ -211,6 +211,8 @@ fn every_name_refusal_fails_one_check() {
     long.truncate(NAME_HEAD + MAX_NAME);
     long[6] = MAX_NAME as u8;
     assert!(parse(&long).is_ok());
-    // Another kind past NAME is still refused.
-    assert_eq!(with(5, 4), Err(WireError::Malformed));
+    // Another kind past RENAMED is still refused.
+    assert_eq!(with(5, KIND_RENAMED + 1), Err(WireError::Malformed));
 }
+
+mod rename;
