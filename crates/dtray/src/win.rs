@@ -9,16 +9,28 @@
 //! One tray a desktop session (the named mutex [`MUTEX`]). Copy status goes
 //! to the Windows clipboard; an error shows in a message box.
 //!
+//! The tray icon is never an error (dstack #571): a failed add is tried
+//! again ([`Tray::keep_icon`]), and a hidden top-level window hears the
+//! shell's `TaskbarCreated` broadcast (an Explorer start) so the icon is
+//! added again at once ([`watch_taskbar`]). The tray logs to
+//! [`dtray::tray_log_for`] (`%LOCALAPPDATA%\dstack\dtray\dtray.log`,
+//! rotated as dsend's), `info` by default, `RUST_LOG` as the devices read
+//! it.
+//!
 //! [`autostart`]: the user's Run value for `dtray --autostart on|off`.
 //! [`attach_console`]: the shell's console for the command-line modes.
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, GlobalFree,
+    ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, GlobalFree, HWND,
+    LPARAM, LRESULT, WPARAM,
 };
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 use windows_sys::Win32::System::Registry::{
@@ -27,8 +39,9 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, SetTimer,
-    TranslateMessage, WM_TIMER,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
+    MB_ICONERROR, MB_OK, MSG, MSGFLT_ALLOW, MessageBoxW, RegisterClassW, RegisterWindowMessageW,
+    SetTimer, TranslateMessage, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
@@ -149,6 +162,119 @@ fn button_of(b: MouseButton) -> Button {
     }
 }
 
+/// The shell's `TaskbarCreated` message id (0 before [`watch_taskbar`]).
+static TASKBAR_MESSAGE: AtomicU32 = AtomicU32::new(0);
+/// Set by the watch window when the shell broadcast `TaskbarCreated`;
+/// taken by the message loop ([`taskbar_created`]).
+static TASKBAR_CREATED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the shell broadcast `TaskbarCreated` since the last call.
+fn taskbar_created() -> bool {
+    TASKBAR_CREATED.swap(false, Ordering::Relaxed)
+}
+
+/// The watch window's procedure: `TaskbarCreated` marks
+/// [`TASKBAR_CREATED`]; every other message is the default's.
+unsafe extern "system" fn taskbar_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let taskbar = TASKBAR_MESSAGE.load(Ordering::Relaxed);
+    if taskbar != 0 && msg == taskbar {
+        TASKBAR_CREATED.store(true, Ordering::Relaxed);
+        return 0;
+    }
+    // SAFETY: the arguments Windows passed to this procedure.
+    unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
+
+/// Starts hearing the shell's `TaskbarCreated` (dstack #571): Explorer
+/// broadcasts it to every top-level window when its taskbar is created
+/// (at sign-in, after a restart), and an icon added before is gone then.
+/// A hidden top-level window of this thread (a message-only window gets
+/// no broadcast), kept for the process's life; the message is allowed
+/// through UIPI, so an elevated dtray hears a normal Explorer too.
+fn watch_taskbar() -> Result<(), String> {
+    let name = wide("TaskbarCreated");
+    // SAFETY: a valid NUL-terminated string.
+    let msg = unsafe { RegisterWindowMessageW(name.as_ptr()) };
+    if msg == 0 {
+        // SAFETY: plain call, right after the failure.
+        let code = unsafe { GetLastError() };
+        return Err(format!("RegisterWindowMessageW failed (error {code})"));
+    }
+    TASKBAR_MESSAGE.store(msg, Ordering::Relaxed);
+    let class = wide("dtray_taskbar_watch");
+    // SAFETY: plain call; this program's module.
+    let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(taskbar_proc),
+        hInstance: instance,
+        lpszClassName: class.as_ptr(),
+        // SAFETY: WNDCLASSW is plain data; the rest zero.
+        ..unsafe { std::mem::zeroed() }
+    };
+    // SAFETY: a filled class; Windows copies the name.
+    if unsafe { RegisterClassW(&wc) } == 0 {
+        // SAFETY: plain call, right after the failure.
+        let code = unsafe { GetLastError() };
+        return Err(format!("RegisterClassW failed (error {code})"));
+    }
+    // SAFETY: the class registered above; no parent (top-level), never
+    // shown, never destroyed.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            class.as_ptr(),
+            std::ptr::null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        )
+    };
+    if hwnd.is_null() {
+        // SAFETY: plain call, right after the failure.
+        let code = unsafe { GetLastError() };
+        return Err(format!("CreateWindowExW failed (error {code})"));
+    }
+    // SAFETY: the window above; no filter info asked.
+    if unsafe { ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, std::ptr::null_mut()) } == 0 {
+        // SAFETY: plain call, right after the failure.
+        let code = unsafe { GetLastError() };
+        tracing::warn!(
+            error = code,
+            "dtray: TaskbarCreated could not be allowed through UIPI; an elevated dtray may not hear it"
+        );
+    }
+    Ok(())
+}
+
+/// The tray's log (dstack #571): [`dtray::tray_log_for`], the run before
+/// kept and rotated by size ([`dlink::logfile`]); without the file the log
+/// goes nowhere (a GUI-subsystem program has no stderr) and the tray still
+/// runs.
+fn start_log() {
+    let path = dtray::tray_log_for(std::env::var_os("LOCALAPPDATA"), std::env::temp_dir());
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    // A log that does not open has nowhere to say so: the tray runs
+    // without one.
+    if let Ok(opened) = dlink::logfile::open(&path) {
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(opened.file))
+            .init();
+        match dlink::logfile::start_line("dtray", &path, &opened.previous) {
+            (true, line) => tracing::warn!("{line}"),
+            (false, line) => tracing::info!("{line}"),
+        }
+    }
+}
+
 /// Runs the tray until Exit; a second start in the session leaves at once.
 pub fn run() -> Result<(), String> {
     let name = wide(MUTEX);
@@ -157,6 +283,14 @@ pub fn run() -> Result<(), String> {
     // SAFETY: plain call, right after CreateMutexW.
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         return Ok(());
+    }
+    // After the mutex: a second start must not rotate the first's log.
+    start_log();
+    tracing::info!("{} starts the tray", dtray::version_line());
+    if let Err(e) = watch_taskbar() {
+        tracing::warn!(
+            "dtray: the shell's TaskbarCreated is not heard ({e}); a lost tray icon is still tried again"
+        );
     }
     let mut tray = Tray::start()?;
     // A thread timer: WM_TIMER in this thread's queue every TICK_MS.
@@ -175,9 +309,11 @@ pub fn run() -> Result<(), String> {
             ));
         }
         if got == 0 {
+            tracing::info!("dtray: the message loop ended (WM_QUIT)");
             return Ok(());
         }
-        if msg.message == WM_TIMER && msg.hwnd.is_null() {
+        let timer = msg.message == WM_TIMER && msg.hwnd.is_null();
+        if timer {
             tray.tick()?;
             let (devices, readings) = tray.last_tick();
             crate::settings_win::feed(devices, readings);
@@ -194,6 +330,12 @@ pub fn run() -> Result<(), String> {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+        }
+        // The icon (dstack #571): a try when one is due (each tick), and
+        // at once when the shell's taskbar was created again.
+        let created = taskbar_created();
+        if timer || created {
+            tray.keep_icon(created);
         }
         // A click on the icon, either button: the panel (dstack #507,
         // #565: the icon has no menu, so the right button shows none).
@@ -229,7 +371,10 @@ pub fn run() -> Result<(), String> {
                 Some(Action::Exit) if crate::settings_win::applying() => {
                     message("dtray: a dasio settings apply is running; quit when it has ended.");
                 }
-                Some(Action::Exit) => return Ok(()),
+                Some(Action::Exit) => {
+                    tracing::info!("dtray: quit from the panel");
+                    return Ok(());
+                }
                 Some(Action::Copy(text)) => {
                     if let Err(err) = copy(&text) {
                         message(&format!("dtray: {err}"));

@@ -209,8 +209,12 @@ pub fn run_value(exe: &Path) -> Option<String> {
 /// program with no console, so its log goes there (rotated as dlisten's
 /// and dsend's, [`dlink::logfile`]).
 pub fn tray_log_for(local_app_data: Option<std::ffi::OsString>, temp: PathBuf) -> PathBuf {
-    let _ = local_app_data;
-    temp
+    local_app_data
+        .filter(|d| !d.is_empty())
+        .map_or(temp, PathBuf::from)
+        .join("dstack")
+        .join("dtray")
+        .join("dtray.log")
 }
 
 #[cfg(test)]

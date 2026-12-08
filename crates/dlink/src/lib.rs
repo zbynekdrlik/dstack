@@ -241,6 +241,10 @@ pub use dstack::subscribe::{SubState, SubStatus};
 pub use dstack_audio_io::{Block, Process};
 
 pub mod bridge;
+/// The run's rotating log file (dlisten, dsend and dtray's tray on
+/// Windows): moved here from dstack-endpoint so dtray, which must not
+/// depend on dstack-endpoint (cpal), shares it (dstack #571).
+pub mod logfile;
 pub mod rated;
 pub mod slots;
 
