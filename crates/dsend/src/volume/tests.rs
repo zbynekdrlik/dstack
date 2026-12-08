@@ -116,8 +116,9 @@ fn a_new_gain_ramps_over_one_packet_then_holds() {
     let ramped = all(&fifo);
     let l = f64::from(0.8f32);
     let want = [0.875, 0.75, 0.625, 0.5];
+    // The FIFO keeps f32: compare at its precision.
     for (k, g) in want.iter().enumerate() {
-        assert!((ramped[k] - l * g).abs() < 1e-12, "{k}: {ramped:?}");
+        assert!((ramped[k] - l * g).abs() < 1e-6, "{k}: {ramped:?}");
     }
     // Then held: exactly half.
     push_scaled(&fifo, &packet(4), 2, f64::from, 0.5, &mut ramp);
