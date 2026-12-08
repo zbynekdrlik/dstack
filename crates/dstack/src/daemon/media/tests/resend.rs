@@ -181,3 +181,93 @@ async fn a_linked_device_asks_from_its_resend_port_and_an_unlinked_one_makes_not
     assert!(media.rx.asking().is_none());
     assert!(threads.stop(&media, THREADS_WAIT).await);
 }
+
+/// A switch for the test device, on or off, from `source`.
+fn switch_ask(on: u8, source: &str) -> crate::info::resend_links::SwitchAsk {
+    use crate::info::resend_links::Name;
+    crate::info::resend_links::SwitchAsk {
+        tag: 3,
+        on,
+        receiver: Name::new("test-device"),
+        source: Some(Name::new(source)),
+    }
+}
+
+/// dstack #524: a serving `normal` device's endpoint asks from its start,
+/// so a link switched on while it runs (the info port's switch through the
+/// running device's beat) is saved, handed to the manager and read back in
+/// the state, with no restart; the switch moves no latency.
+#[tokio::test]
+async fn a_serving_normal_device_takes_a_link_switched_at_run_time() {
+    use crate::info::Beat;
+    use crate::resend::links::{Ability, Outcome};
+    let dir = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let mut device = device_with(dir.path(), true, port);
+    device.cfg.timing = crate::device::TimingProfile::Normal;
+    let latency = device.cfg.latency_ns;
+    let media = media_on(&device, Arc::new(Unready));
+    let threads = media.spawn_threads().unwrap();
+    let links = &media.resend_links;
+    assert_eq!(
+        (links.ability(), links.serves(), links.port()),
+        (Ability::Asks, true, port)
+    );
+    let beat = crate::info::Sources {
+        device: Some(Arc::new(std::sync::Mutex::new(device))),
+        ..media.beat()
+    };
+    let before = beat.resend_state().expect("a running device's state");
+    assert_eq!(
+        (before.ability, before.links_total, before.resend_port),
+        (Ability::Asks, 0, port)
+    );
+    let s = beat
+        .resend_switch(&switch_ask(1, "Program-Sender"), None)
+        .expect("our name");
+    assert_eq!((s.outcome, s.linked, s.links_total), (Outcome::Done, true, 1));
+    assert!(media.manager.lock().unwrap().resend_from("program-sender"));
+    let after = beat.resend_state().unwrap();
+    assert_eq!(after.links_total, 1);
+    assert_eq!(after.links[0].as_str(), "program-sender");
+    let saved = std::fs::read_to_string(dir.path().join("state.toml")).unwrap();
+    assert!(saved.contains("resend_from = [\"program-sender\"]"), "{saved}");
+    assert_eq!(media.manager.lock().unwrap().latency_ns(), latency);
+    assert!(threads.stop(&media, THREADS_WAIT).await);
+}
+
+/// dstack #524: a `normal` device that serves none and had no link at its
+/// start runs no endpoint: a switch is refused `no_endpoint`; a
+/// `low_latency` device refuses it `low_latency`, whatever it serves; the
+/// beat without the device answers no switch.
+#[tokio::test]
+async fn a_device_whose_endpoint_does_not_ask_refuses_a_switch() {
+    use crate::info::Beat;
+    use crate::resend::links::{Ability, Outcome};
+    for (timing, serve, ability) in [
+        (crate::device::TimingProfile::Normal, false, Ability::NoEndpoint),
+        (crate::device::TimingProfile::LowLatency, true, Ability::LowLatency),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut device = device_with(dir.path(), serve, free_port());
+        device.cfg.timing = timing;
+        let media = media_on(&device, Arc::new(Unready));
+        let threads = media.spawn_threads().unwrap();
+        assert_eq!(media.resend_links.ability(), ability);
+        assert_eq!(media.resend_links.serves(), serve);
+        assert!(media.beat().resend_switch(&switch_ask(1, "x"), None).is_none());
+        let beat = crate::info::Sources {
+            device: Some(Arc::new(std::sync::Mutex::new(device))),
+            ..media.beat()
+        };
+        let s = beat.resend_switch(&switch_ask(1, "x"), None).unwrap();
+        let refused = match ability {
+            Ability::NoEndpoint => Outcome::NoEndpoint,
+            _ => Outcome::LowLatency,
+        };
+        assert_eq!((s.outcome, s.linked), (refused, false));
+        assert!(!media.manager.lock().unwrap().resend_from("x"));
+        assert_eq!(beat.resend_state().unwrap().ability, ability);
+        assert!(threads.stop(&media, THREADS_WAIT).await);
+    }
+}

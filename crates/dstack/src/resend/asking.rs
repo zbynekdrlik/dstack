@@ -24,6 +24,7 @@ use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+use super::client::State;
 use super::history::dest_word;
 use super::wire::MAX_RESENT_PACKET;
 use crate::media::rx::MAX_FLOWS;
@@ -244,6 +245,27 @@ impl Asking {
             && now < l.load(Ordering::Acquire)
             && by == f.load(Ordering::Acquire);
         held.then(|| target_of(by)).flatten()
+    }
+
+    /// Slot `slot`'s link as the endpoint's client sees it now (its
+    /// [`super::client::Client::state`]; `None`: no target, or not asked
+    /// yet), for the info port's state read. A slot past [`MAX_FLOWS`] is
+    /// ignored.
+    pub fn set_state(&self, slot: usize, state: Option<State>) {
+        let _ = (slot, state);
+    }
+
+    /// Slot `slot`'s link as the endpoint last set it.
+    pub fn state(&self, slot: usize) -> Option<State> {
+        let _ = slot;
+        None
+    }
+
+    /// The end of slot `slot`'s lease as last set (the RX clock, ns; 0:
+    /// none), whatever target granted it: read it with [`Asking::leased`].
+    pub fn lease_until(&self, slot: usize) -> u64 {
+        let _ = slot;
+        0
     }
 
     /// The endpoint's socket (once): the writer's NACKs leave from it.

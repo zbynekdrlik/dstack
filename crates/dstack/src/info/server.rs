@@ -61,6 +61,13 @@ pub struct Sources {
     /// Who changed the device's RX subscriptions ([`super::sub_changes`],
     /// dstack #533): the ARC server's record.
     pub who: Arc<Record>,
+    /// What the device can do with its resend links
+    /// ([`super::resend_links`], dstack #524).
+    pub resend: Arc<crate::resend::links::Links>,
+    /// The device whose state file holds the resend links: the switch
+    /// saves there ([`crate::resend::links::switch`]). `None` (a switch
+    /// unanswered) until the daemon gives it.
+    pub device: Option<Arc<Mutex<crate::device::Device>>>,
 }
 
 /// The channels' levels as meter bytes ([`crate::meter::level_of_peak`]),

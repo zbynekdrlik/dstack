@@ -221,6 +221,14 @@ pub fn is_sub_changes_reply(packet: &[u8]) -> bool {
         && super::sub_changes::parse_page(body).is_ok()
 }
 
+/// Whether `packet` is a resend-links reply ([`super::resend_links`],
+/// dstack #524): the info start code, its length field the datagram's,
+/// a state or switch reply opcode, and a body that reads as one.
+pub fn is_resend_reply(packet: &[u8]) -> bool {
+    let _ = packet;
+    false
+}
+
 /// Whether `packet` is a reply a member may hand to one asker
 /// ([`Msg::SendTo`]): a bridge, a clock or a subscription-changes reply.
 pub fn is_direct_reply(packet: &[u8]) -> bool {

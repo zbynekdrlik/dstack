@@ -130,6 +130,9 @@ pub struct Media {
     /// A resend link is on (dstack #524, the state's `resend_from` on the
     /// `normal` profile): the resend endpoint asks as well as serves.
     asks_resends: bool,
+    /// What the device can do with its resend links over the info port
+    /// (dstack #524): its ability, its endpoint, its start.
+    pub resend_links: Arc<crate::resend::links::Links>,
 }
 
 /// One RX channel's state ([`Media::rx_channels`]).
@@ -227,6 +230,10 @@ impl Media {
             who: Arc::default(),
             leg_load: crate::host::leg_load::Shown::default(),
             asks_resends: !resend_from.is_empty(),
+            resend_links: Arc::new(crate::resend::links::Links::new(
+                cfg.timing,
+                crate::resend::links::unix_ms_now(),
+            )),
         })
     }
 
@@ -486,6 +493,8 @@ impl Media {
             stats: Arc::clone(&self.clock_stats),
             bridge: Arc::clone(&self.bridge),
             who: Arc::clone(&self.who),
+            resend: Arc::clone(&self.resend_links),
+            device: None,
         }
     }
 

@@ -14,6 +14,11 @@
 //!
 //! The source's first check (its ARC record carries `dstack_vers`) runs
 //! through the receiver's real resolver: a direct mDNS query on loopback.
+//!
+//! A link switched on while the receiver runs, over the info port 8700 with
+//! dstack's own client (`info::client::resend_switch`, the request
+//! dcontroller sends), recovers the same (no restart), and the switch is in
+//! the receiver's state file.
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -101,12 +106,25 @@ struct Run {
     pumps: String,
 }
 
-fn run(link_on: bool) -> Run {
+/// How the receiver's link to the sender is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Linking {
+    /// Every link off.
+    Off,
+    /// On in the state file at the start.
+    AtStart,
+    /// Off at the start, switched on over the info port once the flow
+    /// receives.
+    Switched,
+}
+
+fn run(how: Linking) -> Run {
+    let link_on = how != Linking::Off;
     let _one = ONE_DEVICE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let place = Place::Ip(test_ipv4());
     let state = dir.path().join("rx.toml");
-    if link_on {
+    if how == Linking::AtStart {
         std::fs::write(
             &state,
             format!("name = \"{RX}\"\nrx = [\"In 1\"]\ntx = []\nresend_from = [\"{TX}\"]\n"),
@@ -117,7 +135,7 @@ fn run(link_on: bool) -> Run {
         .tx(["Out 1"])
         .sample_rate(RATE)
         .receive_buffer_ns(RECEIVE_BUFFER_NS);
-    let rx_config = Config::new(RX, state)
+    let rx_config = Config::new(RX, state.clone())
         .rx(["In 1"])
         .sample_rate(RATE)
         .receive_buffer_ns(RECEIVE_BUFFER_NS)
@@ -163,6 +181,28 @@ fn run(link_on: bool) -> Run {
     }
     let rx = Arc::clone(&receiver.media().rx);
     let slot = receiver.rx_channels()[0].flow.expect("a flow") - 1;
+    if how == Linking::Switched {
+        // The request dcontroller sends, to the address's 8700 (both
+        // devices share it: only the receiver named answers).
+        let sock = dstack::info::client::unicast_socket(test_ipv4()).unwrap();
+        let s = dstack::info::client::resend_switch(
+            &sock,
+            test_ipv4(),
+            None,
+            RX,
+            TX,
+            true,
+            Duration::from_secs(5),
+        )
+        .expect("the switch answered");
+        assert_eq!(
+            (s.outcome, s.linked, s.links_total),
+            (dstack::resend::links::Outcome::Done, true, 1),
+            "{s:?}"
+        );
+        let saved = std::fs::read_to_string(&state).unwrap();
+        assert!(saved.contains(&format!("resend_from = [\"{TX}\"]")), "{saved}");
+    }
     // With the link on, wait for its lease (a HELLO answered Granted).
     let lived =
         |rx: &dstack::media::rx::RxShared| rx.asking().is_some_and(|a| a.counts(slot).granted > 0);
@@ -225,7 +265,16 @@ fn run(link_on: bool) -> Run {
 
 #[test]
 fn a_linked_flow_recovers_every_packet_the_wire_lost_in_time() {
-    let r = run(true);
+    recovers(run(Linking::AtStart));
+}
+
+#[test]
+fn a_link_switched_on_over_the_info_port_recovers_without_a_restart() {
+    recovers(run(Linking::Switched));
+}
+
+/// A linked run's verdict: every drop asked and recovered in time.
+fn recovers(r: Run) {
     assert!(r.granted, "the lease was never granted: {r:?}");
     let a = r.asked.expect("the link's resend state");
     // About 6 s of 1500 packets a second at 48 kHz (fpp 32), every 50th
@@ -244,7 +293,7 @@ fn a_linked_flow_recovers_every_packet_the_wire_lost_in_time() {
 
 #[test]
 fn with_every_link_off_the_same_loss_stays_lost_and_nothing_is_asked() {
-    let r = run(false);
+    let r = run(Linking::Off);
     assert!(r.asked.is_none(), "resend state with every link off: {r:?}");
     assert!(r.gaps >= 50, "the drop did not bite: {r:?}");
     // About one packet in 50 of the window's: every drop lost.

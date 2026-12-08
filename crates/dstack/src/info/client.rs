@@ -145,6 +145,22 @@ pub enum Ask {
         after: u32,
         tag: u32,
     },
+    /// A page of a dstack device's resend links after the slot `after`,
+    /// marked with the asker's `tag` (dstack's own,
+    /// [`super::resend_links`], dstack #524).
+    ResendState {
+        after: u32,
+        tag: u32,
+    },
+    /// One resend link of the dstack device `receiver` from the device
+    /// `source` switched on or off, marked with the asker's `tag`
+    /// (dstack's own, [`super::resend_links`], dstack #524).
+    ResendSwitch {
+        tag: u32,
+        on: bool,
+        receiver: super::resend_links::Name,
+        source: super::resend_links::Name,
+    },
 }
 
 impl Ask {
@@ -160,6 +176,8 @@ impl Ask {
             Ask::BridgeFigures => super::bridge::REQUEST_CODE,
             Ask::ClockFigures => super::clock_figures::REQUEST_CODE,
             Ask::SubChanges { .. } => super::sub_changes::REQUEST_CODE,
+            Ask::ResendState { .. } => super::resend_links::STATE_REQUEST_CODE,
+            Ask::ResendSwitch { .. } => super::resend_links::SWITCH_REQUEST_CODE,
         }
     }
 
@@ -169,6 +187,8 @@ impl Ask {
         match self {
             Ask::Product | Ask::Board | Ask::BridgeFigures | Ask::ClockFigures => (0, 0),
             Ask::SubChanges { .. } => (0, SUB_CHANGES_REQUEST_BODY),
+            Ask::ResendState { .. } => (0, super::resend_links::STATE_ASK_LEN),
+            Ask::ResendSwitch { .. } => (0, super::resend_links::SWITCH_LEN),
             Ask::Clock => (0x64, CLOCK_REQUEST_BODY),
             Ask::Network | Ask::SampleRate | Ask::SetSampleRate(_) | Ask::SetEncoding(_) => {
                 (0x64, NETWORK_REQUEST_BODY)
@@ -198,6 +218,8 @@ impl Ask {
             Ask::BridgeFigures => Some(super::bridge::REPLY_CODE),
             Ask::ClockFigures => Some(super::clock_figures::REPLY_CODE),
             Ask::SubChanges { .. } => Some(super::sub_changes::REPLY_CODE),
+            Ask::ResendState { .. } => Some(super::resend_links::STATE_REPLY_CODE),
+            Ask::ResendSwitch { .. } => Some(super::resend_links::SWITCH_REPLY_CODE),
         }
     }
 }
@@ -967,6 +989,74 @@ pub fn sub_changes(
             return Ok(read);
         }
     }
+}
+
+/// The pages one [`resend_state`] asks for at most: every flow slot's,
+/// and one page more for slots listed while it reads. A literal, tied to
+/// the slots below.
+pub const MAX_RESEND_PAGES: usize = 5;
+const _: () = assert!(
+    MAX_RESEND_PAGES == crate::media::rx::MAX_FLOWS.div_ceil(super::resend_links::PAGE) + 1
+);
+
+/// The resend links of the dstack device at `device` with the device id
+/// `id` (several devices can share one address, each with its own links):
+/// its links and every listed slot's state, target, lease and counters
+/// ([`super::resend_links`]'s tables), asked from `sock`
+/// ([`unicast_socket`]) page after page until a page says no more, at most
+/// [`MAX_RESEND_PAGES`], each page with a tag of its own (a late reply to
+/// an earlier ask is skipped), all within `wait`. The head is the last
+/// page's; `more` is false. dcontroller polls it every few seconds per
+/// device with a link, and diffs the counts of two reads.
+///
+/// [`InfoError::Timeout`] from a device that is no dstack device or runs a
+/// dstack older than v0.6.267, from a device whose address's 8700 is held
+/// by such an older dstack app on the same PC, or none within `wait`;
+/// [`InfoError::Malformed`] for a reply that is no version 1 body
+/// ([`super::resend_links::parse_state`] says why), or pages from two
+/// starts of the device.
+pub fn resend_state(
+    sock: &UdpSocket,
+    device: Ipv4Addr,
+    id: [u8; 8],
+    wait: Duration,
+) -> Result<super::resend_links::ResendState, InfoError> {
+    let _ = (sock, device, id);
+    std::thread::sleep(wait);
+    Err(InfoError::Timeout {
+        ask: Ask::ResendState { after: 0, tag: 0 },
+    })
+}
+
+/// Switches the resend link of the dstack device `receiver` (any case) at
+/// `device` (with the device id `id`, when given) from the device `source`
+/// (any case) on or off, asked from `sock` ([`unicast_socket`]) and resent
+/// every [`RESEND`] for up to `wait` (a switch is idempotent: a resent one
+/// reads `unchanged`); the reply's `outcome` says what it came to
+/// ([`super::resend_links`]). Read the state again before showing it.
+///
+/// [`InfoError::Timeout`] from a device of another name, a device that is
+/// no dstack device or older than v0.6.267, or none within `wait`;
+/// [`InfoError::Malformed`] for a reply that is no version 1 body.
+pub fn resend_switch(
+    sock: &UdpSocket,
+    device: Ipv4Addr,
+    id: Option<[u8; 8]>,
+    receiver: &str,
+    source: &str,
+    on: bool,
+    wait: Duration,
+) -> Result<super::resend_links::Switched, InfoError> {
+    let _ = (sock, device, id);
+    std::thread::sleep(wait);
+    Err(InfoError::Timeout {
+        ask: Ask::ResendSwitch {
+            tag: 0,
+            on,
+            receiver: super::resend_links::Name::new(receiver),
+            source: super::resend_links::Name::new(source),
+        },
+    })
 }
 
 #[cfg(test)]
