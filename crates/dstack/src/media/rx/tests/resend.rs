@@ -401,3 +401,23 @@ fn a_hole_asked_before_a_lease_ended_is_asked_again_a_grace_after_it_returns() {
     r.pass(back + 1 + GRACE);
     assert!(r.nack().is_some(), "asked again");
 }
+
+#[test]
+fn a_resend_the_reader_already_read_past_is_too_late_and_its_hole_stays_lost() {
+    let mut r = rig();
+    let seen = P0 + 32 * 4 + 10;
+    r.send(&[0, 1, 3], seen);
+    r.pass(seen + GRACE);
+    assert!(r.nack().is_some());
+    // The reader read past packet 2 (the pump reads a flow whole blocks
+    // late, so this happens within the flow's latency and step).
+    let mut out = vec![0i32; 128];
+    r.s.rings()[0].read_at(P0, &mut out);
+    r.resend(2);
+    r.pass(seen + GRACE + 1);
+    let c = r.counts();
+    assert_eq!((c.too_late, c.recovered), (1, 0), "{c:?}");
+    // Its hole was never filled: lost at the playout point.
+    r.pass(P0 + 32 * 3 + u64::from(LATENCY));
+    assert_eq!(r.s.lane(0).gap_frames, 32);
+}
