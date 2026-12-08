@@ -110,7 +110,10 @@ fn a_new_gain_ramps_over_one_packet_then_holds() {
         4
     );
     let full = all(&fifo);
-    assert_eq!(full, [0.8f32, 0.8, 0.8, 0.8, -0.4, -0.4, -0.4, -0.4].map(f64::from));
+    assert_eq!(
+        full,
+        [0.8f32, 0.8, 0.8, 0.8, -0.4, -0.4, -0.4, -0.4].map(f64::from)
+    );
     // 1 -> 0.5 over 4 frames: 0.875, 0.75, 0.625, 0.5.
     push_scaled(&fifo, &packet(4), 2, f64::from, 0.5, &mut ramp);
     let ramped = all(&fifo);
@@ -129,9 +132,16 @@ fn a_new_gain_ramps_over_one_packet_then_holds() {
     let wide = Fifo::new(2, 8);
     push_scaled(&wide, &[0.5f32, 0.25], 1, f64::from, 0.5, &mut ramp);
     assert_eq!(all(&wide), [0.25, 0.125, 0.0, 0.0]);
-    assert_eq!(push_scaled(&wide, &[1.0f32; 4], 0, f64::from, 0.0, &mut ramp), 0);
+    assert_eq!(
+        push_scaled(&wide, &[1.0f32; 4], 0, f64::from, 0.0, &mut ramp),
+        0
+    );
     push_scaled(&wide, &[1.0f32], 1, f64::from, 0.5, &mut ramp);
-    assert_eq!(all(&wide), [0.5, 0.0], "an empty packet left the gain at 0.5");
+    assert_eq!(
+        all(&wide),
+        [0.5, 0.0],
+        "an empty packet left the gain at 0.5"
+    );
 }
 
 /// dstack #543 (marek-nb, 8.12.2026): on dsend-audio's endpoint the

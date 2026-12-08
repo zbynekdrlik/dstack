@@ -54,8 +54,13 @@ pub trait EndpointVolume {
 /// output with `hw` support: 0 when muted in hardware, the scalar (0 to
 /// 1) when the volume is the hardware's, else 1 (Windows applied it).
 pub fn gain(level: Level, hw: Hardware) -> f32 {
-    let _ = (level, hw);
-    1.0
+    if hw.mute && level.muted {
+        0.0
+    } else if hw.volume && !level.scalar.is_nan() {
+        level.scalar.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
 }
 
 /// The gain the capture callback reads, lock-free (an `f32`'s bits); 1
@@ -77,7 +82,7 @@ impl Gain {
 
     /// Sets the gain.
     pub fn set(&self, g: f32) {
-        let _ = g;
+        self.0.store(g.to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -106,8 +111,54 @@ pub fn push_scaled<T: Copy>(
     target: f32,
     ramp: &mut Ramp,
 ) -> usize {
-    let _ = (target, &ramp);
-    crate::capture::push_interleaved(fifo, data, channels, to)
+    let Some(frames) = data.len().checked_div(channels).filter(|&n| n > 0) else {
+        return 0;
+    };
+    let (from, end) = (f64::from(ramp.applied), f64::from(target));
+    let step = (end - from) / frames as f64;
+    let at = |f: usize| {
+        if ramp.applied == target {
+            end
+        } else {
+            from + step * (f + 1) as f64
+        }
+    };
+    let written = fifo.push_with(frames, |f, c| {
+        if c < channels {
+            to(data[f * channels + c]) * at(f)
+        } else {
+            0.0
+        }
+    });
+    ramp.applied = target;
+    written
+}
+
+/// The level as the log says it: `50 %`, `50 %, muted`.
+fn level_words(l: Level) -> String {
+    let pct = format!("{:.0} %", l.scalar * 100.0);
+    if l.muted {
+        format!("{pct}, muted")
+    } else {
+        pct
+    }
+}
+
+/// What dsend applies of an output with `hw` support, for the log.
+fn applies(hw: Hardware) -> &'static str {
+    match (hw.volume, hw.mute) {
+        (true, true) => {
+            "dsend applies its volume and mute (both are the output's hardware's: \
+             Windows never applies them to the loopback)"
+        }
+        (true, false) => {
+            "dsend applies its volume (the hardware's); Windows applies its mute to the loopback"
+        }
+        (false, true) => {
+            "dsend applies its mute (the hardware's); Windows applies its volume to the loopback"
+        }
+        (false, false) => "Windows applies its volume and mute to the loopback: dsend leaves them",
+    }
 }
 
 /// A line for the log: a warning or an info line.
@@ -140,8 +191,47 @@ impl Follow {
     /// level changed (the first look's says what dsend applies), or when
     /// a read failed (once; the gain then stays).
     pub fn look(&mut self, ep: &impl EndpointVolume, gain: &Gain) -> Option<Note> {
-        let _ = (ep, gain, &self.hw, &self.last, &self.error);
-        None
+        let level = match ep.level() {
+            Ok(l) => l,
+            Err(e) => {
+                if self.error.as_deref() == Some(e.as_str()) {
+                    return None;
+                }
+                let text = format!(
+                    "the captured output's volume could not be read: {e} (the gain stays {:.2})",
+                    gain.get()
+                );
+                self.error = Some(e);
+                return Some(Note { warn: true, text });
+            }
+        };
+        self.error = None;
+        let before = self.last.replace(level);
+        if before == Some(level) {
+            return None;
+        }
+        let g = self::gain(level, self.hw);
+        gain.set(g);
+        let text = match before {
+            None => format!(
+                "the captured output's volume: {}; {}",
+                level_words(level),
+                applies(self.hw)
+            ),
+            Some(old) => {
+                let applied = if self.hw.volume || self.hw.mute {
+                    format!("dsend applies a gain of {g:.2}")
+                } else {
+                    format!("Windows applies it, dsend's gain stays {g:.2}")
+                };
+                format!(
+                    "the captured output's volume is now {} (was {}): {applied}",
+                    level_words(level),
+                    level_words(old)
+                )
+            }
+        };
+        Some(Note { warn: false, text })
     }
 }
 

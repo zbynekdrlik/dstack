@@ -77,6 +77,10 @@ exclude_globs = [
   "crates/dsend/src/run.rs",
   "crates/dsend/src/audio.rs",
   "crates/dsend/src/session.rs",
+  # The captured output's volume read (dstack #543): IAudioEndpointVolume
+  # glue, Windows only; its decisions are dsend::volume's (gain, Follow,
+  # push_scaled: each tested with a fake endpoint).
+  "crates/dsend/src/endpoint_volume.rs",
   # dsend's far thread (dstack #543): the thread loop, its socket and the
   # bridge's name lookup; their decisions are dsend::far's (next_pop, pack,
   # Counts, the status: each unit-tested), and the glue is proven by

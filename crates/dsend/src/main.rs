@@ -20,6 +20,8 @@ use dsend::cli::{self, Command};
 #[cfg(windows)]
 mod audio;
 #[cfg(windows)]
+mod endpoint_volume;
+#[cfg(windows)]
 mod run;
 #[cfg(windows)]
 mod session;

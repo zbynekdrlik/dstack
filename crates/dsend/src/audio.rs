@@ -13,6 +13,12 @@
 //! capture running on the output's clock (an idle output is sent as
 //! silence, never as an underrun).
 //!
+//! The output's Windows volume and mute reach the captured samples where
+//! Windows does not apply them to the loopback (dstack #543, an output
+//! whose volume is its hardware's, dsend-audio's): a `dsend-volume` thread
+//! reads them (`endpoint_volume`) into a gain the callback applies
+//! ([`dsend::volume::push_scaled`]).
+//!
 //! A busy desktop must not starve the capture (dstack #198): its thread
 //! joins MMCSS on the first callback, its loopback buffer rides out a
 //! 200 ms stall, and a discontinuity is logged in ms (the decisions are
@@ -24,22 +30,26 @@ use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{BufferSize, FromSample, SampleFormat, SizedSample, StreamConfig};
-use dsend::capture::{
-    CAPTURE_BUFFER_MS, GapWatch, ThreadJoin, capture_buffer_frames, mmcss_line, push_interleaved,
-};
+use dsend::capture::{CAPTURE_BUFFER_MS, GapWatch, ThreadJoin, capture_buffer_frames, mmcss_line};
+use dsend::volume::{Gain, Ramp, push_scaled};
 use dstack_endpoint::fifo::Fifo;
 use dstack_endpoint::stream::{is_discontinuity, needs_reopen};
 
+use crate::endpoint_volume::{self, Watch};
+
 pub use dstack_endpoint::endpoints::{config_of, outputs};
 
-/// A running capture of one output: dropping it stops both streams.
+/// A running capture of one output: dropping it stops both streams and
+/// the read of its volume.
 pub struct Capturing {
     _capture: cpal::Stream,
     _keep_alive: cpal::Stream,
+    _volume: Option<Watch>,
 }
 
 /// Opens and starts the loopback capture of `device` at its mix `config`
-/// into `fifo`, and the silent keep-alive stream on the same output. A
+/// into `fifo` (with the output's volume where Windows does not apply it,
+/// dstack #543), and the silent keep-alive stream on the same output. A
 /// stream error (the output lost, its format changed) sets `failed`: the
 /// session opens the output again ([`dsend::status::reopen_due`]).
 pub fn start(
@@ -48,25 +58,27 @@ pub fn start(
     fifo: Arc<Fifo>,
     failed: &Arc<AtomicBool>,
 ) -> Result<Capturing, String> {
+    let gain = Arc::new(Gain::default());
+    let volume = endpoint_volume::watch(device, &gain);
     let (capture, keep_alive) = match config.sample_format() {
         SampleFormat::F32 => (
-            capture::<f32>(device, config, fifo, Arc::clone(failed))?,
+            capture::<f32>(device, config, fifo, Arc::clone(failed), Arc::clone(&gain))?,
             keep_alive::<f32>(device, config, Arc::clone(failed))?,
         ),
         SampleFormat::I16 => (
-            capture::<i16>(device, config, fifo, Arc::clone(failed))?,
+            capture::<i16>(device, config, fifo, Arc::clone(failed), Arc::clone(&gain))?,
             keep_alive::<i16>(device, config, Arc::clone(failed))?,
         ),
         SampleFormat::I32 => (
-            capture::<i32>(device, config, fifo, Arc::clone(failed))?,
+            capture::<i32>(device, config, fifo, Arc::clone(failed), Arc::clone(&gain))?,
             keep_alive::<i32>(device, config, Arc::clone(failed))?,
         ),
         SampleFormat::U16 => (
-            capture::<u16>(device, config, fifo, Arc::clone(failed))?,
+            capture::<u16>(device, config, fifo, Arc::clone(failed), Arc::clone(&gain))?,
             keep_alive::<u16>(device, config, Arc::clone(failed))?,
         ),
         SampleFormat::F64 => (
-            capture::<f64>(device, config, fifo, Arc::clone(failed))?,
+            capture::<f64>(device, config, fifo, Arc::clone(failed), Arc::clone(&gain))?,
             keep_alive::<f64>(device, config, Arc::clone(failed))?,
         ),
         other => {
@@ -84,6 +96,7 @@ pub fn start(
     Ok(Capturing {
         _capture: capture,
         _keep_alive: keep_alive,
+        _volume: volume,
     })
 }
 
@@ -92,10 +105,12 @@ fn capture<T: SizedSample + Send + 'static>(
     config: &cpal::SupportedStreamConfig,
     fifo: Arc<Fifo>,
     failed: Arc<AtomicBool>,
+    gain: Arc<Gain>,
 ) -> Result<cpal::Stream, String>
 where
     f32: FromSample<T>,
 {
+    let mut ramp = Ramp::default();
     let channels = usize::from(config.channels());
     let rate = config.sample_rate();
     let frames = capture_buffer_frames(rate);
@@ -121,7 +136,14 @@ where
                         (false, line) => tracing::warn!("dsend: {line}"),
                     }
                 }
-                push_interleaved(&fifo, data, channels, |x| f64::from(x.to_sample::<f32>()));
+                push_scaled(
+                    &fifo,
+                    data,
+                    channels,
+                    |x| f64::from(x.to_sample::<f32>()),
+                    gain.get(),
+                    &mut ramp,
+                );
                 let packet = data.len().checked_div(channels).unwrap_or(0);
                 if let Some(gap) = gaps.packet(
                     info.timestamp().capture.as_nanos() as u64,
