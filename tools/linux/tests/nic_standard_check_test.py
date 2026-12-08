@@ -956,11 +956,13 @@ class ThisPc(unittest.TestCase):
         # An Ethernet controller's class, as every wired NIC in the fleet.
         self._write(os.path.join(pcidev, "class"), "0x020000")
         self._write(os.path.join(root, "devices", "pci", "0000:00:1c.0", "power", "control"), "auto")
+        # enp7s0: an Intel I210 on igb, a NIC no entry of the standard
+        # covers (every-NIC rules only).
         intel = os.path.join(root, "devices", "pci", "0000:07:00.0")
         os.makedirs(intel)
         self._write(os.path.join(intel, "vendor"), "0x8086")
-        self._write(os.path.join(intel, "device"), "0x10fb")
-        for target, driver in ((os.path.join(usbdev, "4-4:1.0"), "r8152"), (pcidev, "r8169"), (intel, "ixgbe")):
+        self._write(os.path.join(intel, "device"), "0x1533")
+        for target, driver in ((os.path.join(usbdev, "4-4:1.0"), "r8152"), (pcidev, "r8169"), (intel, "igb")):
             os.makedirs(os.path.join(root, "drivers", driver), exist_ok=True)
             os.symlink(os.path.join(root, "drivers", driver), os.path.join(target, "driver"))
         for iface, target, state in (
@@ -1077,7 +1079,7 @@ class ThisPc(unittest.TestCase):
         self.assertEqual(rc, 1)
         expected = "eee:status  expected=disabled|not supported  actual=enabled"
         self.assertTrue(any(line.startswith(f"FAIL  enp2s0  {expected} - inactive  (driver r8169; ") for line in lines))
-        self.assertTrue(any(line.startswith(f"FAIL  enp7s0  {expected} - active  (driver ixgbe; ") for line in lines))
+        self.assertTrue(any(line.startswith(f"FAIL  enp7s0  {expected} - active  (driver igb; ") for line in lines))
         self.assertIn("3 wired NIC(s) checked for EEE, 2 FAIL", lines)
         self.assertEqual(lines[-1], "1 Realtek NIC(s) checked, 0 FAIL")
 
@@ -1093,7 +1095,8 @@ class ThisPc(unittest.TestCase):
         self.assertEqual(lines[-1], "1 Realtek NIC(s) checked, 0 FAIL")
 
     def test_eee_reads_ethtools_unsupported_answer_from_stderr(self):
-        # ixgbe on the PP editing PC: nothing on stdout, the answer on stderr.
+        # As ixgbe on the PP editing PC answers: nothing on stdout, the
+        # answer on stderr.
         self.eee["enp7s0"] = ""
         self.eee_stderr["enp7s0"] = "netlink error: Operation not supported\n"
         rc, lines = self.main()
@@ -1188,7 +1191,7 @@ class ThisPc(unittest.TestCase):
         self.pause["enp2s0"] = PAUSE_ON.replace("enp7s0", "enp2s0").replace("TX:\t\toff", "TX:\t\ton")
         rc, lines = self.main()
         self.assertEqual(rc, 1)
-        self.assertTrue(any(x.startswith("FAIL  enp7s0  pause:rx  expected=off|not supported  actual=on  (driver ixgbe; ") for x in lines))
+        self.assertTrue(any(x.startswith("FAIL  enp7s0  pause:rx  expected=off|not supported  actual=on  (driver igb; ") for x in lines))
         self.assertTrue(any(x.startswith("FAIL  enp2s0  pause:tx  expected=off|not supported  actual=on  (driver r8169; ") for x in lines))
         self.assertIn("3 wired NIC(s) checked for flow control and power saving, 3 FAIL", lines)
         self.assertEqual(lines[-1], "1 Realtek NIC(s) checked, 0 FAIL")
@@ -1259,7 +1262,7 @@ class ThisPc(unittest.TestCase):
         self.assertIn("INFO  --no-dante rgi0: no such wired NIC", lines)
 
     def test_a_nic_without_a_link_gets_no_pause_verdict(self):
-        # strih-pp's ixgbe enp5s0f0, down, 7.12.2026 (camera-box#1577):
+        # As strih-pp's ixgbe enp5s0f0, down, 7.12.2026 (camera-box#1577):
         # `ethtool -A ... autoneg off rx off tx off` stuck, but `ethtool -a`
         # reads the last link's pause (hw->fc.current_mode) until a link.
         forced_on = "Pause parameters for enp7s0:\nAutonegotiate:\toff\nRX:\t\ton\nTX:\t\ton\n"

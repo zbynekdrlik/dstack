@@ -29,6 +29,9 @@ texts = importlib.util.module_from_spec(_tspec)
 _tspec.loader.exec_module(texts)
 
 
+IXGBE_I = "driver: ixgbe\nversion: 7.0.0-38-generic\nfirmware-version: 0x000161c1\nbus-info: 0000:05:00.0\n"
+
+
 class FakeEthtool:
     """Per-NIC state; reads render it, sets change it. A NIC in `stuck`
     accepts a set and keeps its old state; one in `refuse` fails it."""
@@ -102,7 +105,8 @@ class FakeEthtool:
 
 class Apply(unittest.TestCase):
     """rig0: a USB RTL8156B (r8152, entry rtl8156b-linux), up; enp7s0: an
-    Intel NIC (ixgbe, no entry), up; enp2s0: a PCI RTL8168, down."""
+    Intel 82599 (ixgbe, its RX ring at the driver's maximum 8192), up;
+    enp2s0: a PCI RTL8168, down."""
 
     def setUp(self):
         self.root = tempfile.TemporaryDirectory()
@@ -142,6 +146,10 @@ class Apply(unittest.TestCase):
         self.fake = FakeEthtool()
         # enp2s0's RTL8168 on r8169 (the iemmixer box's driver and firmware).
         self.fake.info["enp2s0"] = "driver: r8169\nversion: 7.0.0\nfirmware-version: rtl8168h-2_0.0.2 02/26/15\n"
+        # enp7s0's ixgbe (strih-pp's firmware), its rings at the driver's
+        # maximum RX and default TX.
+        self.fake.info["enp7s0"] = IXGBE_I
+        self.fake.ring["enp7s0"] = ("8192", "512")
         self._run, self._execute = nsc.run, nsa.execute
         nsc.run = self.fake.read
         nsa.execute = self.fake.execute
