@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The captured output's Windows volume and mute (dstack #543). An output
+//! whose volume or mute is its HARDWARE's (`IAudioEndpointVolume::
+//! QueryHardwareSupport`: dsend-audio's endpoint, whose topology has
+//! volume and mute nodes) never has them applied to its loopback: Windows
+//! hands the slider to the driver, and the loopback dsend captures stays
+//! at full level (marek-nb, 8.12.2026: the volume did nothing). On such an
+//! output dsend applies them itself to the captured samples, in Dante and
+//! far mode alike; an output whose volume Windows applies in software
+//! already carries it in its loopback (a muted speaker's loopback is
+//! silence), so dsend leaves it, or the level would be applied twice.
+//!
+//! - [`gain`]: the factor dsend applies for a [`Level`] read on an output
+//!   with [`Hardware`] support: the master scalar as the amplitude (0.5
+//!   halves the samples), 0 when muted.
+//! - [`Follow`]: reads the output's [`EndpointVolume`] (the binary's
+//!   WASAPI glue, a fake in the tests) every look, sets the [`Gain`] the
+//!   capture callback reads, and says what changed ([`Note`], for the
+//!   log).
+//! - [`push_scaled`]: the capture callback's push with the gain, ramped
+//!   over one packet from the last gain to the new one, so a change never
+//!   clicks.
+
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use dstack_endpoint::fifo::Fifo;
+
+/// What Windows reports of the output's volume.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Level {
+    /// The master volume's scalar, 0 to 1 (the slider).
+    pub scalar: f32,
+    pub muted: bool,
+}
+
+/// Which of the output's volume and mute are its hardware's (Windows
+/// then never applies them to the loopback).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Hardware {
+    pub volume: bool,
+    pub mute: bool,
+}
+
+/// The output's volume as Windows has it (the binary's WASAPI glue).
+pub trait EndpointVolume {
+    /// Which of the volume and mute are the hardware's.
+    fn hardware(&self) -> Result<Hardware, String>;
+    /// The volume now.
+    fn level(&self) -> Result<Level, String>;
+}
+
+/// The factor dsend applies to the captured samples for `level` on an
+/// output with `hw` support: 0 when muted in hardware, the scalar (0 to
+/// 1) when the volume is the hardware's, else 1 (Windows applied it).
+pub fn gain(level: Level, hw: Hardware) -> f32 {
+    let _ = (level, hw);
+    1.0
+}
+
+/// The gain the capture callback reads, lock-free (an `f32`'s bits); 1
+/// until the first look.
+#[derive(Debug)]
+pub struct Gain(AtomicU32);
+
+impl Default for Gain {
+    fn default() -> Self {
+        Gain(AtomicU32::new(1.0f32.to_bits()))
+    }
+}
+
+impl Gain {
+    /// The gain now.
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+
+    /// Sets the gain.
+    pub fn set(&self, g: f32) {
+        let _ = g;
+    }
+}
+
+/// The gain the last packet ended on (the capture callback's own).
+#[derive(Debug, Clone, Copy)]
+pub struct Ramp {
+    applied: f32,
+}
+
+impl Default for Ramp {
+    fn default() -> Self {
+        Ramp { applied: 1.0 }
+    }
+}
+
+/// Writes the interleaved `data` of `channels` channels into `fifo`, as
+/// [`crate::capture::push_interleaved`] does, each sample times the gain:
+/// `target` on every frame when `ramp` ended on it, else a line from
+/// `ramp`'s last gain to `target` over the packet (its last frame at
+/// `target`). Returns the frames written.
+pub fn push_scaled<T: Copy>(
+    fifo: &Fifo,
+    data: &[T],
+    channels: usize,
+    to: impl Fn(T) -> f64,
+    target: f32,
+    ramp: &mut Ramp,
+) -> usize {
+    let _ = (target, &ramp);
+    crate::capture::push_interleaved(fifo, data, channels, to)
+}
+
+/// A line for the log: a warning or an info line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub warn: bool,
+    pub text: String,
+}
+
+/// The output's volume followed (module doc).
+#[derive(Debug)]
+pub struct Follow {
+    hw: Hardware,
+    last: Option<Level>,
+    /// The read error logged last (once until it changes or a read works).
+    error: Option<String>,
+}
+
+impl Follow {
+    /// Follows an output with `hw` support.
+    pub fn new(hw: Hardware) -> Follow {
+        Follow {
+            hw,
+            last: None,
+            error: None,
+        }
+    }
+
+    /// One look at `ep`: `gain` set from its level, and a note when the
+    /// level changed (the first look's says what dsend applies), or when
+    /// a read failed (once; the gain then stays).
+    pub fn look(&mut self, ep: &impl EndpointVolume, gain: &Gain) -> Option<Note> {
+        let _ = (ep, gain, &self.hw, &self.last, &self.error);
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests;
