@@ -198,6 +198,49 @@ mod tests {
         assert!(NONE.starts_with("no audio output device found"));
     }
 
+    /// #543 (zbynek-nb, 8.12.2026): with no output marked default (cpal
+    /// 0.18's WASAPI equality never matched the default handle), a start
+    /// with no name took nothing and exited. It takes the first listed
+    /// output (cpal lists active endpoints only) and says so.
+    #[test]
+    fn with_no_default_the_first_output_is_taken_with_a_note() {
+        let mut none = outputs();
+        none[1].default = false;
+        let note = Some(
+            "no output is marked as the system's default: taking the first listed, \
+             \"Speakers (Realtek)\""
+                .to_string(),
+        );
+        assert_eq!(
+            choose(&none, None, None, Fallback::Default),
+            Ok((0, note.clone()))
+        );
+        // dsend's fallback with no dsend output: the same.
+        assert_eq!(choose(&none, None, None, DSEND), Ok((0, note)));
+        // A saved output that is gone: the note says both.
+        assert_eq!(
+            choose(&none, None, Some("USB DAC"), Fallback::Default),
+            Ok((
+                0,
+                Some(
+                    "the saved output \"USB DAC\" is not there: playing on the first listed \
+                     (no output is marked as the system's default), \"Speakers (Realtek)\""
+                        .to_string()
+                )
+            ))
+        );
+        // A default there: no note, as before.
+        assert_eq!(
+            choose(&outputs(), None, None, Fallback::Default),
+            Ok((1, None))
+        );
+        // Nothing listed: still the error.
+        assert_eq!(
+            choose(&[], None, None, Fallback::Default),
+            Err(NONE.to_string())
+        );
+    }
+
     #[test]
     fn the_list_marks_the_default() {
         assert_eq!(
