@@ -55,8 +55,8 @@ pub(crate) fn resolve_place(
 ) -> Result<IfAddr, String> {
     match wait {
         PlaceWait::Now => pick_interface(place, &addrs().map_err(interfaces_unread)?),
-        PlaceWait::Forever => wait_on(place, addrs, sleep, None),
-        PlaceWait::Until(stop) => wait_on(place, addrs, sleep, Some(stop)),
+        PlaceWait::Forever => wait_on(place, &Waited::of(place), addrs, sleep, None),
+        PlaceWait::Until(stop) => wait_on(place, &Waited::of(place), addrs, sleep, Some(stop)),
     }
 }
 
@@ -71,7 +71,15 @@ struct Waited {
     what: &'static str,
     /// How it comes ("to appear on an interface").
     comes: &'static str,
+    /// What follows once it is there ("the device starts").
+    then: &'static str,
 }
+
+/// What follows a device's place or route once it is there.
+const DEVICE_STARTS: &str = "the device starts";
+/// What follows a place or route an owner names ([`wait_for_route_as`],
+/// [`wait_for_interface_as`]: no device there).
+const IT_STARTS: &str = "the start goes on";
 
 impl Waited {
     fn of(place: &Place) -> Waited {
@@ -79,10 +87,12 @@ impl Waited {
             Place::Ip(_) => Waited {
                 what: "the device's address",
                 comes: "to appear on an interface",
+                then: DEVICE_STARTS,
             },
             Place::Iface(_) => Waited {
                 what: "the device's interface",
                 comes: "to appear with an IPv4 address",
+                then: DEVICE_STARTS,
             },
         }
     }
@@ -102,12 +112,31 @@ pub fn wait_for_interface(
     addrs: impl FnMut() -> io::Result<Vec<IfAddr>>,
     sleep: impl FnMut(Duration),
 ) -> Result<IfAddr, String> {
-    wait_on(place, addrs, sleep, None)
+    wait_on(place, &Waited::of(place), addrs, sleep, None)
 }
 
-/// [`wait_for_interface`], ended by `stop` when one is given.
+/// [`wait_for_interface`] logged as `what` instead of the device's address
+/// or interface (dsend's far mode makes no device, #543: "the interface
+/// the far stream is sent from").
+pub fn wait_for_interface_as(
+    what: &'static str,
+    place: &Place,
+    addrs: impl FnMut() -> io::Result<Vec<IfAddr>>,
+    sleep: impl FnMut(Duration),
+) -> Result<IfAddr, String> {
+    let words = Waited {
+        what,
+        comes: Waited::of(place).comes,
+        then: IT_STARTS,
+    };
+    wait_on(place, &words, addrs, sleep, None)
+}
+
+/// [`wait_for_interface`] logged as `words`, ended by `stop` when one is
+/// given.
 fn wait_on(
     place: &Place,
+    words: &Waited,
     mut addrs: impl FnMut() -> io::Result<Vec<IfAddr>>,
     sleep: impl FnMut(Duration),
     stop: Option<&AtomicBool>,
@@ -118,7 +147,7 @@ fn wait_on(
         refuse_unreachable(*ip)?;
     }
     wait_until(
-        &Waited::of(place),
+        words,
         || find_interface(place, &addrs().map_err(interfaces_unread)?),
         sleep,
         stop,
@@ -129,6 +158,7 @@ fn wait_on(
 const ROUTE: Waited = Waited {
     what: "the default route's address",
     comes: "to appear",
+    then: DEVICE_STARTS,
 };
 
 /// The default route's address (dsend and dlisten given no `--ip` or
@@ -142,16 +172,35 @@ pub fn wait_for_route(
     wait_until(&ROUTE, route, sleep, None)
 }
 
-/// The default route's address from a UDP socket's `connect` and
-/// `local_addr` (`connected`): `None` while there is no route (the
-/// network unreachable or still down, the host unreachable, no address to
-/// send from) or no address given yet (0.0.0.0); an IPv6 address and any
-/// other error are refused.
-pub(crate) fn route_answer(connected: io::Result<SocketAddr>) -> Result<Option<Ipv4Addr>, String> {
+/// [`wait_for_route`] for another route's address, logged as `what` ("the
+/// address the PC sends to the far bridge from": dsend's far mode, #543,
+/// whose bind follows the route to the bridge, not the default route).
+pub fn wait_for_route_as(
+    what: &'static str,
+    route: impl FnMut() -> Result<Option<Ipv4Addr>, String>,
+    sleep: impl FnMut(Duration),
+) -> Result<Ipv4Addr, String> {
+    let words = Waited {
+        what,
+        comes: ROUTE.comes,
+        then: IT_STARTS,
+    };
+    wait_until(&words, route, sleep, None)
+}
+
+/// A route's address (`route` names it: "the default route") from a UDP
+/// socket's `connect` and `local_addr` (`connected`): `None` while there
+/// is no route (the network unreachable or still down, the host
+/// unreachable, no address to send from) or no address given yet
+/// (0.0.0.0); an IPv6 address and any other error are refused.
+pub(crate) fn route_answer(
+    route: &str,
+    connected: io::Result<SocketAddr>,
+) -> Result<Option<Ipv4Addr>, String> {
     match connected {
         Ok(SocketAddr::V4(a)) if a.ip().is_unspecified() => Ok(None),
         Ok(SocketAddr::V4(a)) => Ok(Some(*a.ip())),
-        Ok(other) => Err(format!("no IPv4 address on the default route ({other})")),
+        Ok(other) => Err(format!("no IPv4 address on {route} ({other})")),
         Err(e)
             if matches!(
                 e.kind(),
@@ -163,7 +212,7 @@ pub(crate) fn route_answer(connected: io::Result<SocketAddr>) -> Result<Option<I
         {
             Ok(None)
         }
-        Err(e) => Err(format!("the default route: {e}")),
+        Err(e) => Err(format!("{route}: {e}")),
     }
 }
 
@@ -186,7 +235,7 @@ fn wait_until<T>(
             if tries > 0 {
                 info!(
                     seconds = tries,
-                    "{} is there now: the device starts", words.what
+                    "{} is there now: {}", words.what, words.then
                 );
             }
             return Ok(found);

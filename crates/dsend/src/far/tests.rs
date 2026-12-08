@@ -476,3 +476,48 @@ fn the_log_line_reads_the_second_the_status_was_written_with() {
     assert_eq!(s.grew().packets, 20);
     assert_eq!(s.tick(counts(30)), Counts::default());
 }
+
+/// #543 (a far notebook, 8.12.2026): the far stream goes from the address the
+/// OS sends to the BRIDGE from, not the default route's: a bridge reached
+/// over another interface (Tailscale) refuses the default route's address.
+/// Loopback is routed through `lo`, never the default route.
+#[test]
+fn the_stream_goes_from_the_route_to_the_bridge() {
+    let bridge = SocketAddr::from((Ipv4Addr::LOCALHOST, 4791));
+    assert_eq!(route_for(bridge), Ok(Some(Ipv4Addr::LOCALHOST)));
+}
+
+/// #543: while the PC holds the address the stream goes from, a route to
+/// the bridge that now leaves from another address is said, never
+/// followed (`rebind_to`); the same route, or none, says nothing.
+#[test]
+fn a_moved_route_to_the_bridge_is_said_while_the_address_is_held() {
+    let from = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+    assert_eq!(route_moved(from, Some(Ipv4Addr::new(10, 0, 0, 5))), None);
+    assert_eq!(route_moved(from, None), None);
+    assert_eq!(
+        route_moved(from, Some(Ipv4Addr::new(100, 64, 0, 9))).as_deref(),
+        Some(
+            "the route to the bridge now leaves from 100.64.0.9; the far stream stays on 10.0.0.5 while the PC holds it (restart dsend to move it)"
+        )
+    );
+    // Said, not followed: the held address keeps the stream.
+    assert_eq!(
+        rebind_to(from, true, Some(Ipv4Addr::new(100, 64, 0, 9))),
+        None
+    );
+}
+
+/// dstack #543: a far start's `--ip`/`--iface` wait names the far stream,
+/// never a device (far mode makes none).
+#[test]
+fn a_far_place_s_wait_names_the_far_stream() {
+    assert_eq!(
+        place_words(&Place::Ip(Ipv4Addr::new(10, 0, 0, 5))),
+        "the address the far stream is sent from"
+    );
+    assert_eq!(
+        place_words(&Place::Iface("Tailscale".into())),
+        "the interface the far stream is sent from"
+    );
+}
