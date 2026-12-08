@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Sets a Linux PC's NICs to dstack's NIC standard (dstack #465, version 11).
+"""Sets a Linux PC's NICs to dstack's NIC standard (dstack #465, version 14).
 
 The checker's sibling (`nic-standard-check.py`, imported, never copied): the
 same standard file, the same wired-NIC walk, the same reads. It sets what
@@ -12,7 +12,9 @@ the checker judges and a tool can set:
   off tx off`. A NIC named `--no-dante IFACE` (no Dante leg) keeps a pause
   it autonegotiated ("Autonegotiate: on"); a forced one is turned off there
   too;
-- each matching Realtek Linux entry's settable values in this profile:
+- each matching Linux entry's settable values in this profile (a Realtek
+  chip's, or a NIC an entry matches by its driver, atlantic and ixgbe:
+  their RX ring, version 14):
   `ring:rx|tx` (`ethtool -G`), `coalesce:rx-usecs|tx-usecs` (`ethtool -C`),
   `usb:power/control` and `pci:power/control` (the NIC's own sysfs node) and
   `usbcore:no_lpm` (usbcore's `quirks` parameter; it acts at the device's
@@ -58,7 +60,7 @@ folder: the setter loads the checker from its own folder. `--standard` is
 required (a pinned tag's copy). A URL must be https:// (only the scheme
 given is checked: the checker's reader follows a redirect, and
 raw.githubusercontent.com serves a tag's file without one). `--all` also
-sets the Realtek values of NICs that are down; IFACEs limit the Realtek pass
+sets the entry values of NICs that are down; IFACEs limit the entry pass
 to those interfaces (eee and pause hold for every wired NIC).
 """
 
@@ -308,7 +310,7 @@ def _ethtool_change(iface, option, items):
 
 
 def plan_entry(plan, entry, iface, ids, facts, profile, sysfs, quirks_path):
-    """Each settable value of the NIC's Realtek entry that differs (settled
+    """Each settable value of the NIC's entry that differs (settled
     and open values of this profile; never a report value). A failing
     driver or firmware row and every value no tool here sets are printed as
     INFO when they differ."""
@@ -390,7 +392,7 @@ def main(argv=None, sysfs=nsc.SYSFS_NET, quirks_path=nsc.USBCORE_QUIRKS):
     ap = argparse.ArgumentParser(description="Set this PC's NICs to dstack's NIC standard (Linux).")
     ap.add_argument("--standard", required=True, help="the standard's path or URL (a pinned tag's copy)")
     ap.add_argument("--profile", choices=nsc.PROFILES, default="normal")
-    ap.add_argument("--all", action="store_true", help="also set the Realtek values of NICs that are down")
+    ap.add_argument("--all", action="store_true", help="also set the entry values of NICs that are down")
     ap.add_argument(
         "--no-dante",
         action="append",
