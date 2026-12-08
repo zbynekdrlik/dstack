@@ -54,7 +54,31 @@ impl Request {
 /// `rename <id> <name> reroute` (the id dtray's, a u32 it never reuses
 /// for another plan; the name one word). An error for anything else.
 pub fn request_of(words: &str) -> Result<Request, String> {
-    Err(format!("not yet: {words}"))
+    let bad = || {
+        format!(
+            "not `plan <id> <name>` or `rename <id> <name> [reroute]`: {}",
+            words.trim()
+        )
+    };
+    let w: Vec<&str> = words.split_whitespace().collect();
+    let id = |s: &str| s.parse::<u32>().map_err(|_| bad());
+    match w.as_slice() {
+        ["plan", i, name] => Ok(Request::Plan {
+            id: id(i)?,
+            name: (*name).to_string(),
+        }),
+        ["rename", i, name] => Ok(Request::Rename {
+            id: id(i)?,
+            name: (*name).to_string(),
+            reroute: false,
+        }),
+        ["rename", i, name, "reroute"] => Ok(Request::Rename {
+            id: id(i)?,
+            name: (*name).to_string(),
+            reroute: true,
+        }),
+        _ => Err(bad()),
+    }
 }
 
 /// Why `name` cannot be asked of the bridge (it is no Dante device name),
@@ -129,16 +153,32 @@ impl StepShown {
     /// re-route), `reason` (null when none; with `planned` why the host
     /// could not plan: only a rename without re-route can be offered).
     pub fn plan_json(&self) -> serde_json::Value {
-        let _ = self.parts("planned");
-        serde_json::Value::Null
-}
+        let (state, name, names, reason) = self.parts("planned");
+        serde_json::json!({
+            "id": self.id,
+            "asked": self.asked,
+            "state": state,
+            "name": name,
+            "receivers": names,
+            "reason": reason,
+        })
+    }
 
     /// As the status's `rename`: `id`, `asked`, `reroute`, `state`
     /// (`sending`, `renamed`, `refused`, `no answer`), `name`, `rerouted`
     /// (the receivers the host re-routed), `reason`.
     pub fn rename_json(&self) -> serde_json::Value {
-        serde_json::Value::Null
-}
+        let (state, name, names, reason) = self.parts("renamed");
+        serde_json::json!({
+            "id": self.id,
+            "asked": self.asked,
+            "reroute": self.reroute,
+            "state": state,
+            "name": name,
+            "rerouted": names,
+            "reason": reason,
+        })
+    }
 }
 
 /// What dtray's request became ([`Renamer::take`]), for the log.

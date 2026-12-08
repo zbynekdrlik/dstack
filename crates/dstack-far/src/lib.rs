@@ -23,9 +23,10 @@
 //!   accepts only its configured sender's address. dcontroller hosts the
 //!   bridges (dcontroller#190).
 //!
-//! - [`rename`]: renaming a bridge's Dante device from its sender: the
-//!   bridge hands the request to its host (dcontroller) and sends back the
-//!   host's answer (dcontroller#217).
+//! - [`rename`]: renaming a bridge's Dante device from its sender in two
+//!   steps, a plan and the rename: the bridge renames itself; its host
+//!   (dcontroller) only plans and re-routes the receivers the user
+//!   confirmed (dcontroller#217).
 //!
 //! - [`trial`]: the SNV trial of the resend at Dante's shape (dstack #524),
 //!   the `dstack-far-trial` binary.

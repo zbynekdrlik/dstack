@@ -318,15 +318,36 @@ impl Device {
 
     /// The rename thread's work on `job`, the device named `name_now`.
     fn run(&self, job: &Job, name_now: &str) -> Answer {
-        let _ = (&self.ip, self.arc_port, &self.requests, &self.host);
-        let _ = (arc_rename, Device::check, renamed, RENAME_FAILED);
         match job {
-            Job::Plan(req) => Answer::Plan(plan_answer(req, name_now, Some("not yet".into()), None)),
-            Job::Rename { req, .. } => {
-                Answer::Rename(rename_failed(req, name_now, "not yet".into()))
+            Job::Plan(req) => {
+                let refusal = self.check(&req.name, name_now);
+                let host = match (&refusal, &self.host) {
+                    (None, Some(h)) => Some(h.plan(name_now, &req.name)),
+                    _ => None,
+                };
+                Answer::Plan(plan_answer(req, name_now, refusal, host))
+            }
+            Job::Rename { req, receivers } => {
+                if let Some(why) = self.check(&req.name, name_now) {
+                    return Answer::Rename(rename_failed(req, name_now, why));
+                }
+                if let Err(e) = arc_rename(self.ip, self.arc_port, &self.requests, &req.name) {
+                    return Answer::Rename(rename_failed(
+                        req,
+                        name_now,
+                        format!("{RENAME_FAILED}: {e}"),
+                    ));
+                }
+                tracing::info!(old = name_now, new = %req.name, "far bridge: the Dante device renamed for its sender");
+                let reroute = receivers.as_ref().map(|rs| match &self.host {
+                    None => None,
+                    Some(_) if rs.is_empty() => Some(Ok(Vec::new())),
+                    Some(h) => Some(h.reroute(name_now, &req.name, rs)),
+                });
+                Answer::Rename(renamed(req, reroute))
             }
         }
-}
+    }
 }
 
 /// The reader's renames (the module doc of `bridge`): the decisions

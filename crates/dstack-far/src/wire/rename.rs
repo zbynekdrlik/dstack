@@ -98,8 +98,12 @@ pub fn write_rename(out: &mut Vec<u8>, id: u32, name: &str, reroute: bool) {
 }
 
 fn write_ask(out: &mut Vec<u8>, kind: u8, id: u32, name: &str, flags: u8) {
-    let _ = (kind, id, name, flags);
+    let name = cut(name, MAX_NAME);
     out.clear();
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&[VERSION, kind, name.len() as u8, flags]);
+    out.extend_from_slice(&id.to_be_bytes());
+    out.extend_from_slice(name.as_bytes());
 }
 
 /// Writes a PLANNED into `out` (cleared first): the answer to the plan
@@ -141,20 +145,79 @@ fn write_answer(
     reason: Option<&str>,
     names: &[String],
 ) {
-    let _ = (kind, id, ok, name, reason, names);
+    let name = cut(name, MAX_NAME);
+    let reason = cut(reason.unwrap_or(""), MAX_REASON);
+    let names: Vec<&str> = names
+        .iter()
+        .map(|n| cut(n, MAX_NAME))
+        .filter(|n| !n.is_empty())
+        .take(MAX_NAMES)
+        .collect();
     out.clear();
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&[VERSION, kind, u8::from(ok), name.len() as u8]);
+    out.extend_from_slice(&id.to_be_bytes());
+    out.extend_from_slice(&(reason.len() as u16).to_be_bytes());
+    out.extend_from_slice(&[names.len() as u8, 0]);
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(reason.as_bytes());
+    for n in names {
+        out.push(n.len() as u8);
+        out.extend_from_slice(n.as_bytes());
+    }
 }
 
 /// Reads a PLAN or RENAME (`b[5]` is one of their kinds).
 pub(super) fn parse_ask(b: &[u8]) -> Result<Packet<'_>, WireError> {
-    let _ = (b, REROUTE, ASK_HEAD, KIND_PLAN);
-    Err(WireError::Malformed)
+    // No comparison to mutate: a head alone is refused as an empty name.
+    let Some(name) = b.get(ASK_HEAD..) else {
+        return Err(WireError::Malformed);
+    };
+    if name.is_empty() || name.len() > MAX_NAME || name.len() != usize::from(b[6]) {
+        return Err(WireError::Malformed);
+    }
+    let (id, name) = (u32_at(b, 8), text(name)?);
+    Ok(if b[5] == KIND_PLAN {
+        Packet::Plan { id, name }
+    } else {
+        Packet::Rename {
+            id,
+            name,
+            reroute: b[7] & REROUTE != 0,
+        }
+    })
 }
 
 /// Reads a PLANNED or RENAMED (`b[5]` is one of their kinds).
 pub(super) fn parse_answer(b: &[u8]) -> Result<Packet<'_>, WireError> {
-    let _ = (b, names, KIND_PLANNED, u16_at, u32_at, text, MAX_REASON);
-    Err(WireError::Malformed)
+    let Some(rest) = b.get(ANSWER_HEAD..) else {
+        return Err(WireError::Malformed);
+    };
+    let (name_len, reason_len) = (usize::from(b[7]), usize::from(u16_at(b, 12)));
+    let count = usize::from(b[14]);
+    if name_len > MAX_NAME || reason_len > MAX_REASON || count > MAX_NAMES {
+        return Err(WireError::Malformed);
+    }
+    let (Some(name), Some(reason), Some(list)) = (
+        rest.get(..name_len),
+        rest.get(name_len..name_len + reason_len),
+        rest.get(name_len + reason_len..),
+    ) else {
+        return Err(WireError::Malformed);
+    };
+    let reason = text(reason)?;
+    let answer = Answer {
+        id: u32_at(b, 8),
+        ok: b[6] & 1 != 0,
+        name: text(name)?,
+        reason: (!reason.is_empty()).then_some(reason),
+        names: names(list, count)?,
+    };
+    Ok(if b[5] == KIND_PLANNED {
+        Packet::Planned(answer)
+    } else {
+        Packet::Renamed(answer)
+    })
 }
 
 /// `list` as exactly `count` entries (each a length 1 to [`MAX_NAME`] and

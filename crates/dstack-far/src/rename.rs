@@ -272,7 +272,15 @@ impl RenameHost {
 /// `f`'s result; a panic in it (another project's code must not end the
 /// bridge's rename thread) is an error with its message, logged.
 fn caught(f: impl FnOnce() -> Result<Vec<String>, String>) -> Result<Vec<String>, String> {
-    f()
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|panic| {
+        let why = panic
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "no message".to_string());
+        tracing::error!("far bridge: the rename host panicked: {why}");
+        Err(format!("the host panicked: {why}"))
+    })
 }
 
 /// The bridge's renames (module doc).
@@ -289,9 +297,56 @@ impl Renames {
     /// The decision for `ask` at `now_ns`, the device named `name_now` (a
     /// refusal carries it).
     pub fn on_request(&mut self, now_ns: i64, ask: Ask, name_now: &str) -> Decision {
-        let _ = (now_ns, ask, name_now);
-        Decision::Running
-}
+        if let Some((_, a)) = self.answered.iter().find(|(asked, _)| *asked == ask) {
+            return Decision::Answer(a.clone());
+        }
+        if self.running.as_ref() == Some(&ask) {
+            return Decision::Running;
+        }
+        let (id, name) = ask.id_name();
+        let refusal = if !dstack::device::valid_device_name(name) {
+            Some(NOT_A_NAME)
+        } else if name == name_now {
+            let a = ask.named_already();
+            self.keep(ask, a.clone());
+            return Decision::Answer(a);
+        } else if self.running.is_some() {
+            Some(BUSY)
+        } else {
+            match &ask {
+                Ask::Plan(_) => None,
+                Ask::Rename(_)
+                    if self
+                        .last_rename_ns
+                        .is_some_and(|at| now_ns - at < RENAME_EVERY_NS) =>
+                {
+                    Some(TOO_SOON)
+                }
+                Ask::Rename(r) if r.reroute && self.plan_of(id, name).is_none() => Some(NO_PLAN),
+                Ask::Rename(_) => None,
+            }
+        };
+        if let Some(why) = refusal {
+            let a = ask.refused(name_now, why);
+            // Busy and too soon pass: a retry of the request decides again
+            // (its plan's rename must not stay refused for good).
+            if !matches!(why, BUSY | TOO_SOON) {
+                self.keep(ask, a.clone());
+            }
+            return Decision::Answer(a);
+        }
+        let job = match &ask {
+            Ask::Plan(r) => Job::Plan(r.clone()),
+            Ask::Rename(r) => Job::Rename {
+                req: r.clone(),
+                receivers: r
+                    .reroute
+                    .then(|| self.plan_of(id, name).unwrap_or_default()),
+            },
+        };
+        self.running = Some(ask);
+        Decision::Run(job)
+    }
 
     /// Whether the rename thread runs a request.
     pub fn running(&self) -> bool {
@@ -302,9 +357,23 @@ impl Renames {
     /// for its retries, no longer running; a plan answered ok is kept for
     /// its rename, a rename made starts the rate limit.
     pub fn answered(&mut self, now_ns: i64, ask: Ask, answer: Answer) {
-        let _ = (now_ns, ask, answer, &self.plans, self.last_rename_ns);
-        self.keep_stub();
-}
+        if self.running.as_ref() == Some(&ask) {
+            self.running = None;
+        }
+        match &answer {
+            Answer::Plan(p) if p.ok => {
+                if self.plans.len() == ANSWERS_KEPT {
+                    self.plans.pop_front();
+                }
+                let (id, name) = ask.id_name();
+                self.plans
+                    .push_back((id, name.to_string(), p.receivers.clone()));
+            }
+            Answer::Rename(r) if r.ok => self.last_rename_ns = Some(now_ns),
+            _ => {}
+        }
+        self.keep(ask, answer);
+    }
 
     /// `ask` ([`Decision::Run`]) could not be handed to the rename thread
     /// (it is gone): answered [`THREAD_GONE`], the device still
@@ -323,8 +392,6 @@ impl Renames {
             .map(|(_, _, r)| r.clone())
     }
 
-    fn keep_stub(&mut self) {}
-
     /// Keeps `ask`'s `answer` among the last [`ANSWERS_KEPT`].
     fn keep(&mut self, ask: Ask, answer: Answer) {
         if self.answered.len() == ANSWERS_KEPT {
@@ -338,16 +405,18 @@ impl Renames {
 /// the device's own name `name_now` in other letters' case (mDNS compares
 /// names case aside, so the answer would be our own record).
 pub fn needs_check(name: &str, name_now: &str) -> bool {
-    let _ = (name, name_now);
-    true
+    !name.eq_ignore_ascii_case(name_now)
 }
 
 /// Why a name cannot be taken after the network's answer `taken` (a
 /// record of another device came, or the error asking); `None` when it is
 /// free.
 pub fn taken_reason(taken: Result<bool, String>) -> Option<String> {
-    let _ = taken;
-    None
+    match taken {
+        Ok(false) => None,
+        Ok(true) => Some(TAKEN.to_string()),
+        Err(e) => Some(format!("{NOT_CHECKED}: {e}")),
+    }
 }
 
 /// The plan's answer to `req`, the device named `name_now`: refused for
@@ -359,26 +428,30 @@ pub fn plan_answer(
     refusal: Option<String>,
     host: Option<Result<Vec<String>, String>>,
 ) -> PlanResult {
-    let _ = (refusal, host);
+    let (ok, receivers, reason) = match (refusal, host) {
+        (Some(why), _) => (false, Vec::new(), Some(why)),
+        (None, None) => (true, Vec::new(), Some(NO_HOST.to_string())),
+        (None, Some(Err(e))) => (true, Vec::new(), Some(format!("{HOST_DOWN}: {e}"))),
+        (None, Some(Ok(r))) => (true, r, None),
+    };
     PlanResult {
         id: req.id,
-        ok: false,
+        ok,
         name: name_now.to_string(),
-        receivers: Vec::new(),
-        reason: None,
+        receivers,
+        reason,
     }
 }
 
 /// The rename `req` not made: `why` (the name's check, or the ARC's
 /// error with [`RENAME_FAILED`]), the device still `name_now`.
 pub fn rename_failed(req: &RenameRequest, name_now: &str, why: String) -> RenameResult {
-    let _ = why;
     RenameResult {
         id: req.id,
-        ok: true,
+        ok: false,
         name: name_now.to_string(),
         rerouted: Vec::new(),
-        reason: None,
+        reason: Some(why),
     }
 }
 
@@ -389,13 +462,18 @@ pub fn renamed(
     req: &RenameRequest,
     reroute: Option<Option<Result<Vec<String>, String>>>,
 ) -> RenameResult {
-    let _ = reroute;
+    let (rerouted, reason) = match reroute {
+        None => (Vec::new(), None),
+        Some(None) => (Vec::new(), Some(format!("renamed; {NO_HOST}"))),
+        Some(Some(Err(e))) => (Vec::new(), Some(format!("renamed; {HOST_DOWN}: {e}"))),
+        Some(Some(Ok(r))) => (r, None),
+    };
     RenameResult {
         id: req.id,
-        ok: false,
-        name: String::new(),
-        rerouted: Vec::new(),
-        reason: None,
+        ok: true,
+        name: req.name.clone(),
+        rerouted,
+        reason,
     }
 }
 
@@ -440,9 +518,19 @@ impl Asking {
     /// The step at `now_ns`, the id of the last answer the sender heard
     /// (`heard`, of any request: only this one's counts).
     pub fn step(&mut self, now_ns: i64, heard: Option<u32>) -> AskStep {
-        let _ = (now_ns, heard, self.started_ns, self.sent_ns, &mut self.sends);
-        AskStep::Wait
-}
+        if heard == Some(self.id) {
+            return AskStep::Answered;
+        }
+        if now_ns - self.started_ns >= ASK_TIMEOUT_NS {
+            return AskStep::NoAnswer;
+        }
+        if self.sent_ns.is_some_and(|at| now_ns - at < ASK_EVERY_NS) {
+            return AskStep::Wait;
+        }
+        self.sent_ns = Some(now_ns);
+        self.sends += 1;
+        AskStep::Send
+    }
 }
 
 #[cfg(test)]
