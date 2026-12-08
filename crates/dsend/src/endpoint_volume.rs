@@ -57,6 +57,7 @@ impl EndpointVolume for Wasapi {
         let muted = unsafe { self.0.GetMute() }.map_err(|e| format!("its mute: {e}"))?;
         Ok(Level {
             scalar,
+            db: 0.0,
             muted: muted.as_bool(),
         })
     }

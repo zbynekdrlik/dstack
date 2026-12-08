@@ -11,15 +11,15 @@ struct Fake {
 }
 
 impl Fake {
-    fn new(hw: Hardware, scalar: f32, muted: bool) -> Fake {
+    fn new(hw: Hardware, scalar: f32, db: f32, muted: bool) -> Fake {
         Fake {
             hw,
-            level: Mutex::new(Ok(Level { scalar, muted })),
+            level: Mutex::new(Ok(Level { scalar, db, muted })),
         }
     }
 
-    fn set(&self, scalar: f32, muted: bool) {
-        *self.level.lock().unwrap() = Ok(Level { scalar, muted });
+    fn set(&self, scalar: f32, db: f32, muted: bool) {
+        *self.level.lock().unwrap() = Ok(Level { scalar, db, muted });
     }
 
     fn fail(&self, why: &str) {
@@ -46,36 +46,48 @@ const NONE: Hardware = Hardware {
     mute: false,
 };
 
-fn level(scalar: f32, muted: bool) -> Level {
-    Level { scalar, muted }
+fn level(scalar: f32, db: f32, muted: bool) -> Level {
+    Level { scalar, db, muted }
+}
+
+/// -10 dB as an amplitude, 10^(-10/20).
+const MINUS_10_DB: f32 = 0.316_227_77;
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-6
 }
 
 #[test]
 fn dsend_applies_only_what_is_the_hardware_s() {
-    // dsend-audio: both are the hardware's.
-    assert_eq!(gain(level(0.5, false), BOTH), 0.5);
-    assert_eq!(gain(level(1.0, false), BOTH), 1.0);
-    assert_eq!(gain(level(0.5, true), BOTH), 0.0);
-    assert_eq!(gain(level(0.0, false), BOTH), 0.0);
+    // dsend-audio: both are the hardware's. The level in dB is applied
+    // as Windows plays a speaker (owner's coordinator, 8.12.2026: Windows'
+    // own curve, never the slider's position): -10 dB is 0.3162, -6.02 dB
+    // about a half, 0 dB the samples as they are.
+    assert!(near(gain(level(0.5, -10.0, false), BOTH), MINUS_10_DB));
+    assert!(near(gain(level(0.75, -6.0206, false), BOTH), 0.5));
+    assert_eq!(gain(level(1.0, 0.0, false), BOTH), 1.0);
+    assert_eq!(gain(level(0.5, -10.0, true), BOTH), 0.0);
+    assert!(gain(level(0.0, -96.0, false), BOTH) < 2e-5);
     // A plain speaker: Windows applied both to the loopback already.
-    assert_eq!(gain(level(0.3, false), NONE), 1.0);
-    assert_eq!(gain(level(0.3, true), NONE), 1.0);
+    assert_eq!(gain(level(0.3, -20.0, false), NONE), 1.0);
+    assert_eq!(gain(level(0.3, -20.0, true), NONE), 1.0);
     // One of the two only.
     let volume = Hardware {
         volume: true,
         mute: false,
     };
-    assert_eq!(gain(level(0.25, true), volume), 0.25);
+    assert!(near(gain(level(0.5, -10.0, true), volume), MINUS_10_DB));
     let mute = Hardware {
         volume: false,
         mute: true,
     };
-    assert_eq!(gain(level(0.25, false), mute), 1.0);
-    assert_eq!(gain(level(0.25, true), mute), 0.0);
-    // A scalar off its range is held in it; none is full level.
-    assert_eq!(gain(level(1.5, false), BOTH), 1.0);
-    assert_eq!(gain(level(-0.2, false), BOTH), 0.0);
-    assert_eq!(gain(level(f32::NAN, false), BOTH), 1.0);
+    assert_eq!(gain(level(0.5, -10.0, false), mute), 1.0);
+    assert_eq!(gain(level(0.5, -10.0, true), mute), 0.0);
+    // A level over 0 dB (a driver's boost) is held at the samples' own;
+    // minus infinity is silence; a level that is no number is full level.
+    assert_eq!(gain(level(1.0, 6.0, false), BOTH), 1.0);
+    assert_eq!(gain(level(0.0, f32::NEG_INFINITY, false), BOTH), 0.0);
+    assert_eq!(gain(level(0.5, f32::NAN, false), BOTH), 1.0);
 }
 
 #[test]
@@ -149,7 +161,7 @@ fn a_new_gain_ramps_over_one_packet_then_holds() {
 /// 0.5 halves the samples, mute is silence, unmute comes back.
 #[test]
 fn the_output_s_volume_and_mute_reach_the_captured_samples_while_running() {
-    let ep = Fake::new(BOTH, 1.0, false);
+    let ep = Fake::new(BOTH, 1.0, 0.0, false);
     let (mut follow, g) = (Follow::new(BOTH), Gain::default());
     let fifo = Fifo::new(2, 256);
     let mut ramp = Ramp::default();
@@ -162,15 +174,19 @@ fn the_output_s_volume_and_mute_reach_the_captured_samples_while_running() {
         got[8..16].to_vec()
     };
     let l = f64::from(0.8f32);
+    let at = |got: Vec<f64>, want: f64| got.iter().all(|x| (x - want).abs() < 1e-6);
     assert_eq!(capture(&mut follow), [l; 8]);
-    ep.set(0.5, false);
-    assert_eq!(capture(&mut follow), [l * 0.5; 8]);
-    ep.set(0.5, true);
+    // The slider at -10 dB: the samples at 0.3162 of their level.
+    ep.set(0.5, -10.0, false);
+    let quiet = capture(&mut follow);
+    assert!(at(quiet.clone(), l * f64::from(MINUS_10_DB)), "{quiet:?}");
+    ep.set(0.5, -10.0, true);
     assert_eq!(capture(&mut follow), [0.0; 8]);
-    ep.set(0.5, false);
-    assert_eq!(capture(&mut follow), [l * 0.5; 8]);
+    ep.set(0.5, -10.0, false);
+    let back = capture(&mut follow);
+    assert!(at(back.clone(), l * f64::from(MINUS_10_DB)), "{back:?}");
     // A plain speaker's: Windows applied it, the samples stay.
-    let speaker = Fake::new(NONE, 0.2, true);
+    let speaker = Fake::new(NONE, 0.2, -30.0, true);
     let mut plain = Follow::new(NONE);
     plain.look(&speaker, &g);
     assert_eq!(g.get(), 1.0);
@@ -178,7 +194,7 @@ fn the_output_s_volume_and_mute_reach_the_captured_samples_while_running() {
 
 #[test]
 fn the_log_says_what_dsend_applies_and_each_change() {
-    let ep = Fake::new(BOTH, 0.5, false);
+    let ep = Fake::new(BOTH, 0.5, -10.0, false);
     let (mut follow, g) = (Follow::new(BOTH), Gain::default());
     let info = |text: &str| {
         Some(Note {
@@ -189,22 +205,26 @@ fn the_log_says_what_dsend_applies_and_each_change() {
     assert_eq!(
         follow.look(&ep, &g),
         info(
-            "the captured output's volume: 50 %; dsend applies its volume and mute \
+            "the captured output's volume: 50 % (-10.0 dB); dsend applies its volume and mute \
              (both are the output's hardware's: Windows never applies them to the loopback)"
         )
     );
     // Nothing changed: nothing said.
     assert_eq!(follow.look(&ep, &g), None);
-    ep.set(0.304, false);
-    assert_eq!(
-        follow.look(&ep, &g),
-        info("the captured output's volume is now 30 % (was 50 %): dsend applies a gain of 0.30")
-    );
-    ep.set(0.304, true);
+    ep.set(0.304, -20.0, false);
     assert_eq!(
         follow.look(&ep, &g),
         info(
-            "the captured output's volume is now 30 %, muted (was 30 %): dsend applies a gain of 0.00"
+            "the captured output's volume is now 30 % (-20.0 dB) (was 50 % (-10.0 dB)): \
+             dsend applies a gain of 0.10"
+        )
+    );
+    ep.set(0.304, -20.0, true);
+    assert_eq!(
+        follow.look(&ep, &g),
+        info(
+            "the captured output's volume is now 30 % (-20.0 dB), muted (was 30 % (-20.0 dB)): \
+             dsend applies a gain of 0.00"
         )
     );
     // A failed read: warned once until it changes, the gain kept.
@@ -226,7 +246,7 @@ fn the_log_says_what_dsend_applies_and_each_change() {
     assert!(follow.look(&ep, &g).is_some_and(|n| n.warn));
     // Read again at the same level: nothing new; the same error after it
     // is warned again.
-    ep.set(0.304, true);
+    ep.set(0.304, -20.0, true);
     assert_eq!(follow.look(&ep, &g), None);
     ep.fail("another");
     assert!(follow.look(&ep, &g).is_some_and(|n| n.warn));
@@ -238,7 +258,7 @@ fn the_log_names_what_windows_applies() {
     let cases = [
         (
             NONE,
-            "the captured output's volume: 20 %, muted; Windows applies its volume and mute \
+            "the captured output's volume: 20 % (-30.0 dB), muted; Windows applies its volume and mute \
              to the loopback: dsend leaves them",
         ),
         (
@@ -246,7 +266,7 @@ fn the_log_names_what_windows_applies() {
                 volume: true,
                 mute: false,
             },
-            "the captured output's volume: 20 %, muted; dsend applies its volume (the \
+            "the captured output's volume: 20 % (-30.0 dB), muted; dsend applies its volume (the \
              hardware's); Windows applies its mute to the loopback",
         ),
         (
@@ -254,12 +274,12 @@ fn the_log_names_what_windows_applies() {
                 volume: false,
                 mute: true,
             },
-            "the captured output's volume: 20 %, muted; dsend applies its mute (the \
+            "the captured output's volume: 20 % (-30.0 dB), muted; dsend applies its mute (the \
              hardware's); Windows applies its volume to the loopback",
         ),
     ];
     for (hw, text) in cases {
-        let ep = Fake::new(hw, 0.2, true);
+        let ep = Fake::new(hw, 0.2, -30.0, true);
         let mut follow = Follow::new(hw);
         assert_eq!(
             follow.look(&ep, &g).map(|n| n.text),
@@ -267,15 +287,15 @@ fn the_log_names_what_windows_applies() {
             "{hw:?}"
         );
     }
-    let ep = Fake::new(NONE, 0.2, true);
+    let ep = Fake::new(NONE, 0.2, -30.0, true);
     let mut follow = Follow::new(NONE);
     follow.look(&ep, &g);
-    ep.set(0.9, false);
+    ep.set(0.9, -2.0, false);
     assert_eq!(
         follow.look(&ep, &g).map(|n| n.text),
         Some(
-            "the captured output's volume is now 90 % (was 20 %, muted): Windows applies it, \
-             dsend's gain stays 1.00"
+            "the captured output's volume is now 90 % (-2.0 dB) (was 20 % (-30.0 dB), muted): \
+             Windows applies it, dsend's gain stays 1.00"
                 .to_string()
         )
     );

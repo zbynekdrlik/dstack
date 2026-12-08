@@ -29,8 +29,12 @@ use dstack_endpoint::fifo::Fifo;
 /// What Windows reports of the output's volume.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Level {
-    /// The master volume's scalar, 0 to 1 (the slider).
+    /// The master volume's scalar, 0 to 1 (the slider's position, for the
+    /// log).
     pub scalar: f32,
+    /// The master volume's level, dB (`GetMasterVolumeLevel`: Windows'
+    /// own curve of the slider, what a speaker plays at).
+    pub db: f32,
     pub muted: bool,
 }
 
