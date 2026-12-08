@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.270
+
+- **CI: the real-time soak runs dlink's own timing profile (#567).** `crates/dlink/tests/soak_real_time.rs` built its pump without setting the process's timing profile, which a dlink start always sets (`Normal`), so it ran the default `LowLatency`: on Windows a THREAD_PRIORITY_HIGHEST pump spinning every wait whole with `SwitchToThread` on each turn, a shape no dlink app runs. windows-2025 failed the case three times in 6.-8.12.2026 with its own `VERDICT RUNNER` (the app thread not run for about one 15.6 ms clock tick between its depth read and its write); ubuntu-24.04 (no spin) never did. The harness's real-time path now sets the device's profile as `host::prepare_on` does (HIGHEST + MMCSS and the high-resolution timer on Windows), a test pins it, and the case's summary line names the wait mode that ran.
+- **No latency change** for any dlink app (test-only). Nobody has anything to port.
+
 ## 0.6.267
 
 - **New: the resend links' state and counters on the info port (#524, for dcontroller).** A dstack-own request on 8700, answered UNICAST to the asker (as the clock figures and the subscription changes): `07 xx d5 b7` (body `after` u32, `tag` u32) -> `07 2a d5 b6`, version 1: a 0x120-byte head (sequence, tag, after, the device's start in ms, `ability` 0 asks / 1 low_latency / 2 no_endpoint, `serves`, the resend port, `more`, up to 8 link names and the links' total), then up to 8 slot entries of 0x84 bytes (the RX flow slot, its state 0 off / 1 multicast / 2 no_dstack / 3 asking / 4 granted / 5 no_flow / 6 too_wide / 7 silent, the source's resend address, the lease's time left, the flow's source device, and the counters `asked`, `lost` (raw wire loss), `recovered`, `duplicated`, `too_late`, `nacks`, `nack_errors`, `dropped`, `hellos`, `granted`, `refused` since the device's start). A slot is listed when its flow's source is linked or its counts are not all 0; a device with more is read page by page (`after` = the last slot read). The full tables are in `dstack::info::resend_links` and the #524 design note.
