@@ -1039,7 +1039,7 @@ class ThisPc(unittest.TestCase):
                 "PASS  enp7s0  pause:tx  expected=off|not supported  actual=off",
             ],
         )
-        self.assertEqual(lines[-1], "1 Realtek NIC(s) checked, 0 FAIL")
+        self.assertEqual(lines[-1], "1 Realtek or driver-matched NIC(s) checked, 0 FAIL")
 
     def test_a_down_nic_is_checked_with_all(self):
         rc, lines = self.main("--all")
@@ -1081,7 +1081,7 @@ class ThisPc(unittest.TestCase):
         self.assertTrue(any(line.startswith(f"FAIL  enp2s0  {expected} - inactive  (driver r8169; ") for line in lines))
         self.assertTrue(any(line.startswith(f"FAIL  enp7s0  {expected} - active  (driver igb; ") for line in lines))
         self.assertIn("3 wired NIC(s) checked for EEE, 2 FAIL", lines)
-        self.assertEqual(lines[-1], "1 Realtek NIC(s) checked, 0 FAIL")
+        self.assertEqual(lines[-1], "1 Realtek or driver-matched NIC(s) checked, 0 FAIL")
 
     def test_eee_ignores_the_named_interfaces_and_wireless(self):
         os.makedirs(os.path.join(self.net, "wlan0", "wireless"))
@@ -1092,7 +1092,7 @@ class ThisPc(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertTrue(any(line.startswith("FAIL  enp7s0  eee:status") for line in lines))
         self.assertFalse(any("wlan0" in line for line in lines))
-        self.assertEqual(lines[-1], "1 Realtek NIC(s) checked, 0 FAIL")
+        self.assertEqual(lines[-1], "1 Realtek or driver-matched NIC(s) checked, 0 FAIL")
 
     def test_eee_reads_ethtools_unsupported_answer_from_stderr(self):
         # As ixgbe on the PP editing PC answers: nothing on stdout, the
@@ -1166,7 +1166,7 @@ class ThisPc(unittest.TestCase):
         rc, lines = self.main("wlp4s0")
         self.assertEqual(rc, 1)
         self.assertIn("FAIL  wlp4s0: no such Realtek NIC", lines)
-        self.assertEqual(lines[-1], "0 Realtek NIC(s) checked, 1 FAIL")
+        self.assertEqual(lines[-1], "0 Realtek or driver-matched NIC(s) checked, 1 FAIL")
 
     def test_pause_is_checked_on_every_wired_nic_once(self):
         # rig0 is judged by its entry (its pause rows there), enp2s0 is down
@@ -1194,7 +1194,7 @@ class ThisPc(unittest.TestCase):
         self.assertTrue(any(x.startswith("FAIL  enp7s0  pause:rx  expected=off|not supported  actual=on  (driver igb; ") for x in lines))
         self.assertTrue(any(x.startswith("FAIL  enp2s0  pause:tx  expected=off|not supported  actual=on  (driver r8169; ") for x in lines))
         self.assertIn("3 wired NIC(s) checked for flow control and power saving, 3 FAIL", lines)
-        self.assertEqual(lines[-1], "1 Realtek NIC(s) checked, 0 FAIL")
+        self.assertEqual(lines[-1], "1 Realtek or driver-matched NIC(s) checked, 0 FAIL")
 
     def test_a_report_value_in_the_entry_leaves_the_key_to_the_rule(self):
         std = load()

@@ -640,6 +640,7 @@ class Ci(unittest.TestCase):
             ci = f.read()
         self.assertIn("python3 -m unittest tools/linux/tests/nic_standard_apply_test.py", ci)
         self.assertIn("python3 -m unittest tools/linux/tests/nic_standard_check_test.py", ci)
+        self.assertIn("python3 -m unittest tools/linux/tests/nic_standard_driver_test.py", ci)
 
 
 if __name__ == "__main__":
