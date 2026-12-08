@@ -472,8 +472,8 @@ Check 'a tag the release does not have: the run throws on the download' {
     $null -eq $script:Fake.Task
 }
 Check 'dtray-cli of another version than the tag: the run throws before anything is stopped or installed' {
-    Reset-Fake -Version '0.6.263'
-    (Throws { Run } '*0.6.263*v0.6.263*') -and $null -eq $script:Fake.Task -and @(Calls 'Stop-*').Count -eq 0 -and
+    Reset-Fake -Version '0.6.262'
+    (Throws { Run } '*0.6.262*v0.6.263*') -and $null -eq $script:Fake.Task -and @(Calls 'Stop-*').Count -eq 0 -and
     -not (Test-Path (Join-Path $script:Folder 'dsend.exe'))
 }
 Check 'an update that fails after the old task was disabled enables it again' {
