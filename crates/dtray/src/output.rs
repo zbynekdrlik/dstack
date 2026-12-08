@@ -38,12 +38,17 @@ pub fn choices(line: &str) -> Vec<OutputChoice> {
     let Ok(v) = serde_json::from_str::<Value>(line) else {
         return Vec::new();
     };
-    let app = v.get("app");
+    v.get("app").map(choices_of).unwrap_or_default()
+}
+
+/// [`choices`] of an object holding `outputs` and `output` (an app's
+/// status part, or a far dsend's status file, dstack #543).
+pub fn choices_of(app: &Value) -> Vec<OutputChoice> {
     let current = app
-        .and_then(|a| a.get("output"))
+        .get("output")
         .and_then(Value::as_u64)
         .and_then(|n| usize::try_from(n).ok());
-    let Some(list) = app.and_then(|a| a.get("outputs")).and_then(Value::as_array) else {
+    let Some(list) = app.get("outputs").and_then(Value::as_array) else {
         return Vec::new();
     };
     list.iter()
@@ -75,9 +80,26 @@ pub fn request(index: usize, name: &str) -> String {
     }
 }
 
+/// A far dsend's pick (dstack #543): the words of [`request`] without
+/// `app`, which dtray writes to the sender's pick file.
+pub fn pick_words(index: usize, name: &str) -> String {
+    let _ = (index, name);
+    String::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_far_pick_is_the_request_s_words() {
+        assert_eq!(pick_words(3, "HDMI 2"), "output 3 HDMI 2");
+        assert_eq!(pick_words(0, "Line\nOut"), "output 0");
+        assert_eq!(
+            pick_words(1, "Speakers (dsend)"),
+            "output 1 Speakers (dsend)"
+        );
+    }
 
     fn status(app: &str) -> String {
         format!(r#"{{"clock":{{"ready":1}},"app":{app}}}"#)

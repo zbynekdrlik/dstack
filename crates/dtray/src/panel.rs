@@ -18,9 +18,12 @@
 //!   one picker ([`crate::output`]: a pick sends `app output <n> <name>`,
 //!   which the app saves).
 
+use std::path::PathBuf;
+
 use serde_json::Value;
 
 use crate::discover::Reading;
+use crate::far;
 use crate::model::{Colour, View, app_line};
 use crate::output::{self, OutputChoice};
 
@@ -138,6 +141,9 @@ pub struct Row {
     pub line: String,
     /// An app that offers outputs: what it plays on and its picker.
     pub output: Option<OutputRow>,
+    /// A far dsend's row: the pick file its picker writes (dstack #543;
+    /// a device's pick goes to its status port instead).
+    pub pick: Option<PathBuf>,
 }
 
 /// An app's output part of its row.
@@ -157,10 +163,12 @@ pub struct OutputRow {
 /// The panel's rows: one per reading (`view` is [`crate::model::Tracker`]'s
 /// view of `readings`, its lines and colours in their order), then one
 /// per expected device not running and one per far sender (the view's
-/// lines after them, dstack #543). A row's
+/// last lines, one per `far` sender in its order, dstack #543: with its
+/// picker and pick file when it offers outputs). A row's
 /// line is the view's `whole` one (the app's part never cut, dstack #507;
 /// the panel wraps it), else its menu line.
-pub fn rows(readings: &[Reading], view: &View) -> Vec<Row> {
+pub fn rows(readings: &[Reading], view: &View, far: &[far::Shown]) -> Vec<Row> {
+    let _ = far;
     let mut out = Vec::with_capacity(view.lines.len());
     for (i, menu) in view.lines.iter().enumerate() {
         let line = view.whole.get(i).unwrap_or(menu);
@@ -186,6 +194,7 @@ pub fn rows(readings: &[Reading], view: &View) -> Vec<Row> {
             colour,
             line,
             output,
+            pick: None,
         });
     }
     out
@@ -195,7 +204,12 @@ pub fn rows(readings: &[Reading], view: &View) -> Vec<Row> {
 /// `outputs` list.
 pub fn output_row(status: &str) -> Option<OutputRow> {
     let v: Value = serde_json::from_str(status).ok()?;
-    let app = v.get("app")?;
+    output_part(v.get("app")?)
+}
+
+/// [`output_row`] of an object holding `outputs` (an app's status part,
+/// or a far dsend's status file, dstack #543).
+pub fn output_part(app: &Value) -> Option<OutputRow> {
     let list = app.get("outputs")?.as_array()?;
     // The raw texts decide (dlisten matches whole names); the shown ones
     // are cut for display ([`app_line`]).
@@ -211,7 +225,7 @@ pub fn output_row(status: &str) -> Option<OutputRow> {
         .and_then(|n| list.get(n))
         .and_then(Value::as_str)
         .filter(|t| !t.trim().is_empty());
-    let choices = output::choices(status);
+    let choices = output::choices_of(app);
     let selected = choices.iter().position(|c| c.checked);
     let waiting = raw("waiting_for");
     let pinned = raw("pinned");

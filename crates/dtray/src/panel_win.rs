@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use dtray::discover::{Local, Reading};
 use dtray::model::{Colour, View};
 use dtray::panel::{self, Placement, Rect, Row, place, rows, scaled, scroll_to, text_width};
-use dtray::{output, probe};
+use dtray::{far, output, probe};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::Graphics::Gdi::{
@@ -165,12 +165,14 @@ fn visible() -> bool {
 
 /// A left click on the icon: opens the panel next to `icon` (the icon's
 /// rectangle as the tray reads it, `None` unknown), or closes it when it
-/// is open. `devices`, `readings` and `view` are the tray's last tick.
+/// is open. `devices`, `readings`, `view` and `far` are the tray's last
+/// tick.
 pub fn toggle(
     icon: impl FnOnce() -> Option<(i32, i32, u32, u32)>,
     devices: &[Local],
     readings: &[Reading],
     view: &View,
+    far: &[far::Shown],
 ) -> Result<(), String> {
     let _dpi = Pmv2::enter();
     if visible() {
@@ -196,7 +198,7 @@ pub fn toggle(
         st.pos = 0;
         st.hidden_at = None;
         st.devices = devices.to_vec();
-        update(st, rows(readings, view));
+        update(st, rows(readings, view, far));
     });
     if let Some(h) = hwnd() {
         bring_up(h);
@@ -246,7 +248,7 @@ fn bring_up(h: HWND) {
 }
 
 /// The tray's tick: the rows again while the panel shows.
-pub fn feed(devices: &[Local], readings: &[Reading], view: &View) {
+pub fn feed(devices: &[Local], readings: &[Reading], view: &View, far: &[far::Shown]) {
     if !visible() {
         return;
     }
@@ -258,7 +260,7 @@ pub fn feed(devices: &[Local], readings: &[Reading], view: &View) {
             return;
         }
         st.devices = devices.to_vec();
-        update(st, rows(readings, view));
+        update(st, rows(readings, view, far));
     });
 }
 
@@ -852,6 +854,13 @@ fn picked(st: &State, row: usize) -> Option<String> {
         return None;
     }
     let choice = o.choices.get(i)?;
+    // A far dsend (dstack #543): its pick file, which it takes at its
+    // next wake.
+    if let Some(path) = &r.pick {
+        return far::write_pick(path, &output::pick_words(choice.index, &choice.name))
+            .err()
+            .map(|e| format!("dtray: the output was not chosen: {e}"));
+    }
     let port = st.devices.get(row)?.port;
     probe::ask(port, &output::request(choice.index, &choice.name))
         .err()

@@ -828,6 +828,8 @@ fn far_senders_add_their_lines_after_the_expected_devices() {
         line: format!("{line} (menu)"),
         whole: line.to_string(),
         colour,
+        output: None,
+        pick: None,
     };
     let green = far("nb-dsend: far to b:7000; ok", Colour::Green);
     let v = Tracker::default().update_all(

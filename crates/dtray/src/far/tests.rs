@@ -2,6 +2,8 @@
 
 use super::*;
 
+use std::path::{Path, PathBuf};
+
 /// The fixture: a status as dsend writes it (dsend's
 /// `dsend_writes_every_key_dtray_s_fixture_holds` keeps the keys in step).
 const FIXTURE: &str = include_str!("sender.far.json");
@@ -52,8 +54,65 @@ fn the_fixture_reads_as_a_sender() {
             state: Some(AppState::Ok),
             unix_ms: WRITTEN,
             dante_name: Some("nb-dsend-bridge".into()),
+            output: Some(picker()),
         }
     );
+}
+
+/// The fixture's picker: its two outputs, the first captured.
+fn picker() -> OutputRow {
+    let choice = |index: usize, name: &str, checked| crate::output::OutputChoice {
+        index,
+        name: name.into(),
+        label: name.into(),
+        checked,
+    };
+    OutputRow {
+        plays: "Plays on: Speakers (Realtek(R) Audio)".into(),
+        warning: None,
+        choices: vec![
+            choice(0, "Speakers (Realtek(R) Audio)", true),
+            choice(1, "Speakers (dsend)", false),
+        ],
+        selected: Some(0),
+    }
+}
+
+/// dstack #543: a running far sender's line carries its picker; a
+/// stopped one's none.
+#[test]
+fn a_running_sender_offers_its_outputs() {
+    let s = fixture();
+    assert_eq!(shown(&s, WRITTEN).output, Some(picker()));
+    assert_eq!(shown(&s, WRITTEN + STALE_MS + 1).output, None);
+    // A status that lists no outputs (a start still waiting): no picker.
+    let waiting = parse(r#"{"name": "a", "unix_ms": 7, "outputs": []}"#).unwrap();
+    assert_eq!(waiting.output, None);
+    let none = parse(r#"{"name": "a", "unix_ms": 7}"#).unwrap();
+    assert_eq!(none.output, None);
+}
+
+#[test]
+fn the_pick_file_sits_beside_the_status() {
+    assert_eq!(
+        pick_for(Path::new("/s/dstack/dsend/nb-dsend.far.json")),
+        PathBuf::from("/s/dstack/dsend/nb-dsend.far.pick")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nb-dsend.far.pick");
+    write_pick(&path, "output 1 Speakers (dsend)").unwrap();
+    write_pick(&path, "output 0 Speakers (Realtek(R) Audio)").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "output 0 Speakers (Realtek(R) Audio)"
+    );
+    // Only the file: the temporary one was renamed over it.
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["nb-dsend.far.pick"]);
+    assert!(write_pick(&dir.path().join("no/such/x.far.pick"), "output 0").is_err());
 }
 
 #[test]
@@ -130,6 +189,8 @@ fn a_status_older_than_5_s_is_a_stopped_sender_in_red() {
             line: "nb-dsend: far sender stopped (12 s ago)".into(),
             whole: "nb-dsend: far sender stopped (12 s ago)".into(),
             colour: Colour::Red,
+            output: None,
+            pick: None,
         }
     );
 }
@@ -151,6 +212,7 @@ fn what_is_no_far_status_does_not_parse() {
             state: None,
             unix_ms: 7,
             dante_name: None,
+            output: None,
         }
     );
     let named = parse(r#"{"name": "a", "unix_ms": 7, "dante_name": "b"}"#).unwrap();
@@ -192,6 +254,12 @@ fn the_folder_s_status_files_are_read_in_name_order() {
             Colour::Red
         )
     );
+    // The running one picks through its own file; the stopped and the
+    // unreadable one offer nothing.
+    assert_eq!(all[1].pick, Some(dir.path().join("b-dsend.far.pick")));
+    assert_eq!(all[1].output, Some(picker()));
+    assert_eq!((&all[0].pick, &all[0].output), (&None, &None));
+    assert_eq!((&all[2].pick, &all[2].output), (&None, &None));
     // No folder: no sender.
     assert!(read(&dir.path().join("none"), WRITTEN).is_empty());
 }
@@ -204,6 +272,8 @@ fn an_unreadable_file_is_named_without_its_suffix() {
             line: "x-dsend: far status unreadable (denied)".into(),
             whole: "x-dsend: far status unreadable (denied)".into(),
             colour: Colour::Red,
+            output: None,
+            pick: None,
         }
     );
     assert_eq!(

@@ -138,7 +138,7 @@ pub fn run() -> Result<(), String> {
             tray.tick()?;
             let (devices, readings) = tray.last_tick();
             crate::settings_win::feed(devices, readings);
-            crate::panel_win::feed(devices, readings, tray.view());
+            crate::panel_win::feed(devices, readings, tray.view(), tray.far());
         } else if !crate::settings_win::dialog_message(&msg)
             && !crate::panel_win::dialog_message(&msg)
         {
@@ -157,8 +157,13 @@ pub fn run() -> Result<(), String> {
             } = e
             {
                 let (devices, readings) = tray.last_tick();
-                let shown =
-                    crate::panel_win::toggle(|| tray.icon_rect(), devices, readings, tray.view());
+                let shown = crate::panel_win::toggle(
+                    || tray.icon_rect(),
+                    devices,
+                    readings,
+                    tray.view(),
+                    tray.far(),
+                );
                 if let Err(err) = shown {
                     message(&format!("dtray: {err}"));
                 }

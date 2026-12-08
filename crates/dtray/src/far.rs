@@ -26,11 +26,15 @@ use serde_json::Value;
 use tracing::warn;
 
 use crate::model::{self, AppState, Colour};
+use crate::panel::OutputRow;
 
 /// dsend's folder under the user's state folder (`dstack/dsend`).
 pub const APP: &str = "dsend";
 /// A far status file's name ends so.
 pub const SUFFIX: &str = ".far.json";
+/// The far dsend's pick file beside its status ends so (dtray's Output
+/// choice, which dsend takes at its next wake: dstack #543).
+pub const PICK_SUFFIX: &str = ".far.pick";
 /// A status older than this is a sender that stopped, ms (dsend writes
 /// it every second).
 pub const STALE_MS: u64 = 5_000;
@@ -79,6 +83,9 @@ pub struct Sender {
     /// The Dante name the bridge gives the sender (`dante_name`, dstack
     /// #543; none before the bridge sent it, or from an older bridge).
     pub dante_name: Option<String>,
+    /// Its output picker: what it captures and the outputs it offers
+    /// (`outputs`, `output`; none before it lists them, dstack #543).
+    pub output: Option<OutputRow>,
 }
 
 /// The status of a file's `text`; `None` when it is no JSON object or has
@@ -105,6 +112,7 @@ pub fn parse(text: &str) -> Option<Sender> {
         dante_name: text_of("dante_name")
             .map(model::app_flat)
             .filter(|n| !n.trim().is_empty()),
+        output: None,
     })
 }
 
@@ -115,6 +123,12 @@ pub struct Shown {
     pub line: String,
     pub whole: String,
     pub colour: Colour,
+    /// The picker of a sender that runs ([`Sender::output`]; none for a
+    /// stopped or unreadable one).
+    pub output: Option<OutputRow>,
+    /// Where a pick goes ([`pick_for`] of its status file; set by
+    /// [`read`]).
+    pub pick: Option<PathBuf>,
 }
 
 /// Whether a status written at `unix_ms` is a stopped sender's at
@@ -136,6 +150,8 @@ pub fn shown(s: &Sender, now_ms: u64) -> Shown {
             whole: line.clone(),
             line,
             colour: Colour::Red,
+            output: None,
+            pick: None,
         };
     }
     let colour = match s.state {
@@ -160,6 +176,8 @@ pub fn shown(s: &Sender, now_ms: u64) -> Shown {
         line: with(s.line.as_deref().map(model::app_line)),
         whole: with(s.line.clone()),
         colour,
+        output: None,
+        pick: None,
     }
 }
 
@@ -172,7 +190,23 @@ pub fn unreadable(file: &str, why: &str) -> Shown {
         whole: line.clone(),
         line,
         colour: Colour::Red,
+        output: None,
+        pick: None,
     }
+}
+
+/// The pick file beside the status file `status` (its [`SUFFIX`] made
+/// [`PICK_SUFFIX`]; dsend's `far::pick_path` of the same state file).
+pub fn pick_for(status: &Path) -> PathBuf {
+    let _ = status;
+    PathBuf::new()
+}
+
+/// Writes the pick `words` ([`crate::output::pick_words`]) to `path`
+/// whole: into `<path>.tmp`, then renamed over it.
+pub fn write_pick(path: &Path, words: &str) -> std::io::Result<()> {
+    let _ = (path, words);
+    Ok(())
 }
 
 /// The warning for dsend's state folder that could not be read with `e`;

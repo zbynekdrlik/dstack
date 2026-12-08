@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
+
 use crate::model::Tracker;
+use std::path::PathBuf;
 
 fn r(left: i32, top: i32, right: i32, bottom: i32) -> Rect {
     Rect {
@@ -283,7 +285,7 @@ fn the_rows_follow_the_readings_then_the_missing_devices() {
     ];
     let expected = vec!["MBC-dlisten".to_string(), "Stopped one".to_string()];
     let view = Tracker::default().update_with(&readings, &expected);
-    let rows = super::rows(&readings, &view);
+    let rows = super::rows(&readings, &view, &[]);
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].name, "MBC-dlisten");
     assert_eq!(rows[0].colour, Colour::Green);
@@ -327,7 +329,7 @@ fn a_view_shorter_than_its_lines_colours_the_rest_red() {
         whole: vec!["a: x".into()],
         colours: vec![],
     };
-    let got = super::rows(&[], &view);
+    let got = super::rows(&[], &view, &[]);
     assert_eq!(got[0].name, "a");
     assert_eq!(got[0].line, "x");
     assert_eq!(got[0].colour, Colour::Red);
@@ -338,7 +340,7 @@ fn a_view_shorter_than_its_lines_colours_the_rest_red() {
         colours: vec![Colour::Green],
         ..view
     };
-    let got = super::rows(&[], &view);
+    let got = super::rows(&[], &view, &[]);
     assert_eq!((got[0].name.as_str(), got[0].line.as_str()), ("odd", "odd"));
 }
 
@@ -378,7 +380,7 @@ fn a_long_app_line_is_whole_in_the_panel() {
         ))),
     )];
     let view = Tracker::default().update(&readings);
-    let rows = super::rows(&readings, &view);
+    let rows = super::rows(&readings, &view, &[]);
     assert!(
         rows[0].line.ends_with(&format!("; {long}")),
         "{}",
@@ -387,7 +389,11 @@ fn a_long_app_line_is_whole_in_the_panel() {
     // Control characters still read as spaces.
     let readings: Vec<Reading> = vec![("a".into(), Ok(dlisten(r#"{"line":"one\ntwo"}"#)))];
     let view = Tracker::default().update(&readings);
-    assert!(super::rows(&readings, &view)[0].line.ends_with("; one two"));
+    assert!(
+        super::rows(&readings, &view, &[])[0]
+            .line
+            .ends_with("; one two")
+    );
 }
 
 /// dstack #507: the text wraps in the window's own width, so a work area
@@ -429,4 +435,67 @@ fn the_menu_cuts_the_app_part_the_panel_does_not() {
     assert!(menu.ends_with(&format!("; {cut}")), "{menu}");
     assert!(!menu.contains(&format!("{cut}y")), "{menu}");
     assert_eq!(whole, &menu.replace(&cut, &long));
+}
+
+/// dstack #543: a far dsend's row (the view's last) gets its picker and
+/// the pick file it writes; a device's row has no pick file.
+#[test]
+fn a_far_sender_s_row_picks_through_its_file() {
+    let readings: Vec<Reading> = vec![(
+        "MBC-dlisten".into(),
+        Ok(dlisten(&format!(
+            r#"{{"line":"x","state":"ok","outputs":{OUTPUTS},"output":0}}"#
+        ))),
+    )];
+    let status: serde_json::Value = serde_json::from_str(
+        r#"{"outputs":["Speakers (Realtek(R) Audio)","Speakers (dsend)"],"output":1}"#,
+    )
+    .unwrap();
+    let picker = output_part(&status);
+    let far = vec![
+        crate::far::Shown {
+            line: "nb-dsend: far to b:7000; ok".into(),
+            whole: "nb-dsend: far to b:7000; ok".into(),
+            colour: Colour::Green,
+            output: picker.clone(),
+            pick: Some(PathBuf::from("/s/nb-dsend.far.pick")),
+        },
+        crate::far::Shown {
+            line: "old-dsend: far sender stopped (9 s ago)".into(),
+            whole: "old-dsend: far sender stopped (9 s ago)".into(),
+            colour: Colour::Red,
+            output: None,
+            pick: None,
+        },
+    ];
+    let view = Tracker::default().update_all(&readings, &["gone".to_string()], &far);
+    let rows = super::rows(&readings, &view, &far);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].pick, None);
+    assert!(rows[0].output.is_some());
+    assert_eq!((&rows[1].output, &rows[1].pick), (&None, &None));
+    assert_eq!(rows[2].name, "nb-dsend");
+    assert_eq!(rows[2].line, "far to b:7000; ok");
+    assert_eq!(rows[2].output, picker);
+    assert_eq!(
+        rows[2]
+            .output
+            .as_ref()
+            .map(|o| (o.plays.as_str(), o.selected)),
+        Some(("Plays on: Speakers (dsend)", Some(1)))
+    );
+    assert_eq!(rows[2].pick, Some(PathBuf::from("/s/nb-dsend.far.pick")));
+    assert_eq!(rows[3].name, "old-dsend");
+    assert_eq!((&rows[3].output, &rows[3].pick), (&None, &None));
+    // The picker's shape: the far row's outputs too.
+    assert_eq!(
+        shape(&rows)[2],
+        (
+            "nb-dsend".to_string(),
+            Some(vec![
+                "Speakers (Realtek(R) Audio)".to_string(),
+                "Speakers (dsend)".to_string()
+            ])
+        )
+    );
 }

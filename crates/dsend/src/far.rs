@@ -65,6 +65,9 @@ const _: () = assert!(FRAMES as u64 * 1_000_000_000 / 48_000 == 5_000_000);
 pub const CHUNK: usize = 2 * FRAMES;
 /// The status file's extension after the state file's stem.
 pub const STATUS_EXTENSION: &str = "far.json";
+/// A pick file's extension: dtray's output choice for a far dsend,
+/// `<state file's stem>.far.pick` beside the status (dstack #543).
+pub const PICK_EXTENSION: &str = "far.pick";
 /// The status file's format, `version` in it.
 pub const STATUS_VERSION: u64 = 1;
 
@@ -335,6 +338,10 @@ pub struct FarView<'a> {
     /// The Dante name the bridge gives this sender, once it sent one
     /// ([`Far::dante_name`], dstack #543).
     pub dante_name: Option<&'a str>,
+    /// The outputs dtray's picker offers, and the one captured (dstack
+    /// #543; none while the start waits).
+    pub outputs: &'a [String],
+    pub current: Option<usize>,
 }
 
 /// The status's `state`: `warn` while the start waits or the capture
@@ -430,6 +437,28 @@ pub fn status_json(v: &FarView<'_>) -> String {
 /// `<state file's stem>.far.json` beside it.
 pub fn status_path(state: &Path) -> PathBuf {
     state.with_extension(STATUS_EXTENSION)
+}
+
+/// The pick file of the run whose state file is `state` (dtray writes it,
+/// dsend takes it at its next wake: dstack #543).
+pub fn pick_path(state: &Path) -> PathBuf {
+    let _ = state;
+    PathBuf::new()
+}
+
+/// The pick at `path`, read and removed (`None` when there is none).
+pub fn take_pick(path: &Path) -> io::Result<Option<String>> {
+    let _ = path;
+    Ok(None)
+}
+
+/// The output dtray's pick `words` (`output <n> <name>`, the app
+/// command's words) asks of `outputs`, `None` when it is `current`
+/// already; an error for words that are no pick or name an output the
+/// list no longer has there.
+pub fn pick_of(words: &str, outputs: &[String], current: usize) -> Result<Option<usize>, String> {
+    let _ = (words, outputs, current);
+    Ok(None)
 }
 
 /// The file a status is written to before it is renamed over `path`:
