@@ -117,6 +117,18 @@ fn start_far_on(
             tracing::warn!(file = %pick.display(), "dsend: an old output pick from dtray: {e}");
         }
     }
+    // A rename dtray asked of an earlier run is that run's (the user saw
+    // no answer): dropped, never sent late.
+    let rename_file = far::rename_path(state);
+    match far::take_pick(&rename_file) {
+        Ok(None) => {}
+        Ok(Some(old)) => {
+            tracing::info!(request = %old.trim(), "dsend: dtray's rename request from an earlier run dropped");
+        }
+        Err(e) => {
+            tracing::warn!(file = %rename_file.display(), "dsend: an old rename request from dtray: {e}");
+        }
+    }
     let opened = open(first.device, first.failed, |_, _| Ok(()))?;
     tracing::info!(output = %first.output, "dsend: the output captured");
     let far = Far::start(
@@ -134,7 +146,7 @@ fn start_far_on(
         status = %status.display(),
         "dsend: far mode runs (no Dante device)"
     );
-    let sink = Sink::Far(FarSink {
+    let sink = Sink::Far(Box::new(FarSink {
         far,
         name: name.to_string(),
         bridge: bridge.to_string(),
@@ -149,7 +161,10 @@ fn start_far_on(
         dante_name: None,
         pick,
         pick_failed: false,
-    });
+        rename_file,
+        rename_failed: false,
+        renamer: far::Renamer::default(),
+    }));
     Ok((sink, opened.capturing, opened.fifo, opened.in_rate))
 }
 
@@ -175,6 +190,8 @@ fn write_waiting(name: &str, bridge: &str, status: &Path, what: &str) {
         outputs: &[],
         current: None,
         volume: None,
+        rename_plan: None,
+        rename: None,
     });
     if let Err(e) = far::write_status(status, &text) {
         tracing::debug!(file = %status.display(), "dsend: the far status: {e}");
@@ -221,6 +238,93 @@ impl Session {
             ),
             Err(e) => {
                 tracing::warn!(pick = %words.trim(), "dsend: dtray's output pick refused: {e}")
+            }
+        }
+    }
+
+    /// Far mode: dtray's rename requests (`plan <id> <name>`,
+    /// `rename <id> <name> [reroute]` in [`far::rename_path`], dstack #543),
+    /// taken by [`far::Renamer::take`]; each outcome logged. A request that
+    /// will be sent forgets the bridge's last answers first.
+    pub(super) fn take_rename(&mut self) {
+        let Sink::Far(f) = &mut self.sink else {
+            return;
+        };
+        let words = match far::take_pick(&f.rename_file) {
+            Ok(Some(w)) => {
+                f.rename_failed = false;
+                w
+            }
+            Ok(None) => return,
+            Err(e) => {
+                if !std::mem::replace(&mut f.rename_failed, true) {
+                    tracing::warn!(file = %f.rename_file.display(), "dsend: dtray's rename request: {e}");
+                }
+                return;
+            }
+        };
+        let replaced = match f.renamer.take(&words, dstack::clock::app_monotonic_ns()) {
+            far::Took::NoRequest(e) => {
+                tracing::warn!("dsend: dtray's rename request refused: {e}");
+                None
+            }
+            far::Took::Refused { req, why, replaced } => {
+                tracing::warn!(request = ?req, "dsend: dtray's rename request refused here (not sent): {why}");
+                replaced
+            }
+            far::Took::Asked { req, replaced } => {
+                f.far.forget_rename();
+                tracing::info!(request = ?req, bridge = %f.to, "dsend: dtray asks the far bridge a rename step");
+                replaced
+            }
+        };
+        if let Some(old) = replaced {
+            tracing::warn!(request = ?old, "dsend: a rename step still without an answer is given up for a newer request");
+        }
+    }
+
+    /// Far mode: the rename step in flight ([`far::Renamer::follow`]): sent
+    /// again at each wake until its answer comes, given up after 20 s (an
+    /// older bridge never answers). Each step is logged.
+    pub(super) fn follow_rename(&mut self) {
+        let Sink::Far(f) = &mut self.sink else {
+            return;
+        };
+        let (plan, renamed) = (f.far.plan_result(), f.far.rename_result());
+        match f.renamer.follow(
+            dstack::clock::app_monotonic_ns(),
+            plan.as_ref(),
+            renamed.as_ref(),
+        ) {
+            far::Follow::Nothing => {}
+            far::Follow::Send { req, first } => {
+                if first {
+                    tracing::info!(request = ?req, "dsend: the rename step sent to the far bridge");
+                } else {
+                    tracing::debug!(request = ?req, "dsend: the rename step sent again");
+                }
+                let sent = match req {
+                    far::Request::Plan { id, name } => f.far.plan(id, name),
+                    far::Request::Rename { id, name, reroute } => f.far.rename(id, name, reroute),
+                };
+                if let Err(e) = sent {
+                    tracing::warn!("dsend: the rename step: {e}");
+                }
+            }
+            far::Follow::Planned(p) => {
+                tracing::info!(id = p.id, ok = p.ok, name = %p.name, receivers = ?p.receivers, reason = p.reason.as_deref().unwrap_or("-"), "dsend: the far bridge answered the rename plan");
+            }
+            far::Follow::Renamed(r) if r.ok => {
+                tracing::info!(id = r.id, name = %r.name, rerouted = ?r.rerouted, reason = r.reason.as_deref().unwrap_or("-"), "dsend: the far bridge renamed this sender's Dante device");
+            }
+            far::Follow::Renamed(r) => {
+                tracing::warn!(id = r.id, name = %r.name, reason = r.reason.as_deref().unwrap_or("-"), "dsend: the far bridge refused the rename");
+            }
+            far::Follow::Passing { req, reason } => {
+                tracing::info!(request = ?req, "dsend: the far bridge refused the rename step for now ({reason}): asked again");
+            }
+            far::Follow::GaveUp { req, sends } => {
+                tracing::warn!(request = ?req, sends, "dsend: the rename step given up: {}", dstack_far::rename::NO_ANSWER);
             }
         }
     }
@@ -357,6 +461,8 @@ impl Session {
             outputs: &s.names,
             current: Some(self.current),
             volume: s.gain.heard(),
+            rename_plan: f.renamer.plan(),
+            rename: f.renamer.rename(),
         })
     }
 }

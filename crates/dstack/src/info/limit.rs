@@ -34,7 +34,7 @@ pub const REPORT_EVERY: Duration = Duration::from_secs(60);
 pub const CHECK: Duration = Duration::from_secs(1);
 
 /// The kinds the server sends, in their report order.
-pub const BOUNDED: [Kind; 11] = [
+pub const BOUNDED: [Kind; 13] = [
     Kind::BoardInfo,
     Kind::ProductInfo,
     Kind::NetworkInfo,
@@ -46,6 +46,8 @@ pub const BOUNDED: [Kind; 11] = [
     Kind::BridgeFigures,
     Kind::ClockFigures,
     Kind::SubChanges,
+    Kind::ResendState,
+    Kind::ResendSwitch,
 ];
 
 /// The replies dropped over the bound in one report's time.
@@ -76,6 +78,8 @@ fn label(kind: Kind) -> &'static str {
         Kind::BridgeFigures => "0xd5b1 bridge figures",
         Kind::ClockFigures => "0xd5b3 clock figures",
         Kind::SubChanges => "0xd5b5 subscription changes",
+        Kind::ResendState => "0xd5b7 resend links",
+        Kind::ResendSwitch => "0xd5b9 resend switch",
         // Never bounded, so never in a report.
         Kind::ClockStats | Kind::Unknown => "no reply",
     }

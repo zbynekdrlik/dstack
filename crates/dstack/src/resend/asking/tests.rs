@@ -231,3 +231,38 @@ fn leased_names_the_target_that_granted_the_lease() {
     assert_eq!(a.leased(2, 0), None, "the target moved");
     assert_eq!(a.leased(MAX_FLOWS, 0), None);
 }
+
+/// dstack #524: the endpoint's client state of each slot, for the info
+/// port's state read, and the lease's end as set.
+#[test]
+fn a_slot_s_client_state_and_lease_end_are_read_back() {
+    use super::super::client::State;
+    use super::super::wire::Status;
+    let a = Asking::new();
+    let states = [
+        State::Asking,
+        State::Granted,
+        State::Refused(Status::NoFlow),
+        State::Refused(Status::TooWide),
+        State::Silent,
+    ];
+    for (k, s) in states.into_iter().enumerate() {
+        assert_eq!(state_code(Some(s)), k as u8 + 1);
+        assert_eq!(state_of_code(k as u8 + 1), Some(s));
+        a.set_state(k, Some(s));
+    }
+    for (k, s) in states.into_iter().enumerate() {
+        assert_eq!(a.state(k), Some(s), "slot {k}");
+    }
+    assert_eq!(a.state(7), None, "never set");
+    a.set_state(1, None);
+    assert_eq!(a.state(1), None);
+    assert_eq!(state_code(None), 0);
+    assert_eq!(state_code(Some(State::Refused(Status::Granted))), 0);
+    assert_eq!((state_of_code(0), state_of_code(6)), (None, None));
+    a.set_state(MAX_FLOWS, Some(State::Granted));
+    assert_eq!(a.state(MAX_FLOWS), None, "past the slots: ignored");
+    a.set_lease(4, Some(src(1)), 1234);
+    assert_eq!((a.lease_until(4), a.lease_until(5)), (1234, 0));
+    assert_eq!(a.lease_until(MAX_FLOWS), 0);
+}
