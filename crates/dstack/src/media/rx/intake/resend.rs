@@ -237,20 +237,23 @@ fn place_resent(
     {
         return Resent::Duplicate;
     }
-    // Written before its hole is filled: a resend that lands behind the
-    // reader (it reads a flow whole blocks late, so within the latency
-    // and step) played nothing, so its hole stays and is lost at the
-    // playout point, a gap as the audio was missing.
-    let mut read_before = false;
-    for &(s, rx) in &lane.targets {
-        if s < nslots
-            && let Some(ring) = rings.get(rx)
-        {
-            read_before |= ring.write_at(pos, &frames[s][..nframes]).late > 0;
-        }
-    }
-    if read_before {
+    // A ring already read past its start (the reader reads a flow whole
+    // blocks late, so within the latency and step): too late, nothing
+    // written (no ring count moves, nothing of it plays), and its hole
+    // stays to be lost at the playout point, a gap as the audio was
+    // missing. The reader is this writer's own thread whenever a device
+    // asks (the pump, or the app's pull): no read can come between.
+    let targets = || {
+        lane.targets
+            .iter()
+            .filter(|&&(s, _)| s < nslots)
+            .filter_map(|&(s, rx)| Some((s, rings.get(rx)?)))
+    };
+    if targets().any(|(_, ring)| ring.read_end() > pos) {
         return Resent::TooLate;
+    }
+    for (s, ring) in targets() {
+        ring.write_at(pos, &frames[s][..nframes]);
     }
     let (_, lost) = lane.holes.fill(pos, end);
     count_lost(stats, lost);

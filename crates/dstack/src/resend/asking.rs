@@ -74,7 +74,10 @@ pub struct AskCounts {
     /// Resent packets in time that filled nothing (the original came, or
     /// an earlier resend did).
     pub duplicated: u64,
-    /// Resent packets that came after their hole was given up.
+    /// Resent packets that came too late to play: past the playout point
+    /// (its hole still open, or asked and given up) or behind the reader's
+    /// read of the ring; nothing of them is written, and their hole is a
+    /// gap.
     pub too_late: u64,
     /// NACK datagrams sent.
     pub nacks: u64,
