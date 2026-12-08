@@ -31,6 +31,12 @@
 //!
 //! The server never sends first, never to a group, never from a flow's
 //! socket, and replies only to an address one of our flows goes to.
+//!
+//! Version 1 trusts the Dante LAN as Dante itself does (no login on the
+//! wire): a datagram spoofed from a receiver's address can renew or hold
+//! its lease, and at worst delay its resends until the lease ends; it can
+//! never make the server send to anyone but our flows' receivers, nor more
+//! than a lease's budget.
 
 use std::net::{SocketAddr, SocketAddrV4};
 use std::sync::Arc;
@@ -149,6 +155,8 @@ pub struct ResendStats {
     pub strangers: AtomicU64,
     /// HELLOs for a flow whose packets are too wide for a RESEND.
     pub too_wide: AtomicU64,
+    /// HELLOs from another port than a live lease's asker (not answered).
+    pub held: AtomicU64,
     pub nacks: AtomicU64,
     pub resent: AtomicU64,
     pub unavailable: AtomicU64,
@@ -169,6 +177,8 @@ pub struct ResendCounts {
     pub strangers: u64,
     /// HELLOs for a flow whose packets are too wide for a RESEND.
     pub too_wide: u64,
+    /// HELLOs from another port than a live lease's asker (not answered).
+    pub held: u64,
     pub nacks: u64,
     pub resent: u64,
     pub unavailable: u64,
@@ -193,6 +203,7 @@ impl ResendStats {
             no_flow: r(&self.no_flow),
             strangers: r(&self.strangers),
             too_wide: r(&self.too_wide),
+            held: r(&self.held),
             nacks: r(&self.nacks),
             resent: r(&self.resent),
             unavailable: r(&self.unavailable),
@@ -215,6 +226,7 @@ impl ResendCounts {
             no_flow: d(self.no_flow, before.no_flow),
             strangers: d(self.strangers, before.strangers),
             too_wide: d(self.too_wide, before.too_wide),
+            held: d(self.held, before.held),
             nacks: d(self.nacks, before.nacks),
             resent: d(self.resent, before.resent),
             unavailable: d(self.unavailable, before.unavailable),
@@ -407,7 +419,7 @@ impl Server {
                 Event::Renewed { slot }
             }
             Some(_) => {
-                ResendStats::add(&self.stats.refused, 1);
+                ResendStats::add(&self.stats.held, 1);
                 return Event::Held { slot, asker: from };
             }
             held @ None => {

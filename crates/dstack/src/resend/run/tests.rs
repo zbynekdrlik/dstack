@@ -32,12 +32,17 @@ fn v4(s: &UdpSocket) -> SocketAddrV4 {
 
 /// The datagrams on `s` until none comes within 100 ms.
 fn read_all(s: &UdpSocket) -> Vec<Vec<u8>> {
+    read_all_from(s).into_iter().map(|(d, _)| d).collect()
+}
+
+/// [`read_all`] with each datagram's source.
+fn read_all_from(s: &UdpSocket) -> Vec<(Vec<u8>, SocketAddr)> {
     s.set_read_timeout(Some(Duration::from_millis(100)))
         .unwrap();
     let mut out = Vec::new();
     let mut buf = [0u8; 2048];
-    while let Ok(n) = s.recv(&mut buf) {
-        out.push(buf[..n].to_vec());
+    while let Ok((n, from)) = s.recv_from(&mut buf) {
+        out.push((buf[..n].to_vec(), from));
     }
     s.set_read_timeout(Some(WAIT)).unwrap();
     out
@@ -83,7 +88,7 @@ fn a_receiver_of_ours_gets_its_lost_packets_again_and_a_stranger_nothing() {
     asker.send_to(&b, to_server).unwrap();
     let mut buf = [0u8; 2048];
     let (n, from) = asker.recv_from(&mut buf).expect("a WELCOME");
-    assert_eq!(from.ip(), to_server.ip());
+    assert_eq!(from, to_server, "the answer comes from the resend port");
     match wire::parse(&buf[..n]) {
         Ok(Datagram::Welcome(w)) => {
             assert_eq!((w.flow_port, w.status), (flow_port, Status::Granted));
@@ -120,15 +125,16 @@ fn a_receiver_of_ours_gets_its_lost_packets_again_and_a_stranger_nothing() {
 
     // Our receiver's: the three packets, byte for byte, to it only.
     asker.send_to(&b, to_server).unwrap();
-    let got = read_all(&asker);
+    let got = read_all_from(&asker);
     let resent: Vec<&[u8]> = got
         .iter()
-        .map(|d| match wire::parse(d) {
+        .map(|(d, from)| match wire::parse(d) {
             Ok(Datagram::Resend {
                 flow_port: p,
                 packet,
             }) => {
                 assert_eq!(p, flow_port);
+                assert_eq!(*from, to_server, "a RESEND comes from the resend port");
                 packet
             }
             other => panic!("not a RESEND: {other:?}"),

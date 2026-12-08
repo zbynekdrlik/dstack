@@ -196,6 +196,7 @@ fn serve(
                     no_flow = d.no_flow,
                     strangers = d.strangers,
                     too_wide = d.too_wide,
+                    held = d.held,
                     nacks = d.nacks,
                     resent = d.resent,
                     unavailable = d.unavailable,

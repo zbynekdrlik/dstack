@@ -144,13 +144,17 @@ fn destination_words_differ_by_address_and_port_and_are_never_0() {
 
 /// A writer rewrites the same entries while a reader reads them: every
 /// read is either the whole packet of the stamp asked for, missing, or
-/// torn; never a mix of two writes.
+/// torn; never a mix of two writes. The reader starts once the writer has
+/// written (a thread can start late) and reads until it has 200 whole
+/// reads or 10 s passed.
 #[test]
 fn a_read_never_mixes_two_writes() {
+    use std::sync::atomic::AtomicU64;
     let h = Arc::new(leased());
     let stop = Arc::new(AtomicBool::new(false));
+    let writes = Arc::new(AtomicU64::new(0));
     let writer = {
-        let (h, stop) = (Arc::clone(&h), Arc::clone(&stop));
+        let (h, stop, writes) = (Arc::clone(&h), Arc::clone(&stop), Arc::clone(&writes));
         std::thread::spawn(move || {
             let kept = h.kept(0).unwrap();
             let mut i = 0u64;
@@ -159,13 +163,21 @@ fn a_read_never_mixes_two_writes() {
                 let s = (i % 2) * HISTORY as u64 * u64::from(FPP);
                 kept.keep(s, FPP, dest(1), &vec![(i % 2) as u8 + 1; 800]);
                 i += 1;
+                writes.fetch_add(1, Ordering::Relaxed);
             }
         })
     };
+    let start = std::time::Instant::now();
+    let deadline = std::time::Duration::from_secs(10);
+    while writes.load(Ordering::Relaxed) == 0 {
+        assert!(start.elapsed() < deadline, "the writer never wrote");
+        std::thread::yield_now();
+    }
     let kept = h.kept(0).unwrap();
     let mut out = [0u8; MAX_RESENT_PACKET];
     let mut whole = 0;
-    for k in 0..200_000u64 {
+    let mut k = 0u64;
+    while whole < 200 && start.elapsed() < deadline {
         let s = (k % 2) * HISTORY as u64 * u64::from(FPP);
         if let Found::Kept(len) = kept.find(s, FPP, dest(1), &mut out) {
             assert_eq!(len, 800);
@@ -173,10 +185,11 @@ fn a_read_never_mixes_two_writes() {
             assert!(out[..len].iter().all(|&b| b == want), "a mixed read");
             whole += 1;
         }
+        k += 1;
     }
     stop.store(true, Ordering::Relaxed);
     writer.join().unwrap();
-    assert!(whole > 0, "no whole read at all");
+    assert!(whole > 0, "no whole read in 10 s");
 }
 
 #[test]

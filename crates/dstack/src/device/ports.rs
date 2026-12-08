@@ -56,6 +56,30 @@ pub fn resend_port(configured: Option<u16>, arc_port: u16) -> Option<u16> {
     configured.or_else(|| slot_of(arc_port).map(|k| RESEND_PORT_FIRST + k))
 }
 
+/// What is wrong with `port` as the `resend_port` of a device with ARC
+/// port `arc_port` (dstack #524), `None` when nothing is: under 1024,
+/// inside the flow range, or another slot's resend port (its own slot's
+/// is the default anyway). A clash with a configured flow base or another
+/// program fails at the bind, a WARN.
+pub fn resend_port_problem(port: u16, arc_port: u16) -> Option<String> {
+    if port < 1024 {
+        return Some("resend_port: 1024 to 65535".to_string());
+    }
+    if (FLOW_PORT_FIRST..=FLOW_PORT_LAST).contains(&port) {
+        return Some(format!(
+            "resend_port: outside the dstack flow range {FLOW_PORT_FIRST}-{FLOW_PORT_LAST}"
+        ));
+    }
+    let own = resend_port(None, arc_port);
+    if (RESEND_PORT_FIRST..=RESEND_PORT_LAST).contains(&port) && Some(port) != own {
+        return Some(format!(
+            "resend_port: {port} is another device slot's resend port \
+             ({RESEND_PORT_FIRST}-{RESEND_PORT_LAST}, one a slot)"
+        ));
+    }
+    None
+}
+
 /// The port a device's resend server reads on (dstack #524), or why it
 /// serves none: `serve` off (`resend_serve = false`), left out on the
 /// `low_latency` profile (a sender there serves only once proved and set

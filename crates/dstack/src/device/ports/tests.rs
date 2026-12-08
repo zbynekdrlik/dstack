@@ -188,3 +188,56 @@ fn a_device_serves_resends_on_its_port_unless_off_or_without_one() {
         Err("the ARC port is no device slot's and no resend_port is set")
     );
 }
+
+#[test]
+fn a_configured_resend_port_stays_clear_of_the_flow_range_and_other_slots() {
+    let slot1 = crate::arc::PORT + 1;
+    for (port, arc, problem) in [
+        (1023, slot1, Some("resend_port: 1024 to 65535".to_string())),
+        (1024, slot1, None),
+        (29_799, slot1, None),
+        (
+            29_800,
+            slot1,
+            Some("resend_port: outside the dstack flow range 29800-31847".to_string()),
+        ),
+        (
+            31_847,
+            slot1,
+            Some("resend_port: outside the dstack flow range 29800-31847".to_string()),
+        ),
+        // Its own slot's port, at the range's edges for slots 0 and 31.
+        (31_849, slot1, None),
+        (31_848, crate::arc::PORT, None),
+        (31_879, crate::arc::PORT + 31, None),
+        (
+            31_848,
+            slot1,
+            Some(
+                "resend_port: 31848 is another device slot's resend port (31848-31879, one a slot)"
+                    .to_string(),
+            ),
+        ),
+        (
+            31_879,
+            slot1,
+            Some(
+                "resend_port: 31879 is another device slot's resend port (31848-31879, one a slot)"
+                    .to_string(),
+            ),
+        ),
+        // A device outside every slot: no resend port of its own there.
+        (
+            31_850,
+            9_999,
+            Some(
+                "resend_port: 31850 is another device slot's resend port (31848-31879, one a slot)"
+                    .to_string(),
+            ),
+        ),
+        (31_880, 9_999, None),
+        (65_535, slot1, None),
+    ] {
+        assert_eq!(resend_port_problem(port, arc), problem, "{port} {arc}");
+    }
+}

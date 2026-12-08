@@ -285,7 +285,7 @@ fn only_the_lease_s_asker_renews_it() {
     ));
     assert_eq!(rig.ended, [(2, flow_dest(), Ended::Expired)]);
     let c = rig.counts();
-    assert_eq!((c.granted, c.refused, c.ended), (2, 1, 1));
+    assert_eq!((c.granted, c.held, c.refused, c.ended), (2, 1, 0, 1));
 }
 
 #[test]
@@ -703,6 +703,7 @@ fn the_minute_s_counts_are_the_rises() {
         no_flow: 3,
         strangers: 12,
         too_wide: 13,
+        held: 14,
         nacks: 4,
         resent: 15,
         unavailable: 6,
@@ -720,6 +721,7 @@ fn the_minute_s_counts_are_the_rises() {
             no_flow: 3,
             strangers: 12,
             too_wide: 13,
+            held: 14,
             nacks: 4,
             resent: 5,
             unavailable: 6,
@@ -735,7 +737,7 @@ fn the_minute_s_counts_are_the_rises() {
     // A count lower than before (never in a run) reads 0, never a wrap.
     assert!(before.since(&now).is_zero());
     // Every field alone makes it non-zero.
-    for f in 0..13 {
+    for f in 0..14 {
         let mut c = ResendCounts::default();
         let field = [
             &mut c.hellos,
@@ -744,6 +746,7 @@ fn the_minute_s_counts_are_the_rises() {
             &mut c.no_flow,
             &mut c.strangers,
             &mut c.too_wide,
+            &mut c.held,
             &mut c.nacks,
             &mut c.resent,
             &mut c.unavailable,
@@ -778,6 +781,7 @@ fn the_counts_read_every_stat() {
         &s.no_flow,
         &s.strangers,
         &s.too_wide,
+        &s.held,
         &s.nacks,
         &s.resent,
         &s.unavailable,
@@ -798,13 +802,14 @@ fn the_counts_read_every_stat() {
             no_flow: 4,
             strangers: 5,
             too_wide: 6,
-            nacks: 7,
-            resent: 8,
-            unavailable: 9,
-            capped: 10,
-            refused: 11,
-            malformed: 12,
-            send_errors: 13,
+            held: 7,
+            nacks: 8,
+            resent: 9,
+            unavailable: 10,
+            capped: 11,
+            refused: 12,
+            malformed: 13,
+            send_errors: 14,
         }
     );
 }

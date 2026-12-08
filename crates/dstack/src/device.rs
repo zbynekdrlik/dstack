@@ -512,16 +512,11 @@ impl DeviceConfig {
         if !(1..=crate::media::rx::MAX_FLOWS).contains(&self.flow_slots) {
             out.push(format!("flow_slots: 1 to {}", crate::media::rx::MAX_FLOWS));
         }
-        if let Some(p) = self.resend_port {
-            if p < 1024 {
-                out.push("resend_port: 1024 to 65535".to_string());
-            } else if (ports::FLOW_PORT_FIRST..=ports::FLOW_PORT_LAST).contains(&p) {
-                out.push(format!(
-                    "resend_port: outside the dstack flow range {}-{}",
-                    ports::FLOW_PORT_FIRST,
-                    ports::FLOW_PORT_LAST
-                ));
-            }
+        if let Some(problem) = self
+            .resend_port
+            .and_then(|p| ports::resend_port_problem(p, self.arc_port))
+        {
+            out.push(problem);
         }
         let mut seen = Vec::new();
         for d in &self.subscribe {
