@@ -34,6 +34,14 @@ pub fn list_text(outputs: &[Output]) -> Result<String, String> {
         .join("\n"))
 }
 
+/// Whether a listed output is the system's default, by its endpoint id
+/// (`id`) against the default's (`default`): both read and equal. Two
+/// unreadable ids are no default (dstack #543: compared as devices, cpal
+/// 0.18's WASAPI default never matched a listed output).
+pub fn is_default(id: Option<&str>, default: Option<&str>) -> bool {
+    matches!((id, default), (Some(a), Some(b)) if a == b)
+}
+
 /// The output to play on: the first whose name holds `wanted` (any case),
 /// else (no `wanted`) the default one. An error names what is missing.
 pub fn pick(outputs: &[Output], wanted: Option<&str>) -> Result<usize, String> {
@@ -73,24 +81,57 @@ pub enum Fallback {
 /// dsend never captures the PC's real speakers while its own output exists.
 pub const DSEND: Fallback = Fallback::Prefer("dsend");
 
-/// The output [`Fallback`] gives, and how a note names it.
-fn fall_back(outputs: &[Output], fallback: Fallback) -> Result<(usize, String), String> {
+/// Which output [`fall_back`] took.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Took {
+    /// The first whose name holds [`Fallback::Prefer`]'s text.
+    Holding(String),
+    /// The system's default.
+    Default,
+    /// The first listed: no output is marked as the default (#543: on
+    /// Windows cpal 0.18 marked none, and the start exited).
+    First,
+}
+
+impl Took {
+    /// How a note names it.
+    fn text(&self) -> String {
+        match self {
+            Took::Holding(part) => format!("the output holding {part:?}"),
+            Took::Default => "the default".to_string(),
+            Took::First => {
+                "the first listed (no output is marked as the system's default)".to_string()
+            }
+        }
+    }
+}
+
+/// The output [`Fallback`] gives, and which it took: the default, else
+/// (none marked) the first listed. An error only when nothing is listed.
+fn fall_back(outputs: &[Output], fallback: Fallback) -> Result<(usize, Took), String> {
+    if outputs.is_empty() {
+        return Err(NONE.to_string());
+    }
     if let Fallback::Prefer(part) = fallback {
         let part = part.to_lowercase();
         if let Some(i) = outputs
             .iter()
             .position(|o| o.name.to_lowercase().contains(&part))
         {
-            return Ok((i, format!("the output holding {part:?}")));
+            return Ok((i, Took::Holding(part)));
         }
     }
-    pick(outputs, None).map(|i| (i, "the default".to_string()))
+    Ok(match outputs.iter().position(|o| o.default) {
+        Some(i) => (i, Took::Default),
+        None => (0, Took::First),
+    })
 }
 
 /// The output to play on at the start: `--output` (`wanted`) first, then
 /// the one the tray's menu saved (`saved`, by its exact name), then the
 /// binary's [`Fallback`]. A saved output that is gone falls back to the
-/// same, with the note to log as the second value.
+/// same, and a fallback with no default output marked takes the first
+/// listed; both with the note to log (WARN) as the second value.
 pub fn choose(
     outputs: &[Output],
     wanted: Option<&str>,
@@ -101,13 +142,22 @@ pub fn choose(
         return pick(outputs, wanted).map(|i| (i, None));
     }
     let Some(name) = saved else {
-        return fall_back(outputs, fallback).map(|(i, _)| (i, None));
+        return fall_back(outputs, fallback).map(|(i, took)| {
+            let note = (took == Took::First).then(|| {
+                format!(
+                    "no output is marked as the system's default: taking the first listed, {:?}",
+                    outputs[i].name
+                )
+            });
+            (i, note)
+        });
     };
     match outputs.iter().position(|o| o.name == name) {
         Some(i) => Ok((i, None)),
-        None => fall_back(outputs, fallback).map(|(i, which)| {
+        None => fall_back(outputs, fallback).map(|(i, took)| {
             let note = format!(
-                "the saved output {name:?} is not there: playing on {which}, {:?}",
+                "the saved output {name:?} is not there: playing on {}, {:?}",
+                took.text(),
                 outputs[i].name
             );
             (i, Some(note))
@@ -239,6 +289,18 @@ mod tests {
             choose(&[], None, None, Fallback::Default),
             Err(NONE.to_string())
         );
+    }
+
+    #[test]
+    fn the_default_is_the_output_whose_id_is_the_default_s() {
+        let id = "wasapi:{0.0.0.00000000}.{a}";
+        assert!(is_default(Some(id), Some(id)));
+        assert!(!is_default(Some(id), Some("wasapi:{0.0.0.00000000}.{b}")));
+        // An id that cannot be read is never the default, on either side,
+        // nor are two unread ones.
+        assert!(!is_default(None, Some(id)));
+        assert!(!is_default(Some(id), None));
+        assert!(!is_default(None, None));
     }
 
     #[test]

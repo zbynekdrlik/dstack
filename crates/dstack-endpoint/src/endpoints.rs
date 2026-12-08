@@ -13,7 +13,13 @@ use crate::outputs::Output;
 /// An error when the audio system cannot list them.
 pub fn outputs() -> Result<(Vec<cpal::Device>, Vec<Output>), String> {
     let host = cpal::default_host();
-    let default = host.default_output_device();
+    // The default by its endpoint id, never `Device == Device`: cpal
+    // 0.18.2's WASAPI default device is a handle that follows the default
+    // (`DeviceHandle::DefaultOutput`), equal to no listed device, so no
+    // output was ever marked default on Windows (dstack #543). Its `id()`
+    // resolves the current default endpoint's id.
+    let id_of = |d: &cpal::Device| d.id().ok().map(|id| id.to_string());
+    let default = host.default_output_device().as_ref().and_then(id_of);
     let devices: Vec<cpal::Device> = host
         .output_devices()
         .map_err(|e| {
@@ -29,7 +35,7 @@ pub fn outputs() -> Result<(Vec<cpal::Device>, Vec<Output>), String> {
             name: d
                 .description()
                 .map_or_else(|e| format!("<unnamed: {e}>"), |n| n.name().to_string()),
-            default: default.as_ref() == Some(d),
+            default: crate::outputs::is_default(id_of(d).as_deref(), default.as_deref()),
             config: d.default_output_config().map_or_else(
                 |e| format!("no default config: {e}"),
                 |c| {
