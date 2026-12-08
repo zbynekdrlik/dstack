@@ -60,8 +60,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SPI_GETNONCLIENTMETRICS, SW_HIDE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW,
     SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, WA_INACTIVE, WM_ACTIVATE,
     WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_MOUSEWHEEL, WM_SETFONT, WM_VSCROLL, WNDCLASSW,
-    WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
-    WS_VSCROLL,
+    WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_EX_COMPOSITED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP, WS_VISIBLE, WS_VSCROLL,
 };
 
 /// The window's class.
@@ -268,7 +268,10 @@ pub fn toggle(
         st.pos = 0;
         st.hidden_at = None;
         st.devices = devices.to_vec();
-        build::update(st, content);
+        // Placed at the new anchor even when nothing changed.
+        if !build::update(st, content) {
+            layout::layout(st);
+        }
     });
     if let Some(h) = hwnd() {
         bring_up(h);
@@ -330,7 +333,8 @@ pub fn feed(content: Content, devices: &[Local]) {
             return;
         }
         st.devices = devices.to_vec();
-        build::update(st, content);
+        // Laid out only when something changed (dstack #565).
+        let _laid_out = build::update(st, content);
     });
 }
 
@@ -436,7 +440,9 @@ fn create(anchor: Rect) -> Result<(), String> {
     // SAFETY: the class registered above; hidden until placed.
     let h = unsafe {
         CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            // Double-buffered with its children (dstack #565): a text set,
+            // a rebuild or a scroll is drawn with no erase flash.
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_COMPOSITED,
             class.as_ptr(),
             title.as_ptr(),
             WS_POPUP | WS_BORDER | WS_VSCROLL | WS_CLIPCHILDREN,
