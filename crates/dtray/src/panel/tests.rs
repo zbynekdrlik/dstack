@@ -459,6 +459,13 @@ fn a_far_sender_s_row_picks_through_its_file() {
             colour: Colour::Green,
             output: picker.clone(),
             pick: Some(PathBuf::from("/s/nb-dsend.far.pick")),
+            rename: Some(crate::panel::rename::RenameRow {
+                sender: "nb-dsend".into(),
+                request: PathBuf::from("/s/nb-dsend.far.rename"),
+                dante_name: None,
+                plan: None,
+                rename: None,
+            }),
         },
         crate::far::Shown {
             line: "old-dsend: far sender stopped (9 s ago)".into(),
@@ -466,6 +473,7 @@ fn a_far_sender_s_row_picks_through_its_file() {
             colour: Colour::Red,
             output: None,
             pick: None,
+            rename: None,
         },
     ];
     let view = Tracker::default().update_all(&readings, &["gone".to_string()], &far);
@@ -485,6 +493,13 @@ fn a_far_sender_s_row_picks_through_its_file() {
         Some(("Plays on: Speakers (dsend)", Some(1)))
     );
     assert_eq!(rows[2].pick, Some(PathBuf::from("/s/nb-dsend.far.pick")));
+    // dstack #565: the far row's rename part, the stopped one none.
+    assert_eq!(
+        rows[2].rename.as_ref().map(|r| r.request.clone()),
+        Some(PathBuf::from("/s/nb-dsend.far.rename"))
+    );
+    assert_eq!(rows[3].rename, None);
+    assert_eq!(rows[0].rename, None, "a device's row");
     assert_eq!(rows[3].name, "old-dsend");
     assert_eq!((&rows[3].output, &rows[3].pick), (&None, &None));
     // The picker's shape: the far row's outputs too.

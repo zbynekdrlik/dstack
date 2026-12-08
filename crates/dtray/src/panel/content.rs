@@ -250,6 +250,8 @@ pub struct RowShape {
     /// The Latency picker's labels (empty: "not known").
     pub latency: Option<Vec<String>>,
     pub settings: bool,
+    /// The far row's "Rename…" button (dstack #543).
+    pub rename: bool,
 }
 
 /// What the panel's controls are built from; the panel builds them again
@@ -276,6 +278,7 @@ pub fn content_shape(c: &Content) -> ContentShape {
                     .as_ref()
                     .map(|l| l.choices.iter().map(|c| c.label.clone()).collect()),
                 settings: r.settings,
+                rename: r.rename.is_some(),
             })
             .collect(),
         switches: c.switches.iter().map(|s| s.sources.clone()).collect(),

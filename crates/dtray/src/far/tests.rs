@@ -55,6 +55,24 @@ fn the_fixture_reads_as_a_sender() {
             unix_ms: WRITTEN,
             dante_name: Some("nb-dsend-bridge".into()),
             output: Some(picker()),
+            rename_plan: Some(Step {
+                id: 7,
+                asked: "nb-choir".into(),
+                reroute: false,
+                state: rename::StepState::Done,
+                name: Some("nb-dsend-bridge".into()),
+                names: vec!["choir-speakers".into()],
+                reason: None,
+            }),
+            rename: Some(Step {
+                id: 7,
+                asked: "nb-choir".into(),
+                reroute: true,
+                state: rename::StepState::Done,
+                name: Some("nb-choir".into()),
+                names: vec!["choir-speakers".into()],
+                reason: None,
+            }),
         }
     );
 }
@@ -119,6 +137,31 @@ fn a_far_sender_s_volume_reaches_its_picker() {
         )
     );
     assert_eq!(with("null"), None);
+}
+
+/// dstack #565: a running sender's rename part names its request file
+/// (dsend's `far::rename_path` of the same state file:
+/// `nb-dsend.far.rename`); a stopped one has none.
+#[test]
+fn a_running_sender_renames_through_its_file() {
+    assert_eq!(
+        rename_for(Path::new("/s/dstack/dsend/nb-dsend.far.json")),
+        PathBuf::from("/s/dstack/dsend/nb-dsend.far.rename")
+    );
+    let s = fixture();
+    let status = Path::new("/s/nb-dsend.far.json");
+    assert_eq!(
+        rename_row(&s, WRITTEN, status),
+        Some(RenameRow {
+            sender: "nb-dsend".into(),
+            request: PathBuf::from("/s/nb-dsend.far.rename"),
+            dante_name: Some("nb-dsend-bridge".into()),
+            plan: s.rename_plan.clone(),
+            rename: s.rename.clone(),
+        })
+    );
+    assert!(rename_row(&s, WRITTEN + STALE_MS, status).is_some());
+    assert_eq!(rename_row(&s, WRITTEN + STALE_MS + 1, status), None);
 }
 
 #[test]
@@ -226,6 +269,7 @@ fn a_status_older_than_5_s_is_a_stopped_sender_in_red() {
             colour: Colour::Red,
             output: None,
             pick: None,
+            rename: None,
         }
     );
 }
@@ -248,6 +292,8 @@ fn what_is_no_far_status_does_not_parse() {
             unix_ms: 7,
             dante_name: None,
             output: None,
+            rename_plan: None,
+            rename: None,
         }
     );
     let named = parse(r#"{"name": "a", "unix_ms": 7, "dante_name": "b"}"#).unwrap();
@@ -295,6 +341,17 @@ fn the_folder_s_status_files_are_read_in_name_order() {
     assert_eq!(all[1].output, Some(picker()));
     assert_eq!((&all[0].pick, &all[0].output), (&None, &None));
     assert_eq!((&all[2].pick, &all[2].output), (&None, &None));
+    // dstack #565: the running one renames through its own file; the
+    // stopped and the unreadable one offer no rename.
+    let r = all[1]
+        .rename
+        .as_ref()
+        .expect("the running sender's rename part");
+    assert_eq!(r.request, dir.path().join("b-dsend.far.rename"));
+    assert_eq!(r.sender, "nb-dsend");
+    assert_eq!(r.dante_name.as_deref(), Some("nb-dsend-bridge"));
+    assert_eq!(r.plan.as_ref().map(|p| p.id), Some(7));
+    assert_eq!((&all[0].rename, &all[2].rename), (&None, &None));
     // No folder: no sender.
     assert!(read(&dir.path().join("none"), WRITTEN).is_empty());
 }
@@ -309,6 +366,7 @@ fn an_unreadable_file_is_named_without_its_suffix() {
             colour: Colour::Red,
             output: None,
             pick: None,
+            rename: None,
         }
     );
     assert_eq!(

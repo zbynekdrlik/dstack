@@ -168,6 +168,7 @@ fn a_far_row_has_no_latency_picker() {
         colour: Colour::Green,
         output: None,
         pick: None,
+        rename: None,
     }];
     let view = Tracker::default().update_all(&[], &[], &far);
     let switches = Ok(Vec::new());
@@ -393,18 +394,21 @@ fn the_shape_follows_the_pickers_and_buttons() {
                 output: Some(vec!["Speakers".into(), "Headphones".into()]),
                 latency: Some(vec!["1 ms".into(), "2 ms".into(), "5 ms".into()]),
                 settings: false,
+                rename: false,
             },
             RowShape {
                 name: "NB-dasio".into(),
                 output: None,
                 latency: Some(Vec::new()),
                 settings: true,
+                rename: false,
             },
             RowShape {
                 name: "Stopped one".into(),
                 output: None,
                 latency: None,
                 settings: false,
+                rename: false,
             },
         ]
     );

@@ -26,6 +26,7 @@ use serde_json::Value;
 use tracing::warn;
 
 use crate::model::{self, AppState, Colour};
+use crate::panel::rename::{self, RenameRow, Step};
 use crate::panel::{self, OutputRow};
 
 /// dsend's folder under the user's state folder (`dstack/dsend`).
@@ -86,6 +87,10 @@ pub struct Sender {
     /// Its output picker: what it captures and the outputs it offers
     /// (`outputs`, `output`; none before it lists them, dstack #543).
     pub output: Option<OutputRow>,
+    /// dsend's last rename plan and rename (`rename_plan`, `rename`;
+    /// dstack #543, none before the first or from an older dsend).
+    pub rename_plan: Option<Step>,
+    pub rename: Option<Step>,
 }
 
 /// The status of a file's `text`; `None` when it is no JSON object or has
@@ -113,6 +118,8 @@ pub fn parse(text: &str) -> Option<Sender> {
             .map(model::app_flat)
             .filter(|n| !n.trim().is_empty()),
         output: obj.get("picker").and_then(|p| picker(p, &v)),
+        rename_plan: rename::step_of(obj.get("rename_plan"), "planned"),
+        rename: rename::step_of(obj.get("rename"), "renamed"),
     })
 }
 
@@ -139,6 +146,8 @@ pub struct Shown {
     /// Where a pick goes ([`pick_for`] of its status file; set by
     /// [`read`]).
     pub pick: Option<PathBuf>,
+    /// A running sender's rename part ([`rename_row`]; set by [`read`]).
+    pub rename: Option<RenameRow>,
 }
 
 /// Whether a status written at `unix_ms` is a stopped sender's at
@@ -162,6 +171,7 @@ pub fn shown(s: &Sender, now_ms: u64) -> Shown {
             colour: Colour::Red,
             output: None,
             pick: None,
+            rename: None,
         };
     }
     let colour = match s.state {
@@ -188,7 +198,25 @@ pub fn shown(s: &Sender, now_ms: u64) -> Shown {
         colour,
         output: s.output.clone(),
         pick: None,
+        rename: None,
     }
+}
+
+/// The rename part of sender `s` whose status file is `status`, at
+/// `now_ms`: its request file ([`rename_for`]), the bridge's Dante name
+/// and dsend's last plan and rename; none for a stopped sender (nothing
+/// would take a request).
+pub fn rename_row(s: &Sender, now_ms: u64, status: &Path) -> Option<RenameRow> {
+    let _ = (s, now_ms, status);
+    None
+}
+
+/// The rename file beside the status file `status` (its [`SUFFIX`] made
+/// [`rename::RENAME_SUFFIX`]; dsend's `far::rename_path` of the same state
+/// file).
+pub fn rename_for(status: &Path) -> PathBuf {
+    let _ = status;
+    PathBuf::new()
 }
 
 /// The line of a status file that cannot be read, named by `file` (its
@@ -202,6 +230,7 @@ pub fn unreadable(file: &str, why: &str) -> Shown {
         colour: Colour::Red,
         output: None,
         pick: None,
+        rename: None,
     }
 }
 
@@ -262,8 +291,10 @@ pub fn read(dir: &Path, now_ms: u64) -> Vec<Shown> {
                 || unreadable(name, "not a far status"),
                 |s| {
                     let mut seen = shown(&s, now_ms);
-                    // A running sender's picker writes beside its status.
+                    // A running sender's picker writes beside its status,
+                    // and so does its rename dialog.
                     seen.pick = seen.output.is_some().then(|| pick_for(path));
+                    seen.rename = rename_row(&s, now_ms, path);
                     seen
                 },
             ),

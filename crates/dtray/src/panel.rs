@@ -156,9 +156,10 @@ pub struct Row {
     /// The row is a dasio instance's device: it carries the "dasio
     /// settings…" button (dstack #565, [`content`]).
     pub settings: bool,
-    // The far row's rename dialog (dstack #543, shape v3, dcontroller#217)
-    // takes its place here once that lane's wire (dsend's rename request)
-    // is on dev: a field naming the request file, as `pick` does.
+    /// A running far dsend's rename part (dstack #543 shape v3, the
+    /// dialog in the far row's place, dstack #565): its request file and
+    /// what dsend shows of its last plan and rename ([`rename::RenameRow`]).
+    pub rename: Option<rename::RenameRow>,
 }
 
 /// An app's output part of its row.
@@ -208,9 +209,11 @@ pub fn rows(readings: &[Reading], view: &View, far: &[far::Shown]) -> Vec<Row> {
             .strip_prefix(&format!("{name}: "))
             .unwrap_or(line)
             .to_string();
-        let (output, pick) = match i.checked_sub(far_from).and_then(|k| far.get(k)) {
-            Some(f) if readings.get(i).is_none() => (f.output.clone(), f.pick.clone()),
-            _ => (output, None),
+        let (output, pick, rename) = match i.checked_sub(far_from).and_then(|k| far.get(k)) {
+            Some(f) if readings.get(i).is_none() => {
+                (f.output.clone(), f.pick.clone(), f.rename.clone())
+            }
+            _ => (output, None, None),
         };
         out.push(Row {
             name,
@@ -220,6 +223,7 @@ pub fn rows(readings: &[Reading], view: &View, far: &[far::Shown]) -> Vec<Row> {
             pick,
             latency: None,
             settings: false,
+            rename,
         });
     }
     out
@@ -374,6 +378,7 @@ pub fn volume_text(volume: Option<&Value>) -> Option<String> {
 }
 
 mod content;
+pub mod rename;
 
 pub use content::{
     Button, Command, Content, ContentShape, Input, LatencyRow, QUIT_NOTE, RowShape, SignIn,
