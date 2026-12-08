@@ -38,7 +38,9 @@ import sys
 # Mutants a shard runs: two at once (`--jobs 2`), so 7 a slot. At the
 # measured ~93 s a mutant a slot before #568 (PR #566's run 48109081592,
 # every test target built per mutant) that is about 13.5 minutes with the
-# setup and the first cold build; every mutant a 60 s timeout, about 16.
+# setup and the first cold build (~190 s); every mutant a 60 s timeout on a
+# 56 s build, about 16. With #568's smaller build (~28 s, half the old one
+# measured on dev1) about 11.
 PER_SHARD = 14
 # GitHub's limit on a matrix's jobs.
 MAX_SHARDS = 256
@@ -141,12 +143,9 @@ def main(argv=None):
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--mutants", help="cargo mutants --list --json output")
     src.add_argument("--packages", nargs="+", help="plan for all of these packages")
-    ap.add_argument("--per-shard", type=int, default=PER_SHARD)
     ap.add_argument("--args", action="store_true",
                     help="print only the cargo-mutants args")
     a = ap.parse_args(argv)
-    if a.per_shard < 1:
-        ap.error("--per-shard must be at least 1")
     with open(a.metadata) as f:
         metadata = json.load(f)
     mutants = None
@@ -157,8 +156,7 @@ def main(argv=None):
         # filter" on stderr) for a diff whose every file is excluded.
         mutants = json.loads(text) if text.strip() else []
     try:
-        out = plan(metadata, mutants=mutants, packages=a.packages,
-                   per_shard=a.per_shard)
+        out = plan(metadata, mutants=mutants, packages=a.packages)
     except PlanError as e:
         print("mutation plan: %s" % e, file=sys.stderr)
         return 1

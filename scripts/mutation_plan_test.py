@@ -64,6 +64,23 @@ class Dependents(unittest.TestCase):
         self.assertEqual(sorted(mp.dependents(self.ws, ["dtray"])), ["dlisten", "dtray"])
         self.assertEqual(sorted(mp.dependents(self.ws, ["dsend"])), ["dsend"])
 
+    def test_a_crate_listed_before_the_one_it_depends_on_is_found(self):
+        # cargo metadata lists members by name, not in dependency order: one
+        # pass over the list would miss c (it comes before b).
+        ws = mp.workspace(metadata([package("c", deps=["b"]), package("b", deps=["a"]),
+                                    package("a")]))
+        self.assertEqual(sorted(mp.dependents(ws, ["a"])), ["a", "b", "c"])
+
+    def test_the_real_order_finds_dlisten_through_dtray(self):
+        # The workspace's own metadata order (0.6.271): dlisten links
+        # dstack-asio only through dtray, listed after it.
+        order = ["dlink", "dstack", "dstack-audio-io", "dstack-resample", "dlisten",
+                 "dstack-endpoint", "dtray", "dstack-asio", "dsend", "dstack-far"]
+        by_name = {p["name"]: p for p in PACKAGES}
+        ws = mp.workspace(metadata([by_name[n] for n in order]))
+        self.assertEqual(sorted(mp.dependents(ws, ["dstack-asio"])),
+                         ["dlisten", "dstack-asio", "dtray"])
+
     def test_dependents_are_found_through_another_crate(self):
         # dsend links dstack-resample only through dlink (and dstack-far).
         self.assertIn("dsend", mp.dependents(self.ws, ["dstack-resample"]))
@@ -108,6 +125,17 @@ class Targets(unittest.TestCase):
         test_packages = sorted(mp.dependents(self.ws, ["dstack", "dstack-resample"]))
         self.assertEqual(mp.cargo_targets(self.ws, test_packages),
                          ["--lib", "--test", "hot_path", "--test", "resample_timing"])
+
+    def test_a_bin_of_that_name_is_no_test_target(self):
+        # `--test X` selects an integration test only; a bin or bench named
+        # X would fail cargo (every mutant CAUGHT, #325).
+        packages = [p for p in PACKAGES if p["name"] != "dstack-resample"]
+        resample = package("dstack-resample")
+        resample["targets"].append({"name": "resample_timing", "kind": ["bin"]})
+        resample["targets"].append({"name": "resample_timing", "kind": ["bench"]})
+        ws = mp.workspace(metadata(packages + [resample]))
+        with self.assertRaisesRegex(mp.PlanError, "resample_timing"):
+            mp.cargo_targets(ws, ["dstack"])
 
     def test_a_per_mutant_test_no_package_has_fails_the_plan(self):
         packages = [p for p in PACKAGES if p["name"] != "dstack-resample"]

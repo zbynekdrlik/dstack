@@ -336,8 +336,10 @@ jobs:
 
   mutation:
     # Mutants of the PR's own diff only (.cargo/mutants.toml), sharded by the
-    # plan above (14 a shard, two at once: about 11 minutes, 16 with every
-    # mutant a timeout), at most 20 minutes a shard; a mutant the tests miss
+    # plan above (14 a shard, two at once: about 11 minutes with #568's
+    # smaller build, 13.5 at the old per-mutant cost, 16 with every mutant a
+    # timeout; scripts/mutation_plan.py PER_SHARD), at most 20 minutes a
+    # shard; a mutant the tests miss
     # fails the PR (kill it with an assertion). An overrun is a setup bug:
     # fix the plan or the per-mutant tests, never a longer timeout.
     # .config/nextest.toml also runs the slow tests last.
