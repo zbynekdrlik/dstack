@@ -58,7 +58,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dlink::bridge::player::hard_excess_s;
-use dstack::clock::{PtpClock, SkewedClock, TestClockPpm, app_monotonic_ns};
+use dstack::clock::{PtpClock, SkewedClock, TestClockPpm, WaitMode, app_monotonic_ns};
+use dstack::device::TimingProfile;
 use dstack::stream::{PumpStats, PumpView};
 
 use harness::*;
@@ -200,6 +201,20 @@ fn an_rx_dropout_counts_against_the_restarts_only_at_a_tick_on_time() {
         None
     );
     assert_eq!(rx_twice_late(&[t(just_under, 2), t(LATE_TICK, 1)]), None);
+}
+
+/// The real-time path runs dlink's own timing profile (dstack #567): a
+/// dlink start sets the process's profile from its device config (always
+/// `Normal`), and the pump's priority and wait read it. A path that left
+/// the default ran the low-latency one, on Windows a pump that spins every
+/// wait whole at a raised priority, yielding each turn: a shape no dlink
+/// app runs, and one that held the app's thread about a clock tick on
+/// windows-2025.
+#[test]
+fn the_real_time_path_runs_dlink_s_timing_profile() {
+    let _path = path();
+    assert_eq!(dstack::clock::profile(), TimingProfile::Normal);
+    assert_eq!(dstack::clock::wait_mode(), WaitMode::Timer);
 }
 
 #[cfg(any(target_os = "linux", windows))]
