@@ -4,13 +4,24 @@
 use super::*;
 use crate::resend::wire::{self, Datagram, Status};
 
-/// A port free on loopback now (the OS's pick, released at once).
+/// A loopback port for one test's resend server, never one a port-0 bind
+/// is handed: below every OS's ephemeral range (Linux from 32768, Windows
+/// and macOS from 49152), a band per test process and a port per call,
+/// the first of them free now. The OS's own pick, released at once, was
+/// handed again to a test running beside this one (CI runs 48287448215
+/// and 48334080205, 9.12.2026: `AddrInUse`).
 fn free_port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let band = 21_000 + (std::process::id() % 40) as u16 * 200;
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        assert!(n < 200, "no free test port in {band}..{}", band + 200);
+        let port = band + n;
+        if std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 fn device_with(dir: &Path, serve: bool, port: u16) -> Device {
@@ -167,8 +178,9 @@ async fn a_linked_device_asks_from_its_resend_port_and_an_unlinked_one_makes_not
     let media = media_on(&device, Arc::new(Unready));
     assert!(media.manager.lock().unwrap().resend_from("program-sender"));
     let threads = media.spawn_threads().unwrap();
-    assert!(
-        std::net::UdpSocket::bind(("127.0.0.1", port)).is_err(),
+    assert_eq!(
+        threads.resend.as_ref().map(|r| r.port()),
+        Some(port),
         "the endpoint holds the resend port"
     );
     assert!(threads.stop(&media, THREADS_WAIT).await);
@@ -178,7 +190,7 @@ async fn a_linked_device_asks_from_its_resend_port_and_an_unlinked_one_makes_not
     device.cfg.timing = crate::device::TimingProfile::Normal;
     let media = media_on(&device, Arc::new(Unready));
     let threads = media.spawn_threads().unwrap();
-    std::net::UdpSocket::bind(("127.0.0.1", port)).expect("no endpoint");
+    assert!(threads.resend.is_none(), "no endpoint");
     media.publish(&media.manager.lock().unwrap());
     assert!(media.rx.asking().is_none());
     assert!(threads.stop(&media, THREADS_WAIT).await);
