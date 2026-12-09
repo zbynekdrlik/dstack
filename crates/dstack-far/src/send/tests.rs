@@ -119,6 +119,38 @@ fn a_run_s_stream_id_is_never_zero_and_differs() {
 }
 
 #[test]
+fn ids_a_millisecond_apart_differ_when_both_clocks_step_alike() {
+    // windows-2025, main CI 48410361445: two runs 1 ms apart got one id.
+    // Both of Windows' clocks count in 100 ns steps; when their low bits
+    // agree, XOR-ing them cancels a step both made.
+    let (t, mono) = (
+        1_796_842_800_000_000_000u64 & !0x3f_ffff,
+        123_400_000_000u64 & !0x3f_ffff,
+    );
+    for step in [100u64, 1_000_000, 1_000_100, 2_000_000] {
+        assert_ne!(
+            stream_id_of(t, 4242, mono),
+            stream_id_of(t + step, 4242, mono + step),
+            "a step of {step} ns"
+        );
+    }
+}
+
+#[test]
+fn ids_of_one_process_differ_with_its_count_even_on_frozen_clocks() {
+    let mut seen = std::collections::HashSet::new();
+    for n in 0..10_000 {
+        assert!(seen.insert(stream_id_counted(7, 1, 9, n)), "count {n}");
+    }
+    // Each input moves the id.
+    let base = stream_id_counted(1_000, 2, 3, 4);
+    assert_ne!(base, stream_id_counted(1_001, 2, 3, 4));
+    assert_ne!(base, stream_id_counted(1_000, 5, 3, 4));
+    assert_ne!(base, stream_id_counted(1_000, 2, 6, 4));
+    assert_ne!(stream_id_counted(0, 0, 0, 0), 0);
+}
+
+#[test]
 fn only_the_bridge_s_datagrams_count() {
     let bridge: SocketAddr = "10.0.0.1:5000".parse().unwrap();
     assert!(from_bridge("10.0.0.1:5000".parse().unwrap(), bridge));
@@ -450,4 +482,16 @@ fn a_sender_s_rename_steps_go_to_its_bridge_on_the_wire() {
         Some((11, true))
     );
     assert_eq!(s.stats().send_errors.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_stream_id_is_the_mix_of_its_inputs_exactly() {
+    // Computed apart from the code (splitmix64's finalizer of
+    // t + rotl(mono, 29) + n * 0x9e3779b97f4a7c15, XOR pid << 32, folded),
+    // so a changed operator shows: a pid whose bits meet the time's.
+    assert_eq!(
+        stream_id_counted(0xffff_ffff_0000_0000, 0xffff_ffff, 3, 4),
+        3_182_993_091
+    );
+    assert_eq!(stream_id_counted(1_000, 2, 3, 4), 2_368_093_213);
 }
