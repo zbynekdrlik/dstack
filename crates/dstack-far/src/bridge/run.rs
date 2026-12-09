@@ -22,8 +22,8 @@ use super::{
     BridgeStatus, Options, Release, Shared, Taken, name_due, next_release, player_for, warn_due,
 };
 use crate::rename::{
-    Answer, Ask, Decision, Effects, Job, NOT_RUN, RenameHost, Renames, STEP_FAILED, expired,
-    run_job, taken_of,
+    Answer, Ask, Decision, Effects, HostError, Job, NOT_RUN, RenameHost, Renames, Rerouted,
+    STEP_FAILED, expired, run_job, taken_of,
 };
 use crate::wire::{self, CHANNELS};
 
@@ -340,7 +340,7 @@ impl Effects for Device {
         r
     }
 
-    fn plan(&mut self, old: &str, new: &str) -> Option<Result<Vec<String>, String>> {
+    fn plan(&mut self, old: &str, new: &str) -> Option<Result<Vec<String>, HostError>> {
         self.host.as_ref().map(|h| h.plan(old, new))
     }
 
@@ -349,7 +349,7 @@ impl Effects for Device {
         old: &str,
         new: &str,
         receivers: &[String],
-    ) -> Option<Result<Vec<String>, String>> {
+    ) -> Option<Result<Rerouted, HostError>> {
         self.host.as_ref().map(|h| h.reroute(old, new, receivers))
     }
 

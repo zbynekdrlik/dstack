@@ -411,11 +411,19 @@ fn the_rename_thread_s_answers() {
             reason: Some(NO_HOST.into()),
         }
     );
-    assert_eq!(
-        p(None, Some(Err("refused".into()))).reason,
-        Some(format!("{HOST_DOWN}: refused"))
+    // dstack #577: down and refused are said apart; a rename stays open.
+    let down = p(None, Some(Err(HostError::Down("timed out".into()))));
+    assert_eq!(down.reason, Some(format!("{HOST_DOWN}: timed out")));
+    assert!(down.ok);
+    let refused = p(
+        None,
+        Some(Err(HostError::Refused("a name two boxes answer to".into()))),
     );
-    assert!(p(None, Some(Err("refused".into()))).ok);
+    assert_eq!(
+        refused.reason,
+        Some("the host did not plan: a name two boxes answer to".into())
+    );
+    assert!(refused.ok);
     assert_eq!(
         p(None, Some(Ok(rx(&["rx-a"])))),
         PlanResult {
@@ -449,22 +457,55 @@ fn the_rename_thread_s_answers() {
         }
     );
     assert_eq!(made(Some(None)).reason, Some(format!("renamed; {NO_HOST}")));
-    let down = made(Some(Some(Err("gone".into()))));
+    let down = made(Some(Some(Err(HostError::Down("gone".into())))));
     assert_eq!(
         (down.ok, down.reason),
         (true, Some(format!("renamed; {HOST_DOWN}: gone")))
     );
-    assert_eq!(made(Some(Some(Ok(rx(&["rx-a"]))))).rerouted, rx(&["rx-a"]));
+    // dstack #577: a refusal is the host's reason, never "unreachable".
+    let refused = made(Some(Some(Err(HostError::Refused(
+        "the receivers changed since the plan".into(),
+    )))));
+    assert_eq!(
+        (refused.ok, refused.rerouted.len(), refused.reason),
+        (
+            true,
+            0,
+            Some("renamed; not re-routed: the receivers changed since the plan".into())
+        )
+    );
+    assert_eq!(
+        made(Some(Some(Ok(Rerouted::all(rx(&["rx-a"])))))),
+        RenameResult {
+            id: 4,
+            ok: true,
+            name: "choir".into(),
+            rerouted: rx(&["rx-a"]),
+            reason: None,
+        }
+    );
+    // A partial re-route: those re-routed and the host's reason.
+    let partial = made(Some(Some(Ok(Rerouted {
+        receivers: rx(&["rx-a"]),
+        reason: Some("rx-b: its subscription failed".into()),
+    }))));
+    assert_eq!(
+        (partial.rerouted, partial.reason),
+        (
+            rx(&["rx-a"]),
+            Some("renamed; rx-b: its subscription failed".into())
+        )
+    );
 }
 
 struct Panics;
 
 impl Host for Panics {
-    fn plan(&self, _: &str, _: &str) -> Result<Vec<String>, String> {
+    fn plan(&self, _: &str, _: &str) -> Result<Vec<String>, HostError> {
         panic!("the host broke")
     }
-    fn reroute(&self, _: &str, _: &str, _: &[String]) -> Result<Vec<String>, String> {
-        Err("down".into())
+    fn reroute(&self, _: &str, _: &str, _: &[String]) -> Result<Rerouted, HostError> {
+        Err(HostError::Down("down".into()))
     }
 }
 
@@ -473,9 +514,14 @@ fn a_host_that_panics_is_answered_as_an_error() {
     let h = RenameHost::new(Panics);
     assert_eq!(
         h.plan("a", "b"),
-        Err("the host panicked: the host broke".into())
+        Err(HostError::Refused(
+            "the host panicked: the host broke".into()
+        ))
     );
-    assert_eq!(h.reroute("a", "b", &[]), Err("down".into()));
+    assert_eq!(
+        h.reroute("a", "b", &[]),
+        Err(HostError::Down("down".into()))
+    );
     assert_eq!(format!("{h:?}"), "RenameHost");
 }
 
@@ -587,7 +633,10 @@ fn a_host_list_that_does_not_fit_the_wire_is_never_re_routed() {
         plan_answer(&req, "nb-bridge", None, Some(Ok(list(max)))).receivers,
         list(max)
     );
-    let made = renamed(&rename_req(2, "choir", true), Some(Some(Ok(list(max + 1)))));
+    let made = renamed(
+        &rename_req(2, "choir", true),
+        Some(Some(Ok(Rerouted::all(list(max + 1))))),
+    );
     assert!(made.ok && made.rerouted.is_empty());
     assert!(
         made.reason
@@ -611,7 +660,7 @@ fn a_name_is_free_only_when_its_query_went_out_and_nothing_answered() {
 struct Fake {
     taken: Option<Result<bool, String>>,
     arc: Option<Result<(), String>>,
-    host: Option<Result<Vec<String>, String>>,
+    host: Option<Result<Vec<String>, HostError>>,
     stopped: bool,
     /// The bridge stops as the rename is made.
     stop_after_rename: bool,
@@ -628,7 +677,7 @@ impl Effects for Fake {
         self.stopped |= self.stop_after_rename;
         self.arc.clone().unwrap_or(Ok(()))
     }
-    fn plan(&mut self, old: &str, new: &str) -> Option<Result<Vec<String>, String>> {
+    fn plan(&mut self, old: &str, new: &str) -> Option<Result<Vec<String>, HostError>> {
         self.calls.push(format!("plan {old} {new}"));
         self.host.clone()
     }
@@ -637,10 +686,10 @@ impl Effects for Fake {
         old: &str,
         new: &str,
         receivers: &[String],
-    ) -> Option<Result<Vec<String>, String>> {
+    ) -> Option<Result<Rerouted, HostError>> {
         self.calls
             .push(format!("reroute {old} {new} {}", receivers.join(",")));
-        self.host.clone()
+        self.host.clone().map(|r| r.map(Rerouted::all))
     }
     fn stopped(&self) -> bool {
         self.stopped
@@ -764,7 +813,7 @@ fn a_rename_step_renames_then_re_routes_only_what_it_was_given() {
     );
     // The host down after the rename: renamed, nothing re-routed, why.
     let mut fx = Fake {
-        host: Some(Err("gone".into())),
+        host: Some(Err(HostError::Down("gone".into()))),
         ..Fake::default()
     };
     let a = run_job(&job_rename("choir", Some(&["rx-a"])), "nb-bridge", &mut fx);
@@ -850,6 +899,59 @@ fn a_stop_after_the_rename_re_routes_nothing() {
     assert_eq!(fx.calls, ["taken choir", "rename choir"]);
     assert!(
         matches!(a, Answer::Rename(RenameResult { ok: true, ref rerouted, ref reason, .. })
-        if rerouted.is_empty() && reason.as_deref() == Some(&format!("renamed; {HOST_DOWN}: {STOPPED}") as &str))
+        if rerouted.is_empty() && reason.as_deref() == Some(&format!("renamed; {NOT_REROUTED}: {STOPPED}") as &str))
     );
+}
+
+/// dstack #577: a host that re-routes fewer than asked and gives no reason
+/// is said so; all of them, or a reason of its own, adds nothing.
+#[test]
+fn a_partial_re_route_without_a_reason_is_said() {
+    struct Partial(Option<String>);
+    impl Effects for Partial {
+        fn taken(&mut self, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn rename(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn plan(&mut self, _: &str, _: &str) -> Option<Result<Vec<String>, HostError>> {
+            None
+        }
+        fn reroute(
+            &mut self,
+            _: &str,
+            _: &str,
+            receivers: &[String],
+        ) -> Option<Result<Rerouted, HostError>> {
+            Some(Ok(Rerouted {
+                receivers: receivers[..1].to_vec(),
+                reason: self.0.clone(),
+            }))
+        }
+        fn stopped(&self) -> bool {
+            false
+        }
+    }
+    let job = job_rename("choir", Some(&["rx-a", "rx-b"]));
+    let Answer::Rename(made) = run_job(&job, "nb-bridge", &mut Partial(None)) else {
+        panic!("a rename");
+    };
+    assert_eq!(
+        (made.rerouted, made.reason),
+        (
+            rx(&["rx-a"]),
+            Some("renamed; the host re-routed 1 of 2 receivers and gave no reason".into())
+        )
+    );
+    let Answer::Rename(made) = run_job(&job, "nb-bridge", &mut Partial(Some("rx-b failed".into())))
+    else {
+        panic!("a rename");
+    };
+    assert_eq!(made.reason, Some("renamed; rx-b failed".into()));
+    let one = job_rename("choir", Some(&["rx-a"]));
+    let Answer::Rename(made) = run_job(&one, "nb-bridge", &mut Partial(None)) else {
+        panic!("a rename");
+    };
+    assert_eq!((made.rerouted, made.reason), (rx(&["rx-a"]), None));
 }

@@ -10,8 +10,8 @@
 //!    the network) and asks its HOST ([`Host::plan`]) which receivers a
 //!    rename would re-route. `ok` = the rename can be made; `receivers` =
 //!    the host's list; `reason` = why not (`ok` false), or, with `ok`
-//!    true, why the host could not plan ([`NO_HOST`], [`HOST_DOWN`]): the
-//!    user can then only rename, or cancel.
+//!    true, why the host could not plan ([`NO_HOST`], [`HOST_DOWN`],
+//!    [`HOST_NO_PLAN`]): the user can then only rename, or cancel.
 //! 2. **Rename** ([`RenameRequest`] → [`RenameResult`]): the bridge renames
 //!    ITSELF through its own ARC (0x1001: the state file Dante
 //!    Controller's rename uses, so the name survives restarts and needs no
@@ -102,8 +102,14 @@ pub const STOPPED: &str = "the bridge stopped";
 pub const NOT_RUN: &str = "not run: the bridge's rename thread was held past 20 s";
 /// The bridge has no host to plan or re-route.
 pub const NO_HOST: &str = "the bridge has no host to re-route receivers";
-/// The host could not plan or re-route (unreachable, or its error).
+/// The host could not be reached to plan or re-route ([`HostError::Down`]).
 pub const HOST_DOWN: &str = "the host is unreachable";
+/// The host was reached and did not plan ([`HostError::Refused`]): its
+/// reason follows.
+pub const HOST_NO_PLAN: &str = "the host did not plan";
+/// The host was reached and re-routed none ([`HostError::Refused`]), or
+/// the bridge stopped before it was asked: the reason follows.
+pub const NOT_REROUTED: &str = "not re-routed";
 /// The bridge's rename thread is gone.
 pub const THREAD_GONE: &str = "the bridge's rename thread is gone";
 /// The sender's give-up after [`ASK_TIMEOUT_NS`].
@@ -253,18 +259,53 @@ pub enum Decision {
     Running,
 }
 
+/// Why the host gave no plan or re-route (dstack #577): the user is told
+/// which, never "unreachable" for a host that answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostError {
+    /// The host could not be reached (or did not answer): shown after
+    /// [`HOST_DOWN`].
+    Down(String),
+    /// The host was reached and refused, with its reason (e.g. the
+    /// receivers changed since the plan, or a name two boxes answer to):
+    /// shown after [`HOST_NO_PLAN`] for a plan, [`NOT_REROUTED`] for a
+    /// re-route.
+    Refused(String),
+}
+
+/// A host's re-route ([`Host::reroute`]): the receivers it re-routed, and
+/// why not all of the plan's when fewer came through (dstack #577; carried
+/// in RENAMED's reason after "renamed; ").
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rerouted {
+    pub receivers: Vec<String>,
+    pub reason: Option<String>,
+}
+
+impl Rerouted {
+    /// All of `receivers` re-routed, nothing to say.
+    pub fn all(receivers: Vec<String>) -> Rerouted {
+        Rerouted {
+            receivers,
+            reason: None,
+        }
+    }
+}
+
 /// The bridge's host: plans and re-routes receivers, never renames (the
 /// bridge does). Called on the bridge's rename thread (never the stream's
 /// reader), one call at a time; it may block, under the sender's 20 s.
 pub trait Host: Send + Sync {
-    /// The receivers a rename from `old` to `new` would re-route; an error
-    /// when the host cannot tell (unreachable).
-    fn plan(&self, old: &str, new: &str) -> Result<Vec<String>, String>;
+    /// The receivers a rename from `old` to `new` would re-route; why not
+    /// ([`HostError`]: unreachable, or reached and refused).
+    fn plan(&self, old: &str, new: &str) -> Result<Vec<String>, HostError>;
     /// Re-routes exactly `receivers` from `old` to `new` (the device is
-    /// renamed already): those re-routed, or an error. Only a subscription
-    /// that still points at `old` moves (the user confirmed the plan's
-    /// list; a receiver re-patched since is the user's new choice).
-    fn reroute(&self, old: &str, new: &str, receivers: &[String]) -> Result<Vec<String>, String>;
+    /// renamed already): those re-routed, with a reason when fewer than
+    /// `receivers` ([`Rerouted`]), or why none ([`HostError`]). Only a
+    /// subscription that still points at `old` moves (the user confirmed
+    /// the plan's list; a receiver re-patched since is the user's new
+    /// choice).
+    fn reroute(&self, old: &str, new: &str, receivers: &[String]) -> Result<Rerouted, HostError>;
 }
 
 /// The bridge's host ([`Host`]), cloneable with its options; a host that
@@ -284,25 +325,26 @@ impl RenameHost {
         RenameHost(Arc::new(h))
     }
 
-    /// [`Host::plan`], a panic an error.
-    pub fn plan(&self, old: &str, new: &str) -> Result<Vec<String>, String> {
+    /// [`Host::plan`], a panic refused with its message.
+    pub fn plan(&self, old: &str, new: &str) -> Result<Vec<String>, HostError> {
         caught(|| self.0.plan(old, new))
     }
 
-    /// [`Host::reroute`], a panic an error.
+    /// [`Host::reroute`], a panic refused with its message.
     pub fn reroute(
         &self,
         old: &str,
         new: &str,
         receivers: &[String],
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Rerouted, HostError> {
         caught(|| self.0.reroute(old, new, receivers))
     }
 }
 
 /// `f`'s result; a panic in it (another project's code must not end the
-/// bridge's rename thread) is an error with its message, logged.
-fn caught(f: impl FnOnce() -> Result<Vec<String>, String>) -> Result<Vec<String>, String> {
+/// bridge's rename thread) is [`HostError::Refused`] with its message (the
+/// host was reached), logged.
+fn caught<T>(f: impl FnOnce() -> Result<T, HostError>) -> Result<T, HostError> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|panic| {
         let why = panic
             .downcast_ref::<&str>()
@@ -310,7 +352,7 @@ fn caught(f: impl FnOnce() -> Result<Vec<String>, String>) -> Result<Vec<String>
             .or_else(|| panic.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "no message".to_string());
         tracing::error!("far bridge: the rename host panicked: {why}");
-        Err(format!("the host panicked: {why}"))
+        Err(HostError::Refused(format!("the host panicked: {why}")))
     })
 }
 
@@ -505,17 +547,22 @@ pub fn taken_reason(taken: Result<bool, String>) -> Option<String> {
 
 /// The plan's answer to `req`, the device named `name_now`: refused for
 /// `refusal` (the name's check), else ok with the host's plan (`None`: no
-/// host; an error: the host is down).
+/// host; an error: the host down, or its refusal, said as which).
 pub fn plan_answer(
     req: &PlanRequest,
     name_now: &str,
     refusal: Option<String>,
-    host: Option<Result<Vec<String>, String>>,
+    host: Option<Result<Vec<String>, HostError>>,
 ) -> PlanResult {
     let (ok, receivers, reason) = match (refusal, host) {
         (Some(why), _) => (false, Vec::new(), Some(why)),
         (None, None) => (true, Vec::new(), Some(NO_HOST.to_string())),
-        (None, Some(Err(e))) => (true, Vec::new(), Some(format!("{HOST_DOWN}: {e}"))),
+        (None, Some(Err(HostError::Down(e)))) => {
+            (true, Vec::new(), Some(format!("{HOST_DOWN}: {e}")))
+        }
+        (None, Some(Err(HostError::Refused(e)))) => {
+            (true, Vec::new(), Some(format!("{HOST_NO_PLAN}: {e}")))
+        }
         (None, Some(Ok(r))) if !carried(&r) => (true, Vec::new(), Some(TOO_MANY.to_string())),
         (None, Some(Ok(r))) => (true, r, None),
     };
@@ -552,23 +599,29 @@ pub fn rename_failed(req: &RenameRequest, name_now: &str, why: String) -> Rename
 
 /// The rename `req` made, after the host's re-route `reroute` (`None`:
 /// none asked; `Some(None)`: asked with no host; `Some(Some(..))`: the
-/// host's answer).
+/// host's answer: those re-routed and why not all, or why none, the host
+/// down said apart from its refusal).
 pub fn renamed(
     req: &RenameRequest,
-    reroute: Option<Option<Result<Vec<String>, String>>>,
+    reroute: Option<Option<Result<Rerouted, HostError>>>,
 ) -> RenameResult {
     let (rerouted, reason) = match reroute {
         None => (Vec::new(), None),
         Some(None) => (Vec::new(), Some(format!("renamed; {NO_HOST}"))),
-        Some(Some(Err(e))) => (Vec::new(), Some(format!("renamed; {HOST_DOWN}: {e}"))),
-        Some(Some(Ok(r))) if !carried(&r) => {
+        Some(Some(Err(HostError::Down(e)))) => {
+            (Vec::new(), Some(format!("renamed; {HOST_DOWN}: {e}")))
+        }
+        Some(Some(Err(HostError::Refused(e)))) => {
+            (Vec::new(), Some(format!("renamed; {NOT_REROUTED}: {e}")))
+        }
+        Some(Some(Ok(r))) if !carried(&r.receivers) => {
             let more = format!(
                 "renamed; the host re-routed {} receivers, more than an answer shows",
-                r.len()
+                r.receivers.len()
             );
             (Vec::new(), Some(more))
         }
-        Some(Some(Ok(r))) => (r, None),
+        Some(Some(Ok(r))) => (r.receivers, r.reason.map(|why| format!("renamed; {why}"))),
     };
     RenameResult {
         id: req.id,
@@ -604,14 +657,14 @@ pub trait Effects {
     /// Renames the device `name`.
     fn rename(&mut self, name: &str) -> Result<(), String>;
     /// The host's plan; `None`: no host.
-    fn plan(&mut self, old: &str, new: &str) -> Option<Result<Vec<String>, String>>;
+    fn plan(&mut self, old: &str, new: &str) -> Option<Result<Vec<String>, HostError>>;
     /// The host's re-route of exactly `receivers`; `None`: no host.
     fn reroute(
         &mut self,
         old: &str,
         new: &str,
         receivers: &[String],
-    ) -> Option<Result<Vec<String>, String>>;
+    ) -> Option<Result<Rerouted, HostError>>;
     /// The bridge stopped: nothing more is changed.
     fn stopped(&self) -> bool;
 }
@@ -661,14 +714,26 @@ pub fn run_job(job: &Job, name_now: &str, fx: &mut impl Effects) -> Answer {
             }
             let reroute = receivers.as_ref().map(|rs| {
                 if rs.is_empty() {
-                    Some(Ok(Vec::new()))
+                    Some(Ok(Rerouted::default()))
                 } else if fx.stopped() {
-                    Some(Err(STOPPED.to_string()))
+                    Some(Err(HostError::Refused(STOPPED.to_string())))
                 } else {
                     fx.reroute(name_now, &req.name, rs)
                 }
             });
             let mut made = renamed(req, reroute);
+            // A host that re-routed fewer than asked must say why; one
+            // that did not is said for it (dstack #577).
+            if let Some(rs) = receivers
+                && made.reason.is_none()
+                && made.rerouted.len() < rs.len()
+            {
+                made.reason = Some(format!(
+                    "renamed; the host re-routed {} of {} receivers and gave no reason",
+                    made.rerouted.len(),
+                    rs.len()
+                ));
+            }
             if let Some(why) = plan_reason
                 && made.reason.is_none()
                 && made.rerouted.is_empty()

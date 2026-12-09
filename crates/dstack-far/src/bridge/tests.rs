@@ -103,11 +103,16 @@ fn only_the_sender_s_rename_steps_are_taken() {
 struct NoReceivers;
 
 impl crate::rename::Host for NoReceivers {
-    fn plan(&self, _: &str, _: &str) -> Result<Vec<String>, String> {
+    fn plan(&self, _: &str, _: &str) -> Result<Vec<String>, crate::rename::HostError> {
         Ok(Vec::new())
     }
-    fn reroute(&self, _: &str, _: &str, _: &[String]) -> Result<Vec<String>, String> {
-        Ok(Vec::new())
+    fn reroute(
+        &self,
+        _: &str,
+        _: &str,
+        _: &[String],
+    ) -> Result<crate::rename::Rerouted, crate::rename::HostError> {
+        Ok(crate::rename::Rerouted::default())
     }
 }
 
