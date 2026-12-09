@@ -256,7 +256,11 @@ fn a_stop_ends_the_wait_and_starts_nothing() {
         },
     )
     .unwrap();
-    list.read_more(1);
+    // The keeper's first look, counted from none: `read_more(1)` counted
+    // from what it read after the spawn, so a first look made before that
+    // read left the test waiting for the next one, an hour away (main CI
+    // run 48320906391, 9.12.2026, the coverage job: "not within 10s").
+    until("the first look", || list.looks() >= 1);
     let asked = Instant::now();
     assert_eq!(stop_within(k), None);
     assert!(

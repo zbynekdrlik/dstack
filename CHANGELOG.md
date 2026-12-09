@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.274
+
+- **Test fix: `dlink::kept`'s stop test no longer waits an hour for a look it missed** (main CI run 48320906391, 9.12.2026, the coverage job: `kept::tests::a_stop_ends_the_wait_and_starts_nothing` "not within 10s: the list read again"). The test's keeper looks once and then waits an hour; it counted one more look from what it read after the spawn, so a first look made before that read left it waiting. It now waits for the first look counted from none. No code change.
+- **No change to any binary, and no latency change.** Nobody has anything to port.
+
 ## 0.6.273
 
 - **Fix: the far setup installs over a binary that still runs (#543, marek-nb, 9.12.2026 14:12).** The v0.6.272 update over v0.6.271 stopped dsend and dtray, then failed at the install with `Move-Item : Cannot create a file when that file already exists.` (0x800700B7) and left the PC with neither running (the task enabled again, the old binaries in place) until they were started by hand a minute later. A dsend from the folder still ran at the move: `Move-Item -Force` cannot replace a running program (reproduced on the PC with a running copy of an inbox exe), and the stop had not waited for it (a process in rundown is listed by `Win32_Process` with no path or command line). `dsend-far-setup.ps1`'s new `Install-Binary` renames the one in place aside (`<name>.exe.old`; a renamed running program runs on) and moves the new one in, so the install never depends on the old process having exited; the old copy is removed when nothing holds it, else at the next run (each logged). Test: `tools/windows/tests/dsend-far-setup.Tests.ps1` installs over a running copy of `PING.EXE` named `dsend.exe` (RED on Windows PowerShell 5.1 with exactly that error).
