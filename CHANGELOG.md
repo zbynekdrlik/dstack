@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.277
+
+- (in progress, #579)
+
 ## 0.6.276
 
 - **New: a Dante device's addressing, read and set, as Dante Controller's Network Config (#580, for dcontroller#224).** `dstack::info::client::network_info` now says per interface whether it runs DHCP or a static address (`NetInterface::is_static`, `running()`) and what is configured for its next reboot (`NetInterface::configured`, `reboot_needed()`, `shows(a)`). `set_addressing(iface, device, mac, NetPort::Primary | Secondary, Addressing::Dhcp | Addressing::Static { ip, netmask, gateway, dns }, wait)` checks the addressing (`Addressing::check`: a subnet's netmask /1-/30, a host address that is not the network's or broadcast, a gateway in the same subnet or none), checks that the device at the address is `mac`'s (its primary MAC) and has that interface, and that the addressing fits it (refused: the other interface's address or subnet, and a static primary whose subnet leaves the asking PC out or takes its address), sends the write once, and reads the network info back until the interface shows it (`InfoError::NotConfirmed` otherwise). `reboot(iface, device, mac, wait)` checks the same and sends the reboot once; a new configuration takes effect then. The frames are netaudio-core's (Unlicense, 3e802dc); the parser was read live against an AIC128-D (a DHCP primary, a static secondary with its configured record), a Sennheiser receiver and an AVIO at the site. A dstack device takes no addressing write (its address is the host's).
