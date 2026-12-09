@@ -182,13 +182,23 @@ pub enum Refind {
     Gone,
 }
 
-/// Where the output `old` is in the new list `now`.
+/// Where the output `old` is in the new list `now`: by its endpoint id
+/// when it has one (a rename in Sound settings keeps the id, and another
+/// endpoint may take the old name), else by its exact name. An output with
+/// an id that is no longer listed is not found by a name some other
+/// endpoint now carries.
 pub fn position_of(old: &Output, now: &[Output]) -> Option<usize> {
-    now.iter().position(|o| o.name == old.name)
+    match &old.id {
+        Some(id) if now.iter().any(|o| o.id.is_some()) => {
+            now.iter().position(|o| o.id.as_ref() == Some(id))
+        }
+        _ => now.iter().position(|o| o.name == old.name),
+    }
 }
 
-/// The output `old` in the new list `now`: by its exact name, else the
-/// default, else the first ([`Refind`]).
+/// The output `old` in the new list `now`: by its endpoint id (else its
+/// exact name, [`position_of`]), else the default, else the first
+/// ([`Refind`]).
 pub fn refind(old: &Output, now: &[Output]) -> Refind {
     match position_of(old, now) {
         Some(index) => Refind::Same {

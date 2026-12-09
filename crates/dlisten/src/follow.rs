@@ -77,10 +77,11 @@ pub fn matching(list: &[Output], text: &str) -> Option<usize> {
 /// (the last one played, for a [`Want::Free`] run).
 pub fn next(want: &Want, playing: Option<&Output>, now: &[Output]) -> Step {
     if let Want::Named(text) = want {
-        // The output playing, while it is listed by its exact name (a run
+        // The output playing, while it is listed: by its endpoint id (a
+        // rename in Sound settings keeps it), else by its exact name (a run
         // re-named by dtray's menu names it whole, so it still matches).
         if let Some(p) = playing
-            && let Some(index) = now.iter().position(|o| o.name == p.name)
+            && let Some(index) = outputs::position_of(p, now)
         {
             return Step::Keep {
                 index,
