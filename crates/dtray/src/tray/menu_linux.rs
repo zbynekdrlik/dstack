@@ -48,6 +48,30 @@ struct Built {
     switches: Vec<(MenuId, usize, usize)>,
 }
 
+impl Menu {
+    /// What the item `id` is, for the usage record: its list's name and
+    /// its text.
+    fn kind_of(&self, id: &MenuId) -> (&'static str, String) {
+        let f = &self.fixed;
+        if id == f.exit.id() {
+            return ("exit", f.exit.text());
+        }
+        if id == f.copy.id() {
+            return ("copy", f.copy.text());
+        }
+        let b = &self.built;
+        if let Some((_, _, ns)) = b.choices.iter().find(|(i, _, _)| i == id) {
+            ("latency", format!("{} ms", f64::from(*ns) / 1e6))
+        } else if let Some((_, _, _, request)) = b.outputs.iter().find(|(i, _, _, _)| i == id) {
+            ("output", request.clone())
+        } else if let Some((_, sw, src)) = b.switches.iter().find(|(i, _, _)| i == id) {
+            ("switch", format!("switch {sw} source {src}"))
+        } else {
+            ("item", String::new())
+        }
+    }
+}
+
 impl Built {
     fn counts(&self) -> menu::Counts {
         menu::Counts {
@@ -133,6 +157,9 @@ impl Tray {
     pub fn menu_events(&mut self) -> Vec<Action> {
         let mut out = Vec::new();
         while let Ok(e) = MenuEvent::receiver().try_recv() {
+            // Every item's use (dstack #579): by the list it is in.
+            let (kind, label) = self.menu.kind_of(&e.id);
+            dtray::usage::note("menu", kind, &label, dtray::usage::Action::Click);
             if e.id == *self.menu.fixed.exit.id() {
                 // Clicks after Exit write nothing.
                 out.push(Action::Exit);

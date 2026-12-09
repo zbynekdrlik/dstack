@@ -51,6 +51,7 @@ fn single_instance() -> Result<Option<File>, String> {
 /// Runs the tray until Exit; a second start in the session leaves at once.
 /// Fails at once without a desktop (GTK cannot start).
 pub fn run() -> Result<(), String> {
+    dtray::usage::start(dtray::usage::dir());
     gtk::init().map_err(|e| format!("no desktop to show the tray on (GTK): {e}"))?;
     let Some(_lock) = single_instance()? else {
         return Ok(());

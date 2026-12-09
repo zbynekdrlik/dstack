@@ -11,7 +11,9 @@
 //!
 //! It runs the same modes as dtray, by the same code ([`dtray::cli`]):
 //! `--print`, `--version`, `--set-latency <device> <ms>`,
-//! `--switch <label> <source>` and `--autostart on|off`. It never starts a
+//! `--switch <label> <source>`, `--autostart on|off` and `--usage`
+//! (`--usage --json`: every control's use from the tray's record, dstack
+//! #579). It never starts a
 //! tray: no arguments, like any other usage error, prints
 //! [`dtray::cli::CLI_USAGE`] on stderr and exits 2. `--autostart` runs the
 //! tray program beside it (`dtray`, `dtray.exe` on Windows:

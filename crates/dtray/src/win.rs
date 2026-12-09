@@ -287,6 +287,7 @@ pub fn run() -> Result<(), String> {
     // After the mutex: a second start must not rotate the first's log.
     start_log();
     tracing::info!("{} starts the tray", dtray::version_line());
+    dtray::usage::start(dtray::usage::dir());
     if let Err(e) = watch_taskbar() {
         tracing::warn!(
             "dtray: the shell's TaskbarCreated is not heard ({e}); an icon an Explorer restart removed comes back only at its next change of colour or tooltip"
@@ -347,6 +348,12 @@ pub fn run() -> Result<(), String> {
             } = e
                 && panel::toggles(button_of(button), button_state == MouseButtonState::Up)
             {
+                dtray::usage::note(
+                    "tray",
+                    "icon",
+                    &format!("{button:?}").to_lowercase(),
+                    dtray::usage::Action::Open,
+                );
                 let (devices, _) = tray.last_tick();
                 let shown = crate::panel_win::toggle(
                     || tray.icon_rect(),

@@ -36,6 +36,10 @@ exclude_globs = [
   # decisions are recv::read_when_ready and recv::poll_ms (each tested).
   "crates/dstack/src/recv/windows.rs",
   "crates/dstack/src/traffic/windows.rs",
+  # dtray's usage record on Win32 (dstack #579): message glue; its
+  # decisions are usage::action_of and usage::Recorder (tested on every
+  # OS), the glue by tests/usage_win.rs on Windows CI.
+  "crates/dtray/src/usage_win.rs",
   # The shared registry read (dstack #256): its decisions are lso's and
   # media::dscp's (each tested); Windows CI reads a test key with it.
   "crates/dstack/src/winreg.rs",
@@ -173,6 +177,9 @@ exclude_re = [
   # dsend's state folder of this user (dstack #543), the same; its rule
   # `far::dir_for` is tested.
   "dtray/src/far.rs.*replace dir -> PathBuf",
+  # The usage record's folder from the environment (dstack #579): its
+  # decisions are usage::dir_for and usage::state_dir_for (tested).
+  "dtray/src/usage.rs.*replace dir -> PathBuf",
   # dtray's discovery on the PC's real interfaces (mDNS on port 5353, which
   # a unit test may not hold per mutant); its rules (own_addresses,
   # local_devices, plan) and the probe are tested.
