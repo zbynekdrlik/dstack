@@ -53,7 +53,7 @@
 //! | 0x08 | u32 | `lease_left_ms` | the live lease's time left, 0 = none |
 //! | 0x0c | name | `source` | the slot's flow's transmitter device, empty = no flow |
 //! | 0x2c | u64 x 11 | counts | `asked`, `lost`, `recovered`, `duplicated`, `too_late`, `nacks`, `nack_errors`, `dropped`, `hellos`, `granted`, `refused` |
-//! | 0x84 | u64 | `given_up` | version 2: packets asked and never played, their hole still open at the playout point (dstack #583) |
+//! | 0x84 | u64 | `given_up` | version 2: packets asked and never played, their hole still open at the playout point, from its first ask on (dstack #583; a hole open when the lease ends is not counted) |
 //!
 //! A version 1 entry is the first [`ENTRY_V1_LEN`] bytes (no `given_up`:
 //! it reads 0, and [`ResendState::version`] says 1).

@@ -99,9 +99,14 @@ pub struct AskCounts {
     pub refused: u64,
     /// Packets asked and given up: their hole still open when it passed
     /// the playout point, so they were never played (dstack #583,
-    /// dcontroller's "still missing", exact). A hole the late original
-    /// filled is not given up: `lost - recovered - given_up` is what the
-    /// originals filled (to the packet rounding of a hole's edges).
+    /// dcontroller's "still missing"), counted from where the hole's first
+    /// ask started, as `lost` is, so never more than `lost`. A hole the
+    /// late original filled is not given up: `lost - recovered -
+    /// given_up` is what the originals filled (to the packet rounding of
+    /// a hole's edges). Not counted: a hole still open when the slot's
+    /// lease ends or its link goes off (the asks are cleared; whether it
+    /// was then filled is not known), so on such a change `given_up` is a
+    /// floor.
     pub given_up: u64,
 }
 

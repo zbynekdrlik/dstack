@@ -257,3 +257,15 @@ fn a_hole_first_asked_past_its_start_gives_up_only_what_it_lost() {
     b.follow(&[(1032, 1128)], 5100, GRACE, 0, FPP);
     assert_eq!(b.follow(&[], 5300, GRACE, 1128, FPP), 3);
 }
+
+#[test]
+fn a_hole_left_only_behind_its_first_ask_gives_up_nothing() {
+    // Asked from 1064 (the playout point then); packets 1064.. came, and
+    // the rest (1000..1064, never counted lost) passes the playout point.
+    let mut a = Asks::default();
+    a.follow(&[(1000, 1128)], 5000, GRACE, 0, FPP);
+    let mut out = [(0, 0); MAX_ASKS];
+    assert_eq!(a.due(5000 + GRACE, RETRY, FPP, 1064, &mut out).first, 2);
+    a.follow(&[(1000, 1064)], 5100, GRACE, 1000, FPP);
+    assert_eq!(a.follow(&[], 5300, GRACE, 1128, FPP), 0);
+}

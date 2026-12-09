@@ -46,6 +46,10 @@ struct Ask {
     next: u64,
     /// Asked at least once.
     asked: bool,
+    /// Where its first ask started (its first packet at or after the
+    /// playout point then): `lost` counted from here, and `given_up`
+    /// counts from here too (dstack #583), never more.
+    lost_from: u64,
 }
 
 /// What one [`Asks::due`] asked.
@@ -120,6 +124,7 @@ impl Asks {
                 end,
                 next: old.map_or(now.saturating_add(grace), |o| o.next),
                 asked: old.is_some_and(|o| o.asked),
+                lost_from: old.map_or(0, |o| o.lost_from),
             };
             len += 1;
         }
@@ -132,7 +137,7 @@ impl Asks {
             if gone && old.asked && old.end <= before {
                 self.given_up[self.given % GIVEN_UP] = (old.start, old.end);
                 self.given += 1;
-                given_up += packets(old.end - old.start, fpp);
+                given_up += packets(old.end.saturating_sub(old.start.max(old.lost_from)), fpp);
             }
         }
         self.asks = next;
@@ -176,6 +181,7 @@ impl Asks {
             due.packets += n;
             if !ask.asked {
                 ask.asked = true;
+                ask.lost_from = start;
                 due.first += n;
             }
             ask.next = now.saturating_add(retry);
