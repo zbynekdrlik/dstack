@@ -1,0 +1,469 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) 2026 dstack contributors.
+
+//! A device's addressing per interface (dstack #580, for dcontroller#224):
+//! DHCP or static, the configuration its next reboot takes, the write that
+//! sets it and the reboot that applies it, as Dante Controller's Network
+//! Config tab does.
+//!
+//! The layout is netaudio-core's (`commands/network.rs`,
+//! `responses/network.rs`, `commands/settings.rs`, chris-ritsen/
+//! network-audio-controller at 3e802dc, Unlicense), checked against the
+//! network info of six devices at the site (9.12.2026: a Yamaha AIC128-D
+//! with a static secondary, a Sennheiser receiver, an Audinate AVIO, three
+//! PCs):
+//!
+//! - interface `i`'s record starts at body offset `0x04 + 28 i`; its word at
+//!   +4 (our `flags`) carries the mode in bit 1: static when set (seen: 1 a
+//!   DHCP primary, 3 the AIC128-D's static secondary, 0x29 the
+//!   Sennheiser's DHCP primary; netaudio also reads 0 / 2 on a secondary);
+//! - after the `n` records, at body offset `0x04 + 28 n`, a descriptor: a `u16` size
+//!   (24) and a `u16` pointer (the configured records start at the pointer
+//!   minus 8 in the body, 8 past the descriptor); then a configured record
+//!   per interface: a `u16` mode (0 none, 4 DHCP, 6 static), a `u16`, the
+//!   address, netmask, DNS server and gateway;
+//! - the write: `07 3a 00 13 .. 64`, its body `01 1c`, `0f 10` (static) or
+//!   `00 10` (DHCP), a zero `u32`, the interface (0 primary, 1 secondary),
+//!   `2` (static) or `0`, the address, netmask, DNS server and gateway
+//!   (zeros for DHCP), then `00 02` and 6 zeros; the header names the
+//!   device by its primary MAC (and two zeros);
+//! - the reboot: `07 3a 00 90 .. 64`, body `00 01 00 00`.
+//!
+//! No reply to either is known: a write is confirmed by reading the
+//! network info back, a reboot by the device's return. The configured
+//! record holds DNS before the gateway (netaudio's order, the only source
+//! that writes one); the running record's two addresses keep this
+//! client's older order (gateway, then DNS, as inferno reads it). No
+//! device at the site has the two differ, so neither order is proven on
+//! hardware; dcontroller#224 sets both to one address.
+
+use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::time::{Duration, Instant};
+
+use super::{
+    Ask, InfoError, NetInterface, RESEND, ask, on_group, parse_network, send_from, u16_at, u32_at,
+};
+use crate::info::REQUEST_PORT;
+
+/// The interface word's static bit.
+const STATIC_BIT: u16 = 0x02;
+/// The configured records' size, as the descriptor states it.
+const CONFIGURED_LEN: u16 = 24;
+/// A configured record's mode: DHCP, static (netaudio's "reboot pending"
+/// values; the AIC128-D's static secondary carries 6 while it runs it).
+const CONFIGURED_DHCP: u16 = 0x0004;
+const CONFIGURED_STATIC: u16 = 0x0006;
+/// The configured records start this far past the descriptor.
+const CONFIGURED_GAP: usize = 8;
+/// The descriptor sits where the next record would start.
+const RECORDS: usize = 0x04;
+const RECORD_LEN: usize = 28;
+/// The write's body length and the reboot's body.
+pub(super) const WRITE_LEN: usize = 36;
+pub(super) const REBOOT_BODY: [u8; 4] = [0x00, 0x01, 0x00, 0x00];
+
+/// One of a device's network interfaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetPort {
+    Primary,
+    Secondary,
+}
+
+impl NetPort {
+    /// Its record's place in the network info, and its word in a write.
+    pub fn index(self) -> usize {
+        match self {
+            NetPort::Primary => 0,
+            NetPort::Secondary => 1,
+        }
+    }
+}
+
+/// How an interface takes its address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Addressing {
+    /// From DHCP, link-local when no server answers (Dante Controller's
+    /// "Dynamic").
+    Dhcp,
+    /// Fixed. A gateway or DNS server of 0.0.0.0 is none.
+    Static {
+        ip: Ipv4Addr,
+        netmask: Ipv4Addr,
+        gateway: Ipv4Addr,
+        dns: Ipv4Addr,
+    },
+}
+
+impl Addressing {
+    /// Why no device can hold this, or `Ok`: a netmask that is not a
+    /// subnet's, an address that is not a host's, a gateway outside the
+    /// subnet. DHCP always passes: it is every device's default, and with
+    /// no server answering the device falls back to a link-local address
+    /// (as Dante Controller's "Dynamic" does). What this device and the
+    /// asking PC need is [`set_addressing`]'s second check (`fits`).
+    pub fn check(self) -> Result<(), &'static str> {
+        let Addressing::Static {
+            ip,
+            netmask,
+            gateway,
+            dns,
+        } = self
+        else {
+            return Ok(());
+        };
+        let mask = u32::from(netmask);
+        if mask == 0
+            || mask.leading_ones() + mask.trailing_zeros() != 32
+            || mask.trailing_zeros() < 2
+        {
+            return Err("the netmask is not a subnet's (contiguous, /1 to /30)");
+        }
+        if !usable(ip) {
+            return Err(
+                "the address is not a device's (unspecified, loopback, link-local, multicast or broadcast)",
+            );
+        }
+        let host = |a: Ipv4Addr| u32::from(a) & !mask;
+        if host(ip) == 0 || host(ip) == !mask {
+            return Err("the address is its subnet's network or broadcast address");
+        }
+        if !gateway.is_unspecified() {
+            let same = u32::from(gateway) & mask == u32::from(ip) & mask;
+            if !same
+                || gateway == ip
+                || !usable(gateway)
+                || host(gateway) == 0
+                || host(gateway) == !mask
+            {
+                return Err("the gateway is not another host in the address's subnet");
+            }
+        }
+        if !dns.is_unspecified() && !usable(dns) {
+            return Err("the DNS server is not a host's address");
+        }
+        Ok(())
+    }
+}
+
+fn usable(a: Ipv4Addr) -> bool {
+    !(a.is_unspecified()
+        || a.is_loopback()
+        || a.is_link_local()
+        || a.is_multicast()
+        || a.is_broadcast())
+}
+
+impl NetInterface {
+    /// The interface runs a fixed address.
+    pub fn is_static(&self) -> bool {
+        self.flags & STATIC_BIT != 0
+    }
+
+    /// The addressing it runs.
+    pub fn running(&self) -> Addressing {
+        if self.is_static() {
+            Addressing::Static {
+                ip: self.ip,
+                netmask: self.netmask,
+                gateway: self.gateway,
+                dns: self.dns,
+            }
+        } else {
+            Addressing::Dhcp
+        }
+    }
+
+    /// It runs `a`: the same mode, and for a static one the same address
+    /// and netmask, and the same gateway and DNS server where the record
+    /// gives them (a secondary's static record carries zeros for both).
+    pub fn runs(&self, a: Addressing) -> bool {
+        match (self.running(), a) {
+            (Addressing::Dhcp, Addressing::Dhcp) => true,
+            (
+                Addressing::Static {
+                    ip,
+                    netmask,
+                    gateway,
+                    dns,
+                },
+                Addressing::Static {
+                    ip: want_ip,
+                    netmask: want_mask,
+                    gateway: want_gateway,
+                    dns: want_dns,
+                },
+            ) => {
+                let given = |run: Ipv4Addr, want: Ipv4Addr| run.is_unspecified() || run == want;
+                ip == want_ip
+                    && netmask == want_mask
+                    && given(gateway, want_gateway)
+                    && given(dns, want_dns)
+            }
+            _ => false,
+        }
+    }
+
+    /// The configuration differs from what runs: it takes effect at the
+    /// next reboot.
+    pub fn reboot_needed(&self) -> bool {
+        self.configured.is_some_and(|c| !self.runs(c))
+    }
+
+    /// It shows `a`: configured, or running with nothing configured.
+    pub fn shows(&self, a: Addressing) -> bool {
+        match self.configured {
+            Some(c) => c == a,
+            None => self.runs(a),
+        }
+    }
+}
+
+/// The configured records after `n` interface records in a network-info
+/// body: one per interface, each `None` when the body carries none (an
+/// older body, a descriptor that does not read, a mode not known).
+pub(super) fn configured(body: &[u8], n: usize) -> Vec<Option<Addressing>> {
+    let none = vec![None; n];
+    let descriptor = RECORDS + RECORD_LEN * n;
+    let (Some(size), Some(pointer)) = (u16_at(body, descriptor), u16_at(body, descriptor + 2))
+    else {
+        return none;
+    };
+    let start = descriptor + CONFIGURED_GAP;
+    if size != CONFIGURED_LEN || usize::from(pointer) != start + 8 {
+        return none;
+    }
+    (0..n)
+        .map(|i| configured_at(body, start + usize::from(CONFIGURED_LEN) * i))
+        .collect()
+}
+
+fn configured_at(body: &[u8], at: usize) -> Option<Addressing> {
+    let ip = |o: usize| u32_at(body, at + o).map(Ipv4Addr::from);
+    match u16_at(body, at)? {
+        CONFIGURED_DHCP => Some(Addressing::Dhcp),
+        CONFIGURED_STATIC => Some(Addressing::Static {
+            ip: ip(4)?,
+            netmask: ip(8)?,
+            dns: ip(12)?,
+            gateway: ip(16)?,
+        }),
+        _ => None,
+    }
+}
+
+/// The write's body for `port` and `a`.
+pub(super) fn write_body(port: NetPort, a: Addressing) -> [u8; WRITE_LEN] {
+    let mut b = [0u8; WRITE_LEN];
+    b[0..2].copy_from_slice(&[0x01, 0x1c]);
+    let (kind, words, addresses) = match a {
+        Addressing::Dhcp => (0x0010u16, 0u16, [Ipv4Addr::UNSPECIFIED; 4]),
+        Addressing::Static {
+            ip,
+            netmask,
+            gateway,
+            dns,
+        } => (0x0f10, 2, [ip, netmask, dns, gateway]),
+    };
+    b[2..4].copy_from_slice(&kind.to_be_bytes());
+    b[8..10].copy_from_slice(&(port.index() as u16).to_be_bytes());
+    b[10..12].copy_from_slice(&words.to_be_bytes());
+    for (i, a) in addresses.iter().enumerate() {
+        b[12 + 4 * i..16 + 4 * i].copy_from_slice(&a.octets());
+    }
+    b[28..30].copy_from_slice(&[0x00, 0x02]);
+    b
+}
+
+/// `mac` can be a device's: not all zeros, not a group address (bit 0 of
+/// its first byte).
+fn device_mac(mac: [u8; 6], ask: Ask) -> Result<(), InfoError> {
+    if mac == [0; 6] || mac[0] & 1 == 1 {
+        return Err(InfoError::Invalid {
+            ask,
+            why: "the MAC is not a device's (all zeros or a group address)",
+        });
+    }
+    Ok(())
+}
+
+/// A write's header names the device by its primary MAC and two zeros.
+fn id_of(mac: [u8; 6]) -> [u8; 8] {
+    let mut id = [0u8; 8];
+    id[..6].copy_from_slice(&mac);
+    id
+}
+
+/// Why `a` on `port` would cut the device off, given its interfaces `list`
+/// and the asking PC's address `asker`, or `Ok`: a static address that is
+/// the other interface's, or in its subnet (Dante's two networks must
+/// differ), and a static primary whose subnet leaves the asker out (it
+/// would not reach the device after the reboot) or takes its address.
+fn fits(
+    list: &[NetInterface],
+    port: NetPort,
+    a: Addressing,
+    asker: Ipv4Addr,
+) -> Result<(), &'static str> {
+    let Addressing::Static { ip, netmask, .. } = a else {
+        return Ok(());
+    };
+    let net = |a: Ipv4Addr, m: u32| u32::from(a) & m;
+    for (i, other) in list.iter().enumerate() {
+        if i == port.index() || other.ip.is_unspecified() {
+            continue;
+        }
+        if other.ip == ip {
+            return Err("the address is the device's other interface's");
+        }
+        let wider = u32::from(netmask) & u32::from(other.netmask);
+        if net(ip, wider) == net(other.ip, wider) {
+            return Err("the address's subnet is the device's other interface's");
+        }
+    }
+    if port == NetPort::Primary {
+        if asker == ip {
+            return Err("the address is the asking PC's");
+        }
+        if net(asker, u32::from(netmask)) != net(ip, u32::from(netmask)) {
+            return Err(
+                "the asking PC is outside the new subnet: it would not reach the device after the reboot",
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The network info at `at` when its primary interface is `mac`'s and it
+/// has `port`: so a write or a reboot never reaches another device that
+/// took the address.
+fn the_device(
+    sock: &UdpSocket,
+    at: SocketAddrV4,
+    mac: [u8; 6],
+    port: NetPort,
+    ask_for: Ask,
+    wait: Duration,
+) -> Result<Vec<NetInterface>, InfoError> {
+    let body = ask(sock, at, None, Ask::Network, wait)?;
+    let list = parse_network(&body).ok_or(InfoError::Malformed { ask: Ask::Network })?;
+    match list.first() {
+        Some(p) if p.mac == mac => {}
+        _ => {
+            return Err(InfoError::Invalid {
+                ask: ask_for,
+                why: "another device answers at the address (its primary MAC is not the one given)",
+            });
+        }
+    }
+    if list.len() <= port.index() {
+        return Err(InfoError::Invalid {
+            ask: ask_for,
+            why: "the device has no such interface",
+        });
+    }
+    Ok(list)
+}
+
+/// Sets the addressing of interface `port` of the device at `device`, whose
+/// primary MAC is `mac` (its network info's first interface), asked from
+/// our interface at `iface`. Checks `a` ([`Addressing::check`]), that the
+/// device at the address is `mac`'s and has `port`, and that `a` fits it
+/// (not the other interface's address or subnet; a static primary keeps
+/// `iface` in its subnet) first, then sends the write once and reads the network info
+/// every [`RESEND`] until the interface shows `a` (configured, or running);
+/// [`InfoError::NotConfirmed`] once `wait` has passed. A new configuration
+/// takes effect at the device's next reboot ([`reboot`]); the interface's
+/// [`NetInterface::reboot_needed`] says so. One call, one write: the caller
+/// (dcontroller) logs it.
+pub fn set_addressing(
+    iface: Ipv4Addr,
+    device: Ipv4Addr,
+    mac: [u8; 6],
+    port: NetPort,
+    a: Addressing,
+    wait: Duration,
+) -> Result<NetInterface, InfoError> {
+    let write = Ask::SetAddressing {
+        port,
+        addressing: a,
+    };
+    a.check()
+        .map_err(|why| InfoError::Invalid { ask: write, why })?;
+    device_mac(mac, write)?;
+    let sock = on_group(iface, write)?;
+    write_and_confirm(
+        &sock,
+        SocketAddrV4::new(device, REQUEST_PORT),
+        iface,
+        mac,
+        port,
+        a,
+        wait,
+    )
+}
+
+/// [`set_addressing`] on `sock`, asked by the PC at `asker`. After the
+/// write is sent, only a socket error ends the wait early: a reply that
+/// does not read or names another device counts as not showing it yet.
+pub(super) fn write_and_confirm(
+    sock: &UdpSocket,
+    at: SocketAddrV4,
+    asker: Ipv4Addr,
+    mac: [u8; 6],
+    port: NetPort,
+    a: Addressing,
+    wait: Duration,
+) -> Result<NetInterface, InfoError> {
+    let write = Ask::SetAddressing {
+        port,
+        addressing: a,
+    };
+    let deadline = Instant::now() + wait;
+    let list = the_device(sock, at, mac, port, write, wait)?;
+    fits(&list, port, a, asker).map_err(|why| InfoError::Invalid { ask: write, why })?;
+    if Instant::now() + RESEND >= deadline {
+        // No time left to read it back: not sent.
+        return Err(InfoError::Timeout { ask: Ask::Network });
+    }
+    send_from(sock, at, id_of(mac), write)?;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(InfoError::NotConfirmed { ask: write });
+        }
+        match the_device(sock, at, mac, port, write, left) {
+            Ok(list) if list[port.index()].shows(a) => return Ok(list[port.index()]),
+            Err(e @ InfoError::Io { .. }) => return Err(e),
+            Ok(_) | Err(_) => std::thread::sleep(RESEND.min(left)),
+        }
+    }
+}
+
+/// Reboots the device at `device`, whose primary MAC is `mac`, asked from
+/// our interface at `iface`: checks that the device at the address is
+/// `mac`'s (within `wait`), then sends the reboot once. Its audio stops
+/// until it is back; confirm its return by discovery, then
+/// [`super::network_info`] at the address it runs after the reboot.
+pub fn reboot(
+    iface: Ipv4Addr,
+    device: Ipv4Addr,
+    mac: [u8; 6],
+    wait: Duration,
+) -> Result<(), InfoError> {
+    device_mac(mac, Ask::Reboot)?;
+    let sock = on_group(iface, Ask::Reboot)?;
+    reboot_from(&sock, SocketAddrV4::new(device, REQUEST_PORT), mac, wait)
+}
+
+pub(super) fn reboot_from(
+    sock: &UdpSocket,
+    at: SocketAddrV4,
+    mac: [u8; 6],
+    wait: Duration,
+) -> Result<(), InfoError> {
+    the_device(sock, at, mac, NetPort::Primary, Ask::Reboot, wait)?;
+    send_from(sock, at, id_of(mac), Ask::Reboot)
+}
+
+#[cfg(test)]
+mod tests;
