@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.276
+
+- (in progress, #580)
+
 ## 0.6.275
 
 - **Fix: a far bridge's rename host says "unreachable" only when it is (#577, dcontroller#217).** `dstack_far::rename::Host::plan` and `Host::reroute` now return `HostError` (`Down(reason)`: not reached; `Refused(reason)`: reached and refused, e.g. "the receivers changed since the plan" or a name two boxes answer to) instead of a bare `String`, and the answers say which: a plan reads `the host is unreachable: <reason>` (`HOST_DOWN`) or `the host did not plan: <reason>` (`HOST_NO_PLAN`), a re-route `renamed; the host is unreachable: <reason>` or `renamed; not re-routed: <reason>` (`NOT_REROUTED`). Before, every host error read "the host is unreachable: ...", which dtray showed for a host that had answered. A host that panics is `Refused("the host panicked: ...")`, and a bridge that stopped before the re-route says `renamed; not re-routed: the bridge stopped`.
