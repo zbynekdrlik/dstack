@@ -12,7 +12,10 @@
 //! three minutes, the run fell to the notebook's speakers and stayed there
 //! for the rest of the service). A run without `--output` ([`Want::Free`])
 //! keeps what it did before: the saved choice or the default at the start,
-//! the output playing found again by name, the default when it goes.
+//! the output playing found again by its endpoint id (else its name), the
+//! default when it goes. In both, the output playing that is renamed (in
+//! Sound settings: the same endpoint, its id kept) plays on: a named run
+//! pinned that endpoint, and a rename is no unplug.
 
 use crate::outputs::{self, Output, Refind};
 

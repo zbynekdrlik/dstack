@@ -183,17 +183,21 @@ pub enum Refind {
 }
 
 /// Where the output `old` is in the new list `now`: by its endpoint id
-/// when it has one (a rename in Sound settings keeps the id, and another
-/// endpoint may take the old name), else by its exact name. An output with
-/// an id that is no longer listed is not found by a name some other
-/// endpoint now carries.
+/// when it has one (a rename in Sound settings keeps the id), else by its
+/// exact name. The name decides only among outputs whose id is unknown
+/// (the audio system could not tell it this time) or when `old` has none:
+/// an output listed with another id is another endpoint, even when it
+/// carries the old name.
 pub fn position_of(old: &Output, now: &[Output]) -> Option<usize> {
-    match &old.id {
-        Some(id) if now.iter().any(|o| o.id.is_some()) => {
-            now.iter().position(|o| o.id.as_ref() == Some(id))
-        }
-        _ => now.iter().position(|o| o.name == old.name),
-    }
+    let Some(id) = &old.id else {
+        return now.iter().position(|o| o.name == old.name);
+    };
+    now.iter()
+        .position(|o| o.id.as_ref() == Some(id))
+        .or_else(|| {
+            now.iter()
+                .position(|o| o.id.is_none() && o.name == old.name)
+        })
 }
 
 /// The output `old` in the new list `now`: by its endpoint id (else its
@@ -283,6 +287,30 @@ mod tests {
             }
         );
         assert_eq!(position_of(&anonymous, &renamed), None);
+        // Its own id unread this time, the others read: by its name still.
+        let mut unread = list.clone();
+        unread[2].id = None;
+        assert_eq!(position_of(&phones, &unread), Some(2));
+        // No id read at all: by name.
+        let blind: Vec<Output> = list
+            .iter()
+            .map(|o| Output {
+                id: None,
+                ..o.clone()
+            })
+            .collect();
+        assert_eq!(position_of(&phones, &blind), Some(2));
+        // A true swap of two names: each endpoint is found by its id.
+        let mut swap = list.clone();
+        swap[0].name = list[2].name.clone();
+        swap[2].name = list[0].name.clone();
+        assert_eq!(position_of(&phones, &swap), Some(2));
+        assert_eq!(position_of(&list[0], &swap), Some(0));
+        // Gone, its name now on another endpoint (another id): not that one.
+        let mut taken = list[..2].to_vec();
+        taken[0].name = phones.name.clone();
+        assert_eq!(position_of(&phones, &taken), None);
+        assert_eq!(refind(&phones, &taken), Refind::Default(1));
     }
 
     fn outputs() -> Vec<Output> {
