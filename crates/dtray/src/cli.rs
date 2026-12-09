@@ -17,6 +17,9 @@
 //!   menu's latency write ([`crate::set::latency()`]).
 //! - `--switch <label> <source>`: the same discovery pass, then the tray
 //!   menu's choice of that source ([`switches::set_live`]).
+//! - `--usage [--json]`: every control's use from the tray's record
+//!   (dstack #579, [`crate::usage`]): uses, days, first and last use, label;
+//!   1 when the record does not read.
 //! - `--dasio-apply <instance> <file>`: the settings window's elevated
 //!   helper (dstack #246, [`dasio::apply_staged`]): the staged config
 //!   written as that dasio instance's, its service restarted. The window
@@ -37,6 +40,7 @@ use crate::expected;
 use crate::far;
 use crate::model::{self, Tracker};
 use crate::switches;
+use crate::usage;
 
 /// How long `--print`, `--set-latency` and `--switch` let discovery find
 /// the devices.
@@ -53,7 +57,7 @@ pub const SETTINGS_ELSEWHERE: &str =
 
 /// `dtray-cli`'s usage line: every mode needs an argument (it runs no
 /// tray).
-pub const CLI_USAGE: &str = "usage: dtray-cli --print | --version | --autostart on|off | --set-latency <device> <ms> | --switch <label> <source> | --dasio-apply <instance> <file>";
+pub const CLI_USAGE: &str = "usage: dtray-cli --print | --version | --autostart on|off | --set-latency <device> <ms> | --switch <label> <source> | --dasio-apply <instance> <file> | --usage | --usage --json";
 
 /// Runs `mode` (`None`: the arguments were a usage error, `usage` goes to
 /// stderr and the exit code is 2). The tray and the autostart are the
@@ -79,11 +83,41 @@ pub fn run(
         Some(Mode::SetLatency { device, ms }) => set_latency(&device, &ms),
         Some(Mode::Switch { label, source }) => switch(&label, &source),
         Some(Mode::DasioApply { instance, file }) => dasio_apply(&instance, Path::new(&file)),
+        Some(Mode::Usage { json }) => usage_summary(&usage::dir(), json),
         Some(Mode::Settings) => {
             eprintln!("dtray: {SETTINGS_ELSEWHERE}");
             ExitCode::from(2)
         }
     }
+}
+
+/// `--usage`: the record in `dir` summed up, on stdout; no record is no
+/// use yet (0), a record that does not read is 1.
+pub fn usage_summary(dir: &Path, json: bool) -> ExitCode {
+    let text = match std::fs::read_to_string(usage::path_in(dir)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            eprintln!(
+                "dtray: the usage record {}: {e}",
+                usage::path_in(dir).display()
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let uses = usage::summary(&text);
+    if json {
+        match serde_json::to_string_pretty(&uses) {
+            Ok(j) => println!("{j}"),
+            Err(e) => {
+                eprintln!("dtray: the usage summary as JSON: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        print!("{}", usage::table(&uses));
+    }
+    ExitCode::SUCCESS
 }
 
 /// The settings window's elevated helper: [`dasio::apply_staged`] on

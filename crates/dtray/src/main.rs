@@ -85,6 +85,7 @@ fn tray() -> ExitCode {
 /// error in a box, 1.
 #[cfg(windows)]
 fn settings() -> ExitCode {
+    dtray::usage::start(dtray::usage::dir(), false);
     match settings_win::run_standalone() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

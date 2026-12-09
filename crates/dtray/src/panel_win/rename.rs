@@ -423,6 +423,8 @@ fn clicked(choice: Choice) -> Option<String> {
 }
 
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // Every control's use (dstack #579): by its notification alone.
+    dtray::usage_win::on_message("rename", dtray::usage_win::same, msg, wp, lp);
     match msg {
         WM_COMMAND => {
             let id = wp & 0xffff;

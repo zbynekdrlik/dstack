@@ -178,3 +178,16 @@ fn without_local_app_data_the_tray_s_log_is_in_the_temp_folder() {
     assert_eq!(tray_log_for(None, temp.clone()), in_temp);
     assert_eq!(tray_log_for(Some("".into()), temp), in_temp);
 }
+
+#[test]
+fn usage_reads_the_record_as_a_table_or_json() {
+    assert_eq!(mode_of(args(&["--usage"])), Ok(Mode::Usage { json: false }));
+    assert_eq!(
+        mode_of(args(&["--usage", "--json"])),
+        Ok(Mode::Usage { json: true })
+    );
+    assert_eq!(mode_of(args(&["--usage", "--table"])), Err(USAGE));
+    assert!(USAGE.contains("--usage [--json]"));
+    assert!(crate::cli::CLI_USAGE.contains("--usage | --usage --json"));
+    assert!(wants_console(Some(&Mode::Usage { json: false })));
+}

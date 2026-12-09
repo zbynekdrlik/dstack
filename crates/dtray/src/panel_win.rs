@@ -654,7 +654,16 @@ fn static_colour(st: &State, id: usize) -> Option<u32> {
     }
 }
 
+/// The id a control's use is recorded under (dstack #579): a row's and a
+/// switch's controls folded to their part (`ROW + PICK` is every row's
+/// Output picker), the rest as they are.
+fn usage_id(id: usize) -> usize {
+    dtray::usage::fold(id, (ROW, ROW_IDS), (SWITCH, SW_IDS))
+}
+
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // Every control's use (dstack #579): by its notification alone.
+    dtray::usage_win::on_message("panel", usage_id, msg, wp, lp);
     match msg {
         WM_ACTIVATE if (wp & 0xffff) as u32 == WA_INACTIVE => {
             hide();

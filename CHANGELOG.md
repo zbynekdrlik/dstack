@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.277
+
+- **New: dtray records every use of its controls, and `dtray-cli --usage` reads it (#579, the fleet rule "UI usage data drives UI layout", airuleset #1450).**
+  - Each window with controls (the panel, the dasio settings window, the far rename dialog) hands every message to one recorder (`dtray::usage_win::on_message`). A use is recorded by the control's notification alone, with no code of the control's own: a click (`BN_CLICKED`), a choice in a picker (`CBN_SELENDOK`), an edit (`EN_CHANGE`, once per control in 5 s) and a tab (`TCN_SELCHANGE`). The tray icon's click is `tray/icon` (`open`); on Linux, the menu's items.
+  - A control is keyed by its window and id; a panel row's ids fold to their part, so the Output picker is one control on every row (`usage::fold`).
+  - The label is what the user saw: a button's text, a picker's label beside it plus the item chosen, an edit's label only. The text typed is never recorded.
+  - The record is `ui-usage.jsonl` beside the tray's log (`%LOCALAPPDATA%\dstack\dtray`; `$XDG_STATE_HOME` or `~/.local/state` + `dstack/dtray` on Linux). Events older than 400 days are dropped at the tray's start.
+  - Nothing is recorded while `ui-usage.off` sits there or `DTRAY_NO_USAGE` is set (tests, checks on a PC).
+  - `dtray-cli --usage` prints per control its uses, the days with a use, the first and the last use (UTC) and its last label; `--usage --json` prints the same as JSON.
+- **New public items:** `dtray::usage` (`Event`, `Action`, `Recorder`, `summary`, `table`, `prune`, `fold`, `start`, `note`, ...), `dtray::usage_win` (Windows), `Mode::Usage { json }`.
+- **No latency change** for any dlink app (dtray only).
+
 ## 0.6.276
 
 - **New: a Dante device's addressing, read and set, as Dante Controller's Network Config (#580, for dcontroller#224).** `dstack::info::client::network_info` now says per interface whether it runs DHCP or a static address (`NetInterface::is_static`, `running()`) and what is configured for its next reboot (`NetInterface::configured`, `reboot_needed()`, `shows(a)`). `set_addressing(iface, device, mac, NetPort::Primary | Secondary, Addressing::Dhcp | Addressing::Static { ip, netmask, gateway, dns }, wait)` checks the addressing (`Addressing::check`: a subnet's netmask /1-/30, a host address that is not the network's or broadcast, a gateway in the same subnet or none), checks that the device at the address is `mac`'s (its primary MAC) and has that interface, and that the addressing fits it (refused: the other interface's address or subnet, and a static primary whose subnet leaves the asking PC out or takes its address), sends the write once, and reads the network info back until the interface shows it (`InfoError::NotConfirmed` otherwise). `reboot(iface, device, mac, wait)` checks the same and sends the reboot once; a new configuration takes effect then. The frames are netaudio-core's (Unlicense, 3e802dc); the parser was read live against an AIC128-D (a DHCP primary, a static secondary with its configured record), a Sennheiser receiver and an AVIO at the site. A dstack device takes no addressing write (its address is the host's).
