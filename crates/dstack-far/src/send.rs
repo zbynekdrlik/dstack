@@ -249,23 +249,42 @@ impl Packets {
     }
 }
 
-/// A stream id for a sender's run: from the time and the process, never 0.
+/// Ids made in this process so far: each call's own, so two calls never
+/// mix the same input.
+static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A stream id for a sender's run: from the time, the process and the
+/// process's own count, never 0.
 pub fn stream_id() -> u32 {
     let t = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0);
-    stream_id_of(
+    stream_id_counted(
         t,
         std::process::id(),
         dstack::clock::app_monotonic_ns() as u64,
+        MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
     )
 }
 
-/// [`stream_id`] of the wall time `t` (ns), the process `pid` and the
-/// monotonic time `mono` (ns).
+/// [`stream_id_counted`] at the count 0.
 pub fn stream_id_of(t: u64, pid: u32, mono: u64) -> u32 {
-    let x = t ^ (u64::from(pid) << 32) ^ mono;
+    stream_id_counted(t, pid, mono, 0)
+}
+
+/// [`stream_id`] of the wall time `t` (ns), the process `pid`, the
+/// monotonic time `mono` (ns) and the process's count `n`. The times are
+/// ADDED, never XOR-ed: both of Windows' clocks step in 100 ns, and a
+/// step both made cancelled in a XOR when their low bits agreed (two ids
+/// 1 ms apart were one, windows-2025 CI run 48410361445). The count, by an
+/// odd constant, keeps two calls of one process apart even when the clocks
+/// read the same.
+pub fn stream_id_counted(t: u64, pid: u32, mono: u64, n: u64) -> u32 {
+    let x = t
+        .wrapping_add(mono.rotate_left(29))
+        .wrapping_add(n.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+        ^ (u64::from(pid) << 32);
     // A 64-bit mix (splitmix64's finalizer) folded to 32 bits.
     let mut z = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);

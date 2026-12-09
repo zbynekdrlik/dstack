@@ -137,6 +137,20 @@ fn ids_a_millisecond_apart_differ_when_both_clocks_step_alike() {
 }
 
 #[test]
+fn ids_of_one_process_differ_with_its_count_even_on_frozen_clocks() {
+    let mut seen = std::collections::HashSet::new();
+    for n in 0..10_000 {
+        assert!(seen.insert(stream_id_counted(7, 1, 9, n)), "count {n}");
+    }
+    // Each input moves the id.
+    let base = stream_id_counted(1_000, 2, 3, 4);
+    assert_ne!(base, stream_id_counted(1_001, 2, 3, 4));
+    assert_ne!(base, stream_id_counted(1_000, 5, 3, 4));
+    assert_ne!(base, stream_id_counted(1_000, 2, 6, 4));
+    assert_ne!(stream_id_counted(0, 0, 0, 0), 0);
+}
+
+#[test]
 fn only_the_bridge_s_datagrams_count() {
     let bridge: SocketAddr = "10.0.0.1:5000".parse().unwrap();
     assert!(from_bridge("10.0.0.1:5000".parse().unwrap(), bridge));

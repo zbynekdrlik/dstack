@@ -2,7 +2,12 @@
 
 ## 0.6.279
 
-- (in progress)
+- **Fix: two far sender runs could get one stream id on Windows (dstack-far, #543's `send::stream_id`).**
+  - The id XOR-ed the wall time and the monotonic time. Both of Windows' clocks step in 100 ns, so a step both made cancelled when their low bits agreed. Two ids 1 ms apart were one (windows-2025, main CI run 48410361445, v0.6.278's `a_run_s_stream_id_is_never_zero_and_differs`).
+  - The bridge tells a new run from the last one by this id, so a dsend restarted within that span could be taken for the old stream.
+  - Now the times are added and a per-process count is mixed in (`stream_id_counted`): two calls in one process always differ, even on a frozen clock. RED a test commit before the fix.
+- **New public items:** `dstack_far::send::{stream_id_of, stream_id_counted}`.
+- **No latency change** for any dlink app.
 
 ## 0.6.278
 
