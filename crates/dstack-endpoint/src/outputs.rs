@@ -8,6 +8,10 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
     pub name: String,
+    /// The endpoint's id (cpal's `Device::id`: on Windows the MMDevice id,
+    /// which a rename in Sound settings keeps), None when the audio system
+    /// cannot tell it.
+    pub id: Option<String>,
     /// The system's default output.
     pub default: bool,
     /// Its default config (rate, channels, format), as the line shows it.
@@ -178,10 +182,29 @@ pub enum Refind {
     Gone,
 }
 
-/// The output `old` in the new list `now`: by its exact name, else the
-/// default, else the first ([`Refind`]).
+/// Where the output `old` is in the new list `now`: by its endpoint id
+/// when it has one (a rename in Sound settings keeps the id), else by its
+/// exact name. The name decides only among outputs whose id is unknown
+/// (the audio system could not tell it this time) or when `old` has none:
+/// an output listed with another id is another endpoint, even when it
+/// carries the old name.
+pub fn position_of(old: &Output, now: &[Output]) -> Option<usize> {
+    let Some(id) = &old.id else {
+        return now.iter().position(|o| o.name == old.name);
+    };
+    now.iter()
+        .position(|o| o.id.as_ref() == Some(id))
+        .or_else(|| {
+            now.iter()
+                .position(|o| o.id.is_none() && o.name == old.name)
+        })
+}
+
+/// The output `old` in the new list `now`: by its endpoint id (else its
+/// exact name, [`position_of`]), else the default, else the first
+/// ([`Refind`]).
 pub fn refind(old: &Output, now: &[Output]) -> Refind {
-    match now.iter().position(|o| o.name == old.name) {
+    match position_of(old, now) {
         Some(index) => Refind::Same {
             index,
             changed: now[index].config != old.config,
@@ -227,9 +250,73 @@ mod tests {
         assert_eq!(refind(&phones, &[]), Refind::Gone);
     }
 
+    /// marek-nb, 9.12.2026: the captured output renamed in Sound settings
+    /// ("Dante (dsend)" to "Speakers (dsend)", the same endpoint) was taken
+    /// for gone, and dsend captured the default (the speakers) instead.
+    #[test]
+    fn a_renamed_output_is_the_same_output_by_its_id() {
+        let list = outputs();
+        let phones = list[2].clone();
+        let mut renamed = list.clone();
+        renamed[2].name = "Kopfhörer".into();
+        assert_eq!(
+            refind(&phones, &renamed),
+            Refind::Same {
+                index: 2,
+                changed: false
+            }
+        );
+        // Another endpoint took the old name: the id decides, never the name.
+        let mut swapped = renamed.clone();
+        swapped[0].name = phones.name.clone();
+        assert_eq!(
+            refind(&phones, &swapped),
+            Refind::Same {
+                index: 2,
+                changed: false
+            }
+        );
+        // No id on either side (the audio system could not tell it): by name.
+        let mut anonymous = phones.clone();
+        anonymous.id = None;
+        assert_eq!(
+            refind(&anonymous, &list),
+            Refind::Same {
+                index: 2,
+                changed: false
+            }
+        );
+        assert_eq!(position_of(&anonymous, &renamed), None);
+        // Its own id unread this time, the others read: by its name still.
+        let mut unread = list.clone();
+        unread[2].id = None;
+        assert_eq!(position_of(&phones, &unread), Some(2));
+        // No id read at all: by name.
+        let blind: Vec<Output> = list
+            .iter()
+            .map(|o| Output {
+                id: None,
+                ..o.clone()
+            })
+            .collect();
+        assert_eq!(position_of(&phones, &blind), Some(2));
+        // A true swap of two names: each endpoint is found by its id.
+        let mut swap = list.clone();
+        swap[0].name = list[2].name.clone();
+        swap[2].name = list[0].name.clone();
+        assert_eq!(position_of(&phones, &swap), Some(2));
+        assert_eq!(position_of(&list[0], &swap), Some(0));
+        // Gone, its name now on another endpoint (another id): not that one.
+        let mut taken = list[..2].to_vec();
+        taken[0].name = phones.name.clone();
+        assert_eq!(position_of(&phones, &taken), None);
+        assert_eq!(refind(&phones, &taken), Refind::Default(1));
+    }
+
     fn outputs() -> Vec<Output> {
         let o = |name: &str, default| Output {
             name: name.into(),
+            id: Some(format!("{{0.0.0.00000000}}.{{{name}}}")),
             default,
             config: "48000 Hz, 2 ch, f32".into(),
         };
@@ -405,6 +492,7 @@ mod tests {
         let mut list = outputs();
         list.push(Output {
             name: "Speakers (DSEND)".into(),
+            id: None,
             default: false,
             config: "48000 Hz, 2 ch, f32".into(),
         });

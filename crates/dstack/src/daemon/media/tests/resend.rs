@@ -107,9 +107,11 @@ async fn a_device_with_resend_serve_off_opens_no_port() {
     let device = device_with(dir.path(), false, port);
     let media = media_on(&device, Arc::new(Unready));
     let threads = media.spawn_threads().unwrap();
-    // The port is ours to bind while the device runs: nothing holds it.
-    let held = std::net::UdpSocket::bind(("127.0.0.1", port)).expect("no resend socket");
-    drop(held);
+    // No resend server runs, so nothing holds the port. Asked of the
+    // threads, never by binding the port again: `free_port` let it go, and
+    // a test running beside this one may hold it then (CI run 48287448215,
+    // 9.12.2026: `AddrInUse`).
+    assert!(threads.resend.is_none(), "no resend server");
     let rx = a_flow(&media);
     let flow_port = rx.local_addr().unwrap().port();
     assert!(

@@ -518,7 +518,8 @@ impl Session {
 
     /// Reads the output devices again (one plugged in or out, a format
     /// changed); true when the list changed. The one captured goes on,
-    /// found again by name ([`outputs::refind`]) and opened again when its
+    /// found again by its endpoint id, else its name ([`outputs::refind`]:
+    /// a rename in Sound settings keeps it) and opened again when its
     /// format changed; one that is gone falls back to the default; with no
     /// output left the old list stays (and the capture's watch retries).
     pub fn refresh_outputs(&mut self) -> bool {
@@ -530,7 +531,16 @@ impl Session {
         }
         let captured = self.outputs[self.current].clone();
         let (index, reopen) = match outputs::refind(&captured, &outputs) {
-            Refind::Same { index, changed } => (index, changed),
+            Refind::Same { index, changed } => {
+                if outputs[index].name != captured.name {
+                    tracing::info!(
+                        from = %captured.name,
+                        to = %outputs[index].name,
+                        "dsend: the output captured was renamed: capturing it on"
+                    );
+                }
+                (index, changed)
+            }
             Refind::Default(index) => {
                 tracing::warn!(
                     output = %captured.name,

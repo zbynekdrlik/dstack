@@ -12,7 +12,10 @@
 //! three minutes, the run fell to the notebook's speakers and stayed there
 //! for the rest of the service). A run without `--output` ([`Want::Free`])
 //! keeps what it did before: the saved choice or the default at the start,
-//! the output playing found again by name, the default when it goes.
+//! the output playing found again by its endpoint id (else its name), the
+//! default when it goes. In both, the output playing that is renamed (in
+//! Sound settings: the same endpoint, its id kept) plays on: a named run
+//! pinned that endpoint, and a rename is no unplug.
 
 use crate::outputs::{self, Output, Refind};
 
@@ -77,10 +80,11 @@ pub fn matching(list: &[Output], text: &str) -> Option<usize> {
 /// (the last one played, for a [`Want::Free`] run).
 pub fn next(want: &Want, playing: Option<&Output>, now: &[Output]) -> Step {
     if let Want::Named(text) = want {
-        // The output playing, while it is listed by its exact name (a run
+        // The output playing, while it is listed: by its endpoint id (a
+        // rename in Sound settings keeps it), else by its exact name (a run
         // re-named by dtray's menu names it whole, so it still matches).
         if let Some(p) = playing
-            && let Some(index) = now.iter().position(|o| o.name == p.name)
+            && let Some(index) = outputs::position_of(p, now)
         {
             return Step::Keep {
                 index,
