@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.279
+
+- (in progress)
+
 ## 0.6.278
 
 - **New: the resend state read carries each slot's exact count of packets given up (#583, for dcontroller#219's "still missing").**
