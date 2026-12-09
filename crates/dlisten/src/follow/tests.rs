@@ -5,6 +5,7 @@ use super::*;
 fn out(name: &str, default: bool) -> Output {
     Output {
         name: name.into(),
+        id: Some(format!("{{0.0.0.00000000}}.{{{name}}}")),
         default,
         config: "48000 Hz, 2 ch, f32".into(),
     }
@@ -203,4 +204,23 @@ fn the_found_line_says_how_long_it_was_missing() {
         "dlisten: the output \"Headphones (Realtek(R) Audio)\" is there again after 1 min 0 s: \
          playing on it"
     );
+}
+
+/// marek-nb, 9.12.2026: an output renamed in Sound settings is the same
+/// endpoint (its id), so the one playing keeps playing, named run or not.
+#[test]
+fn the_output_playing_renamed_keeps_playing() {
+    let mut renamed = phones();
+    renamed.name = "Kopfhörer".into();
+    let now = [speakers(), renamed];
+    for want in [named(), Want::Free] {
+        assert_eq!(
+            next(&want, Some(&phones()), &now),
+            Step::Keep {
+                index: 1,
+                reopen: false
+            },
+            "{want:?}"
+        );
+    }
 }
