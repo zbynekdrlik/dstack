@@ -24,7 +24,8 @@ use dlink::bridge::Idle;
 use dlink::{Clock, Config, Link, Map, Place, Ports};
 use dstack_far::bridge::{Bridge, Options};
 use dstack_far::rename::{
-    BUSY, HOST_DOWN, Host, NOT_A_NAME, PlanResult, RenameHost, RenameResult, TAKEN, TOO_SOON,
+    BUSY, HOST_DOWN, Host, HostError, NOT_A_NAME, PlanResult, RenameHost, RenameResult, TAKEN,
+    TOO_SOON,
 };
 use dstack_far::send::Sender;
 
@@ -121,23 +122,28 @@ struct FakeHost {
 }
 
 impl Host for FakeHost {
-    fn plan(&self, old: &str, new: &str) -> Result<Vec<String>, String> {
+    fn plan(&self, old: &str, new: &str) -> Result<Vec<String>, HostError> {
         self.calls.lock().unwrap().push(format!("plan {old} {new}"));
         if self.down {
-            return Err("unreachable".into());
+            return Err(HostError::Down("unreachable".into()));
         }
         Ok(names(&["rx-1", "rx-2"]))
     }
 
-    fn reroute(&self, old: &str, new: &str, receivers: &[String]) -> Result<Vec<String>, String> {
+    fn reroute(
+        &self,
+        old: &str,
+        new: &str,
+        receivers: &[String],
+    ) -> Result<dstack_far::rename::Rerouted, HostError> {
         self.calls
             .lock()
             .unwrap()
             .push(format!("reroute {old} {new} {}", receivers.join(",")));
         if self.down {
-            return Err("unreachable".into());
+            return Err(HostError::Down("unreachable".into()));
         }
-        Ok(receivers.to_vec())
+        Ok(dstack_far::rename::Rerouted::all(receivers.to_vec()))
     }
 }
 
