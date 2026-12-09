@@ -96,6 +96,9 @@ pub use dstack::ctl::probe;
 pub mod retry;
 pub mod set;
 pub mod switches;
+pub mod usage;
+#[cfg(windows)]
+pub mod usage_win;
 
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +126,9 @@ pub enum Mode {
     /// config file `file` (a staged copy) as dasio instance `instance`'s
     /// and restart its service ([`dasio::apply_staged`]).
     DasioApply { instance: String, file: String },
+    /// Every control's use from the record (dstack #579,
+    /// [`usage::summary`]): a table, or JSON with `json`.
+    Usage { json: bool },
 }
 
 /// dtray's version as one line: the dstack release it was built from
@@ -147,7 +153,7 @@ pub fn set_client(name: &'static str) {
 static CLIENT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
 /// The usage line.
-pub const USAGE: &str = "usage: dtray [--print | --version | --settings | --autostart on|off | --set-latency <device> <ms> | --switch <label> <source> | --dasio-apply <instance> <file>]";
+pub const USAGE: &str = "usage: dtray [--print | --version | --settings | --autostart on|off | --set-latency <device> <ms> | --switch <label> <source> | --dasio-apply <instance> <file> | --usage [--json]]";
 
 /// The mode of the arguments after the program's name: none for the tray,
 /// `--print` to print once, `--settings` for the dasio settings window,
@@ -177,6 +183,8 @@ pub fn mode_of<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, &'static
             instance: instance.to_string(),
             file: file.to_string(),
         }),
+        ["--usage"] => Ok(Mode::Usage { json: false }),
+        ["--usage", "--json"] => Ok(Mode::Usage { json: true }),
         _ => Err(USAGE),
     }
 }

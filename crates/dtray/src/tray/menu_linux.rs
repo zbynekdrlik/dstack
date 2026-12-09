@@ -48,6 +48,27 @@ struct Built {
     switches: Vec<(MenuId, usize, usize)>,
 }
 
+impl Menu {
+    /// What the item `id` is, for the usage record: its list's name and
+    /// its text.
+    fn kind_of(&self, id: &MenuId) -> (&'static str, String) {
+        let (f, b) = (&self.fixed, &self.built);
+        let (kind, label) = dtray::usage::menu_item(
+            id,
+            [(f.exit.id(), "exit"), (f.copy.id(), "copy")],
+            b.choices.iter().map(|(i, _, ns)| (i, *ns)),
+            b.outputs.iter().map(|(i, _, _, r)| (i, r.as_str())),
+            b.switches.iter().map(|(i, sw, src)| (i, *sw, *src)),
+        );
+        let text = match kind {
+            "exit" => f.exit.text(),
+            "copy" => f.copy.text(),
+            _ => label,
+        };
+        (kind, text)
+    }
+}
+
 impl Built {
     fn counts(&self) -> menu::Counts {
         menu::Counts {
@@ -133,6 +154,9 @@ impl Tray {
     pub fn menu_events(&mut self) -> Vec<Action> {
         let mut out = Vec::new();
         while let Ok(e) = MenuEvent::receiver().try_recv() {
+            // Every item's use (dstack #579): by the list it is in.
+            let (kind, label) = self.menu.kind_of(&e.id);
+            dtray::usage::note("menu", kind, &label, dtray::usage::Action::Click);
             if e.id == *self.menu.fixed.exit.id() {
                 // Clicks after Exit write nothing.
                 out.push(Action::Exit);

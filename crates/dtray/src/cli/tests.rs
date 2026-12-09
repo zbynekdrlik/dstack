@@ -64,6 +64,8 @@ fn the_cli_usage_needs_a_mode_and_lists_every_one() {
         "--set-latency <device> <ms>",
         "--switch <label> <source>",
         "--dasio-apply <instance> <file>",
+        "--usage",
+        "--usage --json",
     ] {
         assert!(CLI_USAGE.contains(mode), "{mode}");
     }
@@ -117,4 +119,24 @@ fn the_settings_window_is_not_a_command_line_mode() {
         ExitCode::from(2)
     );
     assert!(SETTINGS_ELSEWHERE.contains("dtray --settings"));
+}
+
+#[test]
+fn usage_sums_the_record_and_a_missing_one_is_no_use_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(usage_summary(dir.path(), false), ExitCode::SUCCESS);
+    assert_eq!(usage_summary(dir.path(), true), ExitCode::SUCCESS);
+    let e = crate::usage::Event {
+        t: 1,
+        w: "panel".into(),
+        c: "301".into(),
+        l: "Quit".into(),
+        a: crate::usage::Action::Click,
+    };
+    crate::usage::append(dir.path(), &e).unwrap();
+    assert_eq!(usage_summary(dir.path(), true), ExitCode::SUCCESS);
+    // A record that is a folder does not read.
+    let bad = tempfile::tempdir().unwrap();
+    std::fs::create_dir(crate::usage::path_in(bad.path())).unwrap();
+    assert_eq!(usage_summary(bad.path(), false), ExitCode::FAILURE);
 }
