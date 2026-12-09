@@ -119,6 +119,24 @@ fn a_run_s_stream_id_is_never_zero_and_differs() {
 }
 
 #[test]
+fn ids_a_millisecond_apart_differ_when_both_clocks_step_alike() {
+    // windows-2025, main CI 48410361445: two runs 1 ms apart got one id.
+    // Both of Windows' clocks count in 100 ns steps; when their low bits
+    // agree, XOR-ing them cancels a step both made.
+    let (t, mono) = (
+        1_796_842_800_000_000_000u64 & !0x3f_ffff,
+        123_400_000_000u64 & !0x3f_ffff,
+    );
+    for step in [100u64, 1_000_000, 1_000_100, 2_000_000] {
+        assert_ne!(
+            stream_id_of(t, 4242, mono),
+            stream_id_of(t + step, 4242, mono + step),
+            "a step of {step} ns"
+        );
+    }
+}
+
+#[test]
 fn only_the_bridge_s_datagrams_count() {
     let bridge: SocketAddr = "10.0.0.1:5000".parse().unwrap();
     assert!(from_bridge("10.0.0.1:5000".parse().unwrap(), bridge));
