@@ -233,3 +233,27 @@ fn follow_returns_the_packets_of_the_asked_holes_it_gave_up() {
     due(&mut d, 5000 + GRACE);
     assert_eq!(d.follow(&[], 5200, GRACE, 2000, 0), 3);
 }
+
+#[test]
+fn a_hole_first_asked_past_its_start_gives_up_only_what_it_lost() {
+    // Review of #583: lost counts the packets at and after the playout
+    // point at the first ask; given_up must not count more.
+    let mut a = Asks::default();
+    a.follow(&[(1000, 1128)], 5000, GRACE, 0, FPP);
+    let mut out = [(0, 0); MAX_ASKS];
+    // The first ask comes with the playout point at 1064: two packets.
+    let d = a.due(5000 + GRACE, RETRY, FPP, 1064, &mut out);
+    assert_eq!((d.ranges, d.first), (1, 2));
+    assert_eq!(
+        a.follow(&[], 5300, GRACE, 1128, FPP),
+        2,
+        "never more than lost"
+    );
+    // Trimmed at its front after the first ask: the rest is given up.
+    let mut b = Asks::default();
+    b.follow(&[(1000, 1128)], 5000, GRACE, 0, FPP);
+    let d = b.due(5000 + GRACE, RETRY, FPP, 0, &mut out);
+    assert_eq!(d.first, 4);
+    b.follow(&[(1032, 1128)], 5100, GRACE, 0, FPP);
+    assert_eq!(b.follow(&[], 5300, GRACE, 1128, FPP), 3);
+}
