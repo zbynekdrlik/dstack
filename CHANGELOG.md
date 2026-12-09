@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.278
+
+- (in progress, #583)
+
 ## 0.6.277
 
 - **New: dtray records every use of its controls, and `dtray-cli --usage` reads it (#579, the fleet rule "UI usage data drives UI layout", airuleset #1450).**
