@@ -483,3 +483,15 @@ fn a_sender_s_rename_steps_go_to_its_bridge_on_the_wire() {
     );
     assert_eq!(s.stats().send_errors.load(Ordering::Relaxed), 0);
 }
+
+#[test]
+fn a_stream_id_is_the_mix_of_its_inputs_exactly() {
+    // Computed apart from the code (splitmix64's finalizer of
+    // t + rotl(mono, 29) + n * 0x9e3779b97f4a7c15, XOR pid << 32, folded),
+    // so a changed operator shows: a pid whose bits meet the time's.
+    assert_eq!(
+        stream_id_counted(0xffff_ffff_0000_0000, 0xffff_ffff, 3, 4),
+        3_182_993_091
+    );
+    assert_eq!(stream_id_counted(1_000, 2, 3, 4), 2_368_093_213);
+}
