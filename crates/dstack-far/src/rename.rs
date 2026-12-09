@@ -11,8 +11,7 @@
 //!    rename would re-route. `ok` = the rename can be made; `receivers` =
 //!    the host's list; `reason` = why not (`ok` false), or, with `ok`
 //!    true, why the host could not plan ([`NO_HOST`], [`HOST_DOWN`],
-//!    [`HOST_NO_PLAN`]): the
-//!    user can then only rename, or cancel.
+//!    [`HOST_NO_PLAN`]): the user can then only rename, or cancel.
 //! 2. **Rename** ([`RenameRequest`] → [`RenameResult`]): the bridge renames
 //!    ITSELF through its own ARC (0x1001: the state file Dante
 //!    Controller's rename uses, so the name survives restarts and needs no
@@ -723,6 +722,18 @@ pub fn run_job(job: &Job, name_now: &str, fx: &mut impl Effects) -> Answer {
                 }
             });
             let mut made = renamed(req, reroute);
+            // A host that re-routed fewer than asked must say why; one
+            // that did not is said for it (dstack #577).
+            if let Some(rs) = receivers
+                && made.reason.is_none()
+                && made.rerouted.len() < rs.len()
+            {
+                made.reason = Some(format!(
+                    "renamed; the host re-routed {} of {} receivers and gave no reason",
+                    made.rerouted.len(),
+                    rs.len()
+                ));
+            }
             if let Some(why) = plan_reason
                 && made.reason.is_none()
                 && made.rerouted.is_empty()

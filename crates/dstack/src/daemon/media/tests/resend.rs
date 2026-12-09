@@ -5,19 +5,27 @@ use super::*;
 use crate::resend::wire::{self, Datagram, Status};
 
 /// A loopback port for one test's resend server, never one a port-0 bind
-/// is handed: below every OS's ephemeral range (Linux from 32768, Windows
-/// and macOS from 49152), a band per test process and a port per call,
-/// the first of them free now. The OS's own pick, released at once, was
-/// handed again to a test running beside this one (CI runs 48287448215
-/// and 48334080205, 9.12.2026: `AddrInUse`).
+/// is handed by default: below every OS's default ephemeral range (Linux
+/// from 32768, Windows and macOS from 49152), from a start spread over
+/// 12000 ports by the test process's id (two test processes beside each
+/// other share a port only when their starts fall within a few ports), a
+/// port per call, the first of them free now. The OS's own pick, released
+/// at once, was handed again to a test running beside this one (CI runs
+/// 48287448215 and 48334080205, 9.12.2026: `AddrInUse`).
 fn free_port() -> u16 {
     use std::sync::atomic::{AtomicU16, Ordering};
     static NEXT: AtomicU16 = AtomicU16::new(0);
-    let band = 21_000 + (std::process::id() % 40) as u16 * 200;
+    const BASE: u32 = 20_000;
+    const SPREAD: u32 = 12_000;
+    let start = std::process::id().wrapping_mul(7_919) % SPREAD;
     loop {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        assert!(n < 200, "no free test port in {band}..{}", band + 200);
-        let port = band + n;
+        assert!(
+            n < 200,
+            "no free test port in 200 tries from {}",
+            BASE + start
+        );
+        let port = (BASE + (start + u32::from(n)) % SPREAD) as u16;
         if std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok() {
             return port;
         }
@@ -181,6 +189,10 @@ async fn a_linked_device_asks_from_its_resend_port_and_an_unlinked_one_makes_not
     assert_eq!(
         threads.resend.as_ref().map(|r| r.port()),
         Some(port),
+        "the endpoint runs on the resend port"
+    );
+    assert!(
+        std::net::UdpSocket::bind(("127.0.0.1", port)).is_err(),
         "the endpoint holds the resend port"
     );
     assert!(threads.stop(&media, THREADS_WAIT).await);

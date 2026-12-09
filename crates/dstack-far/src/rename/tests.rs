@@ -902,3 +902,56 @@ fn a_stop_after_the_rename_re_routes_nothing() {
         if rerouted.is_empty() && reason.as_deref() == Some(&format!("renamed; {NOT_REROUTED}: {STOPPED}") as &str))
     );
 }
+
+/// dstack #577: a host that re-routes fewer than asked and gives no reason
+/// is said so; all of them, or a reason of its own, adds nothing.
+#[test]
+fn a_partial_re_route_without_a_reason_is_said() {
+    struct Partial(Option<String>);
+    impl Effects for Partial {
+        fn taken(&mut self, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn rename(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn plan(&mut self, _: &str, _: &str) -> Option<Result<Vec<String>, HostError>> {
+            None
+        }
+        fn reroute(
+            &mut self,
+            _: &str,
+            _: &str,
+            receivers: &[String],
+        ) -> Option<Result<Rerouted, HostError>> {
+            Some(Ok(Rerouted {
+                receivers: receivers[..1].to_vec(),
+                reason: self.0.clone(),
+            }))
+        }
+        fn stopped(&self) -> bool {
+            false
+        }
+    }
+    let job = job_rename("choir", Some(&["rx-a", "rx-b"]));
+    let Answer::Rename(made) = run_job(&job, "nb-bridge", &mut Partial(None)) else {
+        panic!("a rename");
+    };
+    assert_eq!(
+        (made.rerouted, made.reason),
+        (
+            rx(&["rx-a"]),
+            Some("renamed; the host re-routed 1 of 2 receivers and gave no reason".into())
+        )
+    );
+    let Answer::Rename(made) = run_job(&job, "nb-bridge", &mut Partial(Some("rx-b failed".into())))
+    else {
+        panic!("a rename");
+    };
+    assert_eq!(made.reason, Some("renamed; rx-b failed".into()));
+    let one = job_rename("choir", Some(&["rx-a"]));
+    let Answer::Rename(made) = run_job(&one, "nb-bridge", &mut Partial(None)) else {
+        panic!("a rename");
+    };
+    assert_eq!((made.rerouted, made.reason), (rx(&["rx-a"]), None));
+}
