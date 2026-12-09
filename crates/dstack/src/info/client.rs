@@ -133,6 +133,15 @@ pub enum Ask {
     SetSampleRate(u32),
     /// An encoding write, bits (netaudio's `set_encoding`).
     SetEncoding(u32),
+    /// An interface's addressing written (netaudio's
+    /// `set_interface_static` / `set_interface_dhcp`, dstack #580,
+    /// [`netconfig`]).
+    SetAddressing {
+        port: NetPort,
+        addressing: Addressing,
+    },
+    /// A reboot (netaudio's `reboot`, dstack #580).
+    Reboot,
     /// A bridge device's figures (dstack's own, [`super::bridge`]).
     BridgeFigures,
     /// A dstack device's clock figures (dstack's own,
@@ -173,6 +182,8 @@ impl Ask {
             Ask::Network => [0x00, 0x13],
             Ask::SampleRate | Ask::SetSampleRate(_) => [0x00, 0x81],
             Ask::SetEncoding(_) => [0x00, 0x83],
+            Ask::SetAddressing { .. } => [0x00, 0x13],
+            Ask::Reboot => [0x00, 0x90],
             Ask::BridgeFigures => super::bridge::REQUEST_CODE,
             Ask::ClockFigures => super::clock_figures::REQUEST_CODE,
             Ask::SubChanges { .. } => super::sub_changes::REQUEST_CODE,
@@ -193,6 +204,8 @@ impl Ask {
             Ask::Network | Ask::SampleRate | Ask::SetSampleRate(_) | Ask::SetEncoding(_) => {
                 (0x64, NETWORK_REQUEST_BODY)
             }
+            Ask::SetAddressing { .. } => (0x64, netconfig::WRITE_LEN),
+            Ask::Reboot => (0x64, netconfig::REBOOT_BODY.len()),
         }
     }
 
@@ -205,8 +218,17 @@ impl Ask {
         }
     }
 
-    /// The reply opcode's bytes 2 and 3; `None` for an encoding write, to
-    /// which no reply is known.
+    /// The request opcode's byte 1: the system-config group (`3a`,
+    /// netaudio's) for an addressing write and a reboot, `31` for the rest.
+    fn request_group(self) -> u8 {
+        match self {
+            Ask::SetAddressing { .. } | Ask::Reboot => 0x3a,
+            _ => 0x31,
+        }
+    }
+
+    /// The reply opcode's bytes 2 and 3; `None` for an encoding write, an
+    /// addressing write and a reboot, to which no reply is known.
     fn reply_code(self) -> Option<[u8; 2]> {
         match self {
             Ask::Product => Some([0x00, 0xc0]),
@@ -214,7 +236,7 @@ impl Ask {
             Ask::Clock => Some([0x00, 0x20]),
             Ask::Network => Some([0x00, 0x11]),
             Ask::SampleRate | Ask::SetSampleRate(_) => Some([0x00, 0x80]),
-            Ask::SetEncoding(_) => None,
+            Ask::SetEncoding(_) | Ask::SetAddressing { .. } | Ask::Reboot => None,
             Ask::BridgeFigures => Some(super::bridge::REPLY_CODE),
             Ask::ClockFigures => Some(super::clock_figures::REPLY_CODE),
             Ask::SubChanges { .. } => Some(super::sub_changes::REPLY_CODE),
@@ -366,14 +388,21 @@ pub struct NetInterface {
     pub netmask: Ipv4Addr,
     pub gateway: Ipv4Addr,
     pub dns: Ipv4Addr,
+    /// The addressing configured, which the next reboot takes (dstack
+    /// #580); `None` when the body gives none. Compare it with what runs:
+    /// [`NetInterface::reboot_needed`].
+    pub configured: Option<Addressing>,
 }
 
-/// A network-info reply body: each interface (primary first); `None`
+/// A network-info reply body: each interface (primary first), with its
+/// configured addressing when the body carries it ([`netconfig`]); `None`
 /// when the count passes the body.
 pub fn parse_network(body: &[u8]) -> Option<Vec<NetInterface>> {
     let n = usize::from(u16_at(body, 0x00)?);
+    let configured = netconfig::configured(body, n);
     (0..n)
-        .map(|i| {
+        .zip(configured)
+        .map(|(i, configured)| {
             let at = NETWORK_INTERFACES + NETWORK_INTERFACE_LEN * i;
             let ip = |o: usize| u32_at(body, at + o).map(Ipv4Addr::from);
             Some(NetInterface {
@@ -384,6 +413,7 @@ pub fn parse_network(body: &[u8]) -> Option<Vec<NetInterface>> {
                 netmask: ip(16)?,
                 gateway: ip(20)?,
                 dns: ip(24)?,
+                configured,
             })
         })
         .collect()
@@ -411,6 +441,9 @@ pub enum InfoError {
     /// A write the device's state does not show within the wait.
     #[error("info {ask:?}: the device's state does not show the write")]
     NotConfirmed { ask: Ask },
+    /// A write or a reboot not sent: `why` (dstack #580).
+    #[error("info {ask:?}: not sent: {why}")]
+    Invalid { ask: Ask, why: &'static str },
 }
 
 /// The request for `ask`: sequence `seq`, from the device id `from`.
@@ -424,7 +457,7 @@ pub fn request(seq: u16, from: [u8; 8], ask: Ask) -> Vec<u8> {
     out.extend_from_slice(&from);
     out.extend_from_slice(&VENDOR);
     let [hi, lo] = ask.request_code();
-    out.extend_from_slice(&[0x07, 0x31, hi, lo, 0, 0, 0, tail]);
+    out.extend_from_slice(&[0x07, ask.request_group(), hi, lo, 0, 0, 0, tail]);
     if let Some(words) = ask.request_words() {
         for w in words {
             out.extend_from_slice(&w.to_be_bytes());
@@ -445,6 +478,10 @@ pub fn request(seq: u16, from: [u8; 8], ask: Ask) -> Vec<u8> {
                 tag, on, &receiver, &source,
             ));
         }
+        Ask::SetAddressing { port, addressing } => {
+            out[HEADER_LEN..].copy_from_slice(&netconfig::write_body(port, addressing));
+        }
+        Ask::Reboot => out[HEADER_LEN..].copy_from_slice(&netconfig::REBOOT_BODY),
         _ => {}
     }
     out
@@ -742,8 +779,18 @@ fn read_sample_rate(
 
 /// Sends `write` once to `device` from `sock`, with a new sequence.
 fn send_write(sock: &UdpSocket, device: SocketAddrV4, write: Ask) -> Result<(), InfoError> {
+    send_from(sock, device, [0; 8], write)
+}
+
+/// [`send_write`] with the device id `from` in the header.
+fn send_from(
+    sock: &UdpSocket,
+    device: SocketAddrV4,
+    from: [u8; 8],
+    write: Ask,
+) -> Result<(), InfoError> {
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    sock.send_to(&request(seq, [0; 8], write), device)
+    sock.send_to(&request(seq, from, write), device)
         .map(|_| ())
         .map_err(|e| InfoError::Io {
             ask: write,
@@ -883,6 +930,8 @@ mod changes;
 pub use changes::{Cursor, MAX_SUB_CHANGE_PAGES, SubChanges, sub_changes};
 mod resend;
 pub use resend::{MAX_RESEND_PAGES, resend_state, resend_switch};
+pub mod netconfig;
+pub use netconfig::{Addressing, NetPort, reboot, set_addressing};
 
 #[cfg(test)]
 mod tests;

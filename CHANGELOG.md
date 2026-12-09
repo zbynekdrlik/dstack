@@ -2,7 +2,11 @@
 
 ## 0.6.276
 
-- (in progress, #580)
+- **New: a Dante device's addressing, read and set, as Dante Controller's Network Config (#580, for dcontroller#224).** `dstack::info::client::network_info` now says per interface whether it runs DHCP or a static address (`NetInterface::is_static`, `running()`) and what is configured for its next reboot (`NetInterface::configured`, `reboot_needed()`, `shows(a)`). `set_addressing(iface, device, mac, NetPort::Primary | Secondary, Addressing::Dhcp | Addressing::Static { ip, netmask, gateway, dns }, wait)` checks the addressing (`Addressing::check`: a subnet's netmask /1-/30, a host address that is not the network's or broadcast, a gateway in the same subnet or none), checks that the device at the address is `mac`'s (its primary MAC) and has that interface, sends the write once, and reads the network info back until the interface shows it (`InfoError::NotConfirmed` otherwise). `reboot(iface, device, mac, wait)` checks the same and sends the reboot once; a new configuration takes effect then. The frames are netaudio-core's (Unlicense, 3e802dc); the parser was read live against an AIC128-D (a DHCP primary, a static secondary with its configured record), a Sennheiser receiver and an AVIO at the site. A dstack device takes no addressing write (its address is the host's).
+- **Known limit:** every device at the site has its gateway equal to its DNS server, so the order of the two in the configured record and the write (netaudio's: DNS, then gateway) is not proven on hardware; dcontroller#224 sets both to one address.
+- **New public items:** `info::client::{Addressing, NetPort, set_addressing, reboot, netconfig}`, `Ask::SetAddressing`, `Ask::Reboot`, `InfoError::Invalid { ask, why }` (a write or reboot not sent, and why), `NetInterface::configured`. **dcontroller** builds a `NetInterface` nowhere; a `match` on `InfoError` gets the new arm.
+- **Example:** `cargo run --example netconfig -- <our address> <device address>...` prints each interface's addressing and the reply's bytes (read only).
+- **No latency change** for any dlink app (the info client only; nothing on the audio path moved).
 
 ## 0.6.275
 

@@ -656,6 +656,7 @@ fn a_two_port_card_s_network_info_reads_as_netaudio_decodes_it() {
                 netmask: Ipv4Addr::new(255, 255, 255, 0),
                 gateway: Ipv4Addr::new(192, 0, 2, 1),
                 dns: Ipv4Addr::new(192, 0, 2, 1),
+                configured: None,
             },
             NetInterface {
                 link_mbit: 1000,
@@ -665,6 +666,7 @@ fn a_two_port_card_s_network_info_reads_as_netaudio_decodes_it() {
                 netmask: Ipv4Addr::new(255, 255, 254, 0),
                 gateway: Ipv4Addr::UNSPECIFIED,
                 dns: Ipv4Addr::UNSPECIFIED,
+                configured: None,
             },
         ]
     );
@@ -694,6 +696,7 @@ fn our_own_server_s_network_info_reads_back() {
             netmask: Ipv4Addr::new(255, 0, 0, 0),
             gateway: Ipv4Addr::UNSPECIFIED,
             dns: Ipv4Addr::UNSPECIFIED,
+            configured: None,
         }]
     );
 }

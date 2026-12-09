@@ -1,0 +1,486 @@
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use super::super::{Ask, InfoError, NetInterface, parse_network, request};
+use super::*;
+
+/// A Yamaha AIC128-D's network info, read at the site on 9.12.2026
+/// (addresses and MACs replaced by documentation ones, every other byte
+/// as captured): a DHCP primary, a static secondary (/23, no gateway or
+/// DNS in its running record) whose configured record holds the same
+/// address with a gateway and DNS server.
+const AIC128: [u8; 118] = [
+    0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x03, 0xe8, 0x00, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x01,
+    0xc0, 0x00, 0x02, 0x68, 0xff, 0xff, 0xff, 0x00, 0xc0, 0x00, 0x02, 0x01, 0xc0, 0x00, 0x02, 0x01,
+    0x00, 0x00, 0x03, 0xe8, 0x00, 0x03, 0x02, 0x00, 0x00, 0x00, 0x00, 0x02, 0xc6, 0x33, 0x64, 0xe6,
+    0xff, 0xff, 0xfe, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x00, 0x4c,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7d, 0x00, 0x06, 0x00, 0x00,
+    0xc6, 0x33, 0x64, 0xe6, 0xff, 0xff, 0xfe, 0x00, 0xc6, 0x33, 0x64, 0x01, 0xc6, 0x33, 0x64, 0x01,
+    0x00, 0x7c, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// A Sennheiser receiver's, read at the site on 9.12.2026 (replaced the
+/// same way): one DHCP interface whose word is 0x29, nothing configured.
+const RECEIVER: [u8; 64] = [
+    0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x03, 0xe8, 0x00, 0x29, 0x02, 0x00, 0x00, 0x00, 0x00, 0x03,
+    0xc0, 0x00, 0x02, 0x65, 0xff, 0xff, 0xff, 0x00, 0xc0, 0x00, 0x02, 0x01, 0xc0, 0x00, 0x02, 0x01,
+    0x00, 0x18, 0x00, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+const AIC_MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];
+const WAIT: Duration = Duration::from_secs(2);
+
+fn ip(a: u8, b: u8, c: u8, d: u8) -> Ipv4Addr {
+    Ipv4Addr::new(a, b, c, d)
+}
+
+fn fixed(addr: Ipv4Addr, mask: Ipv4Addr, gateway: Ipv4Addr, dns: Ipv4Addr) -> Addressing {
+    Addressing::Static {
+        ip: addr,
+        netmask: mask,
+        gateway,
+        dns,
+    }
+}
+
+#[test]
+fn the_site_s_replies_read_their_modes_and_configured_addressing() {
+    let n = parse_network(&AIC128).unwrap();
+    assert_eq!(n.len(), 2);
+    assert!(!n[0].is_static());
+    assert_eq!(n[0].running(), Addressing::Dhcp);
+    assert_eq!(n[0].configured, None);
+    assert!(!n[0].reboot_needed());
+    assert!(n[0].shows(Addressing::Dhcp));
+    let secondary = fixed(
+        ip(198, 51, 100, 230),
+        ip(255, 255, 254, 0),
+        ip(198, 51, 100, 1),
+        ip(198, 51, 100, 1),
+    );
+    assert!(n[1].is_static());
+    assert_eq!(n[1].configured, Some(secondary));
+    assert_eq!(
+        n[1].running(),
+        fixed(
+            ip(198, 51, 100, 230),
+            ip(255, 255, 254, 0),
+            Ipv4Addr::UNSPECIFIED,
+            Ipv4Addr::UNSPECIFIED
+        )
+    );
+    // The running record gives no gateway or DNS: what is configured runs.
+    assert!(n[1].runs(secondary));
+    assert!(!n[1].reboot_needed());
+    assert!(!n[1].shows(Addressing::Dhcp));
+
+    let r = parse_network(&RECEIVER).unwrap();
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].flags, 0x29);
+    assert!(!r[0].is_static());
+    assert_eq!(r[0].configured, None);
+    assert!(r[0].shows(Addressing::Dhcp));
+    assert!(!r[0].shows(fixed(
+        ip(192, 0, 2, 101),
+        ip(255, 255, 255, 0),
+        ip(192, 0, 2, 1),
+        ip(192, 0, 2, 1)
+    )));
+}
+
+/// [`AIC128`] with its configured record of interface `i` set to `rec`.
+fn aic_with(i: usize, rec: &[u8]) -> Vec<u8> {
+    let mut b = AIC128.to_vec();
+    let at = 0x44 + 24 * i;
+    b[at..at + rec.len()].copy_from_slice(rec);
+    b
+}
+
+#[test]
+fn a_configured_record_is_read_by_its_mode_and_its_descriptor() {
+    // 4: DHCP configured on the static secondary, which needs a reboot.
+    let n = parse_network(&aic_with(1, &[0x00, 0x04])).unwrap();
+    assert_eq!(n[1].configured, Some(Addressing::Dhcp));
+    assert!(n[1].reboot_needed());
+    // 6 on the DHCP primary: a static address, DNS before the gateway.
+    let rec = [
+        0x00, 0x06, 0x00, 0x00, 192, 0, 2, 50, 255, 255, 255, 0, 192, 0, 2, 53, 192, 0, 2, 1,
+    ];
+    let n = parse_network(&aic_with(0, &rec)).unwrap();
+    let want = fixed(
+        ip(192, 0, 2, 50),
+        ip(255, 255, 255, 0),
+        ip(192, 0, 2, 1),
+        ip(192, 0, 2, 53),
+    );
+    assert_eq!(n[0].configured, Some(want));
+    assert!(n[0].reboot_needed());
+    assert!(n[0].shows(want));
+    assert!(!n[0].shows(Addressing::Dhcp));
+    // Another address configured on the static secondary needs one too.
+    let mut moved = AIC128.to_vec();
+    moved[0x5c + 7] = 0xe7;
+    assert!(parse_network(&moved).unwrap()[1].reboot_needed());
+    // A mode not known, a descriptor of another size or pointer, a body
+    // cut inside a record: nothing configured, the records still read.
+    let n = parse_network(&aic_with(1, &[0x00, 0x05])).unwrap();
+    assert_eq!(n[1].configured, None);
+    for (at, byte) in [(0x3d, 0x14), (0x3f, 0x48)] {
+        let mut b = AIC128.to_vec();
+        b[at] = byte;
+        let n = parse_network(&b).unwrap();
+        assert_eq!(
+            (n[0].configured, n[1].configured),
+            (None, None),
+            "byte {at:#x}"
+        );
+    }
+    let n = parse_network(&AIC128[..0x6f]).unwrap();
+    assert_eq!(n[1].configured, None);
+    assert_eq!(parse_network(&AIC128[..0x3c]).unwrap()[1].configured, None);
+}
+
+#[test]
+fn an_addressing_that_would_lose_the_device_is_refused() {
+    let mask = ip(255, 255, 255, 0);
+    let gw = ip(192, 0, 2, 1);
+    assert_eq!(Addressing::Dhcp.check(), Ok(()));
+    assert_eq!(fixed(ip(192, 0, 2, 50), mask, gw, gw).check(), Ok(()));
+    let none = Ipv4Addr::UNSPECIFIED;
+    assert_eq!(fixed(ip(192, 0, 2, 50), mask, none, none).check(), Ok(()));
+    assert_eq!(
+        fixed(
+            ip(198, 51, 100, 230),
+            ip(255, 255, 254, 0),
+            ip(198, 51, 101, 1),
+            none
+        )
+        .check(),
+        Ok(())
+    );
+    assert_eq!(
+        fixed(ip(192, 0, 2, 2), ip(255, 255, 255, 252), gw, none).check(),
+        Ok(())
+    );
+    let bad = [
+        fixed(ip(192, 0, 2, 50), Ipv4Addr::UNSPECIFIED, gw, gw),
+        fixed(ip(192, 0, 2, 50), ip(255, 0, 255, 0), gw, gw),
+        fixed(ip(192, 0, 2, 50), ip(255, 255, 255, 254), none, none),
+        fixed(ip(192, 0, 2, 50), Ipv4Addr::BROADCAST, none, none),
+        fixed(none, mask, gw, gw),
+        fixed(ip(127, 0, 0, 5), mask, none, none),
+        fixed(ip(169, 254, 1, 5), mask, none, none),
+        fixed(ip(224, 0, 0, 5), mask, none, none),
+        fixed(ip(192, 0, 2, 0), mask, gw, gw),
+        fixed(ip(192, 0, 2, 255), mask, gw, gw),
+        fixed(ip(192, 0, 2, 50), mask, ip(192, 0, 3, 1), gw),
+        fixed(ip(192, 0, 2, 50), mask, ip(192, 0, 2, 50), gw),
+        fixed(ip(192, 0, 2, 50), mask, ip(192, 0, 2, 255), gw),
+        fixed(ip(192, 0, 2, 50), mask, ip(192, 0, 2, 0), gw),
+        fixed(ip(192, 0, 2, 50), mask, gw, ip(239, 1, 1, 1)),
+        fixed(ip(192, 0, 2, 50), mask, gw, Ipv4Addr::BROADCAST),
+    ];
+    for a in bad {
+        assert!(a.check().is_err(), "{a:?}");
+    }
+    assert_eq!(
+        fixed(ip(192, 0, 2, 50), mask, ip(192, 0, 3, 1), gw).check(),
+        Err("the gateway is not another host in the address's subnet")
+    );
+    // Refused before any socket opens.
+    let a = fixed(ip(192, 0, 2, 0), mask, gw, gw);
+    let write = Ask::SetAddressing {
+        port: NetPort::Primary,
+        addressing: a,
+    };
+    assert!(matches!(
+        set_addressing(ip(192, 0, 2, 9), ip(192, 0, 2, 10), AIC_MAC, NetPort::Primary, a, WAIT),
+        Err(InfoError::Invalid { ask, .. }) if ask == write
+    ));
+}
+
+/// The requests byte by byte, from netaudio-core's builders (3e802dc):
+/// `build_set_interface_static`, `build_set_interface_dhcp`, `build_reboot`.
+#[test]
+fn the_write_and_the_reboot_are_netaudio_s() {
+    let a = fixed(
+        ip(192, 0, 2, 50),
+        ip(255, 255, 255, 0),
+        ip(192, 0, 2, 1),
+        ip(192, 0, 2, 53),
+    );
+    let id = [2, 0, 0, 0, 0, 1, 0, 0];
+    let w = request(
+        7,
+        id,
+        Ask::SetAddressing {
+            port: NetPort::Secondary,
+            addressing: a,
+        },
+    );
+    assert_eq!(w.len(), 68);
+    assert_eq!(w[0..8], [0xff, 0xff, 0x00, 0x44, 0x00, 0x07, 0x00, 0x00]);
+    assert_eq!(w[8..16], id);
+    assert_eq!(&w[16..24], b"Audinate");
+    assert_eq!(w[24..32], [0x07, 0x3a, 0x00, 0x13, 0x00, 0x00, 0x00, 0x64]);
+    assert_eq!(
+        w[32..],
+        [
+            0x01, 0x1c, 0x0f, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x02, 192, 0, 2, 50,
+            255, 255, 255, 0, 192, 0, 2, 53, 192, 0, 2, 1, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00,
+        ]
+    );
+    let d = request(
+        8,
+        id,
+        Ask::SetAddressing {
+            port: NetPort::Primary,
+            addressing: Addressing::Dhcp,
+        },
+    );
+    assert_eq!(d.len(), 68);
+    assert_eq!(d[24..32], [0x07, 0x3a, 0x00, 0x13, 0x00, 0x00, 0x00, 0x64]);
+    let mut dhcp = [0u8; 36];
+    dhcp[..4].copy_from_slice(&[0x01, 0x1c, 0x00, 0x10]);
+    dhcp[28..30].copy_from_slice(&[0x00, 0x02]);
+    assert_eq!(d[32..], dhcp);
+    let r = request(9, id, Ask::Reboot);
+    assert_eq!(r.len(), 36);
+    assert_eq!(r[2..4], [0x00, 0x24]);
+    assert_eq!(
+        r[24..36],
+        [
+            0x07, 0x3a, 0x00, 0x90, 0x00, 0x00, 0x00, 0x64, 0x00, 0x01, 0x00, 0x00
+        ]
+    );
+    // The reads keep their own group byte.
+    assert_eq!(request(1, [0; 8], Ask::Network)[25], 0x31);
+    assert_eq!(id_of(AIC_MAC), id);
+}
+
+/// What a stand-in device received: the writes and the reboots, whole.
+struct Got {
+    writes: Vec<Vec<u8>>,
+    reboots: Vec<Vec<u8>>,
+}
+
+/// A stand-in device on loopback answering network-info reads with `body`
+/// (a configured record updated by each write when `takes`); its address.
+fn device(body: Vec<u8>, takes: bool) -> (SocketAddrV4, JoinHandle<Got>) {
+    let dev = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let SocketAddr::V4(at) = dev.local_addr().unwrap() else {
+        unreachable!()
+    };
+    let t = std::thread::spawn(move || {
+        dev.set_read_timeout(Some(Duration::from_millis(1500)))
+            .unwrap();
+        let mut body = body;
+        let mut got = Got {
+            writes: vec![],
+            reboots: vec![],
+        };
+        let mut buf = [0u8; 256];
+        while let Ok((n, from)) = dev.recv_from(&mut buf) {
+            let d = buf[..n].to_vec();
+            match (d[25], d[27]) {
+                (0x31, 0x13) => {
+                    let mut out = vec![0xff, 0xff, 0, 0, 0, 1, 0, 0];
+                    out.extend_from_slice(&[2, 0, 0, 0, 0, 1, 0, 0]);
+                    out.extend_from_slice(b"Audinate");
+                    out.extend_from_slice(&[0x07, 0x2e, 0x00, 0x11, 0, 0, 0, 0]);
+                    out.extend_from_slice(&body);
+                    dev.send_to(&out, from).unwrap();
+                }
+                (0x3a, 0x13) => {
+                    if takes {
+                        let w = &d[32..];
+                        let port = usize::from(w[9]);
+                        let at = 0x44 + 24 * port;
+                        let mode = if w[2..4] == [0x0f, 0x10] { 6 } else { 4 };
+                        body[at..at + 4].copy_from_slice(&[0, mode, 0, 0]);
+                        body[at + 4..at + 20].copy_from_slice(&w[12..28]);
+                    }
+                    got.writes.push(d);
+                }
+                (0x3a, 0x90) => got.reboots.push(d),
+                other => panic!("the stand-in got {other:?}"),
+            }
+        }
+        got
+    });
+    (at, t)
+}
+
+fn client() -> UdpSocket {
+    UdpSocket::bind("127.0.0.1:0").unwrap()
+}
+
+#[test]
+fn a_static_write_is_sent_once_and_confirmed_by_its_configured_record() {
+    let (at, t) = device(AIC128.to_vec(), true);
+    let a = fixed(
+        ip(192, 0, 2, 50),
+        ip(255, 255, 255, 0),
+        ip(192, 0, 2, 1),
+        ip(192, 0, 2, 1),
+    );
+    let got = write_and_confirm(&client(), at, AIC_MAC, NetPort::Primary, a, WAIT).unwrap();
+    assert_eq!(got.configured, Some(a));
+    assert!(got.reboot_needed());
+    assert_eq!(got.ip, ip(192, 0, 2, 104));
+    let got = t.join().unwrap();
+    assert_eq!(got.writes.len(), 1);
+    assert_eq!(got.writes[0][8..16], [2, 0, 0, 0, 0, 1, 0, 0]);
+    assert_eq!(got.writes[0][41], 0);
+    assert!(got.reboots.is_empty());
+}
+
+#[test]
+fn a_dhcp_write_on_the_secondary_is_confirmed() {
+    let (at, t) = device(AIC128.to_vec(), true);
+    let got = write_and_confirm(
+        &client(),
+        at,
+        AIC_MAC,
+        NetPort::Secondary,
+        Addressing::Dhcp,
+        WAIT,
+    )
+    .unwrap();
+    assert_eq!(got.configured, Some(Addressing::Dhcp));
+    assert!(got.reboot_needed());
+    let got = t.join().unwrap();
+    assert_eq!(got.writes.len(), 1);
+    assert_eq!(got.writes[0][41], 1);
+}
+
+#[test]
+fn a_write_the_device_ignores_is_not_confirmed() {
+    let (at, t) = device(AIC128.to_vec(), false);
+    let a = fixed(
+        ip(192, 0, 2, 50),
+        ip(255, 255, 255, 0),
+        ip(192, 0, 2, 1),
+        ip(192, 0, 2, 1),
+    );
+    let started = Instant::now();
+    let got = write_and_confirm(
+        &client(),
+        at,
+        AIC_MAC,
+        NetPort::Primary,
+        a,
+        Duration::from_millis(600),
+    );
+    assert_eq!(
+        got,
+        Err(InfoError::NotConfirmed {
+            ask: Ask::SetAddressing {
+                port: NetPort::Primary,
+                addressing: a
+            }
+        })
+    );
+    assert!(started.elapsed() >= Duration::from_millis(600));
+    assert_eq!(t.join().unwrap().writes.len(), 1);
+}
+
+#[test]
+fn nothing_is_sent_to_another_device_or_a_missing_interface() {
+    let a = Addressing::Dhcp;
+    let (at, t) = device(AIC128.to_vec(), true);
+    let other = write_and_confirm(&client(), at, [2, 0, 0, 0, 0, 9], NetPort::Primary, a, WAIT);
+    assert!(matches!(other, Err(InfoError::Invalid { why, .. }) if why.contains("another device")));
+    assert!(matches!(
+        reboot_from(&client(), at, [2, 0, 0, 0, 0, 9], WAIT),
+        Err(InfoError::Invalid {
+            ask: Ask::Reboot,
+            ..
+        })
+    ));
+    let got = t.join().unwrap();
+    assert!(got.writes.is_empty() && got.reboots.is_empty());
+
+    let (at, t) = device(RECEIVER.to_vec(), true);
+    let missing = write_and_confirm(
+        &client(),
+        at,
+        [2, 0, 0, 0, 0, 3],
+        NetPort::Secondary,
+        a,
+        WAIT,
+    );
+    assert!(
+        matches!(missing, Err(InfoError::Invalid { why, .. }) if why.contains("no such interface"))
+    );
+    assert!(t.join().unwrap().writes.is_empty());
+}
+
+#[test]
+fn a_reboot_goes_once_to_the_device_named() {
+    let (at, t) = device(AIC128.to_vec(), true);
+    reboot_from(&client(), at, AIC_MAC, WAIT).unwrap();
+    let got = t.join().unwrap();
+    assert_eq!(got.reboots.len(), 1);
+    assert_eq!(got.reboots[0][8..16], [2, 0, 0, 0, 0, 1, 0, 0]);
+    assert_eq!(got.reboots[0][32..], [0x00, 0x01, 0x00, 0x00]);
+    assert!(got.writes.is_empty());
+}
+
+#[test]
+fn a_device_that_does_not_answer_gets_no_write() {
+    let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let SocketAddr::V4(at) = silent.local_addr().unwrap() else {
+        unreachable!()
+    };
+    let got = write_and_confirm(
+        &client(),
+        at,
+        AIC_MAC,
+        NetPort::Primary,
+        Addressing::Dhcp,
+        Duration::from_millis(300),
+    );
+    assert!(matches!(got, Err(InfoError::Timeout { ask: Ask::Network })));
+    silent
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let mut buf = [0u8; 128];
+    let mut seen = vec![];
+    while let Ok((_, _)) = silent.recv_from(&mut buf) {
+        seen.push(buf[25]);
+    }
+    assert!(
+        !seen.is_empty() && seen.iter().all(|&g| g == 0x31),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn a_running_static_with_gateway_and_dns_must_match_them() {
+    let mut i: NetInterface = parse_network(&AIC128).unwrap()[1];
+    i.gateway = ip(198, 51, 100, 1);
+    i.dns = ip(198, 51, 100, 2);
+    let base = |gateway, dns| fixed(ip(198, 51, 100, 230), ip(255, 255, 254, 0), gateway, dns);
+    assert!(i.runs(base(ip(198, 51, 100, 1), ip(198, 51, 100, 2))));
+    assert!(!i.runs(base(ip(198, 51, 100, 9), ip(198, 51, 100, 2))));
+    assert!(!i.runs(base(ip(198, 51, 100, 1), ip(198, 51, 100, 9))));
+    assert!(!i.runs(fixed(
+        ip(198, 51, 100, 231),
+        ip(255, 255, 254, 0),
+        ip(198, 51, 100, 1),
+        ip(198, 51, 100, 2)
+    )));
+    assert!(!i.runs(fixed(
+        ip(198, 51, 100, 230),
+        ip(255, 255, 255, 0),
+        ip(198, 51, 100, 1),
+        ip(198, 51, 100, 2)
+    )));
+    assert!(!i.runs(Addressing::Dhcp));
+    assert_eq!(NetPort::Secondary.index(), 1);
+}
