@@ -47,9 +47,13 @@ fn an_edit_is_one_use_per_control_within_its_span() {
     assert!(r.admits(&e(1_000, "10")));
     assert!(!r.admits(&e(1_000 + EDIT_EVERY_MS - 1, "10")));
     assert!(r.admits(&e(1_000 + EDIT_EVERY_MS, "10")));
-    // Another control, then back: each a use of its own.
+    // Another control is a use of its own; back to the first within its
+    // span is not, after it is.
     assert!(r.admits(&e(7_000, "11")));
-    assert!(r.admits(&e(7_001, "10")));
+    assert!(!r.admits(&e(7_001, "10")));
+    assert!(!r.admits(&e(7_002, "11")));
+    assert!(r.admits(&e(1_000 + 2 * EDIT_EVERY_MS, "10")));
+    assert!(r.admits(&e(7_000 + EDIT_EVERY_MS, "11")));
     // Same id in another window is another control.
     assert!(r.admits(&ev(7_002, "rename", "10", "", Action::Edit)));
     // Clicks are never folded.
@@ -183,7 +187,14 @@ fn the_recorder_writes_only_once_started_and_not_while_off() {
     // One test owns the process's recorder (tests run in threads).
     let dir = tempfile::tempdir().unwrap();
     note("panel", "1", "before start", Action::Click);
-    start(dir.path().to_path_buf());
+    // Only the tray's start prunes: an event past the kept days stays for
+    // the settings window's start and goes with the tray's.
+    let old = line(&ev(1, "panel", "9", "old", Action::Click));
+    std::fs::write(path_in(dir.path()), &old).unwrap();
+    start(dir.path().to_path_buf(), false);
+    assert_eq!(std::fs::read_to_string(path_in(dir.path())).unwrap(), old);
+    start(dir.path().to_path_buf(), true);
+    assert_eq!(std::fs::read_to_string(path_in(dir.path())).unwrap(), "");
     note("panel", "301", "Quit", Action::Click);
     note("settings", "40", "a", Action::Edit);
     note("settings", "40", "ab", Action::Edit);
@@ -279,4 +290,27 @@ fn a_control_without_an_id_is_unnamed_never_a_number() {
     assert_eq!(key_of(0), UNNAMED);
     assert_eq!(key_of(7), "7");
     assert_eq!(key_of(40_001), "40001");
+}
+
+#[test]
+fn a_linux_menu_item_is_named_by_its_list() {
+    let (exit, copy) = (1u32, 2u32);
+    let lat = [(10u32, 5_000_000u32)];
+    let outs = [(20u32, "output 1 Speakers")];
+    let sws = [(30u32, 2usize, 3usize)];
+    let item = |id: u32| {
+        menu_item(
+            &id,
+            [(&exit, "exit"), (&copy, "copy")],
+            lat.iter().map(|(i, n)| (i, *n)),
+            outs.iter().map(|(i, r)| (i, *r)),
+            sws.iter().map(|(i, a, b)| (i, *a, *b)),
+        )
+    };
+    assert_eq!(item(1), ("exit", String::new()));
+    assert_eq!(item(2), ("copy", String::new()));
+    assert_eq!(item(10), ("latency", "5 ms".to_string()));
+    assert_eq!(item(20), ("output", "output 1 Speakers".to_string()));
+    assert_eq!(item(30), ("switch", "switch 2 source 3".to_string()));
+    assert_eq!(item(99), ("item", String::new()));
 }

@@ -52,23 +52,20 @@ impl Menu {
     /// What the item `id` is, for the usage record: its list's name and
     /// its text.
     fn kind_of(&self, id: &MenuId) -> (&'static str, String) {
-        let f = &self.fixed;
-        if id == f.exit.id() {
-            return ("exit", f.exit.text());
-        }
-        if id == f.copy.id() {
-            return ("copy", f.copy.text());
-        }
-        let b = &self.built;
-        if let Some((_, _, ns)) = b.choices.iter().find(|(i, _, _)| i == id) {
-            ("latency", format!("{} ms", f64::from(*ns) / 1e6))
-        } else if let Some((_, _, _, request)) = b.outputs.iter().find(|(i, _, _, _)| i == id) {
-            ("output", request.clone())
-        } else if let Some((_, sw, src)) = b.switches.iter().find(|(i, _, _)| i == id) {
-            ("switch", format!("switch {sw} source {src}"))
-        } else {
-            ("item", String::new())
-        }
+        let (f, b) = (&self.fixed, &self.built);
+        let (kind, label) = dtray::usage::menu_item(
+            id,
+            [(f.exit.id(), "exit"), (f.copy.id(), "copy")],
+            b.choices.iter().map(|(i, _, ns)| (i, *ns)),
+            b.outputs.iter().map(|(i, _, _, r)| (i, r.as_str())),
+            b.switches.iter().map(|(i, sw, src)| (i, *sw, *src)),
+        );
+        let text = match kind {
+            "exit" => f.exit.text(),
+            "copy" => f.copy.text(),
+            _ => label,
+        };
+        (kind, text)
     }
 }
 

@@ -107,6 +107,31 @@ pub fn key_of(id: usize) -> String {
 /// The key of a control without an id.
 pub const UNNAMED: &str = "unnamed";
 
+/// What the Linux menu's item `id` is: one of the `fixed` items (its
+/// name), a latency choice (`ns`), an output (its request) or a switch's
+/// source, with a label; `item` for none of them.
+pub fn menu_item<'a, I: PartialEq + 'a>(
+    id: &I,
+    fixed: [(&'a I, &'static str); 2],
+    latencies: impl IntoIterator<Item = (&'a I, u32)>,
+    outputs: impl IntoIterator<Item = (&'a I, &'a str)>,
+    switches: impl IntoIterator<Item = (&'a I, usize, usize)>,
+) -> (&'static str, String) {
+    if let Some((_, name)) = fixed.iter().find(|(i, _)| *i == id) {
+        return (name, String::new());
+    }
+    if let Some((_, ns)) = latencies.into_iter().find(|(i, _)| *i == id) {
+        return ("latency", format!("{} ms", f64::from(ns) / 1e6));
+    }
+    if let Some((_, r)) = outputs.into_iter().find(|(i, _)| *i == id) {
+        return ("output", r.to_string());
+    }
+    if let Some((_, sw, src)) = switches.into_iter().find(|(i, _, _)| *i == id) {
+        return ("switch", format!("switch {sw} source {src}"));
+    }
+    ("item", String::new())
+}
+
 /// One use of a control.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
@@ -125,7 +150,8 @@ pub struct Event {
 /// [`EDIT_EVERY_MS`], everything else.
 #[derive(Debug, Default)]
 pub struct Recorder {
-    last_edit: Option<(String, String, u64)>,
+    /// Each edited control's last recorded edit (window, control): time.
+    last_edit: BTreeMap<(String, String), u64>,
 }
 
 impl Recorder {
@@ -133,14 +159,13 @@ impl Recorder {
         if e.a != Action::Edit {
             return true;
         }
-        if let Some((w, c, t)) = &self.last_edit
-            && *w == e.w
-            && *c == e.c
-            && e.t.saturating_sub(*t) < EDIT_EVERY_MS
+        let key = (e.w.clone(), e.c.clone());
+        if let Some(&t) = self.last_edit.get(&key)
+            && e.t.saturating_sub(t) < EDIT_EVERY_MS
         {
             return false;
         }
-        self.last_edit = Some((e.w.clone(), e.c.clone(), e.t));
+        self.last_edit.insert(key, e.t);
         true
     }
 }
@@ -380,8 +405,18 @@ static RECORDER: Mutex<Option<(PathBuf, Recorder)>> = Mutex::new(None);
 
 /// Records into `dir` from now on (the tray's start), dropping the old
 /// events first; a failure is logged and recording goes on.
-pub fn start(dir: PathBuf) {
-    match prune_in(&dir, now_ms()) {
+///
+/// Only the tray prunes (`prune`): the standalone settings window
+/// (`dtray --settings`) records beside a running tray, and a prune there
+/// (read, write, rename) would lose the tray's events appended meanwhile.
+/// A poisoned recorder lock (a panic while recording) stops recording for
+/// the rest of the process.
+pub fn start(dir: PathBuf, prune: bool) {
+    match if prune {
+        prune_in(&dir, now_ms())
+    } else {
+        Ok(0)
+    } {
         Ok(0) => {}
         Ok(n) => tracing::info!(
             dropped = n,
@@ -400,9 +435,6 @@ pub fn start(dir: PathBuf) {
 pub fn note(window: &str, control: &str, label: &str, a: Action) {
     let Ok(mut r) = RECORDER.lock() else { return };
     let Some((dir, rec)) = r.as_mut() else { return };
-    if off(dir, std::env::var_os(OFF_ENV).is_some()) {
-        return;
-    }
     let e = Event {
         t: now_ms(),
         w: window.to_string(),
@@ -416,7 +448,10 @@ pub fn note(window: &str, control: &str, label: &str, a: Action) {
             "ui usage: a control of {window} has no id; give it one"
         );
     }
+    // The edits folded first: a field's keystrokes look for the off file
+    // once per span, not per key.
     if rec.admits(&e)
+        && !off(dir, std::env::var_os(OFF_ENV).is_some())
         && let Err(err) = append(dir, &e)
     {
         tracing::warn!(error = %err, "ui usage: the use of {window}/{control} was not recorded");

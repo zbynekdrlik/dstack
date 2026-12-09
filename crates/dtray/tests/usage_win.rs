@@ -78,7 +78,7 @@ fn every_control_s_use_shows_in_the_summary_by_its_notification_alone() {
     // SAFETY: plain calls (this test is its process's only one).
     unsafe { std::env::remove_var(usage::OFF_ENV) };
     let dir = tempfile::tempdir().unwrap();
-    usage::start(dir.path().to_path_buf());
+    usage::start(dir.path().to_path_buf(), true);
 
     let class = wide("dtray_usage_test");
     let wc = WNDCLASSW {
@@ -135,8 +135,11 @@ fn every_control_s_use_shows_in_the_summary_by_its_notification_alone() {
     let name = child(top, "EDIT", "", 0, 9);
     for text in ["secret-a", "secret-ab"] {
         let w = wide(text);
-        // SAFETY: our edit; EN_CHANGE goes to the parent.
+        // SAFETY: our edit.
         unsafe { SetWindowTextW(name, w.as_ptr()) };
+        // The notification a typed key sends (a single-line edit sends one
+        // for WM_SETTEXT too: then two a round, still one use).
+        command(top, 9, EN_CHANGE, name);
     }
 
     // A tab: its text.
