@@ -82,6 +82,7 @@ fn start_far_on(
     let to = bridge_addr(host, port, || waiting("the bridge's name"));
     let bind = match &o.place {
         Some(p) => {
+            far::refuse_place(p, to)?;
             let found = dstack::daemon::wait_for_interface_as(
                 far::place_words(p),
                 p,
@@ -97,7 +98,7 @@ fn start_far_on(
         None => {
             let ip = dstack::daemon::wait_for_route_as(
                 "the address the PC sends to the far bridge from",
-                || far::route_for(to),
+                || far::route_for(to).map(|r| far::route_source(r, to)),
                 |d| {
                     waiting("the route to the bridge");
                     std::thread::sleep(d);
@@ -363,21 +364,22 @@ impl Session {
             return;
         };
         let to_bridge = f.to;
+        let route = || far::route_for(to_bridge).map(|r| far::route_source(r, to_bridge));
         let looked = dstack::host::interfaces()
-            .map(|a| far::sendable(a, to_bridge))
             .map_err(|e| format!("the PC's addresses: {e}"))
-            .and_then(|addrs| {
+            .and_then(|all| {
+                let addrs = far::sendable(all.clone(), to_bridge);
                 let ips: Vec<_> = addrs.iter().map(|a| a.ip).collect();
                 let held = far::held(from, &ips);
                 // A new address only once the held one is gone; while it
                 // is held a moved route to the bridge is only said.
                 let (found, note) = match (held, &f.place) {
-                    (true, None) => (None, far::route_moved(from, far::route_for(f.to)?)),
+                    (true, None) => (None, far::route_moved(from, route()?)),
                     (true, Some(_)) => (None, None),
-                    (false, None) => (far::route_for(f.to)?, None),
+                    (false, None) => (route()?, None),
                     (false, Some(p)) => (
                         dstack::daemon::find_interface(p, &addrs)?.map(|a| a.ip),
-                        None,
+                        far::link_local_only(p, &all, &addrs),
                     ),
                 };
                 Ok((far::rebind_to(from, held, found), note))

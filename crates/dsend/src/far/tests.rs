@@ -727,3 +727,61 @@ fn a_link_local_bridge_keeps_the_link_local_addresses() {
     let addrs = vec![if_addr("Ethernet", [169, 254, 1, 2])];
     assert_eq!(sendable(addrs.clone(), bridge), addrs);
 }
+
+#[test]
+fn a_link_local_route_source_is_no_route_to_a_routed_bridge() {
+    let routed = SocketAddr::from(([100, 64, 0, 10], 4791));
+    let local = SocketAddr::from(([169, 254, 1, 3], 4791));
+    let apipa = Ipv4Addr::new(169, 254, 1, 2);
+    let real = Ipv4Addr::new(192, 0, 2, 10);
+    assert_eq!(route_source(Some(apipa), routed), None);
+    assert_eq!(route_source(Some(real), routed), Some(real));
+    assert_eq!(route_source(Some(apipa), local), Some(apipa));
+    assert_eq!(route_source(None, routed), None);
+}
+
+#[test]
+fn ip_naming_a_link_local_address_is_refused_for_a_routed_bridge() {
+    let routed = SocketAddr::from(([100, 64, 0, 10], 4791));
+    let local = SocketAddr::from(([169, 254, 1, 3], 4791));
+    let apipa = Place::Ip(Ipv4Addr::new(169, 254, 1, 2));
+    let err = refuse_place(&apipa, routed).unwrap_err();
+    assert!(err.starts_with("--ip names a link-local address"), "{err}");
+    assert_eq!(refuse_place(&apipa, local), Ok(()));
+    assert_eq!(
+        refuse_place(&Place::Ip(Ipv4Addr::new(192, 0, 2, 10)), routed),
+        Ok(())
+    );
+    assert_eq!(
+        refuse_place(&Place::Iface("Tailscale".into()), routed),
+        Ok(())
+    );
+}
+
+#[test]
+fn an_interface_with_only_a_link_local_address_is_said() {
+    let routed = SocketAddr::from(([100, 64, 0, 10], 4791));
+    let place = Place::Iface("Tailscale".into());
+    let all = vec![
+        if_addr("Tailscale", [169, 254, 1, 2]),
+        if_addr("Wi-Fi", [192, 0, 2, 10]),
+    ];
+    let left = sendable(all.clone(), routed);
+    let note = link_local_only(&place, &all, &left).expect("said");
+    assert!(note.contains("only a link-local address"), "{note}");
+    let up = vec![if_addr("Tailscale", [100, 64, 0, 20])];
+    assert_eq!(
+        link_local_only(&place, &up, &sendable(up.clone(), routed)),
+        None
+    );
+    let gone = vec![if_addr("Wi-Fi", [192, 0, 2, 10])];
+    assert_eq!(
+        link_local_only(&place, &gone, &gone),
+        None,
+        "no such interface: nothing to say"
+    );
+    assert_eq!(
+        link_local_only(&Place::Ip(Ipv4Addr::new(192, 0, 2, 10)), &all, &left),
+        None
+    );
+}
