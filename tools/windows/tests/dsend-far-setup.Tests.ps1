@@ -538,6 +538,35 @@ Check 'the real dtray-cli call: no such file, or a file that does not run, throw
     $broken = Throws { & $realDtrayCli -Folder $dir -Arguments @('--version') } '*'
     $missing -and $broken
 }
+# marek-nb, 9.12.2026 14:12: the update over v0.6.271 stopped dsend, then
+# failed at the install with "Cannot create a file when that file already
+# exists." (0x800700B7): a dsend from the folder still ran (in rundown,
+# listed with no path or command line, so not stopped and not waited for).
+# A running program stands in for it here: an inbox exe copied in as
+# dsend.exe (PING.EXE on Windows, sleep elsewhere), not in the process list.
+Check 'an update installs over a dsend.exe that still runs from the folder' {
+    Reset-Fake
+    New-Item -ItemType Directory -Path $script:Folder -Force | Out-Null
+    $running = Join-Path $script:Folder 'dsend.exe'
+    if ($env:OS -eq 'Windows_NT') {
+        Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\PING.EXE') -Destination $running
+        $p = Start-Process -FilePath $running -ArgumentList '-n', '60', '127.0.0.1' -WindowStyle Hidden -PassThru
+    } else {
+        Copy-Item -LiteralPath '/bin/sleep' -Destination $running
+        $p = Start-Process -FilePath $running -ArgumentList '60' -PassThru
+    }
+    try {
+        Start-Sleep -Milliseconds 500
+        $alive = -not $p.HasExited
+        $r = Run
+        $alive -and $r.Exit -eq 0 -and -not $p.HasExited -and
+        [IO.File]::ReadAllText($running) -eq "MZ fake dsend $($script:Tag)" -and
+        -not (Test-Path (Join-Path $script:Folder '.download'))
+    } finally {
+        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+        Wait-Process -Id $p.Id -Timeout 10 -ErrorAction SilentlyContinue
+    }
+}
 Check 'a wrong bridge: the run throws before any download' {
     Reset-Fake
     (Throws { Invoke-FarSetup -Bridge 'bridge.lan' -Tag $script:Tag -Folder $script:Folder -ComputerName 'NB1' } '*host:port*') -and
