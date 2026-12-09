@@ -250,26 +250,29 @@ fn a_row_s_controls_fold_to_their_part_on_every_row() {
 #[test]
 fn off_windows_the_record_lives_in_the_state_folder() {
     let tail = Path::new("dstack").join("dtray");
+    // Absolute on every OS (a Windows absolute path has a drive).
+    let root = std::env::temp_dir();
+    let (state, home) = (root.join("state"), root.join("home"));
     assert_eq!(
         state_dir_for(
-            Some("/x/state".into()),
-            Some("/home/u".into()),
-            "/tmp".into()
+            Some(state.clone().into()),
+            Some(home.clone().into()),
+            "T".into()
         ),
-        Path::new("/x/state").join(&tail)
+        state.join(&tail)
     );
     // A relative XDG_STATE_HOME is ignored (the spec), then HOME's.
     assert_eq!(
-        state_dir_for(Some("rel".into()), Some("/home/u".into()), "/tmp".into()),
-        Path::new("/home/u/.local/state").join(&tail)
+        state_dir_for(Some("rel".into()), Some(home.clone().into()), "T".into()),
+        home.join(".local").join("state").join(&tail)
     );
     assert_eq!(
-        state_dir_for(None, Some("".into()), "/tmp".into()),
-        Path::new("/tmp").join(&tail)
+        state_dir_for(None, Some("".into()), "T".into()),
+        Path::new("T").join(&tail)
     );
     assert_eq!(
-        state_dir_for(None, None, "/tmp".into()),
-        Path::new("/tmp").join(&tail)
+        state_dir_for(None, None, "T".into()),
+        Path::new("T").join(&tail)
     );
 }
 
