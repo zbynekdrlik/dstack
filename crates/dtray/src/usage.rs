@@ -442,12 +442,6 @@ pub fn note(window: &str, control: &str, label: &str, a: Action) {
         l: label.to_string(),
         a,
     };
-    if e.c == UNNAMED {
-        tracing::warn!(
-            label,
-            "ui usage: a control of {window} has no id; give it one"
-        );
-    }
     // The edits folded first: a field's keystrokes look for the off file
     // once per span, not per key.
     if rec.admits(&e)

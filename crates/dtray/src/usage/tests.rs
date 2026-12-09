@@ -314,3 +314,36 @@ fn a_linux_menu_item_is_named_by_its_list() {
     assert_eq!(item(30), ("switch", "switch 2 source 3".to_string()));
     assert_eq!(item(99), ("item", String::new()));
 }
+
+#[test]
+fn every_day_for_five_centuries_is_the_next_civil_date() {
+    // An independent walk: the Gregorian month lengths and leap rule.
+    let leap = |y: i64| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let len = |y: i64, m: u32| match m {
+        2 if leap(y) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    let (mut y, mut m, mut d) = (1970i64, 1u32, 1u32);
+    for z in 0..200_000i64 {
+        assert_eq!(civil_from_days(z), (y, m, d), "day {z}");
+        d += 1;
+        if d > len(y, m) {
+            d = 1;
+            m += 1;
+            if m > 12 {
+                m = 1;
+                y += 1;
+            }
+        }
+    }
+    assert!(y > 2500);
+}
+
+#[test]
+fn a_record_that_does_not_read_is_an_error_not_an_empty_one() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(path_in(dir.path())).unwrap();
+    assert!(prune_in(dir.path(), 1).is_err());
+}

@@ -163,7 +163,7 @@ exclude_re = [
   # the model, the probe, set::latency, switches: each tested; cli::run's
   # dispatch is unit tested); --print, --set-latency and --switch are run
   # by hand on dev1, and tests/dtray_cli.rs runs dtray-cli (not per mutant).
-  "dtray/src/main.rs.*replace (main|tray|autostart) -> ExitCode",
+  "dtray/src/main.rs.*replace (main|tray|autostart|settings) -> ExitCode",
   "dtray/src/cli.rs.*replace (print|set_latency|switch) -> ExitCode",
   "dtray/src/cli.rs.*replace init_log with \\(\\)",
   "dtray/src/bin/dtray-cli.rs.*replace (main|autostart) -> ExitCode",

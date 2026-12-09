@@ -43,6 +43,12 @@ pub fn on_message(window: &str, fold: fn(usize) -> usize, msg: u32, wp: WPARAM, 
                 Action::Choose => joined(&label_beside(ctl), &text_of(ctl)),
                 _ => label_beside(ctl),
             };
+            if id == 0 {
+                tracing::warn!(
+                    label,
+                    "ui usage: a control of {window} has no id; give it one"
+                );
+            }
             usage::note(window, &usage::key_of(fold(id)), &label, a);
         }
         WM_NOTIFY if lp != 0 => {
