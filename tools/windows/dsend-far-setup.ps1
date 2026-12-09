@@ -20,7 +20,9 @@
 #      dtray.exe (dtray is the one tray of the PC: an older copy elsewhere is
 #      replaced by this one), then puts the three binaries into
 #      %LOCALAPPDATA%\Programs\dstack under their plain names (dtray-cli's
-#      --autostart looks for dtray.exe beside it). A run that fails after the
+#      --autostart looks for dtray.exe beside it): each one in place is
+#      renamed aside to <name>.old first (a program that still runs cannot
+#      be replaced, but can be renamed) and removed once nothing holds it. A run that fails after the
 #      task was disabled enables it again.
 #   3. `dtray-cli --autostart on` (the HKCU Run entry), then starts dtray in
 #      this session.
@@ -374,6 +376,39 @@ function Write-Step {
 
 # ---------------------------------------------------------------- the run
 
+function Install-Binary {
+    # Puts the checked $From at $To. A program that still runs from $To
+    # (marek-nb, 9.12.2026: a dsend in rundown, listed with no path, so not
+    # stopped and not waited for) cannot be replaced ("Cannot create a file
+    # when that file already exists.") but can be renamed: the one in place
+    # goes aside to <name>.old (a unique name when an older .old is still
+    # held), the new one moves in, and the old one is removed when nothing
+    # holds it any more, else at the next run.
+    param([string]$From, [string]$To)
+    $folder = Split-Path -Parent $To
+    $leaf = Split-Path -Leaf $To
+    foreach ($old in @(Get-ChildItem -LiteralPath $folder -Filter "$leaf.*old" -File -ErrorAction SilentlyContinue)) {
+        try { Remove-Item -LiteralPath $old.FullName -Force -ErrorAction Stop; Write-Step "removed the old $($old.Name)" }
+        catch { Write-Step "kept the old $($old.Name) (still in use; removed at the next run)" }
+    }
+    $aside = $null
+    if (Test-Path -LiteralPath $To) {
+        $aside = "$To.old"
+        if (Test-Path -LiteralPath $aside) { $aside = "$To.$([DateTime]::UtcNow.Ticks).old" }
+        Move-Item -LiteralPath $To -Destination $aside
+    }
+    try {
+        Move-Item -LiteralPath $From -Destination $To
+    } catch {
+        if ($aside) { Move-Item -LiteralPath $aside -Destination $To -ErrorAction SilentlyContinue }
+        throw
+    }
+    if ($aside) {
+        try { Remove-Item -LiteralPath $aside -Force -ErrorAction Stop }
+        catch { Write-Step "the old $leaf still runs: kept as $(Split-Path -Leaf $aside), removed at the next run" }
+    }
+}
+
 function Install-FarBinaries {
     # Steps 1 and 2: all three downloaded and checked into
     # <folder>\.download, then what runs is stopped and the binaries are
@@ -411,7 +446,7 @@ function Install-FarBinaries {
         Write-Step "stopped $($p.Path)"
     }
     foreach ($bin in $script:Bins) {
-        Move-Item -LiteralPath (Join-Path $staging "$bin.exe") -Destination (Join-Path $Folder "$bin.exe") -Force
+        Install-Binary -From (Join-Path $staging "$bin.exe") -To (Join-Path $Folder "$bin.exe")
     }
     Remove-Item -LiteralPath $staging -Recurse -Force
     Write-Step "installed dsend.exe, dtray.exe and dtray-cli.exe $Tag in $Folder"
