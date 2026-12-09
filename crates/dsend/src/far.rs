@@ -56,7 +56,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use dstack::daemon::Place;
+use dstack::daemon::{IfAddr, Place};
 use dstack_endpoint::map;
 use dstack_endpoint::status::status_name;
 use dstack_far::send::{FRAMES, SendStats};
@@ -109,6 +109,63 @@ pub fn rebind_to(current: IpAddr, held: bool, found: Option<Ipv4Addr>) -> Option
 /// as held: the PC's list carries no link state).
 pub fn held(from: IpAddr, addrs: &[Ipv4Addr]) -> bool {
     addrs.iter().any(|&a| IpAddr::V4(a) == from)
+}
+
+/// The PC's addresses a far stream to `bridge` may be sent from
+/// (dstack #543, 9.12.2026): a link-local address (169.254.0.0/16, what
+/// Windows gives an adapter whose DHCP or VPN has not given its address
+/// yet: Tailscale's adapter before it is up) never reaches a bridge that
+/// is not link-local, so it is left out, and a start waits on until the
+/// interface has its real address. A link-local bridge keeps them.
+pub fn sendable(mut addrs: Vec<IfAddr>, bridge: SocketAddr) -> Vec<IfAddr> {
+    addrs.retain(|a| sends_from(a.ip, bridge));
+    addrs
+}
+
+/// Whether a far stream to `bridge` may be sent from `ip` (#543): any
+/// address but a link-local one to a bridge that is not link-local.
+pub fn sends_from(ip: Ipv4Addr, bridge: SocketAddr) -> bool {
+    let bridge_link_local = match bridge.ip() {
+        IpAddr::V4(b) => b.is_link_local(),
+        IpAddr::V6(_) => false,
+    };
+    bridge_link_local || !ip.is_link_local()
+}
+
+/// The route to the bridge's source address ([`route_for`]'s answer) as
+/// an address to send from: `None` (no route yet) for one [`sends_from`]
+/// refuses, so a start waits on and a wake does not move there (#543).
+pub fn route_source(route: Option<Ipv4Addr>, bridge: SocketAddr) -> Option<Ipv4Addr> {
+    route.filter(|&ip| sends_from(ip, bridge))
+}
+
+/// A start's refusal of `--ip` naming a link-local address for a bridge
+/// it cannot reach (#543): that address never becomes another, so a wait
+/// for it would never end. `--iface` is waited for (its real address
+/// comes when the DHCP or VPN is up).
+pub fn refuse_place(place: &Place, bridge: SocketAddr) -> Result<(), String> {
+    match place {
+        Place::Ip(ip) if !sends_from(*ip, bridge) => Err(
+            "--ip names a link-local address (169.254.0.0/16), which cannot reach the far bridge: \
+             name the address the PC reaches the bridge from, or the interface with --iface"
+                .to_string(),
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// What a wake says when the place's interface holds only a link-local
+/// address (`all`: every address of the PC, `sendable`: [`sendable`]'s
+/// of them): the stream stays where it is until the interface has its
+/// real address (#543). `None` otherwise.
+pub fn link_local_only(place: &Place, all: &[IfAddr], sendable: &[IfAddr]) -> Option<String> {
+    let Place::Iface(name) = place else {
+        return None;
+    };
+    let mine = |addrs: &[IfAddr]| addrs.iter().any(|a| &a.name == name);
+    (mine(all) && !mine(sendable)).then(|| {
+        "the interface the far stream is sent from holds only a link-local address, which cannot reach the bridge: the stream moves once it has its real address".to_string()
+    })
 }
 
 /// The move the session asks of the far thread now: `to`
