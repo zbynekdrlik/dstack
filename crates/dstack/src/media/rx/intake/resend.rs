@@ -110,13 +110,15 @@ impl Intake {
                 continue;
             };
             let limit = u64::from(lane.plan.latency) + reads_apart(lane.plan.block, *gap);
-            lane.asks.follow(
+            let fpp = u64::from(lane.fpp);
+            let given_up = lane.asks.follow(
                 lane.holes.open_holes(),
                 now,
                 grace,
                 now.saturating_sub(limit),
+                fpp,
             );
-            let fpp = u64::from(lane.fpp);
+            AskStats::add(&asking.stats(slot).given_up, given_up);
             if fpp == 0 {
                 continue;
             }

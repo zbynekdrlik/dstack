@@ -18,7 +18,9 @@
 //!   (the far buffer's rule, `.claude/rules/far.md`).
 //! - **Counting** ([`Due`]): each ask of each packet, and each packet at
 //!   its first ask (still missing after the grace: the raw wire loss, which
-//!   stays visible whatever the resend recovers, #408).
+//!   stays visible whatever the resend recovers, #408); [`Asks::follow`]
+//!   returns the packets of the asked holes it gave up (never played,
+//!   dstack #583).
 //!
 //! Fixed arrays: no allocation, no lock, no log (the writer's hot path).
 
@@ -44,6 +46,10 @@ struct Ask {
     next: u64,
     /// Asked at least once.
     asked: bool,
+    /// Where its first ask started (its first packet at or after the
+    /// playout point then): `lost` counted from here, and `given_up`
+    /// counts from here too (dstack #583), never more.
+    lost_from: u64,
 }
 
 /// What one [`Asks::due`] asked.
@@ -97,8 +103,16 @@ impl Asks {
     /// now; a hole that overlaps an ask keeps its state (holes are only
     /// ever trimmed or split, never merged, so one ask at most: the
     /// first); an asked hole that is gone and ends at or before `before`
-    /// (the playout point) is given up.
-    pub fn follow(&mut self, holes: &[(u64, u64)], now: u64, grace: u64, before: u64) {
+    /// (the playout point) is given up. Returns the packets (of `fpp`
+    /// frames, at least 1) of the holes given up.
+    pub fn follow(
+        &mut self,
+        holes: &[(u64, u64)],
+        now: u64,
+        grace: u64,
+        before: u64,
+        fpp: u64,
+    ) -> u64 {
         let mut next = [Ask::default(); MAX_ASKS];
         let mut len = 0;
         for &(start, end) in holes.iter().take(MAX_ASKS) {
@@ -110,9 +124,11 @@ impl Asks {
                 end,
                 next: old.map_or(now.saturating_add(grace), |o| o.next),
                 asked: old.is_some_and(|o| o.asked),
+                lost_from: old.map_or(0, |o| o.lost_from),
             };
             len += 1;
         }
+        let mut given_up = 0;
         for i in 0..self.len {
             let old = self.asks[i];
             let gone = !next[..len]
@@ -121,10 +137,12 @@ impl Asks {
             if gone && old.asked && old.end <= before {
                 self.given_up[self.given % GIVEN_UP] = (old.start, old.end);
                 self.given += 1;
+                given_up += packets(old.end.saturating_sub(old.start.max(old.lost_from)), fpp);
             }
         }
         self.asks = next;
         self.len = len;
+        given_up
     }
 
     /// The asks due at `now` (samples) as `(start, end)` ranges into `out`
@@ -163,6 +181,7 @@ impl Asks {
             due.packets += n;
             if !ask.asked {
                 ask.asked = true;
+                ask.lost_from = start;
                 due.first += n;
             }
             ask.next = now.saturating_add(retry);

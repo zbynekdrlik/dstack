@@ -278,6 +278,7 @@ impl Asker {
                     hellos = d.hellos,
                     granted = d.granted,
                     refused = d.refused,
+                    given_up = d.given_up,
                     "resend: a link's last minute (dstack #524)"
                 );
                 if d.nack_errors + d.dropped > 0 {
