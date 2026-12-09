@@ -13,10 +13,11 @@
 //! with a static secondary, a Sennheiser receiver, an Audinate AVIO, three
 //! PCs):
 //!
-//! - an interface record's word at 0x04 (our `flags`) carries the mode in
-//!   its bit 1: static when set (1 DHCP / 3 static on the primary, 0 / 2
-//!   on the secondary; the Sennheiser's DHCP primary says 0x29);
-//! - after the `n` records, at `0x04 + 28 n`, a descriptor: a `u16` size
+//! - interface `i`'s record starts at body offset `0x04 + 28 i`; its word at
+//!   +4 (our `flags`) carries the mode in bit 1: static when set (seen: 1 a
+//!   DHCP primary, 3 the AIC128-D's static secondary, 0x29 the
+//!   Sennheiser's DHCP primary; netaudio also reads 0 / 2 on a secondary);
+//! - after the `n` records, at body offset `0x04 + 28 n`, a descriptor: a `u16` size
 //!   (24) and a `u16` pointer (the configured records start at the pointer
 //!   minus 8 in the body, 8 past the descriptor); then a configured record
 //!   per interface: a `u16` mode (0 none, 4 DHCP, 6 static), a `u16`, the
@@ -94,8 +95,12 @@ pub enum Addressing {
 }
 
 impl Addressing {
-    /// Why a device must not be given this, or `Ok`: a write that leaves a
-    /// device unreachable takes a visit to it.
+    /// Why no device can hold this, or `Ok`: a netmask that is not a
+    /// subnet's, an address that is not a host's, a gateway outside the
+    /// subnet. DHCP always passes: it is every device's default, and with
+    /// no server answering the device falls back to a link-local address
+    /// (as Dante Controller's "Dynamic" does). What this device and the
+    /// asking PC need is [`set_addressing`]'s second check (`fits`).
     pub fn check(self) -> Result<(), &'static str> {
         let Addressing::Static {
             ip,
@@ -276,6 +281,46 @@ fn id_of(mac: [u8; 6]) -> [u8; 8] {
     id
 }
 
+/// Why `a` on `port` would cut the device off, given its interfaces `list`
+/// and the asking PC's address `asker`, or `Ok`: a static address that is
+/// the other interface's, or in its subnet (Dante's two networks must
+/// differ), and a static primary whose subnet leaves the asker out (it
+/// would not reach the device after the reboot) or takes its address.
+fn fits(
+    list: &[NetInterface],
+    port: NetPort,
+    a: Addressing,
+    asker: Ipv4Addr,
+) -> Result<(), &'static str> {
+    let Addressing::Static { ip, netmask, .. } = a else {
+        return Ok(());
+    };
+    let net = |a: Ipv4Addr, m: u32| u32::from(a) & m;
+    for (i, other) in list.iter().enumerate() {
+        if i == port.index() || other.ip.is_unspecified() {
+            continue;
+        }
+        if other.ip == ip {
+            return Err("the address is the device's other interface's");
+        }
+        let wider = u32::from(netmask) & u32::from(other.netmask);
+        if net(ip, wider) == net(other.ip, wider) {
+            return Err("the address's subnet is the device's other interface's");
+        }
+    }
+    if port == NetPort::Primary {
+        if asker == ip {
+            return Err("the address is the asking PC's");
+        }
+        if net(asker, u32::from(netmask)) != net(ip, u32::from(netmask)) {
+            return Err(
+                "the asking PC is outside the new subnet: it would not reach the device after the reboot",
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The network info at `at` when its primary interface is `mac`'s and it
 /// has `port`: so a write or a reboot never reaches another device that
 /// took the address.
@@ -309,8 +354,10 @@ fn the_device(
 
 /// Sets the addressing of interface `port` of the device at `device`, whose
 /// primary MAC is `mac` (its network info's first interface), asked from
-/// our interface at `iface`. Checks `a` and that the device at the address
-/// is `mac`'s first, sends the write once, then reads the network info
+/// our interface at `iface`. Checks `a` ([`Addressing::check`]), that the
+/// device at the address is `mac`'s and has `port`, and that `a` fits it
+/// (not the other interface's address or subnet; a static primary keeps
+/// `iface` in its subnet) first, then sends the write once and reads the network info
 /// every [`RESEND`] until the interface shows `a` (configured, or running);
 /// [`InfoError::NotConfirmed`] once `wait` has passed. A new configuration
 /// takes effect at the device's next reboot ([`reboot`]); the interface's
@@ -334,6 +381,7 @@ pub fn set_addressing(
     write_and_confirm(
         &sock,
         SocketAddrV4::new(device, REQUEST_PORT),
+        iface,
         mac,
         port,
         a,
@@ -341,9 +389,13 @@ pub fn set_addressing(
     )
 }
 
+/// [`set_addressing`] on `sock`, asked by the PC at `asker`. After the
+/// write is sent, only a socket error ends the wait early: a reply that
+/// does not read or names another device counts as not showing it yet.
 pub(super) fn write_and_confirm(
     sock: &UdpSocket,
     at: SocketAddrV4,
+    asker: Ipv4Addr,
     mac: [u8; 6],
     port: NetPort,
     a: Addressing,
@@ -354,7 +406,12 @@ pub(super) fn write_and_confirm(
         addressing: a,
     };
     let deadline = Instant::now() + wait;
-    the_device(sock, at, mac, port, write, wait)?;
+    let list = the_device(sock, at, mac, port, write, wait)?;
+    fits(&list, port, a, asker).map_err(|why| InfoError::Invalid { ask: write, why })?;
+    if Instant::now() + RESEND >= deadline {
+        // No time left to read it back: not sent.
+        return Err(InfoError::Timeout { ask: Ask::Network });
+    }
     send_from(sock, at, id_of(mac), write)?;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -363,8 +420,8 @@ pub(super) fn write_and_confirm(
         }
         match the_device(sock, at, mac, port, write, left) {
             Ok(list) if list[port.index()].shows(a) => return Ok(list[port.index()]),
-            Ok(_) | Err(InfoError::Timeout { .. }) => std::thread::sleep(RESEND.min(left)),
-            Err(e) => return Err(e),
+            Err(e @ InfoError::Io { .. }) => return Err(e),
+            Ok(_) | Err(_) => std::thread::sleep(RESEND.min(left)),
         }
     }
 }

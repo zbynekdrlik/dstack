@@ -32,6 +32,8 @@ const RECEIVER: [u8; 64] = [
 
 const AIC_MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];
 const WAIT: Duration = Duration::from_secs(2);
+/// The asking PC, in the AIC128-D primary's subnet.
+const ASKER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 9);
 
 fn ip(a: u8, b: u8, c: u8, d: u8) -> Ipv4Addr {
     Ipv4Addr::new(a, b, c, d)
@@ -271,6 +273,15 @@ struct Got {
 /// A stand-in device on loopback answering network-info reads with `body`
 /// (a configured record updated by each write when `takes`); its address.
 fn device(body: Vec<u8>, takes: bool) -> (SocketAddrV4, JoinHandle<Got>) {
+    device_then(body, takes, None)
+}
+
+/// [`device`], its primary MAC turned to `then` once a write came.
+fn device_then(
+    body: Vec<u8>,
+    takes: bool,
+    then: Option<[u8; 6]>,
+) -> (SocketAddrV4, JoinHandle<Got>) {
     let dev = UdpSocket::bind("127.0.0.1:0").unwrap();
     let SocketAddr::V4(at) = dev.local_addr().unwrap() else {
         unreachable!()
@@ -304,6 +315,9 @@ fn device(body: Vec<u8>, takes: bool) -> (SocketAddrV4, JoinHandle<Got>) {
                         body[at..at + 4].copy_from_slice(&[0, mode, 0, 0]);
                         body[at + 4..at + 20].copy_from_slice(&w[12..28]);
                     }
+                    if let Some(mac) = then {
+                        body[0x0a..0x10].copy_from_slice(&mac);
+                    }
                     got.writes.push(d);
                 }
                 (0x3a, 0x90) => got.reboots.push(d),
@@ -328,7 +342,7 @@ fn a_static_write_is_sent_once_and_confirmed_by_its_configured_record() {
         ip(192, 0, 2, 1),
         ip(192, 0, 2, 1),
     );
-    let got = write_and_confirm(&client(), at, AIC_MAC, NetPort::Primary, a, WAIT).unwrap();
+    let got = write_and_confirm(&client(), at, ASKER, AIC_MAC, NetPort::Primary, a, WAIT).unwrap();
     assert_eq!(got.configured, Some(a));
     assert!(got.reboot_needed());
     assert_eq!(got.ip, ip(192, 0, 2, 104));
@@ -345,6 +359,7 @@ fn a_dhcp_write_on_the_secondary_is_confirmed() {
     let got = write_and_confirm(
         &client(),
         at,
+        ASKER,
         AIC_MAC,
         NetPort::Secondary,
         Addressing::Dhcp,
@@ -371,6 +386,7 @@ fn a_write_the_device_ignores_is_not_confirmed() {
     let got = write_and_confirm(
         &client(),
         at,
+        ASKER,
         AIC_MAC,
         NetPort::Primary,
         a,
@@ -393,7 +409,15 @@ fn a_write_the_device_ignores_is_not_confirmed() {
 fn nothing_is_sent_to_another_device_or_a_missing_interface() {
     let a = Addressing::Dhcp;
     let (at, t) = device(AIC128.to_vec(), true);
-    let other = write_and_confirm(&client(), at, [2, 0, 0, 0, 0, 9], NetPort::Primary, a, WAIT);
+    let other = write_and_confirm(
+        &client(),
+        at,
+        ASKER,
+        [2, 0, 0, 0, 0, 9],
+        NetPort::Primary,
+        a,
+        WAIT,
+    );
     assert!(matches!(other, Err(InfoError::Invalid { why, .. }) if why.contains("another device")));
     assert!(matches!(
         reboot_from(&client(), at, [2, 0, 0, 0, 0, 9], WAIT),
@@ -409,6 +433,7 @@ fn nothing_is_sent_to_another_device_or_a_missing_interface() {
     let missing = write_and_confirm(
         &client(),
         at,
+        ASKER,
         [2, 0, 0, 0, 0, 3],
         NetPort::Secondary,
         a,
@@ -440,6 +465,7 @@ fn a_device_that_does_not_answer_gets_no_write() {
     let got = write_and_confirm(
         &client(),
         at,
+        ASKER,
         AIC_MAC,
         NetPort::Primary,
         Addressing::Dhcp,
@@ -483,4 +509,126 @@ fn a_running_static_with_gateway_and_dns_must_match_them() {
     )));
     assert!(!i.runs(Addressing::Dhcp));
     assert_eq!(NetPort::Secondary.index(), 1);
+}
+
+#[test]
+fn an_addressing_that_would_cut_the_device_off_is_refused_before_the_write() {
+    let list = parse_network(&AIC128).unwrap();
+    let mask = ip(255, 255, 255, 0);
+    let gw = ip(192, 0, 2, 1);
+    let s = |a: Ipv4Addr| fixed(a, mask, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED);
+    assert_eq!(
+        fits(&list, NetPort::Primary, Addressing::Dhcp, ASKER),
+        Ok(())
+    );
+    assert_eq!(
+        fits(&list, NetPort::Secondary, Addressing::Dhcp, ip(10, 0, 0, 1)),
+        Ok(())
+    );
+    assert_eq!(
+        fits(
+            &list,
+            NetPort::Primary,
+            fixed(ip(192, 0, 2, 50), mask, gw, gw),
+            ASKER
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        fits(
+            &list,
+            NetPort::Secondary,
+            s(ip(203, 0, 113, 5)),
+            ip(10, 0, 0, 1)
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        fits(&list, NetPort::Secondary, s(ip(192, 0, 2, 104)), ASKER),
+        Err("the address is the device's other interface's")
+    );
+    assert_eq!(
+        fits(&list, NetPort::Secondary, s(ip(192, 0, 2, 50)), ASKER),
+        Err("the address's subnet is the device's other interface's")
+    );
+    // The other's /23 holds a new /24 inside it.
+    assert_eq!(
+        fits(
+            &list,
+            NetPort::Primary,
+            s(ip(198, 51, 101, 5)),
+            ip(198, 51, 101, 9)
+        ),
+        Err("the address's subnet is the device's other interface's")
+    );
+    assert_eq!(
+        fits(&list, NetPort::Primary, s(ip(192, 0, 2, 9)), ASKER),
+        Err("the address is the asking PC's")
+    );
+    assert!(
+        fits(&list, NetPort::Primary, s(ip(203, 0, 113, 5)), ASKER)
+            .unwrap_err()
+            .contains("outside the new subnet")
+    );
+    // The secondary need not hold the asker.
+    assert_eq!(
+        fits(&list, NetPort::Secondary, s(ip(203, 0, 113, 5)), ASKER),
+        Ok(())
+    );
+
+    let (at, t) = device(AIC128.to_vec(), true);
+    let cut = write_and_confirm(
+        &client(),
+        at,
+        ASKER,
+        AIC_MAC,
+        NetPort::Primary,
+        s(ip(203, 0, 113, 5)),
+        WAIT,
+    );
+    assert!(matches!(cut, Err(InfoError::Invalid { why, .. }) if why.contains("outside")));
+    assert!(t.join().unwrap().writes.is_empty());
+}
+
+#[test]
+fn a_write_sent_is_never_called_not_sent() {
+    // After the write, the address answers with another primary MAC: the
+    // write went out, so the wait ends NotConfirmed, never Invalid.
+    let (at, t) = device_then(AIC128.to_vec(), false, Some([2, 0, 0, 0, 0, 9]));
+    let a = Addressing::Dhcp;
+    let got = write_and_confirm(
+        &client(),
+        at,
+        ASKER,
+        AIC_MAC,
+        NetPort::Secondary,
+        a,
+        Duration::from_millis(700),
+    );
+    assert_eq!(
+        got,
+        Err(InfoError::NotConfirmed {
+            ask: Ask::SetAddressing {
+                port: NetPort::Secondary,
+                addressing: a
+            }
+        })
+    );
+    assert_eq!(t.join().unwrap().writes.len(), 1);
+}
+
+#[test]
+fn no_write_goes_out_without_time_to_read_it_back() {
+    let (at, t) = device(AIC128.to_vec(), true);
+    let got = write_and_confirm(
+        &client(),
+        at,
+        ASKER,
+        AIC_MAC,
+        NetPort::Secondary,
+        Addressing::Dhcp,
+        Duration::from_millis(200),
+    );
+    assert_eq!(got, Err(InfoError::Timeout { ask: Ask::Network }));
+    assert!(t.join().unwrap().writes.is_empty());
 }
