@@ -11,7 +11,10 @@
 //! leaves them unanswered, as every opcode it does not know. Big-endian; a
 //! name is a length byte (0 to [`MAX_NAME`]) and a [`MAX_NAME`]-byte room,
 //! zero-padded, UTF-8 ([`Name`]). A body grows by version, appended: a
-//! reader takes version 1 at its exact length and refuses anything else.
+//! reader takes each version at its exact length and refuses anything
+//! else. The state body is version 2 since dstack #583 (each entry's
+//! `given_up` appended); this reader reads versions 1 and 2. The switch
+//! body is version 1.
 //!
 //! **The state read**: the device's links and, per RX flow slot, the
 //! link's state, its target, its lease and its counters
@@ -24,7 +27,7 @@
 //!
 //! | offset | type | key | |
 //! |---|---|---|---|
-//! | 0x00 | u16 | version | 1 |
+//! | 0x00 | u16 | version | 2 ([`STATE_VERSION`]); 1 before dstack #583 |
 //! | 0x02 | u16 | `count` | slot entries in this page, 0 to [`PAGE`] |
 //! | 0x04 | u32 | `sequence` | this reply's number, from 1 at the device's start |
 //! | 0x08 | u32 | `tag` | the request's |
@@ -50,6 +53,10 @@
 //! | 0x08 | u32 | `lease_left_ms` | the live lease's time left, 0 = none |
 //! | 0x0c | name | `source` | the slot's flow's transmitter device, empty = no flow |
 //! | 0x2c | u64 x 11 | counts | `asked`, `lost`, `recovered`, `duplicated`, `too_late`, `nacks`, `nack_errors`, `dropped`, `hellos`, `granted`, `refused` |
+//! | 0x84 | u64 | `given_up` | version 2: packets asked and never played, their hole still open at the playout point (dstack #583) |
+//!
+//! A version 1 entry is the first [`ENTRY_V1_LEN`] bytes (no `given_up`:
+//! it reads 0, and [`ResendState::version`] says 1).
 //!
 //! **The switch**: one link (receiver <- source device) on or off, stored
 //! by the receiver in its state file ([`crate::resend::links::switch`]).
@@ -100,8 +107,10 @@ pub const SWITCH_REQUEST_CODE: [u8; 2] = [0xd5, 0xb9];
 pub const SWITCH_REPLY_CODE: [u8; 2] = [0xd5, 0xb8];
 /// The switch reply's whole opcode.
 pub const SWITCH_REPLY_OPCODE: [u8; 8] = [0x07, 0x2a, 0xd5, 0xb8, 0x00, 0x00, 0x00, 0x00];
-/// The bodies' version this stack writes and reads.
+/// The switch bodies' version this stack writes and reads.
 pub const VERSION: u16 = 1;
+/// The state body's version this stack writes (it reads 1 too).
+pub const STATE_VERSION: u16 = 2;
 /// The longest name (Dante's limit).
 pub const MAX_NAME: usize = crate::device::MAX_NAME;
 /// A name's bytes on the wire: its length, then its room.
@@ -110,8 +119,10 @@ pub const NAME_LEN: usize = 1 + MAX_NAME;
 pub const MAX_LINK_NAMES: usize = crate::resend::links::MAX_LINKS;
 /// The state head's length.
 pub const HEAD_LEN: usize = 0x20 + MAX_LINK_NAMES * NAME_LEN;
-/// One slot entry's length.
-pub const ENTRY_LEN: usize = 0x84;
+/// One slot entry's length (version 2).
+pub const ENTRY_LEN: usize = 0x8c;
+/// A version 1 entry's length.
+pub const ENTRY_V1_LEN: usize = 0x84;
 /// The most slot entries in one page.
 pub const PAGE: usize = 8;
 /// The longest state body.
@@ -142,6 +153,8 @@ pub struct SlotEntry {
 /// device ([`crate::resend::links::state_of`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResendState {
+    /// The body's version: 2 carries `given_up`, 1 does not (it reads 0).
+    pub version: u16,
     pub sequence: u32,
     pub tag: u32,
     pub after: u32,
@@ -165,6 +178,7 @@ pub struct ResendState {
 impl Default for ResendState {
     fn default() -> ResendState {
         ResendState {
+            version: STATE_VERSION,
             sequence: 0,
             tag: 0,
             after: 0,
@@ -209,9 +223,9 @@ pub struct Switched {
 /// Why a body does not read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ResendLinksError {
-    #[error("resend links: {0} bytes, no version 1 body")]
+    #[error("resend links: {0} bytes, not a body of its version")]
     Length(usize),
-    #[error("resend links: version {0}, this reader reads {VERSION}")]
+    #[error("resend links: version {0}, this reader does not read it")]
     Version(u16),
     #[error("resend links: {0} entries in a page, at most {PAGE}")]
     Count(usize),
@@ -246,6 +260,7 @@ mod at {
     pub const LEASE: usize = 0x08;
     pub const SOURCE: usize = 0x0c;
     pub const COUNTS: usize = 0x2c;
+    pub const GIVEN_UP: usize = 0x84;
     pub const ASK_TAG: usize = 0x00;
     pub const ASK_ON: usize = 0x04;
     pub const ASK_RECEIVER: usize = 0x08;
@@ -262,7 +277,8 @@ const COUNTS: usize = 11;
 
 const _: () = assert!(at::LINK_NAMES + MAX_LINK_NAMES * NAME_LEN == HEAD_LEN);
 const _: () = assert!(at::SOURCE + NAME_LEN == at::COUNTS);
-const _: () = assert!(at::COUNTS + COUNTS * 8 == ENTRY_LEN);
+const _: () = assert!(at::COUNTS + COUNTS * 8 == ENTRY_V1_LEN);
+const _: () = assert!(at::GIVEN_UP == ENTRY_V1_LEN && at::GIVEN_UP + 8 == ENTRY_LEN);
 const _: () = assert!(at::ASK_SOURCE + NAME_LEN == SWITCH_LEN);
 const _: () = assert!(at::SWITCHED_SOURCE + NAME_LEN == SWITCHED_LEN);
 // One page goes through the share relay's buffer with its header and the
@@ -398,13 +414,14 @@ pub fn page_of(all: &ResendState, after: u32) -> ResendState {
     }
 }
 
-/// The version 1 body of `s` (its first [`PAGE`] slots and
-/// [`MAX_LINK_NAMES`] links).
+/// The version 2 body of `s` (its first [`PAGE`] slots and
+/// [`MAX_LINK_NAMES`] links; `s.version` is not read: this stack writes
+/// [`STATE_VERSION`] only).
 pub fn state_body(s: &ResendState) -> Vec<u8> {
     let slots = &s.slots[..s.slots.len().min(PAGE)];
     let links = &s.links[..s.links.len().min(MAX_LINK_NAMES)];
     let mut c = vec![0u8; HEAD_LEN + slots.len() * ENTRY_LEN];
-    put(&mut c, at::VERSION, &VERSION.to_be_bytes());
+    put(&mut c, at::VERSION, &STATE_VERSION.to_be_bytes());
     put(&mut c, at::COUNT, &(slots.len() as u16).to_be_bytes());
     put(&mut c, at::SEQUENCE, &s.sequence.to_be_bytes());
     put(&mut c, at::TAG, &s.tag.to_be_bytes());
@@ -432,12 +449,14 @@ pub fn state_body(s: &ResendState) -> Vec<u8> {
         for (i, v) in counts_of(&e.counts).into_iter().enumerate() {
             put(b, at::COUNTS + 8 * i, &v.to_be_bytes());
         }
+        put(b, at::GIVEN_UP, &e.counts.given_up.to_be_bytes());
     }
     c
 }
 
-/// The entry at `e` of `body` (module doc).
-fn entry_at(body: &[u8], e: usize) -> Result<SlotEntry, ResendLinksError> {
+/// The entry at `e` of `body` (module doc), of a version 2 body when
+/// `v2` (else `given_up` reads 0).
+fn entry_at(body: &[u8], e: usize, v2: bool) -> Result<SlotEntry, ResendLinksError> {
     let slot = body[e + at::SLOT];
     if slot == 0 || usize::from(slot) > crate::media::rx::MAX_FLOWS {
         return Err(ResendLinksError::Byte {
@@ -470,12 +489,18 @@ fn entry_at(body: &[u8], e: usize) -> Result<SlotEntry, ResendLinksError> {
             hellos: c(8),
             granted: c(9),
             refused: c(10),
+            given_up: if v2 {
+                u64_at(body, e + at::GIVEN_UP)
+            } else {
+                0
+            },
         },
     })
 }
 
-/// The state in a reply body: version 1 at exactly `HEAD_LEN + count *
-/// ENTRY_LEN` bytes, `count` at most [`PAGE`], at most
+/// The state in a reply body: version 2 at exactly `HEAD_LEN + count *
+/// ENTRY_LEN` bytes or version 1 at `HEAD_LEN + count * ENTRY_V1_LEN`,
+/// `count` at most [`PAGE`], at most
 /// [`MAX_LINK_NAMES`] links, every code in its table, each flag 0 or 1,
 /// each slot 1 to [`crate::media::rx::MAX_FLOWS`], each name within its
 /// room and UTF-8.
@@ -484,14 +509,16 @@ pub fn parse_state(body: &[u8]) -> Result<ResendState, ResendLinksError> {
         return Err(ResendLinksError::Length(body.len()));
     }
     let version = u16_at(body, at::VERSION);
-    if version != VERSION {
-        return Err(ResendLinksError::Version(version));
-    }
+    let entry = match version {
+        STATE_VERSION => ENTRY_LEN,
+        1 => ENTRY_V1_LEN,
+        _ => return Err(ResendLinksError::Version(version)),
+    };
     let count = usize::from(u16_at(body, at::COUNT));
     if count > PAGE {
         return Err(ResendLinksError::Count(count));
     }
-    if body.len() != HEAD_LEN + count * ENTRY_LEN {
+    if body.len() != HEAD_LEN + count * entry {
         return Err(ResendLinksError::Length(body.len()));
     }
     let links = body[at::LINKS];
@@ -506,9 +533,10 @@ pub fn parse_state(body: &[u8]) -> Result<ResendState, ResendLinksError> {
         .map(|k| name_at(body, at::LINK_NAMES + k * NAME_LEN))
         .collect::<Result<Vec<_>, _>>()?;
     let slots = (0..count)
-        .map(|k| entry_at(body, HEAD_LEN + k * ENTRY_LEN))
+        .map(|k| entry_at(body, HEAD_LEN + k * entry, version == STATE_VERSION))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(ResendState {
+        version,
         sequence: u32_at(body, at::SEQUENCE),
         tag: u32_at(body, at::TAG),
         after: u32_at(body, at::AFTER),

@@ -13,10 +13,11 @@ use std::sync::Mutex as StdMutex;
 use super::*;
 
 use crate::info::resend_links::{
-    Ability, ENTRY_LEN, HEAD_LEN, MAX_BODY, Name, Outcome, PAGE, ResendLinksError, ResendState,
-    STATE_REPLY_OPCODE, SWITCH_LEN, SWITCH_REPLY_OPCODE, SWITCHED_LEN, SlotEntry, SlotState,
-    SwitchAsk, Switched, after_of, is_state_request, is_switch_request, page_of, parse_state,
-    parse_switch, parse_switched, state_body, switch_body, switched_body, tag_of,
+    Ability, ENTRY_LEN, ENTRY_V1_LEN, HEAD_LEN, MAX_BODY, Name, Outcome, PAGE, ResendLinksError,
+    ResendState, STATE_REPLY_OPCODE, STATE_VERSION, SWITCH_LEN, SWITCH_REPLY_OPCODE, SWITCHED_LEN,
+    SlotEntry, SlotState, SwitchAsk, Switched, after_of, is_state_request, is_switch_request,
+    page_of, parse_state, parse_switch, parse_switched, state_body, switch_body, switched_body,
+    tag_of,
 };
 use crate::resend::asking::AskCounts;
 
@@ -56,6 +57,7 @@ fn counts(k: u64) -> AskCounts {
         hellos: c(9),
         granted: c(10),
         refused: c(11),
+        given_up: c(12),
     }
 }
 
@@ -73,6 +75,7 @@ fn entry(slot: u8) -> SlotEntry {
 /// A device's state: `slots` listed slots from 1, three links.
 fn full(slots: u8) -> ResendState {
     ResendState {
+        version: STATE_VERSION,
         sequence: 0,
         tag: 0,
         after: 0,
@@ -212,10 +215,10 @@ fn a_state_writes_one_page_eight_links_and_no_target_as_zeros() {
     // The longest reply goes through the share relay.
     assert_eq!(
         HEADER_LEN + MAX_BODY + share::ADDRESSED_LEN,
-        1383,
+        1447,
         "under the relay's 1500"
     );
-    assert_eq!(MAX_BODY, 288 + 8 * 132);
+    assert_eq!(MAX_BODY, 288 + 8 * 140);
 }
 
 #[test]
@@ -240,7 +243,10 @@ fn the_state_reader_refuses_what_no_version_writes() {
         parse_state(&longer),
         Err(ResendLinksError::Length(good.len() + 1))
     );
-    assert_eq!(at(1, 2), Err(ResendLinksError::Version(2)));
+    assert_eq!(at(1, 3), Err(ResendLinksError::Version(3)));
+    assert_eq!(at(1, 0), Err(ResendLinksError::Version(0)));
+    // Version 1 at version 2's length: refused by its own length.
+    assert_eq!(at(1, 1), Err(ResendLinksError::Length(good.len())));
     assert_eq!(at(3, 9), Err(ResendLinksError::Count(9)));
     for (o, what) in [
         (0x18, "ability"),
@@ -938,4 +944,58 @@ fn the_client_refuses_pages_that_never_end() {
     assert_eq!((slots, whole.more), (vec![1, 2], false));
     stop.store(true, Ordering::Relaxed);
     stand_in.join().unwrap();
+}
+
+/// `body` (version 2, from our writer) as the version 1 body dstack
+/// v0.6.276 and older wrote: version 1, each entry without its last 8
+/// bytes (`given_up`).
+fn as_version_1(body: &[u8]) -> Vec<u8> {
+    let mut v1 = body[..HEAD_LEN].to_vec();
+    v1[0..2].copy_from_slice(&1u16.to_be_bytes());
+    for e in body[HEAD_LEN..].chunks(ENTRY_LEN) {
+        v1.extend_from_slice(&e[..ENTRY_V1_LEN]);
+    }
+    v1
+}
+
+#[test]
+fn an_entry_carries_its_given_up_count_and_a_version_1_body_still_reads() {
+    let s = full(3);
+    let body = state_body(&s);
+    assert_eq!(u16::from_be_bytes([body[0], body[1]]), 2);
+    // given_up sits at 0x84 of each entry, after the 11 counts.
+    let e = HEAD_LEN + ENTRY_LEN;
+    assert_eq!(
+        u64::from_be_bytes(body[e + 0x84..e + 0x8c].try_into().unwrap()),
+        s.slots[1].counts.given_up
+    );
+    let w = walk::state(&packet(STATE_REPLY_OPCODE, &body)).unwrap();
+    assert_eq!(w.entries[2].get("given_up"), s.slots[2].counts.given_up);
+    // A version 1 body: every field as before, given_up 0, version 1.
+    let old = parse_state(&as_version_1(&body)).unwrap();
+    assert_eq!(old.version, 1);
+    let mut want = s.clone();
+    want.version = 1;
+    for e in &mut want.slots {
+        e.counts.given_up = 0;
+    }
+    assert_eq!(old, want);
+    // Version 2 at version 1's length is refused, and the reverse above.
+    let mut short = as_version_1(&body);
+    short[0..2].copy_from_slice(&2u16.to_be_bytes());
+    assert_eq!(
+        parse_state(&short),
+        Err(ResendLinksError::Length(short.len()))
+    );
+    // An empty page of either version.
+    assert_eq!(
+        parse_state(&as_version_1(&state_body(&full(0))))
+            .unwrap()
+            .version,
+        1
+    );
+    assert!(crate::info::share::is_resend_reply(&packet(
+        STATE_REPLY_OPCODE,
+        &as_version_1(&body)
+    )));
 }

@@ -18,7 +18,9 @@
 //!   (the far buffer's rule, `.claude/rules/far.md`).
 //! - **Counting** ([`Due`]): each ask of each packet, and each packet at
 //!   its first ask (still missing after the grace: the raw wire loss, which
-//!   stays visible whatever the resend recovers, #408).
+//!   stays visible whatever the resend recovers, #408); [`Asks::follow`]
+//!   returns the packets of the asked holes it gave up (never played,
+//!   dstack #583).
 //!
 //! Fixed arrays: no allocation, no lock, no log (the writer's hot path).
 
@@ -97,8 +99,16 @@ impl Asks {
     /// now; a hole that overlaps an ask keeps its state (holes are only
     /// ever trimmed or split, never merged, so one ask at most: the
     /// first); an asked hole that is gone and ends at or before `before`
-    /// (the playout point) is given up.
-    pub fn follow(&mut self, holes: &[(u64, u64)], now: u64, grace: u64, before: u64) {
+    /// (the playout point) is given up. Returns the packets (of `fpp`
+    /// frames, at least 1) of the holes given up.
+    pub fn follow(
+        &mut self,
+        holes: &[(u64, u64)],
+        now: u64,
+        grace: u64,
+        before: u64,
+        fpp: u64,
+    ) -> u64 {
         let mut next = [Ask::default(); MAX_ASKS];
         let mut len = 0;
         for &(start, end) in holes.iter().take(MAX_ASKS) {
@@ -113,6 +123,7 @@ impl Asks {
             };
             len += 1;
         }
+        let mut given_up = 0;
         for i in 0..self.len {
             let old = self.asks[i];
             let gone = !next[..len]
@@ -121,10 +132,12 @@ impl Asks {
             if gone && old.asked && old.end <= before {
                 self.given_up[self.given % GIVEN_UP] = (old.start, old.end);
                 self.given += 1;
+                given_up += packets(old.end - old.start, fpp);
             }
         }
         self.asks = next;
         self.len = len;
+        given_up
     }
 
     /// The asks due at `now` (samples) as `(start, end)` ranges into `out`

@@ -2,7 +2,16 @@
 
 ## 0.6.278
 
-- (in progress, #583)
+- **New: the resend state read carries each slot's exact count of packets given up (#583, for dcontroller#219's "still missing").**
+  - `AskCounts::given_up` counts the packets of an asked hole still open when it passed the playout point: never played. The receiver counts it where it drops the hole (`resend::asks::Asks::follow` now takes the flow's frames per packet and returns them).
+  - The minute line `resend: a link's last minute` has `given_up` too.
+  - A hole the late original filled is not given up, so `lost - recovered - given_up` is what the originals filled (up to a hole's edge rounding).
+- **Wire: the state body (`07 2a d5 b6`) is version 2.** Each entry appends `given_up` (u64 at 0x84; an entry is 0x8c bytes; the longest page is 1447 bytes with the relay's header, under its 1500).
+  - `parse_state` reads versions 1 and 2, each at its exact length. A version 1 entry's `given_up` reads 0, and `ResendState::version` says which.
+  - The switch body stays version 1.
+  - **Order:** dcontroller takes this release BEFORE any device moves to it: an older reader refuses a version 2 page (`Version(2)`).
+- **New public items:** `info::resend_links::{STATE_VERSION, ENTRY_V1_LEN}`, `ResendState::version`, `AskCounts::given_up`, `AskStats::given_up`. **Changed:** `ENTRY_LEN` is 0x8c (version 2's); `VERSION` is the switch body's alone; `Asks::follow(holes, now, grace, before, fpp) -> u64`. A struct literal of `AskCounts` or `ResendState` gets the new field.
+- **No latency change** for any dlink app (a counter beside the asks; no allocation, no lock, no log on the writer's path).
 
 ## 0.6.277
 

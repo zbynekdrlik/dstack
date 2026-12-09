@@ -15,7 +15,7 @@ fn due(a: &mut Asks, now: u64) -> (Vec<(u64, u64)>, Due) {
 #[test]
 fn a_hole_is_asked_only_after_its_grace_then_every_retry() {
     let mut a = Asks::default();
-    a.follow(&[(1000, 1064)], 5000, GRACE, 0);
+    a.follow(&[(1000, 1064)], 5000, GRACE, 0, FPP);
     assert_eq!(due(&mut a, 5000 + GRACE - 1).1, Due::default());
     let (ranges, d) = due(&mut a, 5000 + GRACE);
     assert_eq!(ranges, [(1000, 1064)]);
@@ -28,7 +28,7 @@ fn a_hole_is_asked_only_after_its_grace_then_every_retry() {
         }
     );
     // Not again before the retry; then again, no longer a first ask.
-    a.follow(&[(1000, 1064)], 5000 + GRACE + 1, GRACE, 0);
+    a.follow(&[(1000, 1064)], 5000 + GRACE + 1, GRACE, 0, FPP);
     assert_eq!(due(&mut a, 5000 + GRACE + RETRY - 1).1.ranges, 0);
     let d = due(&mut a, 5000 + GRACE + RETRY).1;
     assert_eq!((d.ranges, d.packets, d.first), (1, 2, 0));
@@ -37,8 +37,8 @@ fn a_hole_is_asked_only_after_its_grace_then_every_retry() {
 #[test]
 fn a_hole_filled_within_its_grace_is_never_asked() {
     let mut a = Asks::default();
-    a.follow(&[(1000, 1032)], 5000, GRACE, 0);
-    a.follow(&[], 5000 + 10, GRACE, 0);
+    a.follow(&[(1000, 1032)], 5000, GRACE, 0, FPP);
+    a.follow(&[], 5000 + 10, GRACE, 0, FPP);
     assert_eq!(a.open().count(), 0);
     assert_eq!(due(&mut a, 9000).1, Due::default());
     assert!(!a.given_up(1000));
@@ -47,11 +47,11 @@ fn a_hole_filled_within_its_grace_is_never_asked() {
 #[test]
 fn a_split_or_trimmed_hole_keeps_its_ask_state() {
     let mut a = Asks::default();
-    a.follow(&[(1000, 1128)], 5000, GRACE, 0);
+    a.follow(&[(1000, 1128)], 5000, GRACE, 0, FPP);
     assert_eq!(due(&mut a, 5000 + GRACE).1.first, 4);
     // A packet landed in the middle: two holes, both already asked, both
     // asked next at the old retry.
-    a.follow(&[(1000, 1032), (1064, 1128)], 5100, GRACE, 0);
+    a.follow(&[(1000, 1032), (1064, 1128)], 5100, GRACE, 0, FPP);
     assert_eq!(a.open().collect::<Vec<_>>(), [(1000, 1032), (1064, 1128)]);
     assert_eq!(due(&mut a, 5000 + GRACE + RETRY - 1).1.ranges, 0);
     let (ranges, d) = due(&mut a, 5000 + GRACE + RETRY);
@@ -62,11 +62,11 @@ fn a_split_or_trimmed_hole_keeps_its_ask_state() {
 #[test]
 fn an_asked_hole_gone_behind_the_playout_is_given_up_a_filled_one_is_not() {
     let mut a = Asks::default();
-    a.follow(&[(1000, 1032), (2000, 2032)], 5000, GRACE, 0);
+    a.follow(&[(1000, 1032), (2000, 2032)], 5000, GRACE, 0, FPP);
     due(&mut a, 5000 + GRACE);
     // The first expired (its end at the playout point), the second was
     // filled in time.
-    a.follow(&[], 6000, GRACE, 1032);
+    a.follow(&[], 6000, GRACE, 1032, FPP);
     assert!(a.given_up(1000) && a.given_up(1031));
     assert!(!a.given_up(1032) && !a.given_up(999));
     assert!(!a.given_up(2000), "filled in time: not given up");
@@ -75,8 +75,8 @@ fn an_asked_hole_gone_behind_the_playout_is_given_up_a_filled_one_is_not() {
 #[test]
 fn a_hole_never_asked_is_not_given_up() {
     let mut a = Asks::default();
-    a.follow(&[(1000, 1032)], 5000, GRACE, 0);
-    a.follow(&[], 9000, GRACE, 5000);
+    a.follow(&[(1000, 1032)], 5000, GRACE, 0, FPP);
+    a.follow(&[], 9000, GRACE, 5000, FPP);
     assert!(!a.given_up(1000));
 }
 
@@ -85,9 +85,9 @@ fn the_given_up_list_keeps_the_newest() {
     let mut a = Asks::default();
     for k in 0..(GIVEN_UP as u64 + 1) {
         let hole = (k * 100, k * 100 + 32);
-        a.follow(&[hole], k * 1000, 0, 0);
+        a.follow(&[hole], k * 1000, 0, 0, FPP);
         due(&mut a, k * 1000);
-        a.follow(&[], k * 1000 + 1, 0, u64::MAX);
+        a.follow(&[], k * 1000 + 1, 0, u64::MAX, FPP);
     }
     assert!(!a.given_up(0), "the oldest pushed out");
     assert!(a.given_up(100) && a.given_up(GIVEN_UP as u64 * 100));
@@ -96,7 +96,7 @@ fn the_given_up_list_keeps_the_newest() {
 #[test]
 fn a_due_round_writes_at_most_its_room_and_the_rest_stay_due() {
     let mut a = Asks::default();
-    a.follow(&[(0, 32), (100, 132), (200, 232)], 0, 0, 0);
+    a.follow(&[(0, 32), (100, 132), (200, 232)], 0, 0, 0, FPP);
     let mut two = [(0, 0); 2];
     let d = a.due(10, RETRY, FPP, 0, &mut two);
     assert_eq!((d.ranges, two), (2, [(0, 32), (100, 132)]));
@@ -107,15 +107,15 @@ fn a_due_round_writes_at_most_its_room_and_the_rest_stay_due() {
 #[test]
 fn clear_forgets_asks_and_the_given_up() {
     let mut a = Asks::default();
-    a.follow(&[(0, 32)], 0, 0, 0);
+    a.follow(&[(0, 32)], 0, 0, 0, FPP);
     due(&mut a, 0);
-    a.follow(&[], 1, 0, 100);
-    a.follow(&[(500, 532)], 2, 0, 0);
+    a.follow(&[], 1, 0, 100, FPP);
+    a.follow(&[(500, 532)], 2, 0, 0, FPP);
     assert!(a.given_up(0) && a.open().count() == 1);
     a.clear();
     assert_eq!((a.open().count(), a.given_up(0)), (0, false));
     // A cleared one follows anew.
-    a.follow(&[(500, 532)], 3, 0, 0);
+    a.follow(&[(500, 532)], 3, 0, 0, FPP);
     assert_eq!(a.open().collect::<Vec<_>>(), [(500, 532)]);
 }
 
@@ -130,7 +130,7 @@ fn more_holes_than_asks_keep_the_oldest() {
         .map(|k| (k * 100, k * 100 + 32))
         .collect();
     let mut a = Asks::default();
-    a.follow(&holes, 0, 0, 0);
+    a.follow(&holes, 0, 0, 0, FPP);
     assert_eq!(a.open().count(), MAX_ASKS);
     assert_eq!(a.open().next(), Some((0, 32)));
 }
@@ -138,12 +138,18 @@ fn more_holes_than_asks_keep_the_oldest() {
 #[test]
 fn a_hole_keeps_the_state_of_the_one_ask_it_overlaps() {
     let mut a = Asks::default();
-    a.follow(&[(1000, 1032), (2000, 2032)], 5000, GRACE, 0);
+    a.follow(&[(1000, 1032), (2000, 2032)], 5000, GRACE, 0, FPP);
     let mut one = [(0, 0); 1];
     assert_eq!(a.due(5000 + GRACE, RETRY, FPP, 0, &mut one).first, 1);
     // The second was not asked (no room): trimmed, it is still due at
     // its old time and still a first ask; the first keeps its retry.
-    a.follow(&[(1000, 1032), (2000, 2016)], 5000 + GRACE + 1, GRACE, 0);
+    a.follow(
+        &[(1000, 1032), (2000, 2016)],
+        5000 + GRACE + 1,
+        GRACE,
+        0,
+        FPP,
+    );
     let (ranges, d) = due(&mut a, 5000 + GRACE + 1);
     assert_eq!((ranges, d.first), (vec![(2000, 2016)], 1));
 }
@@ -151,7 +157,7 @@ fn a_hole_keeps_the_state_of_the_one_ask_it_overlaps() {
 #[test]
 fn a_packet_behind_the_playout_point_is_never_asked() {
     let mut a = Asks::default();
-    a.follow(&[(1000, 1128), (2000, 2032)], 5000, GRACE, 0);
+    a.follow(&[(1000, 1128), (2000, 2032)], 5000, GRACE, 0, FPP);
     let mut out = [(0, 0); MAX_ASKS];
     // The playout point inside the first hole's second packet: its first
     // two packets are behind it, the rest asked from the third.
@@ -160,12 +166,12 @@ fn a_packet_behind_the_playout_point_is_never_asked() {
     assert_eq!((d.packets, d.first), (3, 3));
     // Exactly on a packet's start: that packet is asked.
     let mut a = Asks::default();
-    a.follow(&[(1000, 1128)], 5000, GRACE, 0);
+    a.follow(&[(1000, 1128)], 5000, GRACE, 0, FPP);
     let d = a.due(5000 + GRACE, RETRY, FPP, 1032, &mut out);
     assert_eq!((out[0], d.packets), ((1032, 1128), 3));
     // A hole wholly behind it: nothing.
     let mut a = Asks::default();
-    a.follow(&[(1000, 1032)], 5000, GRACE, 0);
+    a.follow(&[(1000, 1032)], 5000, GRACE, 0, FPP);
     assert_eq!(
         a.due(5000 + GRACE, RETRY, FPP, 1032, &mut out),
         Due::default()
@@ -176,13 +182,54 @@ fn a_packet_behind_the_playout_point_is_never_asked() {
 #[test]
 fn asked_at_is_an_asked_ask_still_held_or_one_given_up() {
     let mut a = Asks::default();
-    a.follow(&[(1000, 1064), (2000, 2032)], 0, GRACE, 0);
+    a.follow(&[(1000, 1064), (2000, 2032)], 0, GRACE, 0, FPP);
     assert!(!a.asked_at(1000), "held, never asked");
     let mut one = [(0, 0); 1];
     a.due(GRACE, RETRY, FPP, 0, &mut one);
     assert!(a.asked_at(1000) && a.asked_at(1063));
     assert!(!a.asked_at(1064) && !a.asked_at(999) && !a.asked_at(2000));
     // Gone behind the playout point: given up, still asked at.
-    a.follow(&[(2000, 2032)], GRACE + 1, GRACE, 1064);
+    a.follow(&[(2000, 2032)], GRACE + 1, GRACE, 1064, FPP);
     assert!(a.asked_at(1000) && !a.asked_at(2000));
+}
+
+#[test]
+fn follow_returns_the_packets_of_the_asked_holes_it_gave_up() {
+    // dstack #583: only asked holes gone behind the playout point count.
+    let mut a = Asks::default();
+    assert_eq!(
+        a.follow(&[(1000, 1080), (2000, 2032)], 5000, GRACE, 0, FPP),
+        0
+    );
+    due(&mut a, 5000 + GRACE);
+    // A new hole not yet asked, gone behind the playout point: not counted.
+    assert_eq!(
+        a.follow(
+            &[(1000, 1080), (2000, 2032), (3000, 3032)],
+            5100,
+            GRACE,
+            0,
+            FPP
+        ),
+        0
+    );
+    // The first (80 frames = 3 packets) and the unasked third go behind
+    // the playout point; the second is still open.
+    assert_eq!(a.follow(&[(2000, 2032)], 5200, GRACE, 4000, FPP), 3);
+    // The second filled before the playout point: not given up.
+    assert_eq!(a.follow(&[], 5300, GRACE, 1500, FPP), 0);
+    // A gone hole ending past the playout point is not given up.
+    let mut b = Asks::default();
+    b.follow(&[(1000, 1032)], 5000, GRACE, 0, FPP);
+    due(&mut b, 5000 + GRACE);
+    assert_eq!(b.follow(&[], 5200, GRACE, 1031, FPP), 0);
+    let mut c = Asks::default();
+    c.follow(&[(1000, 1032)], 5000, GRACE, 0, FPP);
+    due(&mut c, 5000 + GRACE);
+    assert_eq!(c.follow(&[], 5200, GRACE, 1032, FPP), 1);
+    // A frame a packet at least, for an fpp of 0.
+    let mut d = Asks::default();
+    d.follow(&[(1000, 1003)], 5000, GRACE, 0, 0);
+    due(&mut d, 5000 + GRACE);
+    assert_eq!(d.follow(&[], 5200, GRACE, 2000, 0), 3);
 }
