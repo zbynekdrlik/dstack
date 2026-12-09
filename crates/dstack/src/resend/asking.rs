@@ -61,6 +61,7 @@ pub struct AskStats {
     pub hellos: AtomicU64,
     pub granted: AtomicU64,
     pub refused: AtomicU64,
+    pub given_up: AtomicU64,
 }
 
 /// One slot's counts, read at once.
@@ -96,6 +97,17 @@ pub struct AskCounts {
     pub granted: u64,
     /// WELCOMEs that refused read.
     pub refused: u64,
+    /// Packets asked and given up: their hole still open when it passed
+    /// the playout point, so they were never played (dstack #583,
+    /// dcontroller's "still missing"), counted from where the hole's first
+    /// ask started, as `lost` is, so never more than `lost`. A hole the
+    /// late original filled is not given up: `lost - recovered -
+    /// given_up` is what the originals filled (to the packet rounding of
+    /// a hole's edges). Not counted: a hole still open when the slot's
+    /// lease ends or its link goes off (the asks are cleared; whether it
+    /// was then filled is not known), so on such a change `given_up` is a
+    /// floor.
+    pub given_up: u64,
 }
 
 impl AskStats {
@@ -119,6 +131,7 @@ impl AskStats {
             hellos: r(&self.hellos),
             granted: r(&self.granted),
             refused: r(&self.refused),
+            given_up: r(&self.given_up),
         }
     }
 }
@@ -139,6 +152,7 @@ impl AskCounts {
             hellos: d(self.hellos, before.hellos),
             granted: d(self.granted, before.granted),
             refused: d(self.refused, before.refused),
+            given_up: d(self.given_up, before.given_up),
         }
     }
 

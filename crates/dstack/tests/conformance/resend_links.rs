@@ -10,14 +10,15 @@
 //!
 //! Both replies: a 32-byte header (start code 0xffff, the datagram's
 //! length, a sequence, a process id, the device id, `Audinate`, the
-//! opcode), then a big-endian version 1 body.
+//! opcode), then a big-endian body: the state reply's version 2 (dstack
+//! #583, `given_up` appended to each entry), the switch reply's version 1.
 //!
 //! The state reply (`07 2a d5 b6 00 00 00 00`): a 288-byte head, then
-//! `count` slot entries of 132 bytes.
+//! `count` slot entries of 140 bytes.
 //!
 //! | head offset | width | key |
 //! |---|---|---|
-//! | 0 | 2 | version (1) |
+//! | 0 | 2 | version (2) |
 //! | 2 | 2 | count (0 to 8) |
 //! | 4 | 4 | sequence |
 //! | 8 | 4 | tag |
@@ -40,6 +41,7 @@
 //! | 8 | 4 | lease_left_ms |
 //! | 12 | 32 | source (a name) |
 //! | 44 | 8 each | asked, lost, recovered, duplicated, too_late, nacks, nack_errors, dropped, hellos, granted, refused |
+//! | 132 | 8 | given_up |
 //!
 //! The switch reply (`07 2a d5 b8 00 00 00 00`), 48 bytes:
 //!
@@ -66,7 +68,7 @@ pub const HEADER: usize = 32;
 /// The state head's size.
 pub const HEAD: usize = 288;
 /// One slot entry's size.
-pub const ENTRY: usize = 132;
+pub const ENTRY: usize = 140;
 /// The most entries in a page.
 pub const MOST: usize = 8;
 /// The switch reply's body.
@@ -93,7 +95,7 @@ const LINK_NAMES: usize = 32;
 
 /// An entry's number fields, as `(key, offset, width)`; its source name is
 /// at 12.
-pub const ENTRY_FIELDS: [(&str, usize, usize); 16] = [
+pub const ENTRY_FIELDS: [(&str, usize, usize); 17] = [
     ("slot", 0, 1),
     ("state", 1, 1),
     ("target_port", 2, 2),
@@ -110,6 +112,7 @@ pub const ENTRY_FIELDS: [(&str, usize, usize); 16] = [
     ("hellos", 108, 8),
     ("granted", 116, 8),
     ("refused", 124, 8),
+    ("given_up", 132, 8),
 ];
 const SOURCE: usize = 12;
 
@@ -246,8 +249,8 @@ pub fn state(datagram: &[u8]) -> Result<State, String> {
         fields: f,
         names: Vec::new(),
     };
-    if head.get("version") != 1 {
-        return Err("not version 1".to_string());
+    if head.get("version") != 2 {
+        return Err("not version 2".to_string());
     }
     for (key, most) in [("ability", 2), ("serves", 1), ("more", 1), ("links", 8)] {
         if head.get(key) > most {

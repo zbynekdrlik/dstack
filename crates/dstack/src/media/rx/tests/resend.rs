@@ -451,3 +451,33 @@ fn a_resend_that_only_touches_a_hole_s_end_is_a_duplicate() {
     assert_eq!((c.duplicated, c.recovered), (1, 0), "{c:?}");
     assert_eq!(r.ring(2).1, 32, "the hole stays");
 }
+
+#[test]
+fn a_hole_given_up_counts_its_packets_once_and_a_recovered_one_none() {
+    // dstack #583: given_up is the exact "still missing".
+    let mut r = rig();
+    let seen = P0 + 32 * 4 + 10;
+    r.send(&[0, 1, 3], seen);
+    r.pass(seen + GRACE);
+    assert!(r.nack().is_some());
+    assert_eq!(r.counts().given_up, 0, "still open, not given up");
+    let past = P0 + 32 * 3 + u64::from(LATENCY);
+    r.pass(past);
+    assert_eq!(
+        (r.counts().lost, r.counts().given_up),
+        (1, 1),
+        "{:?}",
+        r.counts()
+    );
+    r.pass(past + 2 * RETRY);
+    assert_eq!(r.counts().given_up, 1, "once");
+
+    let mut r = rig();
+    r.send(&[0, 1, 3], seen);
+    r.pass(seen + GRACE);
+    r.resend(2);
+    r.pass(seen + GRACE + 1);
+    r.pass(P0 + 200_000);
+    let c = r.counts();
+    assert_eq!((c.lost, c.recovered, c.given_up), (1, 1, 0), "{c:?}");
+}
