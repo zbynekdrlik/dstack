@@ -632,3 +632,23 @@ fn no_write_goes_out_without_time_to_read_it_back() {
     assert_eq!(got, Err(InfoError::Timeout { ask: Ask::Network }));
     assert!(t.join().unwrap().writes.is_empty());
 }
+
+#[test]
+fn a_mac_no_device_has_is_refused_before_any_socket() {
+    let no = ip(192, 0, 2, 10);
+    for mac in [[0u8; 6], [1, 0, 0x5e, 0, 0, 1], [0xff; 6]] {
+        assert!(
+            matches!(
+                reboot(ip(192, 0, 2, 9), no, mac, WAIT),
+                Err(InfoError::Invalid { ask: Ask::Reboot, why }) if why.contains("MAC")
+            ),
+            "{mac:?}"
+        );
+        assert!(matches!(
+            set_addressing(ip(192, 0, 2, 9), no, mac, NetPort::Primary, Addressing::Dhcp, WAIT),
+            Err(InfoError::Invalid { why, .. }) if why.contains("MAC")
+        ));
+    }
+    assert_eq!(device_mac(AIC_MAC, Ask::Reboot), Ok(()));
+    assert_eq!(device_mac([0, 0, 0, 0, 0, 1], Ask::Reboot), Ok(()));
+}

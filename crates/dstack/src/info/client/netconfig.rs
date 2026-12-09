@@ -274,6 +274,18 @@ pub(super) fn write_body(port: NetPort, a: Addressing) -> [u8; WRITE_LEN] {
     b
 }
 
+/// `mac` can be a device's: not all zeros, not a group address (bit 0 of
+/// its first byte).
+fn device_mac(mac: [u8; 6], ask: Ask) -> Result<(), InfoError> {
+    if mac == [0; 6] || mac[0] & 1 == 1 {
+        return Err(InfoError::Invalid {
+            ask,
+            why: "the MAC is not a device's (all zeros or a group address)",
+        });
+    }
+    Ok(())
+}
+
 /// A write's header names the device by its primary MAC and two zeros.
 fn id_of(mac: [u8; 6]) -> [u8; 8] {
     let mut id = [0u8; 8];
@@ -377,6 +389,7 @@ pub fn set_addressing(
     };
     a.check()
         .map_err(|why| InfoError::Invalid { ask: write, why })?;
+    device_mac(mac, write)?;
     let sock = on_group(iface, write)?;
     write_and_confirm(
         &sock,
@@ -437,6 +450,7 @@ pub fn reboot(
     mac: [u8; 6],
     wait: Duration,
 ) -> Result<(), InfoError> {
+    device_mac(mac, Ask::Reboot)?;
     let sock = on_group(iface, Ask::Reboot)?;
     reboot_from(&sock, SocketAddrV4::new(device, REQUEST_PORT), mac, wait)
 }
