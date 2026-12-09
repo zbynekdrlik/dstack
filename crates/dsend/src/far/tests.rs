@@ -687,3 +687,43 @@ fn a_far_place_s_wait_names_the_far_stream() {
         "the interface the far stream is sent from"
     );
 }
+
+fn if_addr(name: &str, ip: [u8; 4]) -> IfAddr {
+    IfAddr {
+        name: name.into(),
+        ip: Ipv4Addr::from(ip),
+        netmask: Ipv4Addr::new(255, 255, 0, 0),
+    }
+}
+
+/// dstack #543 (9.12.2026, a far notebook): at sign-in Tailscale's adapter held
+/// only its APIPA address; `--iface "Tailscale"` sent from it to the
+/// bridge (a tailnet address) and every datagram failed for 53 s.
+#[test]
+fn a_link_local_address_is_never_sent_from_to_a_routed_bridge() {
+    let bridge = SocketAddr::from(([100, 64, 0, 10], 4791));
+    let apipa = vec![
+        if_addr("Tailscale", [169, 254, 1, 2]),
+        if_addr("Wi-Fi", [192, 0, 2, 10]),
+    ];
+    let left = sendable(apipa, bridge);
+    assert_eq!(left, vec![if_addr("Wi-Fi", [192, 0, 2, 10])]);
+    let place = Place::Iface("Tailscale".into());
+    assert_eq!(
+        dstack::daemon::find_interface(&place, &left),
+        Ok(None),
+        "the start waits on"
+    );
+    let up = vec![
+        if_addr("Tailscale", [100, 64, 0, 20]),
+        if_addr("Wi-Fi", [192, 0, 2, 10]),
+    ];
+    assert_eq!(sendable(up.clone(), bridge), up);
+}
+
+#[test]
+fn a_link_local_bridge_keeps_the_link_local_addresses() {
+    let bridge = SocketAddr::from(([169, 254, 1, 3], 4791));
+    let addrs = vec![if_addr("Ethernet", [169, 254, 1, 2])];
+    assert_eq!(sendable(addrs.clone(), bridge), addrs);
+}

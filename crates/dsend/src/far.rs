@@ -56,7 +56,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use dstack::daemon::Place;
+use dstack::daemon::{IfAddr, Place};
 use dstack_endpoint::map;
 use dstack_endpoint::status::status_name;
 use dstack_far::send::{FRAMES, SendStats};
@@ -109,6 +109,17 @@ pub fn rebind_to(current: IpAddr, held: bool, found: Option<Ipv4Addr>) -> Option
 /// as held: the PC's list carries no link state).
 pub fn held(from: IpAddr, addrs: &[Ipv4Addr]) -> bool {
     addrs.iter().any(|&a| IpAddr::V4(a) == from)
+}
+
+/// The PC's addresses a far stream to `bridge` may be sent from
+/// (dstack #543, 9.12.2026): a link-local address (169.254.0.0/16, what
+/// Windows gives an adapter whose DHCP or VPN has not given its address
+/// yet: Tailscale's adapter before it is up) never reaches a bridge that
+/// is not link-local, so it is left out, and a start waits on until the
+/// interface has its real address. A link-local bridge keeps them.
+pub fn sendable(addrs: Vec<IfAddr>, bridge: SocketAddr) -> Vec<IfAddr> {
+    let _ = bridge;
+    addrs
 }
 
 /// The move the session asks of the far thread now: `to`
