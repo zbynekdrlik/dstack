@@ -118,9 +118,7 @@ impl Intake {
                 now.saturating_sub(limit),
                 fpp,
             );
-            if given_up > 0 {
-                AskStats::add(&asking.stats(slot).given_up, given_up);
-            }
+            AskStats::add(&asking.stats(slot).given_up, given_up);
             if fpp == 0 {
                 continue;
             }
