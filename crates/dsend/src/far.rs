@@ -117,8 +117,14 @@ pub fn held(from: IpAddr, addrs: &[Ipv4Addr]) -> bool {
 /// yet: Tailscale's adapter before it is up) never reaches a bridge that
 /// is not link-local, so it is left out, and a start waits on until the
 /// interface has its real address. A link-local bridge keeps them.
-pub fn sendable(addrs: Vec<IfAddr>, bridge: SocketAddr) -> Vec<IfAddr> {
-    let _ = bridge;
+pub fn sendable(mut addrs: Vec<IfAddr>, bridge: SocketAddr) -> Vec<IfAddr> {
+    let bridge_link_local = match bridge.ip() {
+        IpAddr::V4(ip) => ip.is_link_local(),
+        IpAddr::V6(_) => false,
+    };
+    if !bridge_link_local {
+        addrs.retain(|a| !a.ip.is_link_local());
+    }
     addrs
 }
 

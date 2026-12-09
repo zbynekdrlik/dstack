@@ -85,7 +85,8 @@ fn start_far_on(
             let found = dstack::daemon::wait_for_interface_as(
                 far::place_words(p),
                 p,
-                dstack::host::interfaces,
+                // A link-local address is not one to send from (#543).
+                || dstack::host::interfaces().map(|a| far::sendable(a, to)),
                 |d| {
                     waiting("the address to send from");
                     std::thread::sleep(d);
@@ -361,7 +362,9 @@ impl Session {
         let Some(from) = f.far.reading().from.map(|a| a.ip()) else {
             return;
         };
+        let to_bridge = f.to;
         let looked = dstack::host::interfaces()
+            .map(|a| far::sendable(a, to_bridge))
             .map_err(|e| format!("the PC's addresses: {e}"))
             .and_then(|addrs| {
                 let ips: Vec<_> = addrs.iter().map(|a| a.ip).collect();
