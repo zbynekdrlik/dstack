@@ -559,8 +559,13 @@ function Invoke-RepairStep {
                 # into DHCP. Only a static setting with no usable address left
                 # (none, or APIPA) is broken and gets DHCP.
                 $idx = [int](Get-NetAdapter -Name $name).ifIndex
-                $static = @(Get-NetIPAddress -InterfaceIndex $idx -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-                    Where-Object { [string]$_.PrefixOrigin -ne 'Dhcp' } | ForEach-Object { [string]$_.IPAddress })
+                # The active store may list no address while the adapter is
+                # Disconnected (a cable out, a PC being moved); the persistent
+                # store keeps the static configuration (songplayer, #592).
+                $static = @(@(Get-NetIPAddress -InterfaceIndex $idx -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                        Where-Object { [string]$_.PrefixOrigin -ne 'Dhcp' }) +
+                    @(Get-NetIPAddress -InterfaceIndex $idx -AddressFamily IPv4 -PolicyStore PersistentStore -ErrorAction SilentlyContinue) |
+                    ForEach-Object { [string]$_.IPAddress } | Select-Object -Unique)
                 if (Test-UsableIPv4 -Addresses $static) {
                     return [pscustomobject]@{ Changed = $false; Text = "DHCP off, the adapter holds a static address ($($static -join ', ')): kept, never turned into DHCP (#592)" }
                 }

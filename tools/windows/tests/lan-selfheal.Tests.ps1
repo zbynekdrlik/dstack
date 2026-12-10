@@ -54,6 +54,9 @@ function Reset-Fake {
         # Get-NetIPAddress's PrefixOrigin of those addresses: 'Dhcp' (a
         # lease) or 'Manual' (a static address, resolume-pp's LAN, #592).
         Origin       = 'Dhcp'
+        # The persistent store's IPv4 addresses (a static configuration,
+        # also while the adapter is Disconnected, #592).
+        Persistent   = @()
         RouteIndex   = 5
         FailStep     = ''
         ExtraLan     = $false
@@ -228,9 +231,13 @@ function Set-NetIPInterface {
     Assert-FakeTarget 'Set-NetIPInterface' $InterfaceAlias; $script:Fake.Dhcp = $Dhcp
 }
 function Get-NetIPAddress {
-    [CmdletBinding()] param([int]$InterfaceIndex, [string]$AddressFamily)
+    [CmdletBinding()] param([int]$InterfaceIndex, [string]$AddressFamily, [string]$PolicyStore)
     Note 'Get-NetIPAddress' $InterfaceIndex
     if ($InterfaceIndex -ne $script:Fake.LanIndex) { return }
+    if ($PolicyStore -eq 'PersistentStore') {
+        foreach ($a in $script:Fake.Persistent) { [pscustomobject]@{ IPAddress = $a; PrefixOrigin = 'Manual' } }
+        return
+    }
     foreach ($a in $script:Fake.Addresses) { [pscustomobject]@{ IPAddress = $a; PrefixOrigin = $script:Fake.Origin } }
 }
 function Test-Gateway {
@@ -471,6 +478,19 @@ Check 'Dhcp: a static LAN address is never turned into DHCP (#592)' {
     Reset-Fake; $script:Fake.Dhcp = 'Disabled'; $script:Fake.Addresses = @('169.254.3.4'); $script:Fake.Origin = 'WellKnown'
     $b = Step 'Dhcp'
     -not $a.Changed -and $kept -eq 'Disabled' -and $a.Text -match 'static' -and
+    $b.Changed -and $script:Fake.Dhcp -eq 'Enabled'
+}
+Check 'Dhcp: a static address kept in the persistent store is kept while the cable is out (#592)' {
+    # Disconnected: the active store lists nothing, the persistent store
+    # still holds the static configuration.
+    Reset-Fake; $script:Fake.Status = 'Disconnected'; $script:Fake.Dhcp = 'Disabled'
+    $script:Fake.Addresses = @(); $script:Fake.Persistent = @('10.77.8.201')
+    $a = Step 'Dhcp'
+    $kept = $script:Fake.Dhcp
+    # Nothing in either store: a broken static setting, DHCP on as before.
+    Reset-Fake; $script:Fake.Dhcp = 'Disabled'; $script:Fake.Addresses = @(); $script:Fake.Persistent = @()
+    $b = Step 'Dhcp'
+    -not $a.Changed -and $kept -eq 'Disabled' -and $a.Text -match '10\.77\.8\.201' -and
     $b.Changed -and $script:Fake.Dhcp -eq 'Enabled'
 }
 Check 'VlanId, lanVlanId 0: 70 is set to 0; empty and 0 are left alone' {
