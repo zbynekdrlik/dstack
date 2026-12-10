@@ -528,21 +528,13 @@ impl Served {
 }
 
 /// What the manager relays to its members for `datagram` from `peer`: a
-/// bridge-figures, clock-figures, subscription-changes or resend-links
-/// request with its sender
-/// ([`share::Msg::Ask`]), so the member's reply can go back to it alone;
-/// anything else as it came ([`share::Msg::Request`]).
+/// dstack-own request ([`share::is_own_request`]: the bridge and clock
+/// figures, the subscription changes, the resend links, and any newer one
+/// a member may know, dstack #587) with its sender ([`share::Msg::Ask`]),
+/// so the member's reply can go back to it alone; anything else as it came
+/// ([`share::Msg::Request`]).
 pub(super) fn relay_of(datagram: &[u8], peer: std::net::SocketAddr) -> share::Msg {
-    let direct = super::parse_request(datagram).is_some_and(|r| {
-        matches!(
-            r.kind,
-            super::Kind::BridgeFigures
-                | super::Kind::ClockFigures
-                | super::Kind::SubChanges
-                | super::Kind::ResendState
-                | super::Kind::ResendSwitch
-        )
-    });
+    let direct = super::parse_request(datagram).is_some_and(|r| share::is_own_request(&r.opcode));
     match peer {
         std::net::SocketAddr::V4(asker) if direct => share::Msg::Ask(asker, datagram.to_vec()),
         _ => share::Msg::Request(datagram.to_vec()),
