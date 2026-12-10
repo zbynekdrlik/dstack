@@ -2,7 +2,12 @@
 
 ## 0.6.280
 
-- (in progress)
+- **Fix: a dstack-own request reached no member behind a manager older than the request (#587, dcontroller#219).**
+  - On companion-snv, presenter-server (dstack 0.6.215) took the info port when the far bridges restarted. It relayed the resend state read (`d5 b7`) without its asker and would have dropped the reply, so neither bridge (0.6.278) answered. Before the restart a bridge (0.6.275) held the port; the newest app does not win it, the first lease tick after the old manager quits does.
+  - The manager now relays every dstack-own request (`07 xx d5 b1..ff`, an odd code: `share::is_own_request`) with its asker, and hands over a framed reply of a dstack-own code it does not know (`07 2a d5 b0..fe`, even, not a known kind's) to an asker it relayed lately. A known kind's reply still passes only when its body reads whole.
+  - So this is the last manager move for a new dstack-own request: from this release, a request added later reaches a newer member through any manager >= 0.6.280. Every app on a shared address (presenter-server on companion-snv, dasio's on the dasio PCs) takes 0.6.280 once; until then a newer request through an older manager stays unanswered.
+- **New public item:** `dstack::info::share::is_own_request`.
+- **No latency change** for any dlink app.
 
 ## 0.6.279
 
