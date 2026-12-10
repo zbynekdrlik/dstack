@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.280
+
+- (in progress)
+
 ## 0.6.279
 
 - **Fix: two far sender runs could get one stream id on Windows (#585; dstack-far, #543's `send::stream_id`).**
