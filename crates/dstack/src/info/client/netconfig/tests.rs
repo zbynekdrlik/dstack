@@ -778,9 +778,12 @@ fn the_board_info_says_whether_the_device_takes_static_addressing() {
     assert_eq!(crate::info::client::parse_capabilities(&b[..0x17]), None);
 }
 
-/// A device answering only the board info with `board`, counting what else
-/// it gets.
-fn board_device(board: Vec<u8>) -> (SocketAddrV4, JoinHandle<Vec<Vec<u8>>>) {
+/// A device answering only the board info with `board`; what else it gets,
+/// and how many board reads.
+/// What a board stand-in got besides its board reads, and their count.
+type BoardGot = (Vec<Vec<u8>>, usize);
+
+fn board_device(board: Vec<u8>) -> (SocketAddrV4, JoinHandle<BoardGot>) {
     let dev = UdpSocket::bind("127.0.0.1:0").unwrap();
     let SocketAddr::V4(at) = dev.local_addr().unwrap() else {
         unreachable!()
@@ -789,10 +792,12 @@ fn board_device(board: Vec<u8>) -> (SocketAddrV4, JoinHandle<Vec<Vec<u8>>>) {
         dev.set_read_timeout(Some(Duration::from_millis(800)))
             .unwrap();
         let mut other = vec![];
+        let mut boards = 0;
         let mut buf = [0u8; 256];
         while let Ok((n, from)) = dev.recv_from(&mut buf) {
             let d = buf[..n].to_vec();
             if d[26..28] == [0x00, 0x61] {
+                boards += 1;
                 let mut out = vec![0xff, 0xff, 0, 0, 0, 1, 0, 0];
                 out.extend_from_slice(&[2, 0, 0, 0, 0, 1, 0, 0]);
                 out.extend_from_slice(b"Audinate");
@@ -803,7 +808,7 @@ fn board_device(board: Vec<u8>) -> (SocketAddrV4, JoinHandle<Vec<Vec<u8>>>) {
                 other.push(d);
             }
         }
-        other
+        (other, boards)
     });
     (at, t)
 }
@@ -826,11 +831,53 @@ fn a_static_write_to_a_device_without_static_addressing_is_refused_unsent() {
     };
     assert_eq!(ask, write);
     assert!(why.contains("static addressing"), "{why}");
-    assert!(t.join().unwrap().is_empty(), "nothing but the board read");
+    assert_eq!(t.join().unwrap(), (vec![], 1), "nothing but the board read");
     let (at, t) = board_device(hex(AIC_BOARD));
     assert_eq!(
         takes_static(&client(), at, write, Duration::from_millis(500)),
         Ok(())
     );
-    assert!(t.join().unwrap().is_empty());
+    assert_eq!(t.join().unwrap(), (vec![], 1));
+}
+
+/// The gate as set_addressing runs it: a static write to the EW-DX stops
+/// at the board read; a DHCP write never reads the board and goes on to the
+/// device check (here unanswered: a network read, nothing written).
+#[test]
+fn only_a_static_write_asks_the_board_and_a_refused_one_sends_nothing() {
+    let fixed_a = fixed(
+        ip(192, 0, 2, 13),
+        ip(255, 255, 255, 0),
+        ip(192, 0, 2, 1),
+        ip(192, 0, 2, 1),
+    );
+    let (at, t) = board_device(hex(EWDX_BOARD));
+    let got = checked_write(
+        &client(),
+        at,
+        ME,
+        AIC_MAC,
+        NetPort::Primary,
+        fixed_a,
+        Duration::from_millis(500),
+    );
+    assert!(matches!(got, Err(InfoError::Invalid { .. })), "{got:?}");
+    assert_eq!(t.join().unwrap(), (vec![], 1));
+    let (at, t) = board_device(hex(EWDX_BOARD));
+    let got = checked_write(
+        &client(),
+        at,
+        ME,
+        AIC_MAC,
+        NetPort::Primary,
+        Addressing::Dhcp,
+        Duration::from_millis(500),
+    );
+    assert_eq!(got, Err(InfoError::Timeout { ask: Ask::Network }));
+    let (other, boards) = t.join().unwrap();
+    assert_eq!(boards, 0);
+    assert!(
+        !other.is_empty() && other.iter().all(|d| d[25] == 0x31 && d[27] == 0x13),
+        "{other:?}"
+    );
 }

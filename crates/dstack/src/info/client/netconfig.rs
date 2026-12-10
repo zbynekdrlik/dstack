@@ -420,10 +420,31 @@ pub fn set_addressing(
     let me = asker_of(iface, write)?;
     let sock = on_group(iface, write)?;
     let at = SocketAddrV4::new(device, REQUEST_PORT);
+    checked_write(&sock, at, me, mac, port, a, wait)
+}
+
+/// [`set_addressing`] on `sock` after its local checks: a static write
+/// first asks whether the device takes one ([`takes_static`]), then
+/// [`write_and_confirm`] in what is left of the one `wait`.
+pub(super) fn checked_write(
+    sock: &UdpSocket,
+    at: SocketAddrV4,
+    asker: Asker,
+    mac: [u8; 6],
+    port: NetPort,
+    a: Addressing,
+    wait: Duration,
+) -> Result<NetInterface, InfoError> {
+    let deadline = Instant::now() + wait;
     if matches!(a, Addressing::Static { .. }) {
-        takes_static(&sock, at, write, wait)?;
+        let write = Ask::SetAddressing {
+            port,
+            addressing: a,
+        };
+        takes_static(sock, at, write, wait)?;
     }
-    write_and_confirm(&sock, at, me, mac, port, a, wait)
+    let left = deadline.saturating_duration_since(Instant::now());
+    write_and_confirm(sock, at, asker, mac, port, a, left)
 }
 
 /// Reads the device's board info before a static `write` and refuses it,
