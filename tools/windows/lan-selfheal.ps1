@@ -21,7 +21,8 @@
 # configured number of consecutive failed minutes it puts the LAN adapter
 # back: enabled, its VLAN ID the config's lanVlanId (set only through the
 # driver's "VLAN ID" property; without one the mismatch it reads is logged and
-# nothing is guessed), IPv4 bound, DHCP on, and a restart of the adapter.
+# nothing is guessed), IPv4 bound, DHCP on (a usable static address is kept,
+# #592), and a restart of the adapter.
 #
 # In layout A the restart also restarts the Dante VLAN adapter on top of it (a
 # few seconds of Dante, a new MAC). So it runs when a step changed something,
