@@ -587,6 +587,12 @@ fn the_windows_read_reads_the_table_and_maps_loopback_to_itself() {
     use std::net::Ipv4Addr;
     let rows = super::windows::rows().expect("GetIfTable2");
     assert!(!rows.is_empty());
+    // The stack's pairs name rows of the table (a physical NIC has its
+    // filters above it on every Windows; a bare runner may have none).
+    let stack = super::windows::stack().expect("GetIfStackTable");
+    for &(higher, lower) in &stack {
+        assert!(higher != lower, "{stack:?}");
+    }
     let got = read(Ipv4Addr::LOCALHOST).expect("loopback's row");
     assert_eq!(got.mapping.nic, None, "{got:?}");
     assert_eq!(got.nic, None);
@@ -664,9 +670,19 @@ fn the_stack_walk_falls_back_to_the_mac_and_never_loops() {
         parent_row_stacked(&rows, &[(12, 6)], 12).map(|r| r.index),
         Some(5)
     );
-    // A cycle in a bad table ends, with the MAC pick's answer.
+    // A cycle in a bad table ends, with the MAC pick's answer: back at
+    // the leg, or a loop below it (ended by the walk's bound).
     let (rows, _) = resolume_snv();
     assert_eq!(parent_row_stacked(&rows, &[(11, 26), (26, 11)], 11), None);
+    assert_eq!(
+        parent_row_stacked(&rows, &[(11, 26), (26, 25), (25, 26)], 11),
+        None
+    );
+    let rows = table();
+    assert_eq!(
+        parent_row_stacked(&rows, &[(12, 6), (6, 4), (4, 6)], 12).map(|r| r.index),
+        Some(5)
+    );
     // Two lowers below one row: ambiguous, not walked.
     let (rows, mut stack) = resolume_snv();
     stack.push((26, 12));
