@@ -743,3 +743,94 @@ fn the_asker_is_found_by_its_interface_s_address() {
     assert_eq!(a.mac, crate::host::interface_info(&ifa).unwrap().mac);
     assert_ne!(a.mac, [0; 6]);
 }
+
+/// The board info bodies read from dev1 on 10.12.2026 (dstack #588): the
+/// Sennheiser EW-DX EM 2, which Dante Controller says "does not support
+/// static addressing", and the Yamaha AIC128-D, which takes it.
+const EWDX_BOARD: &str = "01050000000000000000000044455041524d36340e501099000003e80000000000000002000000000000000000000001000003000200008044616e746520456d62656464656420506c6174666f726d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000065f003c38200000000300000003000000000000000037636130313135372d383835312d346461612d613261342d62393139303030346261373500000000";
+const AIC_BOARD: &str = "0400000d040200000400000350434965000000000e68d3d9000003e80000000000000003000000090103004000000001000003000000000044616e74652050434965204946000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001b000000010000000300000003";
+
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn the_board_info_says_whether_the_device_takes_static_addressing() {
+    let ewdx = crate::info::client::parse_capabilities(&hex(EWDX_BOARD)).unwrap();
+    assert_eq!(ewdx.primary, 0x0e50_1099);
+    assert!(!ewdx.static_ipv4());
+    let aic = crate::info::client::parse_capabilities(&hex(AIC_BOARD)).unwrap();
+    assert_eq!(aic.primary, 0x0e68_d3d9);
+    assert!(aic.static_ipv4());
+    // Only the static bit (0x4000) decides.
+    let mut one = hex(EWDX_BOARD);
+    one[0x14..0x18].copy_from_slice(&0x4000u32.to_be_bytes());
+    assert!(
+        crate::info::client::parse_capabilities(&one)
+            .unwrap()
+            .static_ipv4()
+    );
+    let b = hex(AIC_BOARD);
+    assert!(crate::info::client::parse_capabilities(&b[..0x18]).is_some());
+    assert_eq!(crate::info::client::parse_capabilities(&b[..0x17]), None);
+}
+
+/// A device answering only the board info with `board`, counting what else
+/// it gets.
+fn board_device(board: Vec<u8>) -> (SocketAddrV4, JoinHandle<Vec<Vec<u8>>>) {
+    let dev = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let SocketAddr::V4(at) = dev.local_addr().unwrap() else {
+        unreachable!()
+    };
+    let t = std::thread::spawn(move || {
+        dev.set_read_timeout(Some(Duration::from_millis(800)))
+            .unwrap();
+        let mut other = vec![];
+        let mut buf = [0u8; 256];
+        while let Ok((n, from)) = dev.recv_from(&mut buf) {
+            let d = buf[..n].to_vec();
+            if d[26..28] == [0x00, 0x61] {
+                let mut out = vec![0xff, 0xff, 0, 0, 0, 1, 0, 0];
+                out.extend_from_slice(&[2, 0, 0, 0, 0, 1, 0, 0]);
+                out.extend_from_slice(b"Audinate");
+                out.extend_from_slice(&[0x07, 0x2e, 0x00, 0x60, 0, 0, 0, 0]);
+                out.extend_from_slice(&board);
+                dev.send_to(&out, from).unwrap();
+            } else {
+                other.push(d);
+            }
+        }
+        other
+    });
+    (at, t)
+}
+
+#[test]
+fn a_static_write_to_a_device_without_static_addressing_is_refused_unsent() {
+    let write = Ask::SetAddressing {
+        port: NetPort::Primary,
+        addressing: fixed(
+            ip(192, 0, 2, 13),
+            ip(255, 255, 255, 0),
+            ip(192, 0, 2, 1),
+            ip(192, 0, 2, 1),
+        ),
+    };
+    let (at, t) = board_device(hex(EWDX_BOARD));
+    let got = takes_static(&client(), at, write, Duration::from_millis(500));
+    let Err(InfoError::Invalid { ask, why }) = got.clone() else {
+        panic!("{got:?}")
+    };
+    assert_eq!(ask, write);
+    assert!(why.contains("static addressing"), "{why}");
+    assert!(t.join().unwrap().is_empty(), "nothing but the board read");
+    let (at, t) = board_device(hex(AIC_BOARD));
+    assert_eq!(
+        takes_static(&client(), at, write, Duration::from_millis(500)),
+        Ok(())
+    );
+    assert!(t.join().unwrap().is_empty());
+}
