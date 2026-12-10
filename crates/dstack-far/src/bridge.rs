@@ -62,7 +62,7 @@ pub use run::Bridge;
 pub const RELEASE_NS: u64 = 10_000_000;
 /// The app-clock bridge's FIFO target: 40 ms, not the 10 ms + block a
 /// low-latency app keeps. This path's latency does not matter (the far
-/// buffer is 300 ms), so the release thread may be held up to ~35 ms by a
+/// buffer is 1.5 s), so the release thread may be held up to ~35 ms by a
 /// busy PC before the FIFO runs dry.
 pub const APP_BUFFER_NS: u64 = 40_000_000;
 /// The release schedule starts again from now when it is this far behind.
@@ -89,7 +89,7 @@ pub struct Options {
     pub dante_rate: u32,
     /// The far stream's rate the player starts for, Hz.
     pub far_rate: u32,
-    /// The far buffer's settings (300 ms by default).
+    /// The far buffer's settings ([`crate::receive::BUFFER_NS`] by default).
     pub far: Settings,
     /// The device's control ports and process id, when another device on
     /// the leg's address holds Dante's defaults.
