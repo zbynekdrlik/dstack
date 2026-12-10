@@ -309,7 +309,7 @@ fn dsend_s_far_thread_carries_the_capture_into_the_bridge_s_dante_device_sample_
     assert!(matches!(bridge.stop(), Stopped::Done));
     let c = after.far.counts;
     assert!(heard >= 5 * u64::from(RATE), "{heard} heard: {json}");
-    // The capture thread held past the bridge's 300 ms buffer, or the
+    // The capture thread held past 250 ms (the old 300 ms far buffer's margin), or the
     // bridge's release past its FIFO's 40 ms, is the runner (a loaded
     // box), anything else ours.
     let release_late_in_window =
