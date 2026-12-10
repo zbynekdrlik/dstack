@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.283
+
+- **Fix: with the cable out past the threshold, lan-selfheal could still turn a static LAN address into DHCP (#592, songplayer's review of 0.6.282).**
+  - 0.6.282 kept a static address only when the active store listed it. While the adapter is Disconnected (a cable out, a PC being moved: resolume-pp goes SNV -> PP on 12./13.12) the active store may list none, so the DHCP step read the static PC as "no usable address left" and turned DHCP on.
+  - The DHCP step now also reads the persistent store (`Get-NetIPAddress -PolicyStore PersistentStore`), where Windows keeps the static configuration whatever the link: a usable address there is kept too. Test: `Dhcp: a static address kept in the persistent store is kept while the cable is out` (RED on CI's Windows runner: 128 passed, 1 failed).
+  - Install the 0.6.283 copy (`-Mode install`); songplayer puts it on resolume-pp.
+- **No library or latency change.**
+
 ## 0.6.282
 
 - **Fix: on Windows the leg-load watch never found a Realtek VLAN leg's NIC (#425).**
