@@ -2,16 +2,18 @@
 // Copyright (C) 2026 dstack contributors.
 
 //! The leg-load watch's Windows glue (dstack #425): the interface table
-//! (`GetIfTable2`) as [`super::IfRow`]s; the leg's row is the adapter
-//! holding the device's address (`GetAdaptersAddresses`' index), and the
-//! parent pick is [`super::parent_row`] (tested on every OS). Windows-only,
+//! (`GetIfTable2`) as [`super::IfRow`]s and the interface stack
+//! (`GetIfStackTable`); the leg's row is the adapter holding the device's
+//! address (`GetAdaptersAddresses`' index), and the parent pick is
+//! [`super::parent_row_stacked`] (tested on every OS). Windows-only,
 //! so outside the mutation gate (`.cargo/mutants.toml`); CI builds it and
 //! its Windows test reads the runner's table and loopback.
 
 use std::net::Ipv4Addr;
 
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    FreeMibTable, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2,
+    FreeMibTable, GetIfStackTable, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2, MIB_IFSTACK_ROW,
+    MIB_IFSTACK_TABLE,
 };
 
 use super::{Counters, IfRow, Reading};
@@ -71,9 +73,33 @@ pub fn rows() -> Option<Vec<IfRow>> {
     Some(out)
 }
 
+/// The interface stack's `(higher, lower)` index pairs; `None` when
+/// Windows refuses it.
+pub fn stack() -> Option<Vec<(u32, u32)>> {
+    let mut table: *mut MIB_IFSTACK_TABLE = std::ptr::null_mut();
+    // SAFETY: a valid out pointer; the call allocates the table.
+    if unsafe { GetIfStackTable(&mut table) } != 0 || table.is_null() {
+        return None;
+    }
+    // SAFETY: as in `rows`: `NumEntries` rows laid out after the count,
+    // valid until FreeMibTable; the base pointer from the whole table.
+    let out = unsafe {
+        let base = std::ptr::addr_of!((*table).Table).cast::<MIB_IFSTACK_ROW>();
+        std::slice::from_raw_parts(base, (*table).NumEntries as usize)
+            .iter()
+            .map(|r| (r.HigherLayerInterfaceIndex, r.LowerLayerInterfaceIndex))
+            .collect()
+    };
+    // SAFETY: the table GetIfStackTable allocated, freed once; the pairs
+    // were copied out.
+    unsafe { FreeMibTable(table.cast()) };
+    Some(out)
+}
+
 /// The reading of the leg holding `ip`; `None` when no adapter holds it or
-/// Windows refuses a read.
+/// Windows refuses the interface table. A refused stack leaves the MAC
+/// pick ([`super::parent_row`]).
 pub fn read(ip: Ipv4Addr) -> Option<Reading> {
     let (_, _, _, index, _) = crate::host::windows::win_nic::of_with_index(ip).ok()?;
-    super::reading_of(&rows()?, index)
+    super::reading_stacked(&rows()?, &stack().unwrap_or_default(), index)
 }
