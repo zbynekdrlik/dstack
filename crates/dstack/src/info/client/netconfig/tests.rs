@@ -263,7 +263,7 @@ fn the_write_and_the_reboot_are_netaudio_s() {
     assert_eq!(
         r[24..36],
         [
-            0x07, 0x3a, 0x00, 0x90, 0x00, 0x00, 0x00, 0x64, 0x00, 0x01, 0x00, 0x00
+            0x07, 0x3e, 0x00, 0x90, 0x00, 0x00, 0x00, 0x64, 0x00, 0x01, 0x00, 0x00
         ]
     );
     // The reads keep their own group byte.
@@ -344,7 +344,7 @@ fn stand_in(
                     }
                     got.writes.push(d);
                 }
-                (0x3a, 0x90) => got.reboots.push(d),
+                (0x3e, 0x90) => got.reboots.push(d),
                 other => panic!("the stand-in got {other:?}"),
             }
         }
@@ -880,4 +880,20 @@ fn only_a_static_write_asks_the_board_and_a_refused_one_sends_nothing() {
         !other.is_empty() && other.iter().all(|d| d[25] == 0x31 && d[27] == 0x13),
         "{other:?}"
     );
+}
+
+/// Dante Controller's own reboot of a Yamaha UltimoX card (repraciky-zbor,
+/// captured on mbc-snv 10.12.2026, dstack #588; the card went down ~10 s
+/// later): our reboot request is the same frame but for the sequence and
+/// the asker's id. Ours with netaudio's group byte 0x3a was ignored by the
+/// AIC128-D and the UltimoX cards.
+#[test]
+fn the_reboot_is_dante_controller_s_frame() {
+    let dc = hex("ffff0024013d00006c1ff766154b0000417564696e617465073e00900000006400010000");
+    let ours = request(
+        0x013d,
+        [0x6c, 0x1f, 0xf7, 0x66, 0x15, 0x4b, 0, 0],
+        Ask::Reboot,
+    );
+    assert_eq!(ours, dc);
 }
