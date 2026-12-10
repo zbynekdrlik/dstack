@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.284
+
+- **Fix: `info::client::reboot` did not restart Yamaha AIC128-D or UltimoX cards (#588, dcontroller#224).**
+  - Dante Controller's own reboot, captured on mbc-snv (10.12.2026, Network Config -> Reboot of repraciky-zbor, an UltimoX card), is `07 3e 00 90 .. 64` + `00 01 00 00`. Ours used netaudio's group byte `3a` there (`07 3a 00 90`), which these cards ignore. With `3e` from an ephemeral port our frame rebooted the card, so the byte decides, not DC's source port (8700). The addressing write keeps `3a` (the AIC128-D takes it).
+  - Live from dev1 with this code: `reboot(.., 10.77.7.12, .., 30 s)` returned `Ok(())` after 12.6 s, and the card came back.
+  - The card goes down ~10 s after the request: give `reboot` a `wait` of 20 s or more, or a reboot it takes still reads `NotConfirmed` (dcontroller's 8 s did).
+- **No library API or latency change.**
+
 ## 0.6.283
 
 - **Fix: with the cable out past the threshold, lan-selfheal could still turn a static LAN address into DHCP (#592, songplayer's review of 0.6.282).**
