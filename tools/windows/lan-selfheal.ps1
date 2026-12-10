@@ -553,6 +553,15 @@ function Invoke-RepairStep {
             }
             if ($null -eq $i) { throw "no IPv4 interface on '$name' after 10 s" }
             if ($i.Dhcp -ne 'Enabled') {
+                # A usable static address is the PC's own setting (resolume-pp's
+                # LAN, #592): never turned into DHCP. Only a static setting with
+                # no usable address left (none, or APIPA) is broken and gets DHCP.
+                $idx = [int](Get-NetAdapter -Name $name).ifIndex
+                $static = @(Get-NetIPAddress -InterfaceIndex $idx -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                    Where-Object { [string]$_.PrefixOrigin -eq 'Manual' } | ForEach-Object { [string]$_.IPAddress })
+                if (Test-UsableIPv4 -Addresses $static) {
+                    return [pscustomobject]@{ Changed = $false; Text = "DHCP off, the adapter holds a static address ($($static -join ', ')): kept, never turned into DHCP (#592)" }
+                }
                 Set-NetIPInterface -InterfaceAlias $name -AddressFamily IPv4 -Dhcp Enabled
                 return [pscustomobject]@{ Changed = $true; Text = "turned DHCP on (was $($i.Dhcp))" }
             }
