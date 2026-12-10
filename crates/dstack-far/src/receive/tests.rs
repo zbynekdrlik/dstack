@@ -7,6 +7,7 @@ use crate::wire::{Packet, from_i16};
 mod lossy;
 #[path = "../../tests/sim/harness.rs"]
 mod sim;
+mod wifi_stall;
 
 /// What the simulation harness takes from the crate (the integration
 /// test names the same from `dstack_far`).
