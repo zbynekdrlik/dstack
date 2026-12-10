@@ -7,6 +7,7 @@ use crate::wire::{Packet, from_i16};
 mod lossy;
 #[path = "../../tests/sim/harness.rs"]
 mod sim;
+mod wifi_stall;
 
 /// What the simulation harness takes from the crate (the integration
 /// test names the same from `dstack_far`).
@@ -17,6 +18,16 @@ mod lib {
 }
 
 const MS: i64 = 1_000_000;
+
+/// The far buffer these tests' times are written for: 300 ms, idle after
+/// 1 s (the default before dstack #543's Wi-Fi stalls moved it), so they
+/// test the mechanics, not the default's value.
+const T300: Settings = Settings {
+    buffer_ns: 300_000_000,
+    nack_grace_ns: 10_000_000,
+    nack_retry_ns: 15_000_000,
+    idle_ns: 1_000_000_000,
+};
 const RATE: u32 = 48_000;
 const FRAMES: u16 = 240;
 
@@ -62,7 +73,7 @@ fn release(b: &mut FarBuffer, t: i64) -> Vec<f64> {
 
 #[test]
 fn the_first_packet_plays_the_buffer_after_it_came() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     assert_eq!(b.due(0), Due::Silence);
     assert_eq!(give(&mut b, 10 * MS, 0), Arrival::Started);
     assert_eq!(b.rate(), Some(RATE));
@@ -83,7 +94,7 @@ fn the_first_packet_plays_the_buffer_after_it_came() {
 
 #[test]
 fn a_frame_never_received_plays_as_concealed_silence() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     give(&mut b, 0, 0);
     // 10 ms past the start: frames 0..480, of which only 240 came.
     let l = release(&mut b, 310 * MS);
@@ -95,7 +106,7 @@ fn a_frame_never_received_plays_as_concealed_silence() {
 
 #[test]
 fn a_gap_is_asked_after_the_grace_and_again_every_retry_until_its_release() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     let mut nack = Vec::new();
     for seq in 0..3 {
         give(&mut b, i64::from(seq) * 5 * MS, seq);
@@ -141,7 +152,7 @@ fn a_gap_is_asked_after_the_grace_and_again_every_retry_until_its_release() {
 
 #[test]
 fn a_resend_in_time_is_recovered_and_one_after_its_release_too_late() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     let mut nack = Vec::new();
     give(&mut b, 0, 0);
     give(&mut b, 15 * MS, 3);
@@ -168,7 +179,7 @@ fn a_resend_in_time_is_recovered_and_one_after_its_release_too_late() {
 
 #[test]
 fn a_packet_reordered_within_the_grace_is_neither_lost_nor_recovered() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     let mut nack = Vec::new();
     give(&mut b, 0, 0);
     give(&mut b, 5 * MS, 2);
@@ -190,7 +201,7 @@ fn a_packet_reordered_within_the_grace_is_neither_lost_nor_recovered() {
 fn consecutive_missing_packets_go_in_one_range_and_a_nack_holds_the_most_ranges() {
     let mut b = FarBuffer::new(Settings {
         buffer_ns: 3_000_000_000,
-        ..Settings::default()
+        ..T300
     });
     let mut nack = Vec::new();
     give(&mut b, 0, 0);
@@ -210,7 +221,7 @@ fn consecutive_missing_packets_go_in_one_range_and_a_nack_holds_the_most_ranges(
     assert_eq!(nack[0].first, 1 + 2 * wire::MAX_RANGES as u32);
     assert_eq!(b.counters().read().asked, 300);
     // A run of 5 missing is one range.
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     give(&mut b, 0, 0);
     give(&mut b, MS, 6);
     assert_eq!(b.due_nacks(11 * MS, &mut nack), Some(7));
@@ -219,7 +230,7 @@ fn consecutive_missing_packets_go_in_one_range_and_a_nack_holds_the_most_ranges(
 
 #[test]
 fn a_packet_that_does_not_follow_the_stream_is_refused() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     give(&mut b, 0, 0);
     let bad_first = Audio {
         first: head(1).first + 1,
@@ -240,7 +251,7 @@ fn a_packet_that_does_not_follow_the_stream_is_refused() {
     assert_eq!(give(&mut b, MS, ring_packets - 1), Arrival::Stored);
     assert_eq!(b.counters().read().refused, 4);
     // A rate past the bound never starts a stream.
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     let huge = Audio {
         rate: MAX_RATE + 1,
         ..head(0)
@@ -265,8 +276,8 @@ fn a_packet_that_does_not_follow_the_stream_is_refused() {
 /// refused until the run ended.
 #[test]
 fn a_stream_refused_as_too_far_ahead_goes_idle_and_starts_again() {
-    let mut b = FarBuffer::new(Settings::default());
-    let idle = Settings::default().idle_ns as i64;
+    let mut b = FarBuffer::new(T300);
+    let idle = T300.idle_ns as i64;
     // 5 ms a packet (240 frames at 48 kHz).
     let step = 5 * MS;
     assert_eq!(give(&mut b, 0, 0), Arrival::Started);
@@ -292,7 +303,7 @@ fn a_stream_refused_as_too_far_ahead_goes_idle_and_starts_again() {
     assert_eq!(b.counters().read().restarts, 1);
     assert_eq!(give(&mut b, t + step, seq + 1), Arrival::Stored);
     // It plays the new audio the buffer after its start.
-    let buffer = Settings::default().buffer_ns as i64;
+    let buffer = T300.buffer_ns as i64;
     let l = release(&mut b, t + buffer + MS);
     assert_eq!(l[0], from_i16((head(seq).first % 32768) as i16));
     let c = b.counters().read();
@@ -301,7 +312,7 @@ fn a_stream_refused_as_too_far_ahead_goes_idle_and_starts_again() {
 
 #[test]
 fn another_run_or_a_packet_after_idle_starts_the_stream_again() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     give(&mut b, 0, 0);
     give(&mut b, 5 * MS, 1);
     let other = Audio {
@@ -316,7 +327,7 @@ fn another_run_or_a_packet_after_idle_starts_the_stream_again() {
     let l = release(&mut b, 307 * MS);
     assert_eq!(l[0], from_i16(head(5).first as i16));
     // Exactly idle_ns of nothing is not idle; past it, silence.
-    let idle = Settings::default().idle_ns as i64;
+    let idle = T300.idle_ns as i64;
     assert!(b.status(6 * MS + idle).playing);
     assert!(matches!(b.due(6 * MS + idle), Due::Stream(_)));
     assert_eq!(b.due(6 * MS + idle + 1), Due::Silence);
@@ -378,7 +389,7 @@ fn the_steering_is_a_bounded_pi() {
 
 #[test]
 fn the_status_names_the_fill_and_the_stream() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     let s = b.status(0);
     assert_eq!(
         (s.playing, s.stream, s.rate, s.fill_ms, s.ppm),
@@ -391,7 +402,7 @@ fn the_status_names_the_fill_and_the_stream() {
     assert!((s.fill_ms - 305.0).abs() < 1e-9, "{s:?}");
     assert_eq!((s.stream, s.rate), (Some(7), Some(RATE)));
     // Taking with no stream gives silence, the frames asked only.
-    let mut none = FarBuffer::new(Settings::default());
+    let mut none = FarBuffer::new(T300);
     let mut out = [5.0; 8];
     none.take(3, &mut out);
     assert_eq!(out, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.0, 5.0]);
@@ -401,7 +412,7 @@ fn the_status_names_the_fill_and_the_stream() {
 #[test]
 fn a_sender_s_datagrams_play_back_exactly() {
     let mut p = Packets::new(42, RATE, 240);
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     let mut t = 0;
     let samples: Vec<f32> = (0..48_000 * 2)
         .map(|i| ((i / 2) % 1000) as f32 / 2000.0 * if i % 2 == 0 { 1.0 } else { -1.0 })
@@ -441,7 +452,7 @@ fn small(seq: u32, frames: u16) -> (Audio, Vec<u8>) {
 
 #[test]
 fn an_asked_packet_given_up_at_its_release_that_still_comes_is_too_late() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     let mut nack = Vec::new();
     give(&mut b, 0, 0);
     give(&mut b, 10 * MS, 2);
@@ -459,7 +470,7 @@ fn an_asked_packet_given_up_at_its_release_that_still_comes_is_too_late() {
 
 #[test]
 fn the_given_up_packets_remembered_are_the_newest() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     let mut nack = Vec::new();
     let n = GIVEN_UP as u32 + 1;
     let (h, p) = small(0, 1);
@@ -481,7 +492,7 @@ fn the_given_up_packets_remembered_are_the_newest() {
 
 #[test]
 fn the_nack_list_holds_at_most_max_pending() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     let (h, p) = small(0, 1);
     b.on_packet(0, &h, &p);
     let (h, p) = small(MAX_PENDING as u32 + 10, 1);
@@ -491,7 +502,7 @@ fn the_nack_list_holds_at_most_max_pending() {
 
 #[test]
 fn the_newest_packet_twice_is_a_duplicate() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     give(&mut b, 0, 0);
     assert_eq!(give(&mut b, 5 * MS, 1), Arrival::Stored);
     assert_eq!(give(&mut b, 6 * MS, 1), Arrival::Duplicate);
@@ -502,7 +513,7 @@ fn the_newest_packet_twice_is_a_duplicate() {
 
 #[test]
 fn a_faster_arrival_before_the_start_moves_it_earlier_and_only_then() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     // 0 came slow (at 50 ms): it plays at 350 ms.
     give(&mut b, 50 * MS, 0);
     // 1, sent 5 ms later, comes at 52 ms: 3 ms faster, the start moves to
@@ -514,13 +525,13 @@ fn a_faster_arrival_before_the_start_moves_it_earlier_and_only_then() {
     give(&mut b, 70 * MS, 2);
     assert_eq!(b.due(347 * MS - 1), Due::Silence);
     // At the start itself (playing) a datagram far ahead moves nothing.
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     give(&mut b, 0, 0);
     assert_eq!(give(&mut b, 300 * MS, 70), Arrival::Stored);
     assert_eq!(b.due(300 * MS), Due::Stream(0));
     assert_eq!(b.due(301 * MS), Due::Stream(48));
     // Nor while playing.
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     give(&mut b, 0, 0);
     assert_eq!(b.due(305 * MS), Due::Stream(240));
     give(&mut b, 306 * MS, 90);
@@ -529,7 +540,7 @@ fn a_faster_arrival_before_the_start_moves_it_earlier_and_only_then() {
 
 #[test]
 fn the_line_is_steered_exactly_at_each_window_s_end() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     give(&mut b, 0, 0);
     // At 500 ms (playing since 300) packet 102 is 10 ms ahead of the
     // start's lead: a window error of +10 ms.
@@ -545,7 +556,7 @@ fn the_line_is_steered_exactly_at_each_window_s_end() {
 
 #[test]
 fn a_replaced_run_s_late_datagrams_never_start_it_again() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     give(&mut b, 0, 0);
     let new = Audio {
         stream: 8,
@@ -555,7 +566,7 @@ fn a_replaced_run_s_late_datagrams_never_start_it_again() {
     // The old run's datagram in flight: refused, the new run plays on.
     assert_eq!(give(&mut b, 2 * MS, 1), Arrival::Refused);
     assert_eq!(b.status(2 * MS).stream, Some(8));
-    let idle = Settings::default().idle_ns as i64;
+    let idle = T300.idle_ns as i64;
     assert_eq!(give(&mut b, MS + idle, 2), Arrival::Refused);
     // Past idle_ns the old id is a run again (a restart, counted).
     assert_eq!(give(&mut b, 2 * MS + idle, 4), Arrival::Started);
@@ -565,7 +576,7 @@ fn a_replaced_run_s_late_datagrams_never_start_it_again() {
 
 #[test]
 fn a_start_too_close_to_the_index_s_end_is_refused() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     let late = Audio {
         first: MAX_FIRST,
         ..head(0)
@@ -580,7 +591,7 @@ fn a_start_too_close_to_the_index_s_end_is_refused() {
 
 #[test]
 fn a_release_held_past_the_ring_takes_at_most_the_ring() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     give(&mut b, 0, 0);
     let ring = b.ring_frames(RATE);
     // The release came 10 s late, while datagrams the stream takes kept it
@@ -602,8 +613,8 @@ fn a_release_held_past_the_ring_takes_at_most_the_ring() {
 /// for the rest of the run.
 #[test]
 fn a_release_held_past_the_ring_starts_again_on_the_live_audio() {
-    let mut b = FarBuffer::new(Settings::default());
-    let idle = Settings::default().idle_ns as i64;
+    let mut b = FarBuffer::new(T300);
+    let idle = T300.idle_ns as i64;
     let step = 5 * MS;
     let ring_packets = (b.ring_frames(RATE) / u64::from(FRAMES)) as u32;
     // Datagrams every 5 ms, no release meanwhile: the ring's worth taken,
@@ -626,7 +637,7 @@ fn a_release_held_past_the_ring_starts_again_on_the_live_audio() {
     assert_eq!(give(&mut b, at, back), Arrival::Started);
     assert_eq!(b.counters().read().restarts, 1);
     assert_eq!(give(&mut b, at + step, back + 1), Arrival::Stored);
-    let buffer = Settings::default().buffer_ns as i64;
+    let buffer = T300.buffer_ns as i64;
     let l = release(&mut b, at + buffer + MS);
     assert_eq!(l[0], from_i16((head(back).first % 32768) as i16));
 }
@@ -635,7 +646,7 @@ fn a_release_held_past_the_ring_starts_again_on_the_live_audio() {
 /// datagram is taken meanwhile.
 #[test]
 fn a_release_held_within_the_ring_catches_up_with_no_restart() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     let step = 5 * MS;
     // 1 s of datagrams (200), within the ring (buffer + 1 s), no release.
     for k in 0..200u32 {
@@ -652,12 +663,12 @@ fn a_release_held_within_the_ring_catches_up_with_no_restart() {
 
 #[test]
 fn an_idle_stream_gives_up_what_it_misses_and_counts_going_idle_once() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     let mut nack = Vec::new();
     give(&mut b, 0, 0);
     give(&mut b, 10 * MS, 3);
     assert!(b.due_nacks(20 * MS, &mut nack).is_some());
-    let idle = Settings::default().idle_ns as i64;
+    let idle = T300.idle_ns as i64;
     // Exactly idle_ns after the last datagram: still asked.
     assert!(b.due_nacks(10 * MS + idle, &mut nack).is_some());
     assert_eq!(b.status(10 * MS + idle).pending, 2);
@@ -673,7 +684,7 @@ fn an_idle_stream_gives_up_what_it_misses_and_counts_going_idle_once() {
 
 #[test]
 fn a_lost_packet_that_comes_just_as_its_first_sample_is_due_is_recovered() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     let mut nack = Vec::new();
     give(&mut b, 0, 0);
     give(&mut b, 10 * MS, 2);
@@ -689,7 +700,7 @@ fn a_lost_packet_that_comes_just_as_its_first_sample_is_due_is_recovered() {
 
 #[test]
 fn a_datagram_whose_pcm_is_not_its_frames_is_refused() {
-    let mut b = FarBuffer::new(Settings::default());
+    let mut b = FarBuffer::new(T300);
     give(&mut b, 0, 0);
     let p = pcm(1);
     assert_eq!(

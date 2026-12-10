@@ -7,7 +7,7 @@
 //! past any Dante latency. It sends its audio instead over routed IP to a
 //! bridge on a PC that has a Dante leg; the bridge plays it into a dlink TX
 //! device of its own. Low latency does not matter on this path: a fixed
-//! receive buffer (300 ms by default) and resends on request carry the
+//! receive buffer (1.5 s by default) and resends on request carry the
 //! audio through loss and jitter with nothing concealed.
 //!
 //! - [`wire`]: the datagrams (version 1): audio with its sequence and the

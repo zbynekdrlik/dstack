@@ -9,7 +9,7 @@
 //! follow the one before by exactly one sample of the sender's tone (no
 //! sample lost, repeated or concealed: sample-exact apart from the fixed
 //! delay), the bridge must have recovered the relay's losses by resend
-//! with nothing concealed or too late, and its fill must sit at the 300 ms
+//! with nothing concealed or too late, and its fill must sit at the default
 //! buffer. On loopback and the system clock (`.claude/rules/tests.md`).
 
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
@@ -239,11 +239,14 @@ fn a_far_sender_s_tone_comes_out_of_the_bridge_s_dante_device_sample_exact() {
     let c = after.far.counts;
     assert!(heard >= 5 * u64::from(DANTE), "{heard} heard: {json}");
     // Who lost audio, should any be lost: the release thread held past the
-    // bridge FIFO's 40 ms, or the sender past the 300 ms buffer, is the
+    // bridge FIFO's 40 ms, or the sender past the far buffer, is the
     // runner (a loaded box), anything else ours.
     let release_late_in_window =
         after.release_late_max_ms > before.release_late_max_ms && after.release_late_max_ms > 35.0;
-    let verdict = if release_late_in_window || sender_late > Duration::from_millis(290) {
+    let verdict = if release_late_in_window
+        || sender_late
+            > Duration::from_nanos(dstack_far::receive::BUFFER_NS) - Duration::from_millis(10)
+    {
         "RUNNER"
     } else {
         "OURS"
@@ -269,11 +272,12 @@ fn a_far_sender_s_tone_comes_out_of_the_bridge_s_dante_device_sample_exact() {
         "{}",
         sent.json()
     );
-    // The fill sits at the buffer: 300 ms and a packet, less the newest
+    // The fill sits at the default buffer and a packet, less the newest
     // arrival's age (the median over the window: a late sender wake moves
     // one reading).
+    let buffer_ms = dstack_far::receive::BUFFER_NS as f64 / 1e6;
     assert!(
-        (290.0..=310.0).contains(&fill),
+        (buffer_ms - 10.0..=buffer_ms + 10.0).contains(&fill),
         "fill {fill} ms (median; all {fills:?}): {json}"
     );
 }

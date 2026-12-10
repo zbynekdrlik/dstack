@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.281
+
+- **Fix: a far sender on Wi-Fi played drop-outs of 0.1-0.7 s and restarted (#543).**
+  - On the SNV choir Wi-Fi (10.12.2026) marek-nb's datagrams were held up to ~1 s and then delivered at once, on a link reading 90 % and 2402 Mbit/s with no roam (a 100 ms ping to the bridge's host: 86 stalls of 136-417 ms or lost in 10 min; the wired path 0 of 5675). Within the 300 ms far buffer such a stall released the frames before they came (`concealed`, 4800-32880 frames each); past the 1 s idle it restarted the stream (13 times in 2.5 h). The Wi-Fi mesh stays as it is (owner).
+  - The owner chose a ~1.5 s fixed delay for the far path: `receive::BUFFER_NS` is 1.5 s (was 300 ms), the default idle `receive::IDLE_NS` 3 s (was 1 s; past the buffer, so a stall it rides never restarts and drops what it holds), and a far `Sender` keeps `send::FAR_HISTORY_NS` 2 s of datagrams (was 1 s), so the asks after such a stall still find their packets.
+  - **The far path's delay grows from ~0.3 s to ~1.5 s** (a far dsend -> bridge -> Dante). A bridge built with `Options::new` takes it; `Options::far` still sets another. The trial (`dstack-far-trial`) keeps its own settings.
+  - Next (owner): a variable far buffer, as low as the network allows.
+- **New public items:** `dstack_far::receive::IDLE_NS`, `dstack_far::send::{FAR_HISTORY_NS, history_len_for}`, `dstack_far::send::Packets::with_history`.
+- **No latency change** for any dlink app (only the far path's, above).
+
 ## 0.6.280
 
 - **Fix: a dstack-own request reached no member behind a manager older than the request (#587, dcontroller#219).**

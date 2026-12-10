@@ -6,7 +6,7 @@
 //! ([`FarBuffer::due`], [`FarBuffer::take`]). Every time is the caller's
 //! (ns on one monotonic clock), so tests drive it on fake clocks.
 //!
-//! - **A fixed buffer** ([`Settings::buffer_ns`], 300 ms by default, set at
+//! - **A fixed buffer** ([`Settings::buffer_ns`], 1.5 s by default, set at
 //!   the start and never changed while running): the first datagram of a
 //!   stream plays that long after it came. The release line then follows
 //!   the sender's clock: once a [`WINDOW_NS`] the most-ahead lead of the
@@ -79,8 +79,15 @@ pub struct Settings {
     pub idle_ns: u64,
 }
 
-/// The default buffer: 300 ms (the owner's ~0.3 s, #542).
-pub const BUFFER_NS: u64 = 300_000_000;
+/// The default buffer: 1.5 s, the owner's fixed delay for the Wi-Fi
+/// senders (dstack #543, 10.12.2026: the SNV choir Wi-Fi held datagrams up
+/// to ~1 s; the first default, 300 ms, played those stalls as silence).
+pub const BUFFER_NS: u64 = 1_500_000_000;
+/// The default idle: nothing for 3 s. Past the buffer, so a stall the
+/// buffer rides never restarts the stream (and drops what it holds).
+pub const IDLE_NS: u64 = 3_000_000_000;
+
+const _: () = assert!(IDLE_NS > BUFFER_NS);
 
 impl Default for Settings {
     fn default() -> Self {
@@ -88,7 +95,7 @@ impl Default for Settings {
             buffer_ns: BUFFER_NS,
             nack_grace_ns: 10_000_000,
             nack_retry_ns: 15_000_000,
-            idle_ns: 1_000_000_000,
+            idle_ns: IDLE_NS,
         }
     }
 }

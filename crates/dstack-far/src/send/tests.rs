@@ -495,3 +495,55 @@ fn a_stream_id_is_the_mix_of_its_inputs_exactly() {
     );
     assert_eq!(stream_id_counted(1_000, 2, 3, 4), 2_368_093_213);
 }
+
+/// dstack #543: after a Wi-Fi stall as long as the far buffer, the bridge
+/// asks for packets that old; the far sender still has them.
+#[test]
+fn a_far_sender_resends_a_packet_as_old_as_the_far_buffer() {
+    let bridge = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let to = bridge.local_addr().unwrap();
+    let mut s = Sender::new(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0), to, 48_000).unwrap();
+    let from = s.local_addr().unwrap();
+    // 1.6 s of datagrams (5 ms each).
+    for k in 0..320 {
+        s.send(&frames(FRAMES, k * FRAMES));
+    }
+    // The packet sent the owner's 1.5 s before the newest.
+    let old = 319 - (1_500_000_000 / 5_000_000);
+    bridge.set_nonblocking(true).unwrap();
+    let mut buf = [0u8; 2048];
+    while bridge.recv_from(&mut buf).is_ok() {}
+    bridge.set_nonblocking(false).unwrap();
+    bridge
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut nack = Vec::new();
+    wire::write_nack(
+        &mut nack,
+        s.stream(),
+        &[Range {
+            first: old,
+            count: 1,
+        }],
+    );
+    bridge.send_to(&nack, from).unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while s.stats().nacks.load(Ordering::Relaxed) == 0 && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+        s.send(&frames(0, 0));
+    }
+    let st = s.stats();
+    assert_eq!(st.nacks.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        (
+            st.resent.load(Ordering::Relaxed),
+            st.unavailable.load(Ordering::Relaxed)
+        ),
+        (1, 0)
+    );
+    let (n, _) = bridge.recv_from(&mut buf).unwrap();
+    let Ok(Packet::Audio(h, _)) = wire::parse(&buf[..n]) else {
+        panic!()
+    };
+    assert_eq!((h.seq, h.resend), (old, true));
+}

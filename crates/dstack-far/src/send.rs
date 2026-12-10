@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The far sender (dstack #543): cuts the audio into datagrams of
-//! [`FRAMES`] frames, keeps the last second of them ([`HISTORY_NS`]) and
-//! sends again what a NACK asks while it is kept.
+//! [`FRAMES`] frames, keeps the last of them ([`HISTORY_NS`] in
+//! [`Packets::new`], [`FAR_HISTORY_NS`] in a far [`Sender`]) and sends again
+//! what a NACK asks while it is kept.
 //!
 //! [`Packets`] is the pure part (no socket, no clock): what to send for the
 //! audio given and for a NACK. [`Sender`] puts it on a UDP socket towards
@@ -18,8 +19,14 @@ use crate::wire::{self, Audio, CHANNELS, Packet, Range};
 
 /// The frames of one datagram: 5 ms at 48 kHz.
 pub const FRAMES: usize = 240;
-/// How long the sender keeps what it sent, for resends.
+/// How long [`Packets::new`] keeps what it sent, for resends.
 pub const HISTORY_NS: u64 = 1_000_000_000;
+/// How long a far [`Sender`] keeps what it sent: past the default far
+/// buffer, so the asks after a stall as long as the buffer still find their
+/// packets (dstack #543).
+pub const FAR_HISTORY_NS: u64 = 2_000_000_000;
+
+const _: () = assert!(FAR_HISTORY_NS > crate::receive::BUFFER_NS);
 /// The most datagrams one [`Sender::serve_nacks`] reads (a flood of them
 /// never holds the caller's audio thread).
 pub const MAX_NACK_READS: usize = 64;
@@ -29,8 +36,13 @@ const _: () = assert!(FRAMES <= wire::MAX_FRAMES);
 /// The datagrams a sender keeps for `rate`: [`HISTORY_NS`] of packets of
 /// `frames`, rounded up.
 pub fn history_len(rate: u32, frames: usize) -> usize {
+    history_len_for(rate, frames, HISTORY_NS)
+}
+
+/// The datagrams `ns` of packets of `frames` at `rate` are, rounded up.
+pub fn history_len_for(rate: u32, frames: usize, ns: u64) -> usize {
     let per_s = u64::from(rate).div_ceil(frames as u64);
-    (per_s * HISTORY_NS).div_ceil(1_000_000_000) as usize
+    (per_s * ns).div_ceil(1_000_000_000) as usize
 }
 
 /// The sender's counts.
@@ -135,14 +147,20 @@ pub struct Packets {
 }
 
 impl Packets {
-    /// A stream `stream` at `rate`, datagrams of `frames` frames.
+    /// A stream `stream` at `rate`, datagrams of `frames` frames, keeping
+    /// [`HISTORY_NS`] of them.
     pub fn new(stream: u32, rate: u32, frames: usize) -> Packets {
+        Packets::with_history(stream, rate, frames, HISTORY_NS)
+    }
+
+    /// As [`Packets::new`], keeping `history_ns` of them.
+    pub fn with_history(stream: u32, rate: u32, frames: usize, history_ns: u64) -> Packets {
         assert!(
             (1..=wire::MAX_FRAMES).contains(&frames),
             "frames 1..={}",
             wire::MAX_FRAMES
         );
-        let len = history_len(rate, frames);
+        let len = history_len_for(rate, frames, history_ns);
         Packets {
             stream,
             rate,
@@ -311,7 +329,7 @@ impl Sender {
         // A bridge not yet listening must not end the NACK reads in a
         // connection reset (Windows).
         dstack::winsock::no_connreset(&socket)?;
-        let packets = Packets::new(stream_id(), rate, FRAMES);
+        let packets = Packets::with_history(stream_id(), rate, FRAMES, FAR_HISTORY_NS);
         tracing::info!(
             bridge = %bridge,
             rate,

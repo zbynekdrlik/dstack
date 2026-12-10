@@ -27,12 +27,22 @@ fn audio(seq: u32, rate: u32) -> Vec<u8> {
     out
 }
 
+/// The far buffer these tests' times are written for: 300 ms, idle after
+/// 1 s (the default before dstack #543's Wi-Fi stalls moved it), so they
+/// test the mechanics, not the default's value.
+const T300: Settings = Settings {
+    buffer_ns: 300_000_000,
+    nack_grace_ns: 10_000_000,
+    nack_retry_ns: 15_000_000,
+    idle_ns: 1_000_000_000,
+};
+
 fn sender() -> IpAddr {
     IpAddr::V4(Ipv4Addr::new(10, 1, 2, 3))
 }
 
 fn shared() -> Shared {
-    Shared::new(Settings::default(), Arc::default())
+    Shared::new(T300, Arc::default())
 }
 
 #[test]
@@ -258,7 +268,7 @@ fn the_device_config_names_l_and_r_and_the_release_s_chunk() {
 
 #[test]
 fn the_status_carries_the_fill_and_every_counter() {
-    let mut far = FarBuffer::new(Settings::default());
+    let mut far = FarBuffer::new(T300);
     far.on_packet(0, &head0(), &pcm0());
     let s = BridgeStatus {
         far: far.status(0),
@@ -351,7 +361,7 @@ fn release_at(far_rate: u32) -> (Release, dlink::bridge::TxPull) {
     let fifo = Arc::new(fifo_for(CHANNELS, far_rate));
     let player = player_for(&fifo, far_rate, 48_000, buffer, &stats).expect("a player");
     let (pull, switch) = TxPull::switched(player, CHANNELS);
-    let shared = Arc::new(Shared::new(Settings::default(), stats));
+    let shared = Arc::new(Shared::new(T300, stats));
     let r = Release::new(shared, switch, fifo, &options, buffer, 0);
     (r, pull)
 }

@@ -13,6 +13,16 @@ use std::collections::BinaryHeap;
 use super::lib::wire::{self, CHANNELS, Packet};
 use super::lib::{Counts, Due, FarBuffer, Packets, Settings};
 
+/// The far buffer the plans' bounds are written for: 300 ms, idle after
+/// 1 s (the default before dstack #543 moved it to 1.5 s); the runs test
+/// loss, jitter and drift, not the default's value.
+const T300: Settings = Settings {
+    buffer_ns: 300_000_000,
+    nack_grace_ns: 10_000_000,
+    nack_retry_ns: 15_000_000,
+    idle_ns: 1_000_000_000,
+};
+
 pub const MS: i64 = 1_000_000;
 
 /// One direction of the network.
@@ -110,7 +120,7 @@ fn delay(rng: &mut Rng, p: &Path, at: i64) -> Option<i64> {
 pub fn run(plan: Plan) -> Outcome {
     let mut rng = Rng(plan.seed);
     let mut sender = Packets::new(99, plan.rate, plan.frames);
-    let mut far = FarBuffer::new(Settings::default());
+    let mut far = FarBuffer::new(T300);
     // (time, order, to the sender, bytes)
     let mut net: BinaryHeap<Reverse<Event>> = BinaryHeap::new();
     let mut order = 0u64;
