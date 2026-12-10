@@ -821,7 +821,7 @@ fn a_static_write_to_a_device_without_static_addressing_is_refused_unsent() {
     };
     let (at, t) = board_device(hex(EWDX_BOARD));
     let got = takes_static(&client(), at, write, Duration::from_millis(500));
-    let Err(InfoError::Invalid { ask, why }) = got.clone() else {
+    let Err(InfoError::Invalid { ask, why }) = got else {
         panic!("{got:?}")
     };
     assert_eq!(ask, write);
