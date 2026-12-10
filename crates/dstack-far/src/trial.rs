@@ -67,7 +67,11 @@ pub const GRACE_PARTS: u64 = 10;
 pub const RETRY_PARTS: u64 = 4;
 /// The asks repeat at most this often (a small D never floods the sender).
 pub const MIN_RETRY_NS: u64 = 100_000;
-/// The receiver's idle time: the far mode's.
+/// The receiver's idle time: 1 s, the trial's own (the far mode's was 1 s
+/// until dstack #543 moved it to [`crate::receive::IDLE_NS`]). The trial
+/// measures Dante-shape deadlines of at most `trial/cli.rs`'s `MAX_MS`
+/// (1 s) and reports a longer stall as one (idle, a restart); it is not the
+/// far mode's Wi-Fi regime.
 pub const IDLE_NS: u64 = 1_000_000_000;
 /// The most request-to-reply times one second keeps (a second has at most
 /// [`PACKETS_PER_S`] packets to ask for).
