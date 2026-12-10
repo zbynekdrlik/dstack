@@ -5,9 +5,9 @@
 //! (dstack #587): a newer member's request and reply pass an older manager.
 //! On companion-snv a 0.6.215 manager relayed the resend state read without
 //! its asker and dropped the reply, so no member answered it. From 0.6.280
-//! the manager relays every dstack-own request (`07 xx d5 b1..bf`, an odd
+//! the manager relays every dstack-own request (`07 xx d5 b1..ff`, an odd
 //! code) with its asker and hands over any framed dstack-own reply
-//! (`07 2a d5 b0..be`, an even code) to an asker it relayed lately.
+//! (`07 2a d5 b0..fe`, an even code) to an asker it relayed lately.
 
 use super::*;
 
@@ -30,7 +30,7 @@ fn with_code(opcode: [u8; 8], code: u8) -> [u8; 8] {
 #[test]
 fn every_dstack_own_request_code_is_relayed_with_its_asker() {
     let peer: SocketAddr = "127.0.0.9:4000".parse().unwrap();
-    for code in [0xb1, 0xb3, 0xb5, 0xb7, 0xb9, 0xbb, 0xbd, 0xbf] {
+    for code in [0xb1, 0xb3, 0xb5, 0xb7, 0xb9, 0xbb, 0xbf, 0xc1, 0xd1, 0xff] {
         let d = packet(with_code(UNKNOWN_REQUEST, code), &[0; 8]);
         assert_eq!(
             server::relay_of(&d, peer),
@@ -38,15 +38,14 @@ fn every_dstack_own_request_code_is_relayed_with_its_asker() {
             "d5 {code:02x}"
         );
     }
-    // A reply's code, a code past the range, a code before it, a tail
-    // byte set, another group than d5: relayed as they came.
+    // A reply's code, a code before the range, a tail byte set, another
+    // group than d5: relayed as they came.
     let mut tail = UNKNOWN_REQUEST;
     tail[7] = 1;
     let mut group = UNKNOWN_REQUEST;
     group[2] = 0xd4;
     for o in [
         with_code(UNKNOWN_REQUEST, 0xba),
-        with_code(UNKNOWN_REQUEST, 0xc1),
         with_code(UNKNOWN_REQUEST, 0xaf),
         tail,
         group,
@@ -62,7 +61,7 @@ fn every_dstack_own_request_code_is_relayed_with_its_asker() {
 
 #[test]
 fn a_framed_reply_of_an_unknown_dstack_own_code_is_handed_over() {
-    for code in [0xba, 0xbc, 0xbe] {
+    for code in [0xba, 0xbc, 0xbe, 0xc0, 0xfe] {
         let p = packet(with_code(UNKNOWN_REPLY, code), &[1, 2, 3, 4]);
         assert!(share::is_direct_reply(&p), "d5 {code:02x}");
     }
@@ -76,7 +75,6 @@ fn a_framed_reply_of_an_unknown_dstack_own_code_is_handed_over() {
     let mut asked = good.clone();
     asked[25] = 0x31;
     let odd = packet(with_code(UNKNOWN_REPLY, 0xbb), &[1, 2, 3, 4]);
-    let past = packet(with_code(UNKNOWN_REPLY, 0xc0), &[1, 2, 3, 4]);
     let before = packet(with_code(UNKNOWN_REPLY, 0xae), &[1, 2, 3, 4]);
     // A known kind's opcode still needs a body its own reader reads.
     let state = packet(crate::info::resend_links::STATE_REPLY_OPCODE, &[1, 2, 3, 4]);
@@ -87,7 +85,6 @@ fn a_framed_reply_of_an_unknown_dstack_own_code_is_handed_over() {
         &tail[..],
         &asked[..],
         &odd[..],
-        &past[..],
         &before[..],
         &state[..],
         &good[..20],
