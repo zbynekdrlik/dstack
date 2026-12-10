@@ -554,12 +554,13 @@ function Invoke-RepairStep {
             }
             if ($null -eq $i) { throw "no IPv4 interface on '$name' after 10 s" }
             if ($i.Dhcp -ne 'Enabled') {
-                # A usable static address is the PC's own setting (resolume-pp's
-                # LAN, #592): never turned into DHCP. Only a static setting with
-                # no usable address left (none, or APIPA) is broken and gets DHCP.
+                # A usable static address (any origin but a lease, not APIPA) is
+                # the PC's own setting (resolume-pp's LAN, #592): never turned
+                # into DHCP. Only a static setting with no usable address left
+                # (none, or APIPA) is broken and gets DHCP.
                 $idx = [int](Get-NetAdapter -Name $name).ifIndex
                 $static = @(Get-NetIPAddress -InterfaceIndex $idx -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-                    Where-Object { [string]$_.PrefixOrigin -eq 'Manual' } | ForEach-Object { [string]$_.IPAddress })
+                    Where-Object { [string]$_.PrefixOrigin -ne 'Dhcp' } | ForEach-Object { [string]$_.IPAddress })
                 if (Test-UsableIPv4 -Addresses $static) {
                     return [pscustomobject]@{ Changed = $false; Text = "DHCP off, the adapter holds a static address ($($static -join ', ')): kept, never turned into DHCP (#592)" }
                 }
@@ -576,6 +577,12 @@ function Invoke-RepairStep {
         'Renew' {
             # A virtual VLAN adapter's kick instead of a restart: a DHCP renew
             # of this adapter only, found by its interface index.
+            # DHCP still off here means the Dhcp step kept a static address
+            # (#592): no lease to renew, nothing to do.
+            $i = Get-NetIPInterface -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction SilentlyContinue
+            if ($null -ne $i -and $i.Dhcp -ne 'Enabled') {
+                return [pscustomobject]@{ Changed = $false; Text = 'skipped, DHCP is off (a static address is kept): no lease to renew' }
+            }
             $idx = [int](Get-NetAdapter -Name $name).ifIndex
             $c = @(Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter "InterfaceIndex = $idx")
             if ($c.Count -ne 1) { throw "$($c.Count) adapter configurations for interface index $idx (need exactly 1)" }

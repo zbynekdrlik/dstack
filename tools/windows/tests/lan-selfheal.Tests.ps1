@@ -804,6 +804,22 @@ try {
         $text -match 'Dhcp: .*static' -and $text -match 'Restart: skipped, adapter healthy' -and
         -not (StateOf $d).lastRestart
     }
+    Check 'layout B: a static virtual LAN adapter with a silent gateway is neither turned to DHCP nor renewed (#592)' {
+        Reset-Fake; $script:Fake.PingOk = $false; $script:Fake.LanDesc = 'Realtek Virtual Adapter'
+        $script:Fake.Dhcp = 'Disabled'; $script:Fake.Addresses = @('10.77.8.201'); $script:Fake.Origin = 'Manual'
+        $d = NewRun 'staticvirt' $good '{"failures":2}'
+        $rc = Invoke-Check -Dir $d
+        $text = LogOf $d
+        $rc -eq 0 -and @(Changes).Count -eq 0 -and $script:Fake.Dhcp -eq 'Disabled' -and
+        $text -match 'Renew: skipped, DHCP is off' -and $text -notmatch 'ERROR'
+    }
+    Check 'a static address of another origin than Manual is kept too; a lease is not static (#592)' {
+        Reset-Fake; $script:Fake.Dhcp = 'Disabled'; $script:Fake.Addresses = @('10.77.8.201'); $script:Fake.Origin = 'Other'
+        $a = Step 'Dhcp'
+        Reset-Fake; $script:Fake.Dhcp = 'Disabled'; $script:Fake.Addresses = @('10.77.8.201'); $script:Fake.Origin = 'Dhcp'
+        $b = Step 'Dhcp'
+        -not $a.Changed -and $b.Changed -and $script:Fake.Dhcp -eq 'Enabled'
+    }
     Check 'a healthy adapter in a router outage is not restarted again within the gap' {
         Reset-Fake; $script:Fake.PingOk = $false
         $recent = [datetime]::UtcNow.AddMinutes(-3).ToString('o')
