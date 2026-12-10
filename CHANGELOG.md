@@ -6,7 +6,10 @@
   - Field check on resolume-snv (10.12.2026, SongPlayer on v0.6.257): its Dante leg `Dante70` is a Realtek Virtual Adapter on the USB NIC `Ethernet 4`, but logged `the Dante leg is the NIC itself`. The parent pick matched the leg's MAC to a physical row, and Realtek's VLAN adapter has a MAC of its own (06-0A-F7-C5-DF-69 on 6C-1F-F7-C5-DF-69). So the NIC's other traffic (NDI video, #425's case) was never watched and never warned.
   - The pick now walks Windows' interface stack (`GetIfStackTable`) from the leg down to the first physical row (`leg_load::parent_row_stacked`, `reading_stacked`), and falls back to the MAC pick when the walk finds none. A probe of this code on resolume-snv read `Dante70 -> Ethernet 4`.
   - Each Windows app with a Dante VLAN (songplayer, dasio, obs on Windows, dsend/dlisten) watches its NIC once it takes this release; the start line then reads `the Dante leg rides a NIC`.
-- **New public items:** `dstack::host::leg_load::{parent_row_stacked, reading_stacked}`.
+- **Fix: a static address written to a device that cannot take one went out and read "not confirmed" (#588, dcontroller#224).**
+  - The Sennheiser EW-DX EM 2 took no addressing write; Dante Controller reads "This device does not support static addressing" for it and greys the option out. It reads that from the board info's primary capabilities (`07 xx 00 61` / `00 60`, body +0x14, static IPv4 = 0x4000, netaudio-core's mask): 0x0e501099 on the EW-DX, 0x0e68d3d9 on the AIC128-D, 0x0d5050db on the Yamaha UltimoX cards (read from dev1, 10.12.2026).
+  - `set_addressing` now reads it before a static write and returns `InfoError::Invalid` (NOT sent) when the bit is clear: "this device does not support static addressing ... set its address with its maker's tool or a DHCP reservation". A DHCP write is not checked. Live from dev1 against the EW-DX: refused, nothing sent.
+- **New public items:** `dstack::host::leg_load::{parent_row_stacked, reading_stacked}`, `dstack::info::client::{Capabilities, parse_capabilities}`.
 - **No latency change** for any dlink app.
 
 ## 0.6.281
