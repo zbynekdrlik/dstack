@@ -286,7 +286,34 @@ fn device_mac(mac: [u8; 6], ask: Ask) -> Result<(), InfoError> {
     Ok(())
 }
 
-/// A write's header names the device by its primary MAC and two zeros.
+/// The PC that asks: its interface's address and MAC. A write's and a
+/// reboot's header carry the asker's MAC (#588), as netaudio's
+/// (`command_host_mac` of the sending interface) and Dante Controller's do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Asker {
+    pub ip: Ipv4Addr,
+    pub mac: [u8; 6],
+}
+
+/// The asker at our interface `iface`: its MAC read from the host, or
+/// [`InfoError::Invalid`] for `ask` (nothing sent) when no interface of
+/// this host has the address or its MAC cannot be read.
+pub(super) fn asker_of(iface: Ipv4Addr, ask: Ask) -> Result<Asker, InfoError> {
+    let unknown = || InfoError::Invalid {
+        ask,
+        why: "the asking interface's MAC is not known (no interface of this host has the address)",
+    };
+    let ifa = crate::host::interfaces()
+        .ok()
+        .and_then(|list| list.into_iter().find(|i| i.ip == iface))
+        .ok_or_else(unknown)?;
+    let mac = crate::host::interface_info(&ifa)
+        .map_err(|_| unknown())?
+        .mac;
+    Ok(Asker { ip: iface, mac })
+}
+
+/// A header's 8-byte id: a MAC and two zeros.
 fn id_of(mac: [u8; 6]) -> [u8; 8] {
     let mut id = [0u8; 8];
     id[..6].copy_from_slice(&mac);
@@ -390,11 +417,12 @@ pub fn set_addressing(
     a.check()
         .map_err(|why| InfoError::Invalid { ask: write, why })?;
     device_mac(mac, write)?;
+    let me = asker_of(iface, write)?;
     let sock = on_group(iface, write)?;
     write_and_confirm(
         &sock,
         SocketAddrV4::new(device, REQUEST_PORT),
-        iface,
+        me,
         mac,
         port,
         a,
@@ -402,13 +430,14 @@ pub fn set_addressing(
     )
 }
 
-/// [`set_addressing`] on `sock`, asked by the PC at `asker`. After the
-/// write is sent, only a socket error ends the wait early: a reply that
-/// does not read or names another device counts as not showing it yet.
+/// [`set_addressing`] on `sock`, asked by `asker` (its MAC in the write's
+/// header). After the write is sent, only a socket error ends the wait
+/// early: a reply that does not read or names another device counts as
+/// not showing it yet.
 pub(super) fn write_and_confirm(
     sock: &UdpSocket,
     at: SocketAddrV4,
-    asker: Ipv4Addr,
+    asker: Asker,
     mac: [u8; 6],
     port: NetPort,
     a: Addressing,
@@ -420,12 +449,12 @@ pub(super) fn write_and_confirm(
     };
     let deadline = Instant::now() + wait;
     let list = the_device(sock, at, mac, port, write, wait)?;
-    fits(&list, port, a, asker).map_err(|why| InfoError::Invalid { ask: write, why })?;
+    fits(&list, port, a, asker.ip).map_err(|why| InfoError::Invalid { ask: write, why })?;
     if Instant::now() + RESEND >= deadline {
         // No time left to read it back: not sent.
         return Err(InfoError::Timeout { ask: Ask::Network });
     }
-    send_from(sock, at, id_of(mac), write)?;
+    send_from(sock, at, id_of(asker.mac), write)?;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -440,10 +469,16 @@ pub(super) fn write_and_confirm(
 }
 
 /// Reboots the device at `device`, whose primary MAC is `mac`, asked from
-/// our interface at `iface`: checks that the device at the address is
-/// `mac`'s (within `wait`), then sends the reboot once. Its audio stops
-/// until it is back; confirm its return by discovery, then
-/// [`super::network_info`] at the address it runs after the reboot.
+/// our interface at `iface` (its MAC in the header, #588): checks that the
+/// device at the address is `mac`'s, sends the reboot once, then reads the
+/// network info until the device stops answering (two reads in a row, a
+/// [`RESEND`] apart, unanswered): `Ok` means it went down, so the reboot
+/// was taken. All within `wait`: [`InfoError::NotConfirmed`] when it still
+/// answers then (the reboot is never sent again), a `Timeout` and nothing
+/// sent when too little of `wait` is left after the check to see it go
+/// down. Its audio stops until it is back; confirm its return by
+/// discovery, then [`super::network_info`] at the address it runs after
+/// the reboot.
 pub fn reboot(
     iface: Ipv4Addr,
     device: Ipv4Addr,
@@ -451,18 +486,49 @@ pub fn reboot(
     wait: Duration,
 ) -> Result<(), InfoError> {
     device_mac(mac, Ask::Reboot)?;
+    let me = asker_of(iface, Ask::Reboot)?;
     let sock = on_group(iface, Ask::Reboot)?;
-    reboot_from(&sock, SocketAddrV4::new(device, REQUEST_PORT), mac, wait)
+    reboot_from(
+        &sock,
+        SocketAddrV4::new(device, REQUEST_PORT),
+        mac,
+        me.mac,
+        wait,
+    )
 }
 
+/// [`reboot`] on `sock`, the header naming `from` (the asker's MAC).
 pub(super) fn reboot_from(
     sock: &UdpSocket,
     at: SocketAddrV4,
     mac: [u8; 6],
+    from: [u8; 6],
     wait: Duration,
 ) -> Result<(), InfoError> {
+    // Down: two reads a RESEND apart unanswered (one lost reply is not).
+    let look = 2 * RESEND;
+    let deadline = Instant::now() + wait;
     the_device(sock, at, mac, NetPort::Primary, Ask::Reboot, wait)?;
-    send_from(sock, at, id_of(mac), Ask::Reboot)
+    if deadline
+        .checked_duration_since(Instant::now() + look)
+        .is_none()
+    {
+        // No time left to see it go down: not sent.
+        return Err(InfoError::Timeout { ask: Ask::Network });
+    }
+    send_from(sock, at, id_of(from), Ask::Reboot)?;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(InfoError::NotConfirmed { ask: Ask::Reboot });
+        }
+        let w = look.min(left);
+        match ask(sock, at, None, Ask::Network, w) {
+            Err(InfoError::Timeout { .. }) if w == look => return Ok(()),
+            Err(e @ InfoError::Io { .. }) => return Err(e),
+            Ok(_) | Err(_) => std::thread::sleep(RESEND.min(left)),
+        }
+    }
 }
 
 #[cfg(test)]
