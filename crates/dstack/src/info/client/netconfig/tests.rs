@@ -34,6 +34,13 @@ const AIC_MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];
 const WAIT: Duration = Duration::from_secs(2);
 /// The asking PC, in the AIC128-D primary's subnet.
 const ASKER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 9);
+/// The asking interface's MAC: netaudio and Dante Controller put the
+/// sender's own MAC in a settings request's header (#588).
+const ASKER_MAC: [u8; 6] = [2, 0, 0, 0, 0, 7];
+const ME: Asker = Asker {
+    ip: ASKER,
+    mac: ASKER_MAC,
+};
 
 fn ip(a: u8, b: u8, c: u8, d: u8) -> Ipv4Addr {
     Ipv4Addr::new(a, b, c, d)
@@ -276,11 +283,27 @@ fn device(body: Vec<u8>, takes: bool) -> (SocketAddrV4, JoinHandle<Got>) {
     device_then(body, takes, None)
 }
 
+/// [`device`] that stops answering once a reboot came, when `goes_down`
+/// (a device that takes the reboot), or keeps answering (one that ignores
+/// it).
+fn rebooting(goes_down: bool) -> (SocketAddrV4, JoinHandle<Got>) {
+    stand_in(AIC128.to_vec(), true, None, goes_down)
+}
+
 /// [`device`], its primary MAC turned to `then` once a write came.
 fn device_then(
     body: Vec<u8>,
     takes: bool,
     then: Option<[u8; 6]>,
+) -> (SocketAddrV4, JoinHandle<Got>) {
+    stand_in(body, takes, then, false)
+}
+
+fn stand_in(
+    body: Vec<u8>,
+    takes: bool,
+    then: Option<[u8; 6]>,
+    goes_down: bool,
 ) -> (SocketAddrV4, JoinHandle<Got>) {
     let dev = UdpSocket::bind("127.0.0.1:0").unwrap();
     let SocketAddr::V4(at) = dev.local_addr().unwrap() else {
@@ -298,6 +321,7 @@ fn device_then(
         while let Ok((n, from)) = dev.recv_from(&mut buf) {
             let d = buf[..n].to_vec();
             match (d[25], d[27]) {
+                (0x31, 0x13) if goes_down && !got.reboots.is_empty() => {}
                 (0x31, 0x13) => {
                     let mut out = vec![0xff, 0xff, 0, 0, 0, 1, 0, 0];
                     out.extend_from_slice(&[2, 0, 0, 0, 0, 1, 0, 0]);
@@ -342,13 +366,13 @@ fn a_static_write_is_sent_once_and_confirmed_by_its_configured_record() {
         ip(192, 0, 2, 1),
         ip(192, 0, 2, 1),
     );
-    let got = write_and_confirm(&client(), at, ASKER, AIC_MAC, NetPort::Primary, a, WAIT).unwrap();
+    let got = write_and_confirm(&client(), at, ME, AIC_MAC, NetPort::Primary, a, WAIT).unwrap();
     assert_eq!(got.configured, Some(a));
     assert!(got.reboot_needed());
     assert_eq!(got.ip, ip(192, 0, 2, 104));
     let got = t.join().unwrap();
     assert_eq!(got.writes.len(), 1);
-    assert_eq!(got.writes[0][8..16], [2, 0, 0, 0, 0, 1, 0, 0]);
+    assert_eq!(got.writes[0][8..16], [2, 0, 0, 0, 0, 7, 0, 0]);
     assert_eq!(got.writes[0][41], 0);
     assert!(got.reboots.is_empty());
 }
@@ -359,7 +383,7 @@ fn a_dhcp_write_on_the_secondary_is_confirmed() {
     let got = write_and_confirm(
         &client(),
         at,
-        ASKER,
+        ME,
         AIC_MAC,
         NetPort::Secondary,
         Addressing::Dhcp,
@@ -386,7 +410,7 @@ fn a_write_the_device_ignores_is_not_confirmed() {
     let got = write_and_confirm(
         &client(),
         at,
-        ASKER,
+        ME,
         AIC_MAC,
         NetPort::Primary,
         a,
@@ -412,7 +436,7 @@ fn nothing_is_sent_to_another_device_or_a_missing_interface() {
     let other = write_and_confirm(
         &client(),
         at,
-        ASKER,
+        ME,
         [2, 0, 0, 0, 0, 9],
         NetPort::Primary,
         a,
@@ -420,7 +444,7 @@ fn nothing_is_sent_to_another_device_or_a_missing_interface() {
     );
     assert!(matches!(other, Err(InfoError::Invalid { why, .. }) if why.contains("another device")));
     assert!(matches!(
-        reboot_from(&client(), at, [2, 0, 0, 0, 0, 9], WAIT),
+        reboot_from(&client(), at, [2, 0, 0, 0, 0, 9], ASKER_MAC, WAIT),
         Err(InfoError::Invalid {
             ask: Ask::Reboot,
             ..
@@ -433,7 +457,7 @@ fn nothing_is_sent_to_another_device_or_a_missing_interface() {
     let missing = write_and_confirm(
         &client(),
         at,
-        ASKER,
+        ME,
         [2, 0, 0, 0, 0, 3],
         NetPort::Secondary,
         a,
@@ -446,14 +470,65 @@ fn nothing_is_sent_to_another_device_or_a_missing_interface() {
 }
 
 #[test]
-fn a_reboot_goes_once_to_the_device_named() {
-    let (at, t) = device(AIC128.to_vec(), true);
-    reboot_from(&client(), at, AIC_MAC, WAIT).unwrap();
+fn a_reboot_goes_once_to_the_device_named_and_waits_until_it_is_down() {
+    let (at, t) = rebooting(true);
+    let started = Instant::now();
+    reboot_from(&client(), at, AIC_MAC, ASKER_MAC, WAIT).unwrap();
+    // Down = two reads in a row unanswered, a RESEND apart.
+    assert!(started.elapsed() >= 2 * RESEND, "{:?}", started.elapsed());
     let got = t.join().unwrap();
     assert_eq!(got.reboots.len(), 1);
-    assert_eq!(got.reboots[0][8..16], [2, 0, 0, 0, 0, 1, 0, 0]);
+    assert_eq!(got.reboots[0][8..16], [2, 0, 0, 0, 0, 7, 0, 0]);
     assert_eq!(got.reboots[0][32..], [0x00, 0x01, 0x00, 0x00]);
     assert!(got.writes.is_empty());
+}
+
+/// #588: an AIC128-D kept answering after the reboot; the call said "sent".
+#[test]
+fn a_reboot_the_device_ignores_is_not_confirmed_and_never_sent_again() {
+    let (at, t) = rebooting(false);
+    let started = Instant::now();
+    let got = reboot_from(
+        &client(),
+        at,
+        AIC_MAC,
+        ASKER_MAC,
+        Duration::from_millis(900),
+    );
+    assert_eq!(got, Err(InfoError::NotConfirmed { ask: Ask::Reboot }));
+    assert!(started.elapsed() >= Duration::from_millis(900));
+    assert_eq!(t.join().unwrap().reboots.len(), 1);
+}
+
+#[test]
+fn no_reboot_goes_out_without_time_to_see_the_device_go_down() {
+    let (at, t) = rebooting(true);
+    let got = reboot_from(
+        &client(),
+        at,
+        AIC_MAC,
+        ASKER_MAC,
+        Duration::from_millis(400),
+    );
+    assert_eq!(got, Err(InfoError::Timeout { ask: Ask::Network }));
+    assert!(t.join().unwrap().reboots.is_empty());
+}
+
+#[test]
+fn the_asker_s_mac_is_its_interface_s_or_nothing_is_sent() {
+    // 192.0.2.9 is no interface of this host: refused before any socket.
+    assert!(matches!(
+        reboot(ip(192, 0, 2, 9), ip(192, 0, 2, 10), AIC_MAC, WAIT),
+        Err(InfoError::Invalid { ask: Ask::Reboot, why }) if why.contains("asking interface")
+    ));
+    assert!(matches!(
+        set_addressing(ip(192, 0, 2, 9), ip(192, 0, 2, 10), AIC_MAC, NetPort::Secondary, Addressing::Dhcp, WAIT),
+        Err(InfoError::Invalid { why, .. }) if why.contains("asking interface")
+    ));
+    assert_eq!(
+        asker_of(ip(192, 0, 2, 9), Ask::Reboot).map(|a| a.ip).ok(),
+        None
+    );
 }
 
 #[test]
@@ -465,7 +540,7 @@ fn a_device_that_does_not_answer_gets_no_write() {
     let got = write_and_confirm(
         &client(),
         at,
-        ASKER,
+        ME,
         AIC_MAC,
         NetPort::Primary,
         Addressing::Dhcp,
@@ -580,7 +655,7 @@ fn an_addressing_that_would_cut_the_device_off_is_refused_before_the_write() {
     let cut = write_and_confirm(
         &client(),
         at,
-        ASKER,
+        ME,
         AIC_MAC,
         NetPort::Primary,
         s(ip(203, 0, 113, 5)),
@@ -599,7 +674,7 @@ fn a_write_sent_is_never_called_not_sent() {
     let got = write_and_confirm(
         &client(),
         at,
-        ASKER,
+        ME,
         AIC_MAC,
         NetPort::Secondary,
         a,
@@ -623,7 +698,7 @@ fn no_write_goes_out_without_time_to_read_it_back() {
     let got = write_and_confirm(
         &client(),
         at,
-        ASKER,
+        ME,
         AIC_MAC,
         NetPort::Secondary,
         Addressing::Dhcp,
@@ -651,4 +726,20 @@ fn a_mac_no_device_has_is_refused_before_any_socket() {
     }
     assert_eq!(device_mac(AIC_MAC, Ask::Reboot), Ok(()));
     assert_eq!(device_mac([0, 0, 0, 0, 0, 1], Ask::Reboot), Ok(()));
+}
+
+#[test]
+fn the_asker_is_found_by_its_interface_s_address() {
+    let ip = crate::host::default_route()
+        .unwrap()
+        .expect("the test box has a default route");
+    let ifa = crate::host::interfaces()
+        .unwrap()
+        .into_iter()
+        .find(|i| i.ip == ip)
+        .unwrap();
+    let a = asker_of(ip, Ask::Reboot).unwrap();
+    assert_eq!(a.ip, ip);
+    assert_eq!(a.mac, crate::host::interface_info(&ifa).unwrap().mac);
+    assert_ne!(a.mac, [0; 6]);
 }
