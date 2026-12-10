@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.280
+
+- **Fix: a dstack-own request reached no member behind a manager older than the request (#587, dcontroller#219).**
+  - On companion-snv, presenter-server (dstack 0.6.215) took the info port when the far bridges restarted. It relayed the resend state read (`d5 b7`) without its asker and would have dropped the reply, so neither bridge (0.6.278) answered. Before the restart a bridge (0.6.275) held the port; the newest app does not win it, the first lease tick after the old manager quits does.
+  - The manager now relays every dstack-own request (`07 xx d5 b1..ff`, an odd code: `share::is_own_request`) with its asker, and hands over a framed reply of a dstack-own code it does not know (`07 2a d5 b0..fe`, even, not a known kind's) to an asker it relayed lately. A known kind's reply still passes only when its body reads whole.
+  - So this is the last manager move for a new dstack-own request: from this release, a request added later reaches a newer member through any manager >= 0.6.280. Every app on a shared address (presenter-server on companion-snv, dasio's on the dasio PCs) takes 0.6.280 once; until then a newer request through an older manager stays unanswered.
+- **Fix: `info::client::reboot` did not restart a Yamaha AIC128-D, and said "sent" (#588, dcontroller#224).**
+  - The write's and the reboot's header named the DEVICE's primary MAC; netaudio (`command_host_mac` of the sending interface) and Dante Controller name the SENDER's. The card took the network-config write with it and ignored the reboot. Both now carry the MAC of our interface at `iface`; nothing is sent when it cannot be read (`InfoError::Invalid`, "the asking interface's MAC is not known").
+  - `reboot` now waits within its `wait` until the device stops answering the network read (two reads a `RESEND` apart unanswered): `Ok` = it went down. A device still answering at the end is `NotConfirmed` (the reboot is never sent twice); with under two `RESEND`s left after the device check nothing is sent (`Timeout`). Give it a few seconds (dcontroller: 5 s or more). Its return at its new address stays the caller's read.
+  - Not yet proven on the card itself: Dante Controller's own reboot frame needs a real device's reboot to capture (it greys Reboot out for a dstack device). dcontroller's next reboot of the AIC128-D with this release is the proof.
+- **New public item:** `dstack::info::share::is_own_request`.
+- **No latency change** for any dlink app.
+
 ## 0.6.279
 
 - **Fix: two far sender runs could get one stream id on Windows (#585; dstack-far, #543's `send::stream_id`).**

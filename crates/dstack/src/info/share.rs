@@ -239,14 +239,49 @@ pub fn is_resend_reply(packet: &[u8]) -> bool {
             || opcode == r::SWITCH_REPLY_OPCODE && r::parse_switched(body).is_ok())
 }
 
+/// Whether `opcode` is a dstack-own request (dstack #587): the group byte
+/// `d5` and an odd code in `b1..=ff`, byte 1 anything. The manager relays
+/// every one with its asker ([`Msg::Ask`]), known to it or not, so a
+/// member newer than its manager still gets a new request's asker; the
+/// member answers the kinds it knows only.
+pub fn is_own_request(opcode: &[u8; 8]) -> bool {
+    matches!(opcode, [0x07, _, 0xd5, c, 0, 0, 0, 0] if *c > 0xaf && c % 2 == 1)
+}
+
+/// Whether `packet` is a framed reply of a dstack-own code this release
+/// does not know (dstack #587): the info start code, its length field the
+/// datagram's, the opcode `07 2a d5 <c>` with an even `c` in `b0..=fe` that
+/// is no known kind's reply. A known kind's reply passes only by its own
+/// check, whose body must read whole.
+fn is_newer_own_reply(packet: &[u8]) -> bool {
+    use super::{bridge, clock_figures, resend_links, sub_changes};
+    let Some(head) = packet.first_chunk::<{ super::HEADER_LEN }>() else {
+        return false;
+    };
+    let known = [
+        bridge::REPLY_CODE[1],
+        clock_figures::REPLY_CODE[1],
+        sub_changes::REPLY_CODE[1],
+        resend_links::STATE_REPLY_CODE[1],
+        resend_links::SWITCH_REPLY_CODE[1],
+    ];
+    head[0..2] == super::START_INFO.to_be_bytes()
+        && usize::from(u16::from_be_bytes([head[2], head[3]])) == packet.len()
+        && matches!(head[24..32], [0x07, 0x2a, 0xd5, c, 0, 0, 0, 0]
+            if c > 0xae && c % 2 == 0 && !known.contains(&c))
+}
+
 /// Whether `packet` is a reply a member may hand to one asker
 /// ([`Msg::SendTo`]): a bridge, a clock, a subscription-changes or a
-/// resend-links reply.
+/// resend-links reply, or a framed reply of a dstack-own code a newer
+/// member knows (dstack #587: the info start code, its length field the
+/// datagram's, an even code in `d5 b0..=fe` that is no known kind's).
 pub fn is_direct_reply(packet: &[u8]) -> bool {
     is_bridge_reply(packet)
         || is_clock_reply(packet)
         || is_sub_changes_reply(packet)
         || is_resend_reply(packet)
+        || is_newer_own_reply(packet)
 }
 
 /// The manager's members, by their loopback address.
