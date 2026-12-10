@@ -220,10 +220,14 @@ impl Ask {
     }
 
     /// The request opcode's byte 1: the system-config group (`3a`,
-    /// netaudio's) for an addressing write and a reboot, `31` for the rest.
+    /// netaudio's) for an addressing write, Dante Controller's `3e` for a
+    /// reboot (netaudio's `3a` reboot is ignored by Yamaha's AIC128-D and
+    /// UltimoX cards, DC's own frame reboots them: dstack #588), `31` for
+    /// the rest.
     fn request_group(self) -> u8 {
         match self {
-            Ask::SetAddressing { .. } | Ask::Reboot => 0x3a,
+            Ask::SetAddressing { .. } => 0x3a,
+            Ask::Reboot => 0x3e,
             _ => 0x31,
         }
     }

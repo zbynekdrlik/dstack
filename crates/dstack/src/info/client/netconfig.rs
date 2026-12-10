@@ -27,7 +27,9 @@
 //!   `2` (static) or `0`, the address, netmask, DNS server and gateway
 //!   (zeros for DHCP), then `00 02` and 6 zeros; the header names the
 //!   device by its primary MAC (and two zeros);
-//! - the reboot: `07 3a 00 90 .. 64`, body `00 01 00 00`.
+//! - the reboot: `07 3e 00 90 .. 64`, body `00 01 00 00`: Dante
+//!   Controller's frame (captured 10.12.2026, #588); netaudio's group byte
+//!   `3a` there is ignored by Yamaha's AIC128-D and UltimoX cards.
 //!
 //! No reply to either is known: a write is confirmed by reading the
 //! network info back, a reboot by the device's return. The configured
@@ -516,7 +518,9 @@ pub(super) fn write_and_confirm(
 /// was taken. All within `wait`: [`InfoError::NotConfirmed`] when it still
 /// answers then (the reboot is never sent again), a `Timeout` and nothing
 /// sent when too little of `wait` is left after the check to see it go
-/// down. Its audio stops until it is back; confirm its return by
+/// down. A Yamaha UltimoX card goes down ~10 s after the request
+/// (repraciky-zbor, 10.12.2026): give `wait` 20 s or more, or a reboot it
+/// takes still reads `NotConfirmed`. Its audio stops until it is back; confirm its return by
 /// discovery, then [`super::network_info`] at the address it runs after
 /// the reboot.
 pub fn reboot(
