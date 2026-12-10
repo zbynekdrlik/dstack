@@ -419,15 +419,55 @@ pub fn set_addressing(
     device_mac(mac, write)?;
     let me = asker_of(iface, write)?;
     let sock = on_group(iface, write)?;
-    write_and_confirm(
-        &sock,
-        SocketAddrV4::new(device, REQUEST_PORT),
-        me,
-        mac,
-        port,
-        a,
-        wait,
-    )
+    let at = SocketAddrV4::new(device, REQUEST_PORT);
+    checked_write(&sock, at, me, mac, port, a, wait)
+}
+
+/// [`set_addressing`] on `sock` after its local checks: a static write
+/// first asks whether the device takes one ([`takes_static`]), then
+/// [`write_and_confirm`] in what is left of the one `wait`.
+pub(super) fn checked_write(
+    sock: &UdpSocket,
+    at: SocketAddrV4,
+    asker: Asker,
+    mac: [u8; 6],
+    port: NetPort,
+    a: Addressing,
+    wait: Duration,
+) -> Result<NetInterface, InfoError> {
+    let deadline = Instant::now() + wait;
+    if matches!(a, Addressing::Static { .. }) {
+        let write = Ask::SetAddressing {
+            port,
+            addressing: a,
+        };
+        takes_static(sock, at, write, wait)?;
+    }
+    let left = deadline.saturating_duration_since(Instant::now());
+    write_and_confirm(sock, at, asker, mac, port, a, left)
+}
+
+/// Reads the device's board info before a static `write` and refuses it,
+/// unsent ([`InfoError::Invalid`]), when the device does not take a static
+/// address: Dante Controller greys the option out from the same bit, and a
+/// Sennheiser EW-DX EM 2 took such a write and ignored it (dcontroller#224,
+/// dstack #588). A device that does not answer the read is the read's
+/// error: nothing is sent either.
+pub(super) fn takes_static(
+    sock: &UdpSocket,
+    at: SocketAddrV4,
+    write: Ask,
+    wait: Duration,
+) -> Result<(), InfoError> {
+    let body = ask(sock, at, None, Ask::Board, wait)?;
+    let caps = super::parse_capabilities(&body).ok_or(InfoError::Malformed { ask: Ask::Board })?;
+    if caps.static_ipv4() {
+        return Ok(());
+    }
+    Err(InfoError::Invalid {
+        ask: write,
+        why: "this device does not support static addressing (its board info's capabilities lack 0x4000, as Dante Controller shows it): set its address with its maker's tool or a DHCP reservation",
+    })
 }
 
 /// [`set_addressing`] on `sock`, asked by `asker` (its MAC in the write's

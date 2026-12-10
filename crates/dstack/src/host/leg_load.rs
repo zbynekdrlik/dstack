@@ -20,10 +20,13 @@
 //! - [`read_sys`] (Linux, a `/sys/class/net` root): the leg's parent is its
 //!   one `lower_<nic>` entry (a VLAN); a leg with none, more than one, or a
 //!   bridge (whose `lower_*` are its ports) is the NIC itself.
-//! - [`parent_row`] and [`reading_of`] (pure): the same on Windows' interface
-//!   table (`GetIfTable2`, read in `windows.rs`): the parent is the
-//!   physical row (hardware, a connector, not a filter) with the leg's MAC
-//!   and another index.
+//! - [`parent_row_stacked`] and [`reading_stacked`] (pure): the same on
+//!   Windows' interface table (`GetIfTable2`) and interface stack
+//!   (`GetIfStackTable`), both read in `windows.rs`: the parent is the first
+//!   physical row (hardware, a connector, not a filter) down the stack from
+//!   the leg; without one, the physical row with the leg's MAC and another
+//!   index ([`parent_row`]). A Realtek VLAN adapter has a MAC of its own
+//!   (dstack #425, resolume-snv).
 //! - [`LegWatch`]: the minute's look on the daemon's control tick
 //!   ([`crate::daemon::media::Driver::tick`]), its log lines and the
 //!   status's figures ([`Shown`]: `nic_other_in_mbit`, `nic_other_out_mbit`).
@@ -299,11 +302,51 @@ pub fn parent_row(rows: &[IfRow], leg_index: u32) -> Option<&IfRow> {
         .min_by_key(|r| r.index)
 }
 
-/// The reading of the leg at `leg_index` among `rows`; `None` when no row
-/// has that index.
-pub fn reading_of(rows: &[IfRow], leg_index: u32) -> Option<Reading> {
+/// The parent NIC of the leg at `leg_index`, down Windows' interface stack
+/// (`stack`: `(higher, lower)` index pairs, `GetIfStackTable`): from the
+/// leg one lower at a time to the first physical row. A Realtek VLAN
+/// adapter has a MAC of its own (resolume-snv's Dante70, dstack #425), so
+/// the MAC alone misses its NIC. When the walk ends on none (no stack, a
+/// row with no lower or two, back at the leg), the MAC pick
+/// ([`parent_row`]). `None` when the leg is itself physical or not there.
+pub fn parent_row_stacked<'a>(
+    rows: &'a [IfRow],
+    stack: &[(u32, u32)],
+    leg_index: u32,
+) -> Option<&'a IfRow> {
     let leg = rows.iter().find(|r| r.index == leg_index)?;
-    let nic = parent_row(rows, leg_index);
+    if leg.physical() {
+        return None;
+    }
+    let mut at = leg_index;
+    // Each step goes one row lower; a table with a cycle ends at its length.
+    for _ in 0..stack.len() {
+        let mut lowers = stack.iter().filter(|(h, _)| *h == at).map(|(_, l)| *l);
+        let (Some(lower), None) = (lowers.next(), lowers.next()) else {
+            break;
+        };
+        if lower == leg_index {
+            break;
+        }
+        at = lower;
+        if let Some(r) = rows.iter().find(|r| r.index == at && r.physical()) {
+            return Some(r);
+        }
+    }
+    parent_row(rows, leg_index)
+}
+
+/// The reading of the leg at `leg_index` among `rows`, its parent by the
+/// MAC alone ([`parent_row`]); `None` when no row has that index.
+pub fn reading_of(rows: &[IfRow], leg_index: u32) -> Option<Reading> {
+    reading_stacked(rows, &[], leg_index)
+}
+
+/// The reading of the leg at `leg_index` among `rows`, its parent down
+/// `stack` ([`parent_row_stacked`]); `None` when no row has that index.
+pub fn reading_stacked(rows: &[IfRow], stack: &[(u32, u32)], leg_index: u32) -> Option<Reading> {
+    let leg = rows.iter().find(|r| r.index == leg_index)?;
+    let nic = parent_row_stacked(rows, stack, leg_index);
     Some(Reading {
         mapping: Mapping {
             leg: leg.name.clone(),

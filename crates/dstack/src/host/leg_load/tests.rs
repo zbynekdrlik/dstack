@@ -587,6 +587,12 @@ fn the_windows_read_reads_the_table_and_maps_loopback_to_itself() {
     use std::net::Ipv4Addr;
     let rows = super::windows::rows().expect("GetIfTable2");
     assert!(!rows.is_empty());
+    // The stack's pairs name rows of the table (a physical NIC has its
+    // filters above it on every Windows; a bare runner may have none).
+    let stack = super::windows::stack().expect("GetIfStackTable");
+    for &(higher, lower) in &stack {
+        assert!(higher != lower, "{stack:?}");
+    }
     let got = read(Ipv4Addr::LOCALHOST).expect("loopback's row");
     assert_eq!(got.mapping.nic, None, "{got:?}");
     assert_eq!(got.nic, None);
@@ -595,4 +601,90 @@ fn the_windows_read_reads_the_table_and_maps_loopback_to_itself() {
         None,
         "no adapter holds it"
     );
+}
+
+/// resolume-snv, 10.12.2026 (dstack #425's field check): the Dante leg
+/// "Dante70" is a Realtek Virtual Adapter (index 11, HardwareInterface
+/// false) with a MAC of its own (06-0A-F7-C5-DF-69), on the USB NIC
+/// "Ethernet 4" (index 14, 6C-1F-F7-C5-DF-69). No physical row has the
+/// leg's MAC, so the MAC pick logged "the Dante leg is the NIC itself".
+/// Windows' interface stack (`GetIfStackTable`, higher -> lower) names the
+/// chain: 11 -> 26 -> 25 -> 24 -> 23 -> 14 (the four between are filter
+/// rows), plus 27 -> 11 and 28 -> 6 above other rows.
+const LEG_MAC: &[u8] = &[0x06, 0x0a, 0xf7, 0xc5, 0xdf, 0x69];
+const USB_MAC: &[u8] = &[0x6c, 0x1f, 0xf7, 0xc5, 0xdf, 0x69];
+const INTEL_MAC: &[u8] = &[0x3c, 0x7c, 0x3f, 0x20, 0x22, 0x51];
+
+fn resolume_snv() -> (Vec<IfRow>, Vec<(u32, u32)>) {
+    let rows = vec![
+        row(11, LEG_MAC, false, false, false), // Dante70, the VLAN adapter
+        row(26, LEG_MAC, false, false, true),  // filters between
+        row(25, USB_MAC, true, true, true),
+        row(24, USB_MAC, true, true, true),
+        row(23, USB_MAC, true, true, true),
+        row(14, USB_MAC, true, true, false), // Ethernet 4, the USB NIC
+        row(12, INTEL_MAC, true, true, false), // Ethernet, the board's NIC
+        row(27, LEG_MAC, false, false, true),
+    ];
+    let stack = vec![
+        (11, 26),
+        (23, 14),
+        (24, 23),
+        (25, 24),
+        (26, 25),
+        (27, 11),
+        (28, 6),
+    ];
+    (rows, stack)
+}
+
+#[test]
+fn the_windows_parent_is_found_down_the_interface_stack() {
+    let (rows, stack) = resolume_snv();
+    assert_eq!(parent_row(&rows, 11), None, "the MAC pick alone misses it");
+    assert_eq!(
+        parent_row_stacked(&rows, &stack, 11).map(|r| r.index),
+        Some(14)
+    );
+    let got = reading_stacked(&rows, &stack, 11).unwrap();
+    assert_eq!(
+        (got.mapping.nic.as_deref(), got.nic),
+        (Some("if14"), Some(c(14, 0)))
+    );
+    // The NIC itself has no parent; a row above the leg walks through it.
+    assert_eq!(parent_row_stacked(&rows, &stack, 14), None);
+    assert_eq!(
+        parent_row_stacked(&rows, &stack, 27).map(|r| r.index),
+        Some(14)
+    );
+    assert_eq!(parent_row_stacked(&rows, &stack, 99), None, "no such leg");
+}
+
+#[test]
+fn the_stack_walk_falls_back_to_the_mac_and_never_loops() {
+    // No stack (Windows refused it): the MAC pick as before.
+    let rows = table();
+    assert_eq!(parent_row_stacked(&rows, &[], 12).map(|r| r.index), Some(5));
+    // A chain that ends on no physical row, then the MAC: the MAC's row.
+    assert_eq!(
+        parent_row_stacked(&rows, &[(12, 6)], 12).map(|r| r.index),
+        Some(5)
+    );
+    // A cycle in a bad table ends, with the MAC pick's answer: back at
+    // the leg, or a loop below it (ended by the walk's bound).
+    let (rows, _) = resolume_snv();
+    assert_eq!(parent_row_stacked(&rows, &[(11, 26), (26, 11)], 11), None);
+    assert_eq!(
+        parent_row_stacked(&rows, &[(11, 26), (26, 25), (25, 26)], 11),
+        None
+    );
+    let rows = table();
+    assert_eq!(
+        parent_row_stacked(&rows, &[(12, 6), (6, 4), (4, 6)], 12).map(|r| r.index),
+        Some(5)
+    );
+    // Two lowers below one row: ambiguous, not walked.
+    let (rows, mut stack) = resolume_snv();
+    stack.push((26, 12));
+    assert_eq!(parent_row_stacked(&rows, &stack, 11), None);
 }

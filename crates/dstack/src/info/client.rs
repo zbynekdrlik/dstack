@@ -70,6 +70,7 @@
 //! | 0x04 | platform hardware version |
 //! | 0x08 | API version |
 //! | 0x0c | board short name, 8 bytes |
+//! | 0x14 | primary capabilities, `u32` ([`Capabilities`]: static IPv4 0x4000) |
 //! | 0x20 | software build, `u32` |
 //! | 0x24 | hardware build, `u32` |
 //! | 0x28 | ROM boot version |
@@ -552,6 +553,35 @@ pub fn parse_board(body: &[u8]) -> Option<Board> {
         hardware: version_at(body, 0x04, Some(0x24)),
         api: version_at(body, 0x08, None),
         boot: version_at(body, 0x28, None),
+    })
+}
+
+/// The board info's primary capabilities (body +0x14, `u32`), as Dante
+/// Controller reads them to grey out what a device cannot do (dstack
+/// #588). The bit masks are netaudio-core's (3e802dc,
+/// `responses/mod.rs`, whose offsets are the ConMon envelope's, 8 bytes
+/// further in).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capabilities {
+    pub primary: u32,
+}
+
+/// The static IPv4 configuration bit of [`Capabilities::primary`].
+const STATIC_IPV4: u32 = 0x0000_4000;
+
+impl Capabilities {
+    /// Whether the device takes a static address (Dante Controller's
+    /// "Manually configure an IP Address"; the Sennheiser EW-DX EM 2 does
+    /// not, a Yamaha AIC128-D does).
+    pub fn static_ipv4(self) -> bool {
+        self.primary & STATIC_IPV4 != 0
+    }
+}
+
+/// A board info body's capabilities; `None` when it is shorter than them.
+pub fn parse_capabilities(body: &[u8]) -> Option<Capabilities> {
+    Some(Capabilities {
+        primary: u32_at(body, 0x14)?,
     })
 }
 

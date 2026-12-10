@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.282
+
+- **Fix: on Windows the leg-load watch never found a Realtek VLAN leg's NIC (#425).**
+  - Field check on resolume-snv (10.12.2026, SongPlayer on v0.6.257): its Dante leg `Dante70` is a Realtek Virtual Adapter on the USB NIC `Ethernet 4`, but logged `the Dante leg is the NIC itself`. The parent pick matched the leg's MAC to a physical row, and Realtek's VLAN adapter has a MAC of its own (06-0A-F7-C5-DF-69 on 6C-1F-F7-C5-DF-69). So the NIC's other traffic (NDI video, #425's case) was never watched and never warned.
+  - The pick now walks Windows' interface stack (`GetIfStackTable`) from the leg down to the first physical row (`leg_load::parent_row_stacked`, `reading_stacked`), and falls back to the MAC pick when the walk finds none. A probe of this code on resolume-snv read `Dante70 -> Ethernet 4`.
+  - Each Windows app with a Dante VLAN (songplayer, dasio, obs on Windows, dsend/dlisten) watches its NIC once it takes this release; the start line then reads `the Dante leg rides a NIC`.
+- **Fix: a static address written to a device that cannot take one went out and read "not confirmed" (#588, dcontroller#224).**
+  - The Sennheiser EW-DX EM 2 took no addressing write; Dante Controller reads "This device does not support static addressing" for it and greys the option out. It reads that from the board info's primary capabilities (`07 xx 00 61` / `00 60`, body +0x14, static IPv4 = 0x4000, netaudio-core's mask): 0x0e501099 on the EW-DX, 0x0e68d3d9 on the AIC128-D, 0x0d5050db on the Yamaha UltimoX cards (read from dev1, 10.12.2026).
+  - `set_addressing` now reads it before a static write and returns `InfoError::Invalid` (NOT sent) when the bit is clear: "this device does not support static addressing ... set its address with its maker's tool or a DHCP reservation". A DHCP write is not checked. Live from dev1 against the EW-DX: refused, nothing sent.
+- **Fix: lan-selfheal turned a static LAN address into DHCP and restarted the adapter when the gateway was silent (#592, songplayer#374).**
+  - On a PC whose LAN address is static (resolume-pp: 10.77.8.201/23, PrefixOrigin Manual), 3 minutes of a silent gateway (a router reboot) made the repair's DHCP step turn DHCP on. That counted as a change, so the adapter was restarted past the guard that never restarts a healthy adapter for a fault past the PC (#465): the PC lost its fixed address, and in layout A Dante dropped for a few seconds.
+  - The DHCP step now keeps a usable static address (logged: `DHCP off, the adapter holds a static address (...): kept`); only a static setting with no usable address left (none, or APIPA) gets DHCP, as before. With nothing changed, a static PC with a silent gateway is never restarted. `lan-selfheal.Tests.ps1`: 126 passed on a Windows PC (RED: the 2 new checks failed). Install the 0.6.282 copy (`-Mode install`); songplayer puts it on resolume-pp.
+- **New public items:** `dstack::host::leg_load::{parent_row_stacked, reading_stacked}`, `dstack::info::client::{Capabilities, parse_capabilities}`.
+- **No latency change** for any dlink app.
+
 ## 0.6.281
 
 - **Fix: a far sender on Wi-Fi played drop-outs of 0.1-0.7 s and restarted (#543).**

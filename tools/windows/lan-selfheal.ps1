@@ -21,7 +21,8 @@
 # configured number of consecutive failed minutes it puts the LAN adapter
 # back: enabled, its VLAN ID the config's lanVlanId (set only through the
 # driver's "VLAN ID" property; without one the mismatch it reads is logged and
-# nothing is guessed), IPv4 bound, DHCP on, and a restart of the adapter.
+# nothing is guessed), IPv4 bound, DHCP on (a usable static address is kept,
+# #592), and a restart of the adapter.
 #
 # In layout A the restart also restarts the Dante VLAN adapter on top of it (a
 # few seconds of Dante, a new MAC). So it runs when a step changed something,
@@ -553,6 +554,16 @@ function Invoke-RepairStep {
             }
             if ($null -eq $i) { throw "no IPv4 interface on '$name' after 10 s" }
             if ($i.Dhcp -ne 'Enabled') {
+                # A usable static address (any origin but a lease, not APIPA) is
+                # the PC's own setting (resolume-pp's LAN, #592): never turned
+                # into DHCP. Only a static setting with no usable address left
+                # (none, or APIPA) is broken and gets DHCP.
+                $idx = [int](Get-NetAdapter -Name $name).ifIndex
+                $static = @(Get-NetIPAddress -InterfaceIndex $idx -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                    Where-Object { [string]$_.PrefixOrigin -ne 'Dhcp' } | ForEach-Object { [string]$_.IPAddress })
+                if (Test-UsableIPv4 -Addresses $static) {
+                    return [pscustomobject]@{ Changed = $false; Text = "DHCP off, the adapter holds a static address ($($static -join ', ')): kept, never turned into DHCP (#592)" }
+                }
                 Set-NetIPInterface -InterfaceAlias $name -AddressFamily IPv4 -Dhcp Enabled
                 return [pscustomobject]@{ Changed = $true; Text = "turned DHCP on (was $($i.Dhcp))" }
             }
@@ -566,6 +577,12 @@ function Invoke-RepairStep {
         'Renew' {
             # A virtual VLAN adapter's kick instead of a restart: a DHCP renew
             # of this adapter only, found by its interface index.
+            # DHCP still off here means the Dhcp step kept a static address
+            # (#592): no lease to renew, nothing to do.
+            $i = Get-NetIPInterface -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction SilentlyContinue
+            if ($null -ne $i -and $i.Dhcp -ne 'Enabled') {
+                return [pscustomobject]@{ Changed = $false; Text = 'skipped, DHCP is off (a static address is kept): no lease to renew' }
+            }
             $idx = [int](Get-NetAdapter -Name $name).ifIndex
             $c = @(Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter "InterfaceIndex = $idx")
             if ($c.Count -ne 1) { throw "$($c.Count) adapter configurations for interface index $idx (need exactly 1)" }

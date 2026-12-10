@@ -51,6 +51,9 @@ function Reset-Fake {
         Bound        = $true
         Dhcp         = 'Enabled'
         Addresses    = @('10.0.0.20')
+        # Get-NetIPAddress's PrefixOrigin of those addresses: 'Dhcp' (a
+        # lease) or 'Manual' (a static address, resolume-pp's LAN, #592).
+        Origin       = 'Dhcp'
         RouteIndex   = 5
         FailStep     = ''
         ExtraLan     = $false
@@ -228,7 +231,7 @@ function Get-NetIPAddress {
     [CmdletBinding()] param([int]$InterfaceIndex, [string]$AddressFamily)
     Note 'Get-NetIPAddress' $InterfaceIndex
     if ($InterfaceIndex -ne $script:Fake.LanIndex) { return }
-    foreach ($a in $script:Fake.Addresses) { [pscustomobject]@{ IPAddress = $a } }
+    foreach ($a in $script:Fake.Addresses) { [pscustomobject]@{ IPAddress = $a; PrefixOrigin = $script:Fake.Origin } }
 }
 function Test-Gateway {
     # The ping, faked like the cmdlets: no test reaches the network.
@@ -457,6 +460,18 @@ Check 'Enable: a disabled adapter is enabled, an enabled one left alone' {
     $after = $script:Fake.Status
     Reset-Fake; $b = Step 'Enable'
     $a.Changed -and $after -eq 'Up' -and -not $b.Changed -and @(Changes).Count -eq 0
+}
+Check 'Dhcp: a static LAN address is never turned into DHCP (#592)' {
+    # resolume-pp: 10.77.8.201/23, PrefixOrigin Manual, DHCP Disabled.
+    Reset-Fake; $script:Fake.Dhcp = 'Disabled'; $script:Fake.Addresses = @('10.77.8.201'); $script:Fake.Origin = 'Manual'
+    $a = Step 'Dhcp'
+    $kept = $script:Fake.Dhcp
+    # A static setting with no usable address (none, or only APIPA) is
+    # broken: DHCP on, as before.
+    Reset-Fake; $script:Fake.Dhcp = 'Disabled'; $script:Fake.Addresses = @('169.254.3.4'); $script:Fake.Origin = 'WellKnown'
+    $b = Step 'Dhcp'
+    -not $a.Changed -and $kept -eq 'Disabled' -and $a.Text -match 'static' -and
+    $b.Changed -and $script:Fake.Dhcp -eq 'Enabled'
 }
 Check 'VlanId, lanVlanId 0: 70 is set to 0; empty and 0 are left alone' {
     Reset-Fake; $script:Fake.Vlan = '70'
@@ -778,6 +793,32 @@ try {
             'Enable-NetAdapterBinding LAN;Set-NetIPInterface LAN;Restart-NetAdapter LAN') -and
         @(DanteCalls).Count -eq 0 -and (StateOf $d).failures -eq 0 -and (StateOf $d).lastRestart -and
         (LogOf $d) -match "repairing LAN adapter 'LAN' \(Dante adapter 'Dante70' untouched\)"
+    }
+    Check 'a static PC whose gateway is silent keeps its address and is never restarted (#592)' {
+        Reset-Fake; $script:Fake.PingOk = $false
+        $script:Fake.Dhcp = 'Disabled'; $script:Fake.Addresses = @('10.77.8.201'); $script:Fake.Origin = 'Manual'
+        $d = NewRun 'static' $good '{"failures":2}'
+        $rc = Invoke-Check -Dir $d
+        $text = LogOf $d
+        $rc -eq 0 -and @(Changes).Count -eq 0 -and $script:Fake.Dhcp -eq 'Disabled' -and
+        $text -match 'Dhcp: .*static' -and $text -match 'Restart: skipped, adapter healthy' -and
+        -not (StateOf $d).lastRestart
+    }
+    Check 'layout B: a static virtual LAN adapter with a silent gateway is neither turned to DHCP nor renewed (#592)' {
+        Reset-Fake; $script:Fake.PingOk = $false; $script:Fake.LanDesc = 'Realtek Virtual Adapter'
+        $script:Fake.Dhcp = 'Disabled'; $script:Fake.Addresses = @('10.77.8.201'); $script:Fake.Origin = 'Manual'
+        $d = NewRun 'staticvirt' $good '{"failures":2}'
+        $rc = Invoke-Check -Dir $d
+        $text = LogOf $d
+        $rc -eq 0 -and @(Changes).Count -eq 0 -and $script:Fake.Dhcp -eq 'Disabled' -and
+        $text -match 'Renew: skipped, DHCP is off' -and $text -notmatch 'ERROR'
+    }
+    Check 'a static address of another origin than Manual is kept too; a lease is not static (#592)' {
+        Reset-Fake; $script:Fake.Dhcp = 'Disabled'; $script:Fake.Addresses = @('10.77.8.201'); $script:Fake.Origin = 'Other'
+        $a = Step 'Dhcp'
+        Reset-Fake; $script:Fake.Dhcp = 'Disabled'; $script:Fake.Addresses = @('10.77.8.201'); $script:Fake.Origin = 'Dhcp'
+        $b = Step 'Dhcp'
+        -not $a.Changed -and $b.Changed -and $script:Fake.Dhcp -eq 'Enabled'
     }
     Check 'a healthy adapter in a router outage is not restarted again within the gap' {
         Reset-Fake; $script:Fake.PingOk = $false
