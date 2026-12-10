@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.282
+
+- **Fix: on Windows the leg-load watch never found a Realtek VLAN leg's NIC (#425).**
+  - Field check on resolume-snv (10.12.2026, SongPlayer on v0.6.257): its Dante leg `Dante70` is a Realtek Virtual Adapter on the USB NIC `Ethernet 4`, but logged `the Dante leg is the NIC itself`. The parent pick matched the leg's MAC to a physical row, and Realtek's VLAN adapter has a MAC of its own (06-0A-F7-C5-DF-69 on 6C-1F-F7-C5-DF-69). So the NIC's other traffic (NDI video, #425's case) was never watched and never warned.
+  - The pick now walks Windows' interface stack (`GetIfStackTable`) from the leg down to the first physical row (`leg_load::parent_row_stacked`, `reading_stacked`), and falls back to the MAC pick when the walk finds none. A probe of this code on resolume-snv read `Dante70 -> Ethernet 4`.
+  - Each Windows app with a Dante VLAN (songplayer, dasio, obs on Windows, dsend/dlisten) watches its NIC once it takes this release; the start line then reads `the Dante leg rides a NIC`.
+- **New public items:** `dstack::host::leg_load::{parent_row_stacked, reading_stacked}`.
+- **No latency change** for any dlink app.
+
 ## 0.6.281
 
 - **Fix: a far sender on Wi-Fi played drop-outs of 0.1-0.7 s and restarted (#543).**
