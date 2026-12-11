@@ -45,13 +45,16 @@ fn the_default_buffer_plays_through_a_wifi_stall_of_a_second() {
 }
 
 #[test]
-fn the_default_buffer_is_the_owner_s_one_and_a_half_seconds_and_idle_comes_after_it() {
+fn the_default_buffer_starts_at_300_ms_grows_to_the_owner_s_1_5_s_and_idle_comes_after_it() {
+    // The variable buffer (dstack #543, owner 10.12.2026): low while the
+    // path is calm, up to today's fixed 1.5 s for a stall.
     let s = Settings::default();
-    assert_eq!(s.buffer_ns, 1_500_000_000);
-    assert!(s.idle_ns > s.buffer_ns, "{s:?}");
-    // A stall just short of the buffer still plays through.
+    assert_eq!((s.buffer_ns, s.max_buffer_ns), (300_000_000, 1_500_000_000));
+    assert!(s.idle_ns > s.max_buffer_ns, "{s:?}");
+    // A stall just short of the ceiling still plays through.
     let (c, _) = through_a_stall(s, 2_000 * MS, 1_450 * MS);
     assert_eq!((c.concealed, c.idles, c.restarts), (0, 0, 0), "{c:?}");
+    assert_eq!(c.holds, 1, "{c:?}");
 }
 
 #[test]

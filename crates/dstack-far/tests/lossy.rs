@@ -78,13 +78,53 @@ fn the_buffer_holds_against_a_drifting_sender_for_half_an_hour() {
     }
 }
 
-/// The default 1.5 s buffer on a slow Wi-Fi path (dstack #543, the re-ask
+/// A fixed 1.5 s buffer on a slow Wi-Fi path (dstack #543, the re-ask
 /// back-off): 5 % lost each way, 0-30 ms jitter, and every 10 s a 5 s
 /// stretch where each way takes 350 ms more (a round trip of ~0.7 s, far
 /// past the asks' longest wait). Nothing is concealed, and a lost packet is
 /// asked a few times, not the fixed retry's ~100.
 #[test]
-fn the_default_buffer_recovers_on_a_slow_path_with_few_asks() {
+fn a_fixed_1_5_s_buffer_recovers_on_a_slow_path_with_few_asks() {
+    let slow = Path {
+        burst_every_ns: 10_000 * MS,
+        burst_len_ns: 5_000 * MS,
+        burst_extra_ns: 350 * MS,
+        ..wifi()
+    };
+    for seed in [11, 12, 13] {
+        let o = run_with(
+            Plan {
+                rate: 48_000,
+                frames: 240,
+                drift_ppm: 0.0,
+                seconds: 60,
+                step_ns: MS,
+                forward: slow,
+                back: slow,
+                settle_ns: 20_000 * MS,
+                seed,
+            },
+            // v0.6.285's fixed 1.5 s buffer, named (the default is the
+            // variable one since v0.6.286: its own test below).
+            Settings {
+                buffer_ns: 1_500_000_000,
+                max_buffer_ns: 1_500_000_000,
+                ..Settings::default()
+            },
+        );
+        let c = o.counts;
+        assert_eq!((c.concealed, c.too_late, o.wrong), (0, 0, 0), "{o:?}");
+        assert!(c.lost > 300, "{o:?}");
+        assert!(c.asked <= 4 * c.lost, "{o:?}");
+    }
+}
+
+/// The default (variable) buffer on the same slow path: the 300 ms floor
+/// is shorter than the round trip, so the first slow stretch's resends
+/// come too late; each grows the buffer by how late it came, so at most
+/// 10 datagrams of the minute are lost (a fixed 300 ms buffer: 286).
+#[test]
+fn the_variable_default_grows_on_a_slow_path_and_loses_at_most_10_datagrams() {
     let slow = Path {
         burst_every_ns: 10_000 * MS,
         burst_len_ns: 5_000 * MS,
@@ -107,8 +147,11 @@ fn the_default_buffer_recovers_on_a_slow_path_with_few_asks() {
             Settings::default(),
         );
         let c = o.counts;
-        assert_eq!((c.concealed, c.too_late, o.wrong), (0, 0, 0), "{o:?}");
-        assert!(c.lost > 300, "{o:?}");
+        assert_eq!((o.wrong, c.idles, c.restarts), (0, 0, 0), "{o:?}");
+        // A handful too late, all at the first slow stretch's start (a
+        // fixed 300 ms buffer: 286 too late, 68640 frames concealed).
+        assert!(c.holds >= 1 && c.too_late <= 10, "{o:?}");
+        assert!(c.concealed <= 10 * 240, "{o:?}");
         assert!(c.asked <= 4 * c.lost, "{o:?}");
     }
 }

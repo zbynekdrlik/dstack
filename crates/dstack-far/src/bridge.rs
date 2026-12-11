@@ -181,6 +181,7 @@ impl BridgeStatus {
                 "refused": c.refused,
                 "restarts": c.restarts,
                 "idles": c.idles,
+                "holds": c.holds,
             },
             "other_senders": self.other_senders,
             "malformed": self.malformed,

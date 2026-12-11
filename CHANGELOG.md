@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.286
+
+- **The far buffer is variable (#543, owner 10.12.2026): 300 ms on a calm path, up to 1.5 s for a stall, nothing dropped when it grows.**
+  - `dstack_far::receive::FarBuffer` starts a stream at `Settings::buffer_ns` (default now 300 ms, was a fixed 1.5 s) and grows it on a stall (the release reached past everything received: the release line waits instead of playing silence, so the late datagrams all play: one gap, no lost audio) and on a resend that came after its release (the round trip was longer than the buffer: the line waits by how late it came). Both count in the new `Counts::holds` (`holds` in the bridge's status JSON). The ceiling is the new `Settings::max_buffer_ns` (default 1.5 s, the old fixed value, so a far sender's 2 s history still covers every resend: dsend unchanged). Past it the release goes on and the missing frames play as silence, as before.
+  - A stream that restarts after an idle (nothing for 3 s: a stall past the idle) starts at the buffer the last stream learned, with its gaps, when that one ended within 10 minutes; else at the floor.
+  - Out of a hold the buffer shrinks toward the worst gap between arrivals (or a grow's need) of the last 10 minutes + 100 ms (never under 300 ms), the release at most 500 ppm faster (0.05 %, inaudible): a stall keeps its buffer for those 10 minutes, then 1 s back to 300 ms takes ~25 minutes of calm.
+  - The bridge's `buffer_ms` is the buffer now, not the setting. Its NACK waits (`receive::ask_wait_ns`) follow the buffer now: `ask_wait_ns(retry_ns, buffer_ns, asks)` (was `(&Settings, asks)`, v0.6.285).
+  - The stand-in: a 1 s stall at the default plays with 0 concealed (1 hold, ~1 s after); a slow path (+350 ms each way in 5 s stretches, 5 % loss) costs at most 10 too-late datagrams in 60 s (a fixed 300 ms: 286 too late, 68640 frames concealed).
+- **Breaking for a struct literal of `receive::Settings` or `receive::Counts`** (new fields `max_buffer_ns`, `holds`; `..Default::default()` keeps working). A `Settings` with `max_buffer_ns == buffer_ns` is the old fixed buffer. dcontroller (the bridges' host) takes the release for the far bridges.
+- **Latency:** a far bridge's delay is 0.3-1.5 s (was 1.5 s fixed). No dlink latency change.
+
 ## 0.6.285
 
 - **Fix: a far bridge asked a missing packet again every 15 ms for its whole buffer, so a slow Wi-Fi path got a resend flood (#543).**

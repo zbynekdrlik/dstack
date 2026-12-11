@@ -18,6 +18,7 @@ use super::lib::{Counts, Due, FarBuffer, Packets, Settings};
 /// loss, jitter and drift, not the default's value.
 const T300: Settings = Settings {
     buffer_ns: 300_000_000,
+    max_buffer_ns: 300_000_000,
     nack_grace_ns: 10_000_000,
     nack_retry_ns: 15_000_000,
     idle_ns: 1_000_000_000,
