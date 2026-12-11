@@ -32,6 +32,7 @@ fn audio(seq: u32, rate: u32) -> Vec<u8> {
 /// test the mechanics, not the default's value.
 const T300: Settings = Settings {
     buffer_ns: 300_000_000,
+    max_buffer_ns: 300_000_000,
     nack_grace_ns: 10_000_000,
     nack_retry_ns: 15_000_000,
     idle_ns: 1_000_000_000,
@@ -295,6 +296,7 @@ fn the_status_carries_the_fill_and_every_counter() {
         "refused",
         "restarts",
         "idles",
+        "holds",
         "pending",
         "playing",
         "rate",

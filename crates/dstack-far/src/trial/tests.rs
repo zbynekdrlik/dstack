@@ -215,6 +215,7 @@ fn the_counts_grown_are_each_count_s_own() {
         refused: 8,
         restarts: 9,
         idles: 10,
+        holds: 12,
     };
     let b = Counts {
         received: 11,
@@ -227,8 +228,10 @@ fn the_counts_grown_are_each_count_s_own() {
         refused: 88,
         restarts: 99,
         idles: 110,
+        holds: 132,
     };
     let g = grew(&a, &b);
+    assert_eq!(g.holds, 120);
     assert_eq!(
         counts_json(&g),
         serde_json::json!({

@@ -87,6 +87,7 @@ const TAKE_CHUNK: usize = 4096;
 pub fn settings(buffer_ns: u64, grace_ns: Option<u64>, retry_ns: Option<u64>) -> Settings {
     Settings {
         buffer_ns,
+        max_buffer_ns: buffer_ns,
         nack_grace_ns: grace_ns.unwrap_or(buffer_ns / GRACE_PARTS),
         nack_retry_ns: retry_ns.unwrap_or((buffer_ns / RETRY_PARTS).max(MIN_RETRY_NS)),
         idle_ns: IDLE_NS,
@@ -313,6 +314,7 @@ pub fn grew(a: &Counts, b: &Counts) -> Counts {
         refused: b.refused - a.refused,
         restarts: b.restarts - a.restarts,
         idles: b.idles - a.idles,
+        holds: b.holds - a.holds,
     }
 }
 

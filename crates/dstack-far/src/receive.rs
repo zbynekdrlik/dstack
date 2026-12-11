@@ -71,8 +71,11 @@ pub const RING_SPARE_NS: u64 = 1_000_000_000;
 /// The receive side's settings, fixed at the start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
-    /// The fixed buffer.
+    /// The buffer a stream starts with, and its floor.
     pub buffer_ns: u64,
+    /// The buffer's ceiling: a stall grows it up to here (module doc);
+    /// equal to `buffer_ns` (or under it), the buffer is fixed.
+    pub max_buffer_ns: u64,
     /// The first ask of a missing packet comes this long after its gap.
     pub nack_grace_ns: u64,
     /// The wait before the second ask; each later wait doubles, up to the
@@ -96,6 +99,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             buffer_ns: BUFFER_NS,
+            max_buffer_ns: BUFFER_NS,
             nack_grace_ns: 10_000_000,
             nack_retry_ns: 15_000_000,
             idle_ns: IDLE_NS,
@@ -110,9 +114,9 @@ impl Default for Settings {
 /// back: with a fixed 15 ms retry a 1.5 s buffer asked a missing packet
 /// ~100 times and the sender sent it again each time (dstack #543,
 /// zbynek-nb: up to ~6800 resends a second for a 204 a second stream).
-pub fn ask_wait_ns(settings: &Settings, asks: u32) -> i64 {
-    let retry = settings.nack_retry_ns;
-    let cap = (settings.buffer_ns / 16).max(retry);
+pub fn ask_wait_ns(retry_ns: u64, buffer_ns: u64, asks: u32) -> i64 {
+    let retry = retry_ns;
+    let cap = (buffer_ns / 16).max(retry);
     let doubled = retry.saturating_mul(1u64 << asks.saturating_sub(1).min(32));
     doubled.min(cap) as i64
 }
@@ -131,6 +135,8 @@ pub struct Counters {
     pub restarts: AtomicU64,
     /// Times the stream went idle (nothing for `idle_ns`).
     pub idles: AtomicU64,
+    /// Stalls the release held for (the buffer grew by each).
+    pub holds: AtomicU64,
 }
 
 /// A copy of [`Counters`].
@@ -146,6 +152,7 @@ pub struct Counts {
     pub refused: u64,
     pub restarts: u64,
     pub idles: u64,
+    pub holds: u64,
 }
 
 impl Counters {
@@ -167,6 +174,7 @@ impl Counters {
             refused: r(&self.refused),
             restarts: r(&self.restarts),
             idles: r(&self.idles),
+            holds: r(&self.holds),
         }
     }
 }
@@ -298,7 +306,7 @@ pub struct Status {
     pub playing: bool,
     pub stream: Option<u32>,
     pub rate: Option<u32>,
-    /// The fixed buffer, ms.
+    /// The buffer now, ms (the playing stream's; else the start's).
     pub buffer_ms: f64,
     /// The newest received end less the release position, ms.
     pub fill_ms: f64,
@@ -567,7 +575,8 @@ impl FarBuffer {
                 }),
             }
             m.asks = m.asks.saturating_add(1);
-            m.next_ask_ns = now_ns + ask_wait_ns(&settings, m.asks);
+            m.next_ask_ns =
+                now_ns + ask_wait_ns(settings.nack_retry_ns, settings.buffer_ns, m.asks);
             if !m.asked {
                 m.asked = true;
                 lost += 1;

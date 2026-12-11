@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The variable far buffer (dstack #543, owner 10.12.2026): it starts at
+//! its floor, a stall past it holds the release (the buffer grows by the
+//! stall, nothing is dropped) up to its ceiling, and a calm path brings it
+//! back down slowly by releasing a little faster.
+
+use super::*;
+
+const VAR: Settings = Settings {
+    buffer_ns: 300_000_000,
+    max_buffer_ns: 1_500_000_000,
+    nack_grace_ns: 10_000_000,
+    nack_retry_ns: 15_000_000,
+    idle_ns: 3_000_000_000,
+};
+
+/// 5 ms datagrams for `seconds`; those sent during `[from, from + stall)`
+/// arrive together at its end; `skip` is never sent. Releases every 10 ms
+/// up to each arrival and checks every released frame: silence only
+/// before the start, then the sender's frames one after another (none
+/// dropped, none repeated) but where a datagram never came. Returns the
+/// buffer and its counts, the frames released and the silent frames
+/// released inside the stream.
+fn run(
+    settings: Settings,
+    seconds: u32,
+    from: i64,
+    stall: i64,
+    skip: Option<u32>,
+) -> (FarBuffer, usize, usize) {
+    let mut b = FarBuffer::new(settings);
+    let mut t = 0i64;
+    let (mut released, mut silent) = (0usize, 0usize);
+    let mut next = None::<i64>;
+    let mut check = |l: Vec<f64>, released: &mut usize, silent: &mut usize| {
+        for x in l {
+            *released += 1;
+            match next {
+                None if x == 0.0 => {}
+                None => next = Some((x * 32768.0).round() as i64 + 1),
+                Some(n) => {
+                    let want = from_i16((n % 32768) as i16);
+                    if x == 0.0 && want != 0.0 {
+                        *silent += 1;
+                    } else {
+                        assert_eq!(x, want, "frame {n}");
+                    }
+                    next = Some(n + 1);
+                }
+            }
+        }
+    };
+    for seq in 0..seconds * 200 {
+        let sent = i64::from(seq) * 5 * MS;
+        let arrives = if (from..from + stall).contains(&sent) {
+            from + stall
+        } else {
+            sent
+        };
+        while t + 10 * MS <= arrives {
+            t += 10 * MS;
+            let l = release(&mut b, t);
+            check(l, &mut released, &mut silent);
+        }
+        if skip != Some(seq) {
+            give(&mut b, arrives, seq);
+        }
+    }
+    (b, released, silent)
+}
+
+#[test]
+fn the_first_datagram_plays_at_the_floor() {
+    let mut b = FarBuffer::new(VAR);
+    give(&mut b, 10 * MS, 0);
+    assert_eq!(b.due(310 * MS - 1), Due::Silence);
+    assert_eq!(b.due(310 * MS), Due::Stream(0));
+    assert_eq!(b.status(310 * MS).buffer_ms, 300.0);
+}
+
+#[test]
+fn a_stall_of_a_second_holds_the_release_and_drops_nothing() {
+    let (b, released, silent) = run(VAR, 5, 2_000 * MS, 1_000 * MS, None);
+    let c = b.counters().read();
+    assert_eq!(
+        (
+            c.concealed,
+            c.too_late,
+            c.lost,
+            c.idles,
+            c.restarts,
+            c.holds
+        ),
+        (0, 0, 0, 0, 0, 1),
+        "{c:?}"
+    );
+    assert_eq!(silent, 0);
+    assert!(released > 0);
+    // The buffer grew by the hold: the stall less the floor, ~0.7 s.
+    let ms = b.status(5_000 * MS).buffer_ms;
+    assert!((950.0..=1_050.0).contains(&ms), "{ms}");
+}
+
+#[test]
+fn a_stall_past_the_ceiling_holds_to_the_ceiling_and_conceals_only_the_rest() {
+    let (b, _, silent) = run(VAR, 6, 2_000 * MS, 2_500 * MS, None);
+    let c = b.counters().read();
+    assert_eq!((c.holds, c.idles, c.restarts), (1, 0, 0), "{c:?}");
+    assert_eq!(b.status(6_000 * MS).buffer_ms, 1_500.0);
+    // Held 1.2 s (0.3 -> 1.5 s), then the last ~1 s of the stall plays
+    // as silence: ~48000 frames, not the 300 ms floor's ~2.2 s.
+    assert!((44_000..=52_000).contains(&c.concealed), "{c:?}");
+    assert_eq!(c.concealed as usize, silent);
+}
+
+#[test]
+fn a_lost_datagram_among_received_ones_never_holds() {
+    let (b, _, silent) = run(VAR, 3, i64::MAX, 0, Some(100));
+    let c = b.counters().read();
+    assert_eq!((c.holds, c.concealed), (0, 240), "{c:?}");
+    assert_eq!(silent, 240);
+    assert_eq!(b.status(3_000 * MS).buffer_ms, 300.0);
+}
+
+#[test]
+fn a_fixed_buffer_never_holds() {
+    let fixed = Settings {
+        max_buffer_ns: 300_000_000,
+        ..VAR
+    };
+    let (b, _, _) = run(fixed, 4, 2_000 * MS, 1_000 * MS, None);
+    let c = b.counters().read();
+    assert_eq!(c.holds, 0, "{c:?}");
+    assert!(c.concealed > 0, "{c:?}");
+    assert_eq!(b.status(4_000 * MS).buffer_ms, 300.0);
+}
+
+/// 8 kHz, 20 ms datagrams (fast for long runs): a 1 s stall at 10 s, then
+/// a calm path. Returns the buffer's ms at each listed minute and the
+/// counts.
+fn calm_after_a_stall(minutes: &[i64]) -> (Vec<f64>, Counts, f64) {
+    let mut b = FarBuffer::new(VAR);
+    let mut out = vec![0.0; 2 * 8_000 * CHANNELS];
+    let mut ms = Vec::new();
+    let mut max_ppm = 0.0f64;
+    let mut t = 0i64;
+    let last = *minutes.last().unwrap() * 60_000 * MS;
+    let (from, stall) = (10_000 * MS, 1_000 * MS);
+    let mut seq = 0u32;
+    let mut want = minutes.iter().peekable();
+    loop {
+        let sent = i64::from(seq) * 20 * MS;
+        if sent > last {
+            break;
+        }
+        let arrives = if (from..from + stall).contains(&sent) {
+            from + stall
+        } else {
+            sent
+        };
+        while t + 10 * MS <= arrives {
+            t += 10 * MS;
+            if let Due::Stream(n) = b.due(t) {
+                b.take(n, &mut out);
+            }
+            max_ppm = max_ppm.max(b.status(t).ppm.abs());
+            if let Some(&&m) = want.peek() {
+                if t >= m * 60_000 * MS {
+                    ms.push(b.status(t).buffer_ms);
+                    want.next();
+                }
+            }
+        }
+        let head = Audio {
+            stream: 9,
+            seq,
+            first: u64::from(seq) * 160,
+            rate: 8_000,
+            frames: 160,
+            resend: false,
+        };
+        let pcm = vec![0u8; 160 * CHANNELS * 2];
+        b.on_packet(arrives, &head, &pcm);
+        seq += 1;
+    }
+    (ms, b.counters().read(), max_ppm)
+}
+
+#[test]
+fn a_calm_path_brings_the_buffer_back_to_the_floor_slowly() {
+    let (ms, c, max_ppm) = calm_after_a_stall(&[1, 9, 20, 45]);
+    assert_eq!((c.holds, c.concealed, c.too_late), (1, 0, 0), "{c:?}");
+    // Grown by the stall (~0.7 s on the 0.3 s floor); kept while the
+    // stall is one of the last 10 minutes' (the worst gap + 100 ms is
+    // ~1.1 s, above it).
+    assert!(ms[0] >= 950.0 && ms[1] >= 950.0, "{ms:?}");
+    // Then down by at most 0.5 ms a second (500 ppm): ~10 min of shrink
+    // by 20 min is at most ~300 ms less.
+    assert!(ms[2] < ms[1] && ms[2] >= ms[1] - 330.0, "{ms:?}");
+    // Back at the floor (the worst gap now 20 ms) by 45 min.
+    assert!(ms[3] <= 310.0, "{ms:?}");
+    assert!(max_ppm <= 1_000.0, "{max_ppm}");
+}
