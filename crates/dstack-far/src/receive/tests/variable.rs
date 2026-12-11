@@ -362,6 +362,8 @@ fn a_release_up_to_the_newest_frame_is_no_stall_yet() {
     // At 305 ms the line is exactly at datagram 0's end: all of it plays,
     // nothing is missing past it yet.
     assert_eq!(b.due(305 * MS), Due::Stream(240));
+    // Datagram 1 comes on time: no stall was there to count.
+    give(&mut b, 305 * MS, 1);
     assert_eq!(b.counters().read().holds, 0);
 }
 
@@ -403,9 +405,16 @@ fn a_sender_that_stops_is_an_end_not_a_stall() {
         release(&mut b, t);
         give(&mut b, t, seq);
     }
-    // Past the idle (3 s after the last datagram): the release waited up
-    // to the ceiling and then played silence, all of it after the end.
-    while t < 6_000 * MS {
+    // A copy of the last datagram in between (no newer audio): still an
+    // end. Past the idle (3 s after the last datagram) the release waited
+    // up to the ceiling and then played silence, all of it after the end.
+    while t < 4_000 * MS {
+        t += 10 * MS;
+        release(&mut b, t);
+    }
+    // (A copy keeps the stream alive: the idle comes 3 s after it.)
+    assert_eq!(give(&mut b, t, 399), Arrival::Duplicate);
+    while t < 7_100 * MS {
         t += 10 * MS;
         release(&mut b, t);
     }
