@@ -251,3 +251,43 @@ fn a_resend_after_its_release_grows_the_buffer_by_how_late_it_came() {
         }
     }
 }
+
+#[test]
+fn a_fast_arrival_after_a_grow_never_undoes_the_wait() {
+    let mut b = FarBuffer::new(VAR);
+    let mut nack = Vec::new();
+    let mut t = 0;
+    for seq in 0..200u32 {
+        t = i64::from(seq) * 5 * MS;
+        release(&mut b, t);
+        b.due_nacks(t, &mut nack);
+        if seq != 10 {
+            give(&mut b, t, seq);
+        }
+    }
+    assert_eq!(give(&mut b, t, 10), Arrival::TooLate);
+    let ms = b.status(t).buffer_ms;
+    assert!(ms > 300.0, "{ms}");
+    // A datagram 1 s early (its lead far above the target): before
+    // anything played it would move the start; after a grow the line
+    // keeps waiting.
+    assert_eq!(give(&mut b, t, 400), Arrival::Stored);
+    assert_eq!(b.due(t), Due::Silence);
+    assert_eq!(b.status(t).buffer_ms, ms);
+}
+
+#[test]
+fn a_restart_after_an_idle_keeps_the_buffer_learned() {
+    // A 1 s stall grows the buffer to ~1 s; then 4 s of nothing (past the
+    // 3 s idle) restarts the stream: it starts at the buffer learned, not
+    // the floor (marek-nb's 3.5-6 s silences, 10.12.2026).
+    let (mut b, _, _) = run(VAR, 5, 2_000 * MS, 1_000 * MS, None);
+    let grown = b.status(5_000 * MS).buffer_ms;
+    assert!(grown >= 950.0, "{grown}");
+    let t = 9_100 * MS;
+    assert_eq!(b.due(t), Due::Silence);
+    assert_eq!(give(&mut b, t, 1000), Arrival::Started);
+    assert_eq!(b.counters().read().restarts, 1);
+    let ms = b.status(t).buffer_ms;
+    assert!((ms - grown).abs() < 1.0, "{ms} after {grown}");
+}
