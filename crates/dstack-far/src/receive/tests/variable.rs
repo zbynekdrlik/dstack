@@ -170,11 +170,11 @@ fn calm_after_a_stall(minutes: &[i64]) -> (Vec<f64>, Counts, f64) {
                 b.take(n, &mut out);
             }
             max_ppm = max_ppm.max(b.status(t).ppm.abs());
-            if let Some(&&m) = want.peek() {
-                if t >= m * 60_000 * MS {
-                    ms.push(b.status(t).buffer_ms);
-                    want.next();
-                }
+            if let Some(&&m) = want.peek()
+                && t >= m * 60_000 * MS
+            {
+                ms.push(b.status(t).buffer_ms);
+                want.next();
             }
         }
         let head = Audio {
