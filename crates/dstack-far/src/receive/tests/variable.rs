@@ -291,3 +291,98 @@ fn a_restart_after_an_idle_keeps_the_buffer_learned() {
     let ms = b.status(t).buffer_ms;
     assert!((ms - grown).abs() < 1.0, "{ms} after {grown}");
 }
+
+#[test]
+fn the_shrink_moves_toward_its_goal_by_its_step_never_past_and_never_up() {
+    assert_eq!(shrunk(1000.0, 300.0, 24.0), 976.0);
+    assert_eq!(shrunk(310.0, 300.0, 24.0), 300.0);
+    assert_eq!(shrunk(300.0, 400.0, 24.0), 300.0);
+    // 500 ppm of a window: 24 samples a second at 48 kHz, twice in 2 s.
+    assert_eq!(shrink_step(48_000.0, 1.0), 24.0);
+    assert_eq!(shrink_step(48_000.0, 2.0), 48.0);
+    assert_eq!(shrink_step(8_000.0, 0.5), 2.0);
+}
+
+#[test]
+fn what_a_stream_learned_is_kept_for_10_minutes_after_its_last_datagram() {
+    const MIN: i64 = 60_000_000_000;
+    let last = 100 * MIN;
+    assert!(learned_recent(last + 4_000 * MS, last));
+    assert!(learned_recent(last + 5 * MIN, last));
+    assert!(learned_recent(last + 10 * MIN - 1, last));
+    assert!(!learned_recent(last + 10 * MIN, last));
+    assert!(!learned_recent(last + 11 * MIN, last));
+}
+
+#[test]
+fn one_long_wait_for_the_release_holds_only_up_to_the_ceiling() {
+    let mut b = FarBuffer::new(VAR);
+    give(&mut b, 0, 0);
+    assert_eq!(b.due(300 * MS), Due::Stream(0));
+    // Nothing for 2 s, then one release: 1.7 s past the newest frame,
+    // held only the 1.2 s up to the 1.5 s ceiling.
+    let _ = b.due(2_300 * MS);
+    assert_eq!(b.status(2_300 * MS).buffer_ms, 1_500.0);
+    assert_eq!(b.counters().read().holds, 1);
+}
+
+#[test]
+fn a_grow_keeps_its_buffer_through_minutes_of_calm() {
+    let mut b = FarBuffer::new(VAR);
+    let mut nack = Vec::new();
+    let mut t = 0;
+    for seq in 0..200u32 {
+        t = i64::from(seq) * 5 * MS;
+        release(&mut b, t);
+        b.due_nacks(t, &mut nack);
+        if seq != 10 {
+            give(&mut b, t, seq);
+        }
+    }
+    assert_eq!(give(&mut b, t, 10), Arrival::TooLate);
+    let grown = b.status(t).buffer_ms;
+    // Two calm minutes: the grow's need is one of the last 10 minutes',
+    // so the buffer stays.
+    for seq in 200..24_200u32 {
+        t = i64::from(seq) * 5 * MS;
+        release(&mut b, t);
+        give(&mut b, t, seq);
+    }
+    let c = b.counters().read();
+    assert_eq!((c.holds, c.too_late), (1, 1), "{c:?}");
+    assert!((b.status(t).buffer_ms - grown).abs() < 0.01, "{grown}");
+}
+
+#[test]
+fn a_release_up_to_the_newest_frame_is_no_stall_yet() {
+    let mut b = FarBuffer::new(VAR);
+    give(&mut b, 0, 0);
+    // At 305 ms the line is exactly at datagram 0's end: all of it plays,
+    // nothing is missing past it yet.
+    assert_eq!(b.due(305 * MS), Due::Stream(240));
+    assert_eq!(b.counters().read().holds, 0);
+}
+
+#[test]
+fn a_copy_of_an_old_datagram_during_a_stall_is_no_new_stall() {
+    let mut b = FarBuffer::new(VAR);
+    for seq in 0..10u32 {
+        give(&mut b, i64::from(seq) * 5 * MS, seq);
+    }
+    // Nothing new after 45 ms: the release runs out at ~350 ms and holds.
+    let mut t = 300 * MS;
+    while t < 600 * MS {
+        release(&mut b, t);
+        t += 10 * MS;
+    }
+    assert_eq!(b.counters().read().holds, 1);
+    // A copy of the newest datagram (no newer audio) and one of an older:
+    // the stall goes on, still one hold.
+    assert_eq!(give(&mut b, t, 9), Arrival::Duplicate);
+    assert_eq!(give(&mut b, t, 3), Arrival::Duplicate);
+    while t < 900 * MS {
+        release(&mut b, t);
+        t += 10 * MS;
+    }
+    assert_eq!(b.counters().read().holds, 1);
+}

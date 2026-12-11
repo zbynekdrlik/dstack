@@ -23,11 +23,11 @@
 //!   concealed) and on a **resend after its release** (the round trip
 //!   outran the buffer: the line waits by how late it came), each counted
 //!   in `holds`, up to [`Settings::max_buffer_ns`] (1.5 s by default; past
-//!   it the release goes on and the missing frames play as silence). After
-//!   [`CALM_NS`] with no hold it shrinks toward the worst gap between
-//!   arrivals (or need) of the last [`GAP_MINUTES`] minutes and
-//!   [`GAP_MARGIN_NS`], never under the floor, at most [`SHRINK_PPM`]
-//!   faster. `max_buffer_ns <= buffer_ns` is a fixed buffer.
+//!   it the release goes on and the missing frames play as silence). Out of
+//!   a hold it shrinks toward the worst gap between arrivals (or a grow's
+//!   need) of the last [`GAP_MINUTES`] minutes and [`GAP_MARGIN_NS`], never
+//!   under the floor, at most [`SHRINK_PPM`] faster: a stall or a grow
+//!   keeps its buffer for those minutes. `max_buffer_ns <= buffer_ns` is a fixed buffer.
 //! - **NACK:** a sequence gap puts every missing packet on the list, asked
 //!   [`Settings::nack_grace_ns`] after the gap was seen (a reordered packet
 //!   comes within it) and again until its first sample is released, each
@@ -103,8 +103,6 @@ pub const BUFFER_NS: u64 = 300_000_000;
 /// Wi-Fi senders before the variable buffer (the SNV choir Wi-Fi held
 /// datagrams up to ~1 s). A far sender's history (2 s) stays above it.
 pub const MAX_BUFFER_NS: u64 = 1_500_000_000;
-/// No hold for this long: the buffer may shrink.
-pub const CALM_NS: i64 = 60_000_000_000;
 /// The shrink's pace: the release this much faster, at most.
 pub const SHRINK_PPM: f64 = 500.0;
 /// The shrink's goal: the worst gap between two arrivals of the last
@@ -144,6 +142,24 @@ pub fn ask_wait_ns(retry_ns: u64, buffer_ns: u64, asks: u32) -> i64 {
     let cap = (buffer_ns / 16).max(retry);
     let doubled = retry.saturating_mul(1u64 << asks.saturating_sub(1).min(32));
     doubled.min(cap) as i64
+}
+
+/// A stream's last datagram `last_ns` is recent enough at `now_ns` for a
+/// new stream to start with what it learned: within [`GAP_MINUTES`].
+pub fn learned_recent(now_ns: i64, last_ns: i64) -> bool {
+    now_ns - last_ns < GAP_MINUTES as i64 * 60_000_000_000
+}
+
+/// The shrink of one window at `rate` Hz, `window_s` long: [`SHRINK_PPM`]
+/// of it, samples.
+pub fn shrink_step(rate: f64, window_s: f64) -> f64 {
+    SHRINK_PPM * 1e-6 * rate * window_s
+}
+
+/// A target lead `target` moved toward `wanted` by at most `step`, never
+/// past it and never up.
+pub fn shrunk(target: f64, wanted: f64, step: f64) -> f64 {
+    target - (target - wanted).max(0.0).min(step)
 }
 
 /// The far buffer's counts (module doc), shared with a status reader.
@@ -304,7 +320,6 @@ impl Stream {
         }
         self.line.shift(-by);
         self.target_lead += by;
-        self.last_hold_ns = now_ns;
         let need_ns = (self.buffer_ms() * 1e6) as i64 - GAP_MARGIN_NS;
         self.note_gap(now_ns, need_ns);
         true
@@ -320,10 +335,7 @@ impl Stream {
         let rate = f64::from(self.rate);
         let wanted = (self.frames as f64 + (worst + GAP_MARGIN_NS) as f64 * rate / 1e9)
             .clamp(self.floor_lead, self.ceil_lead);
-        if self.target_lead > wanted {
-            let step = SHRINK_PPM * 1e-6 * rate * window_s;
-            self.target_lead -= (self.target_lead - wanted).min(step);
-        }
+        self.target_lead = shrunk(self.target_lead, wanted, shrink_step(rate, window_s));
     }
 
     /// The first sample of packet `seq`, from the newest sequence (one
@@ -357,10 +369,9 @@ struct Stream {
     ceil_lead: f64,
     /// The release holds for a stall now.
     holding: bool,
-    /// A frame was released (the start's shift is over).
-    played: bool,
-    /// The last time the release held (the start's time before any).
-    last_hold_ns: i64,
+    /// The stream's first frame: while `play` is still it, nothing was
+    /// released (the start's shift may move the line).
+    first_frame: u64,
     /// The worst gap between two arrivals in each of the last
     /// [`GAP_MINUTES`] minutes (by minute modulo), and the newest minute.
     gaps: [i64; GAP_MINUTES],
@@ -472,14 +483,8 @@ impl FarBuffer {
         // the last hold. A restart after an idle (a stall past the idle)
         // then starts where the last stream was, not at the floor.
         let learned = self.stream.as_ref().and_then(|old| {
-            (now_ns - old.last_arrival_ns < GAP_MINUTES as i64 * 60_000_000_000).then(|| {
-                (
-                    (old.buffer_ms() * 1e6) as u64,
-                    old.gaps,
-                    old.gap_minute,
-                    old.last_hold_ns,
-                )
-            })
+            learned_recent(now_ns, old.last_arrival_ns)
+                .then(|| ((old.buffer_ms() * 1e6) as u64, old.gaps, old.gap_minute))
         });
         if let Some(old) = &self.stream {
             Counters::add(&self.counters.restarts, 1);
@@ -524,8 +529,7 @@ impl FarBuffer {
             floor_lead: frames as f64 + floor_ns as f64 * rate / 1e9,
             ceil_lead: frames as f64 + ceil_ns as f64 * rate / 1e9,
             holding: false,
-            played: false,
-            last_hold_ns: learned.map_or(now_ns, |l| l.3),
+            first_frame: head.first,
             gaps: learned.map_or([0; GAP_MINUTES], |l| l.1),
             gap_minute: learned.map_or(now_ns.div_euclid(60_000_000_000), |l| l.2),
             window_ns: now_ns,
@@ -647,7 +651,7 @@ impl FarBuffer {
         // Before anything plays, a faster arrival than the first moves the
         // start earlier (free: nothing was released), so a slow first
         // datagram never leaves the buffer long.
-        if !s.played && s.line.pos(now_ns) < s.play as f64 {
+        if s.play == s.first_frame && s.line.pos(now_ns) < s.play as f64 {
             s.line.shift((lead - s.target_lead).max(0.0));
             lead = lead.min(s.target_lead);
         }
@@ -751,15 +755,15 @@ impl FarBuffer {
             return Due::Silence;
         }
         if now_ns - s.window_ns >= WINDOW_NS {
-            let window_s = (now_ns - s.window_ns) as f64 / 1e9;
-            if !s.holding && now_ns - s.last_hold_ns >= CALM_NS {
-                s.shrink(now_ns, window_s);
-            }
             if let Some(lead) = s.window_lead.take() {
                 let err_ms = (lead - s.target_lead) * 1e3 / f64::from(s.rate);
+                let window_s = (now_ns - s.window_ns) as f64 / 1e9;
                 let (ppm, integral) = steer(s.line.ppm(), s.integral, err_ms, window_s);
                 s.integral = integral;
                 s.line.set_ppm(now_ns, ppm);
+            }
+            if !s.holding {
+                s.shrink(now_ns, (now_ns - s.window_ns) as f64 / 1e9);
             }
             s.window_ns = now_ns;
         }
@@ -776,7 +780,6 @@ impl FarBuffer {
             let held = over.min(s.ceil_lead - s.target_lead);
             s.line.shift(-held);
             s.target_lead += held;
-            s.last_hold_ns = now_ns;
             if !s.holding {
                 s.holding = true;
                 Counters::add(&self.counters.holds, 1);
@@ -815,7 +818,6 @@ impl FarBuffer {
             }
         }
         s.play += n as u64;
-        s.played |= n > 0;
         Counters::add(&self.counters.concealed, concealed);
     }
 
