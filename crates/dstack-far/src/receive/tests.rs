@@ -128,7 +128,7 @@ fn a_gap_is_asked_after_the_grace_then_ever_less_often_until_its_release() {
     // The next ask waits longer than the retry: twice it, at most the
     // buffer / 16 (18.75 ms here): a slow path is not asked faster than
     // an answer can come back (dstack #543, zbynek-nb's resend flood).
-    assert_eq!(b.due_nacks(64 * MS - 1, &mut nack), None);
+    assert_eq!(b.due_nacks(63_750_000 - 1, &mut nack), None);
     let mut at = vec![30 * MS, 45 * MS];
     let mut t = 46 * MS;
     while t < 400 * MS {
