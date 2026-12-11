@@ -100,7 +100,10 @@ fn without_resends_every_loss_is_a_packet_of_silence() {
     assert!(c.lost > 20, "{o:?}");
     assert_eq!(c.recovered, 0, "{o:?}");
     // A loss in the last buffer's worth (60 packets) is not released yet.
-    assert_eq!(c.concealed % 240, 0, "{o:?}");
+    // Whole packets of silence, but for the last one released when the
+    // run ends inside it (the release stopped `released % 240` frames in).
+    let part = c.concealed % 240;
+    assert!(part == 0 || part == o.released % 240, "{o:?}");
     assert!(
         c.concealed / 240 <= c.lost && c.concealed / 240 + 60 >= c.lost,
         "{o:?}"
