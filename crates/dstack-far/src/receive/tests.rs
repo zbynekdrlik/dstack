@@ -125,10 +125,10 @@ fn a_gap_is_asked_after_the_grace_then_ever_less_often_until_its_release() {
     assert_eq!(b.due_nacks(45 * MS, &mut nack), Some(7));
     // Lost once, however often asked.
     assert_eq!(b.counters().read().lost, 1);
-    // The next ask waits twice the retry (30 ms), then the waits stop at
-    // the buffer / 8 (37.5 ms): a slow path is not asked faster than an
-    // answer can come back (dstack #543, zbynek-nb's resend flood).
-    assert_eq!(b.due_nacks(75 * MS - 1, &mut nack), None);
+    // The next ask waits longer than the retry: twice it, at most the
+    // buffer / 16 (18.75 ms here): a slow path is not asked faster than
+    // an answer can come back (dstack #543, zbynek-nb's resend flood).
+    assert_eq!(b.due_nacks(64 * MS - 1, &mut nack), None);
     let mut at = vec![30 * MS, 45 * MS];
     let mut t = 46 * MS;
     while t < 400 * MS {
@@ -141,11 +141,13 @@ fn a_gap_is_asked_after_the_grace_then_ever_less_often_until_its_release() {
         }
         t += MS;
     }
-    // Asks at 30, 45, 75, then every 37.5 ms (on this 1 ms walk: 113,
-    // 151, 189, 227, 265, 303), and none once 1720 was released (320 ms).
+    // Asks at 30, 45, then every 18.75 ms (on this 1 ms walk: 64, 83,
+    // ..., 311), and none once 1720 was released (320 ms): 16, not the
+    // fixed retry's 20.
     let ms: Vec<i64> = at.iter().map(|t| t / MS).collect();
-    assert_eq!(ms, [30, 45, 75, 113, 151, 189, 227, 265, 303]);
-    assert_eq!(b.counters().read().asked, 9);
+    let want: Vec<i64> = [30, 45].into_iter().chain((64..=311).step_by(19)).collect();
+    assert_eq!(ms, want);
+    assert_eq!(b.counters().read().asked, 16);
     assert_eq!(b.status(t).pending, 0);
     // Released up to 1000 + 95 ms x 48 = 5560: 4560 frames, of which
     // packets 0, 1, 2 and 4 came (960): 3 and everything past 4 is
@@ -154,7 +156,7 @@ fn a_gap_is_asked_after_the_grace_then_ever_less_often_until_its_release() {
 }
 
 #[test]
-fn a_packet_missing_for_the_whole_default_buffer_is_asked_about_a_dozen_times() {
+fn a_packet_missing_for_the_whole_default_buffer_is_asked_under_a_fifth_as_often() {
     // dstack #543 (zbynek-nb, 10./11.12.2026): with the 1.5 s default and
     // a fixed 15 ms retry a missing packet was asked ~100 times, and the
     // sender sent it again each time: up to ~6800 resends a second for a
@@ -173,11 +175,9 @@ fn a_packet_missing_for_the_whole_default_buffer_is_asked_about_a_dozen_times() 
     }
     let c = b.counters().read();
     assert_eq!(c.lost, 1);
-    assert!(
-        (10..=12).contains(&c.asked),
-        "asked {} times in the buffer",
-        c.asked
-    );
+    // 15, 30, 60, 120 ms after its gap, then every 93.75 ms (the buffer /
+    // 16) until its release at 1505 ms: 18 asks, not 100.
+    assert_eq!(c.asked, 18, "asked {} times in the buffer", c.asked);
     assert_eq!(b.status(t).pending, 0);
 }
 
