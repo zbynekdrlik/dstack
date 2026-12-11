@@ -118,9 +118,14 @@ fn delay(rng: &mut Rng, p: &Path, at: i64) -> Option<i64> {
 }
 
 pub fn run(plan: Plan) -> Outcome {
+    run_with(plan, T300)
+}
+
+/// [`run`] with a far buffer of other settings (the default's own runs).
+pub fn run_with(plan: Plan, settings: Settings) -> Outcome {
     let mut rng = Rng(plan.seed);
     let mut sender = Packets::new(99, plan.rate, plan.frames);
-    let mut far = FarBuffer::new(T300);
+    let mut far = FarBuffer::new(settings);
     // (time, order, to the sender, bytes)
     let mut net: BinaryHeap<Reverse<Event>> = BinaryHeap::new();
     let mut order = 0u64;

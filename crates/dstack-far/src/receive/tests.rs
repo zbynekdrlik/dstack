@@ -105,7 +105,7 @@ fn a_frame_never_received_plays_as_concealed_silence() {
 }
 
 #[test]
-fn a_gap_is_asked_after_the_grace_and_again_every_retry_until_its_release() {
+fn a_gap_is_asked_after_the_grace_then_ever_less_often_until_its_release() {
     let mut b = FarBuffer::new(T300);
     let mut nack = Vec::new();
     for seq in 0..3 {
@@ -125,29 +125,60 @@ fn a_gap_is_asked_after_the_grace_and_again_every_retry_until_its_release() {
     assert_eq!(b.due_nacks(45 * MS, &mut nack), Some(7));
     // Lost once, however often asked.
     assert_eq!(b.counters().read().lost, 1);
-    // Asked every ms from here: once a retry while its first sample
-    // (1720, released at 300 + 15 ms) is not.
-    let mut asks = 2;
+    // The next ask waits longer than the retry: twice it, at most the
+    // buffer / 16 (18.75 ms here): a slow path is not asked faster than
+    // an answer can come back (dstack #543, zbynek-nb's resend flood).
+    assert_eq!(b.due_nacks(63_750_000 - 1, &mut nack), None);
+    let mut at = vec![30 * MS, 45 * MS];
     let mut t = 46 * MS;
     while t < 400 * MS {
         if t % (5 * MS) == 0 {
             release(&mut b, t);
         }
         if b.due_nacks(t, &mut nack).is_some() {
-            asks += 1;
+            at.push(t);
             assert_eq!(nack, [Range { first: 3, count: 1 }]);
         }
         t += MS;
     }
-    // Asks at 30, 45, ..., 315 ms (20: at 315 the release reached 1720,
-    // not past it), and none once 1720 was released (at 320 ms).
-    assert_eq!(asks, 20);
-    assert_eq!(b.counters().read().asked, 20);
+    // Asks at 30, 45, then every 18.75 ms (on this 1 ms walk: 64, 83,
+    // ..., 311), and none once 1720 was released (320 ms): 16, not the
+    // fixed retry's 20.
+    let ms: Vec<i64> = at.iter().map(|t| t / MS).collect();
+    let want: Vec<i64> = [30, 45].into_iter().chain((64..=311).step_by(19)).collect();
+    assert_eq!(ms, want);
+    assert_eq!(b.counters().read().asked, 16);
     assert_eq!(b.status(t).pending, 0);
     // Released up to 1000 + 95 ms x 48 = 5560: 4560 frames, of which
     // packets 0, 1, 2 and 4 came (960): 3 and everything past 4 is
     // silence.
     assert_eq!(b.counters().read().concealed, 3600);
+}
+
+#[test]
+fn a_packet_missing_for_the_whole_default_buffer_is_asked_under_a_fifth_as_often() {
+    // dstack #543 (zbynek-nb, 10./11.12.2026): with the 1.5 s default and
+    // a fixed 15 ms retry a missing packet was asked ~100 times, and the
+    // sender sent it again each time: up to ~6800 resends a second for a
+    // 204 a second stream on a slow Wi-Fi path.
+    let mut b = FarBuffer::new(Settings::default());
+    let mut nack = Vec::new();
+    give(&mut b, 0, 0);
+    give(&mut b, 5 * MS, 2);
+    let mut t = 6 * MS;
+    while t < 2_000 * MS {
+        if t % (5 * MS) == 0 {
+            release(&mut b, t);
+        }
+        b.due_nacks(t, &mut nack);
+        t += MS;
+    }
+    let c = b.counters().read();
+    assert_eq!(c.lost, 1);
+    // 15, 30, 60, 120 ms after its gap, then every 93.75 ms (the buffer /
+    // 16) until its release at 1505 ms: 18 asks, not 100.
+    assert_eq!(c.asked, 18, "asked {} times in the buffer", c.asked);
+    assert_eq!(b.status(t).pending, 0);
 }
 
 #[test]
@@ -708,4 +739,21 @@ fn a_datagram_whose_pcm_is_not_its_frames_is_refused() {
         Arrival::Refused
     );
     assert_eq!(b.counters().read().refused, 1);
+}
+
+#[test]
+fn the_wait_between_asks_doubles_from_the_retry_up_to_the_buffer_over_16() {
+    let d = Settings::default();
+    let waits: Vec<i64> = (1..=5).map(|k| ask_wait_ns(&d, k)).collect();
+    assert_eq!(waits, [15 * MS, 30 * MS, 60 * MS, 93_750_000, 93_750_000]);
+    // Never past the cap, however many asks (no overflow at u32::MAX).
+    assert_eq!(ask_wait_ns(&d, 40), 93_750_000);
+    assert_eq!(ask_wait_ns(&d, u32::MAX), 93_750_000);
+    // A buffer whose sixteenth is under the retry still waits the retry.
+    let short = Settings {
+        buffer_ns: 100_000_000,
+        ..d
+    };
+    assert_eq!(ask_wait_ns(&short, 1), 15 * MS);
+    assert_eq!(ask_wait_ns(&short, 3), 15 * MS);
 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.285
+
+- **Fix: a far bridge asked a missing packet again every 15 ms for its whole buffer, so a slow Wi-Fi path got a resend flood (#543).**
+  - zbynek-nb's far dsend (v0.6.281, a 204 datagrams/s stream) sent up to ~6800 resends a second for minutes (10.12.2026 16:23-16:28 CET and later; 4.31 M resent for 6.59 M sent): with v0.6.281's 1.5 s buffer each missing packet was asked ~100 times, and the sender sent it again each time while the path still held the earlier answers. On a shared Wi-Fi that takes airtime from every client of the AP.
+  - `dstack_far::receive::FarBuffer::due_nacks` now waits longer before each further ask of a packet: the retry (15 ms), doubled per ask, at most the buffer / 16 (`receive::ask_wait_ns`). At the 1.5 s default a packet missing for the whole buffer is asked 18 times, not 100. The stand-in's stated bounds (300 ms buffer, 5 % loss each way, 0-30 ms jitter, 100 ms bursts) still conceal nothing over 150 simulated minutes (seeds 100..250 in release); a cap of buffer / 8 concealed 2 packets there.
+  - Reaches a bridge when its host (dcontroller) takes this release; the sender (dsend) is unchanged.
+- **No library API change** beyond the new `receive::ask_wait_ns`; `Settings::nack_retry_ns` is now the wait before the second ask. **No latency change.**
+
 ## 0.6.284
 
 - **Fix: `info::client::reboot` did not restart Yamaha AIC128-D or UltimoX cards (#588, dcontroller#224).**
