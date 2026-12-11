@@ -19,8 +19,10 @@
 //!   line into the Dante clock.
 //! - **NACK:** a sequence gap puts every missing packet on the list, asked
 //!   [`Settings::nack_grace_ns`] after the gap was seen (a reordered packet
-//!   comes within it) and again every [`Settings::nack_retry_ns`] until its
-//!   first sample is released; then it is given up and plays as silence.
+//!   comes within it) and again until its first sample is released, each
+//!   wait twice the one before from [`Settings::nack_retry_ns`] up to the
+//!   buffer / 16 ([`ask_wait_ns`]); then it is given up and plays as
+//!   silence.
 //! - **Counters** ([`Counters`]): packets received, lost (still missing
 //!   after the grace: asked; a packet that comes within it was only
 //!   reordered), asked again (each ask of each packet), recovered in time
@@ -73,7 +75,8 @@ pub struct Settings {
     pub buffer_ns: u64,
     /// The first ask of a missing packet comes this long after its gap.
     pub nack_grace_ns: u64,
-    /// The asks repeat this often.
+    /// The wait before the second ask; each later wait doubles, up to the
+    /// buffer / 16 ([`ask_wait_ns`]).
     pub nack_retry_ns: u64,
     /// Nothing for this long: the stream is idle.
     pub idle_ns: u64,
@@ -98,6 +101,20 @@ impl Default for Settings {
             idle_ns: IDLE_NS,
         }
     }
+}
+
+/// How long after its `asks`-th ask (1 for the first) a packet still
+/// missing is asked again: the retry, doubled with each ask, at most the
+/// buffer / 16 (never under the retry). A path slow enough to hold a resend
+/// longer than the retry is not asked faster than an answer can come
+/// back: with a fixed 15 ms retry a 1.5 s buffer asked a missing packet
+/// ~100 times and the sender sent it again each time (dstack #543,
+/// zbynek-nb: up to ~6800 resends a second for a 204 a second stream).
+pub fn ask_wait_ns(settings: &Settings, asks: u32) -> i64 {
+    let retry = settings.nack_retry_ns;
+    let cap = (settings.buffer_ns / 16).max(retry);
+    let doubled = retry.saturating_mul(1u64 << asks.saturating_sub(1).min(32));
+    doubled.min(cap) as i64
 }
 
 /// The far buffer's counts (module doc), shared with a status reader.
@@ -216,6 +233,8 @@ struct Missing {
     next_ask_ns: i64,
     /// Asked at least once (then it counts lost).
     asked: bool,
+    /// The asks so far: each next one waits longer ([`ask_wait_ns`]).
+    asks: u32,
 }
 
 impl Stream {
@@ -462,6 +481,7 @@ impl FarBuffer {
                         first: s.first_of(seq),
                         next_ask_ns: now_ns + self.settings.nack_grace_ns as i64,
                         asked: false,
+                        asks: 0,
                     });
                 } else {
                     break;
@@ -529,7 +549,7 @@ impl FarBuffer {
             }
             keep
         });
-        let retry = self.settings.nack_retry_ns as i64;
+        let settings = self.settings;
         let (mut asked, mut lost) = (0, 0);
         for m in &mut self.pending {
             if m.next_ask_ns > now_ns {
@@ -546,7 +566,8 @@ impl FarBuffer {
                     count: 1,
                 }),
             }
-            m.next_ask_ns = now_ns + retry;
+            m.asks = m.asks.saturating_add(1);
+            m.next_ask_ns = now_ns + ask_wait_ns(&settings, m.asks);
             if !m.asked {
                 m.asked = true;
                 lost += 1;

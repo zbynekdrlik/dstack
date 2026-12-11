@@ -740,3 +740,20 @@ fn a_datagram_whose_pcm_is_not_its_frames_is_refused() {
     );
     assert_eq!(b.counters().read().refused, 1);
 }
+
+#[test]
+fn the_wait_between_asks_doubles_from_the_retry_up_to_the_buffer_over_16() {
+    let d = Settings::default();
+    let waits: Vec<i64> = (1..=5).map(|k| ask_wait_ns(&d, k)).collect();
+    assert_eq!(waits, [15 * MS, 30 * MS, 60 * MS, 93_750_000, 93_750_000]);
+    // Never past the cap, however many asks (no overflow at u32::MAX).
+    assert_eq!(ask_wait_ns(&d, 40), 93_750_000);
+    assert_eq!(ask_wait_ns(&d, u32::MAX), 93_750_000);
+    // A buffer whose sixteenth is under the retry still waits the retry.
+    let short = Settings {
+        buffer_ns: 100_000_000,
+        ..d
+    };
+    assert_eq!(ask_wait_ns(&short, 1), 15 * MS);
+    assert_eq!(ask_wait_ns(&short, 3), 15 * MS);
+}
