@@ -102,6 +102,9 @@ fn without_resends_every_loss_is_a_packet_of_silence() {
     // A loss in the last buffer's worth (60 packets) is not released yet.
     // Whole packets of silence, but for the last one released when the
     // run ends inside it (the release stopped `released % 240` frames in).
+    // Nothing else can be partial here: the forward path loses whole
+    // datagrams and no resend comes, so a packet is all there or all
+    // silence, and only the run's end cuts one.
     let part = c.concealed % 240;
     assert!(part == 0 || part == o.released % 240, "{o:?}");
     assert!(

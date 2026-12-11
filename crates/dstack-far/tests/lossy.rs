@@ -16,7 +16,8 @@ mod lib {
     pub use dstack_far::wire;
 }
 
-use sim::{MS, Path, Plan, run, wifi};
+use dstack_far::receive::Settings;
+use sim::{MS, Path, Plan, run, run_with, wifi};
 
 #[test]
 fn nothing_is_concealed_within_the_stated_loss_and_jitter() {
@@ -74,5 +75,40 @@ fn the_buffer_holds_against_a_drifting_sender_for_half_an_hour() {
         assert_eq!((c.concealed, c.too_late, o.wrong), (0, 0, 0), "{o:?}");
         assert!((o.ppm - drift).abs() < 5.0, "{o:?}");
         assert!(o.fill_min_ms > 280.0 && o.fill_max_ms < 320.0, "{o:?}");
+    }
+}
+
+/// The default 1.5 s buffer on a slow Wi-Fi path (dstack #543, the re-ask
+/// back-off): 5 % lost each way, 0-30 ms jitter, and every 10 s a 5 s
+/// stretch where each way takes 350 ms more (a round trip of ~0.7 s, far
+/// past the asks' longest wait). Nothing is concealed, and a lost packet is
+/// asked a few times, not the fixed retry's ~100.
+#[test]
+fn the_default_buffer_recovers_on_a_slow_path_with_few_asks() {
+    let slow = Path {
+        burst_every_ns: 10_000 * MS,
+        burst_len_ns: 5_000 * MS,
+        burst_extra_ns: 350 * MS,
+        ..wifi()
+    };
+    for seed in [11, 12, 13] {
+        let o = run_with(
+            Plan {
+                rate: 48_000,
+                frames: 240,
+                drift_ppm: 0.0,
+                seconds: 60,
+                step_ns: MS,
+                forward: slow,
+                back: slow,
+                settle_ns: 20_000 * MS,
+                seed,
+            },
+            Settings::default(),
+        );
+        let c = o.counts;
+        assert_eq!((c.concealed, c.too_late, o.wrong), (0, 0, 0), "{o:?}");
+        assert!(c.lost > 300, "{o:?}");
+        assert!(c.asked <= 4 * c.lost, "{o:?}");
     }
 }
