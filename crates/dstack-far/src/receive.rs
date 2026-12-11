@@ -6,9 +6,11 @@
 //! ([`FarBuffer::due`], [`FarBuffer::take`]). Every time is the caller's
 //! (ns on one monotonic clock), so tests drive it on fake clocks.
 //!
-//! - **A variable buffer** (dstack #543, owner 10.12.2026): a stream's
-//!   first datagram plays [`Settings::buffer_ns`] after it came (300 ms by
-//!   default, also the floor). The release line then follows the sender's
+//! - **A variable buffer** (dstack #543, owner 10.12.2026): a stream
+//!   plays [`Settings::buffer_ns`] (300 ms by default, also the floor)
+//!   after its fastest arrival before the first frame is released (a
+//!   faster datagram moves the start earlier), or after the buffer the
+//!   last stream learned when that one ended within [`GAP_MINUTES`]. The release line then follows the sender's
 //!   clock: once a [`WINDOW_NS`] the most-ahead lead of the window (the
 //!   fastest arrival: the network's least delay, steady on Wi-Fi where the
 //!   mean is not) is compared with the target lead, and a bounded PI moves
@@ -355,6 +357,8 @@ struct Stream {
     ceil_lead: f64,
     /// The release holds for a stall now.
     holding: bool,
+    /// A frame was released (the start's shift is over).
+    played: bool,
     /// The last time the release held (the start's time before any).
     last_hold_ns: i64,
     /// The worst gap between two arrivals in each of the last
@@ -463,6 +467,20 @@ impl FarBuffer {
     }
 
     fn start(&mut self, now_ns: i64, head: &Audio) {
+        // What the path taught the last stream, when it is recent (its
+        // last datagram within the gaps' memory): the buffer, the gaps and
+        // the last hold. A restart after an idle (a stall past the idle)
+        // then starts where the last stream was, not at the floor.
+        let learned = self.stream.as_ref().and_then(|old| {
+            (now_ns - old.last_arrival_ns < GAP_MINUTES as i64 * 60_000_000_000).then(|| {
+                (
+                    (old.buffer_ms() * 1e6) as u64,
+                    old.gaps,
+                    old.gap_minute,
+                    old.last_hold_ns,
+                )
+            })
+        });
         if let Some(old) = &self.stream {
             Counters::add(&self.counters.restarts, 1);
             if old.id != head.stream {
@@ -481,12 +499,16 @@ impl FarBuffer {
         self.pending.clear();
         let frames = u64::from(head.frames);
         let rate = f64::from(head.rate);
-        let at = now_ns + self.settings.buffer_ns as i64;
+        let floor_ns = self.settings.buffer_ns;
+        let ceil_ns = self.settings.max_buffer_ns.max(floor_ns);
+        let buffer_ns = learned.map_or(floor_ns, |l| l.0.clamp(floor_ns, ceil_ns));
+        let at = now_ns + buffer_ns as i64;
         tracing::info!(
             stream = head.stream,
             rate = head.rate,
             frames,
-            buffer_ms = self.settings.buffer_ns as f64 / 1e6,
+            buffer_ms = buffer_ns as f64 / 1e6,
+            learned = learned.is_some(),
             "far: a stream starts"
         );
         self.stream = Some(Stream {
@@ -498,14 +520,14 @@ impl FarBuffer {
             line: Line::new(at, head.first as f64, head.rate),
             play: head.first,
             newest_end: head.first,
-            target_lead: frames as f64 + self.settings.buffer_ns as f64 * rate / 1e9,
-            floor_lead: frames as f64 + self.settings.buffer_ns as f64 * rate / 1e9,
-            ceil_lead: frames as f64
-                + self.settings.max_buffer_ns.max(self.settings.buffer_ns) as f64 * rate / 1e9,
+            target_lead: frames as f64 + buffer_ns as f64 * rate / 1e9,
+            floor_lead: frames as f64 + floor_ns as f64 * rate / 1e9,
+            ceil_lead: frames as f64 + ceil_ns as f64 * rate / 1e9,
             holding: false,
-            last_hold_ns: now_ns,
-            gaps: [0; GAP_MINUTES],
-            gap_minute: now_ns.div_euclid(60_000_000_000),
+            played: false,
+            last_hold_ns: learned.map_or(now_ns, |l| l.3),
+            gaps: learned.map_or([0; GAP_MINUTES], |l| l.1),
+            gap_minute: learned.map_or(now_ns.div_euclid(60_000_000_000), |l| l.2),
             window_ns: now_ns,
             window_lead: None,
             integral: 0.0,
@@ -625,7 +647,7 @@ impl FarBuffer {
         // Before anything plays, a faster arrival than the first moves the
         // start earlier (free: nothing was released), so a slow first
         // datagram never leaves the buffer long.
-        if s.line.pos(now_ns) < s.play as f64 {
+        if !s.played && s.line.pos(now_ns) < s.play as f64 {
             s.line.shift((lead - s.target_lead).max(0.0));
             lead = lead.min(s.target_lead);
         }
@@ -793,6 +815,7 @@ impl FarBuffer {
             }
         }
         s.play += n as u64;
+        s.played |= n > 0;
         Counters::add(&self.counters.concealed, concealed);
     }
 
