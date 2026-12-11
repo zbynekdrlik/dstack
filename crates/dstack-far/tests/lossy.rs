@@ -118,3 +118,40 @@ fn a_fixed_1_5_s_buffer_recovers_on_a_slow_path_with_few_asks() {
         assert!(c.asked <= 4 * c.lost, "{o:?}");
     }
 }
+
+/// The default (variable) buffer on the same slow path: the 300 ms floor
+/// is shorter than the round trip, so the first slow stretch's resends
+/// come too late; each grows the buffer by how late it came, and from
+/// then on everything is recovered.
+#[test]
+fn the_variable_default_grows_on_a_slow_path_and_then_recovers_everything() {
+    let slow = Path {
+        burst_every_ns: 10_000 * MS,
+        burst_len_ns: 5_000 * MS,
+        burst_extra_ns: 350 * MS,
+        ..wifi()
+    };
+    for seed in [11, 12, 13] {
+        let o = run_with(
+            Plan {
+                rate: 48_000,
+                frames: 240,
+                drift_ppm: 0.0,
+                seconds: 60,
+                step_ns: MS,
+                forward: slow,
+                back: slow,
+                settle_ns: 20_000 * MS,
+                seed,
+            },
+            Settings::default(),
+        );
+        let c = o.counts;
+        assert_eq!((o.wrong, c.idles, c.restarts), (0, 0, 0), "{o:?}");
+        // A handful too late, all at the first slow stretch's start (a
+        // fixed 300 ms buffer: 286 too late, 68640 frames concealed).
+        assert!(c.holds >= 1 && c.too_late <= 10, "{o:?}");
+        assert!(c.concealed <= 10 * 240, "{o:?}");
+        assert!(c.asked <= 4 * c.lost, "{o:?}");
+    }
+}

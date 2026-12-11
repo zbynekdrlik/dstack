@@ -207,3 +207,47 @@ fn a_calm_path_brings_the_buffer_back_to_the_floor_slowly() {
     assert!(ms[3] <= 310.0, "{ms:?}");
     assert!(max_ppm <= 1_000.0, "{max_ppm}");
 }
+
+#[test]
+fn a_resend_after_its_release_grows_the_buffer_by_how_late_it_came() {
+    for (settings, grows) in [
+        (VAR, true),
+        (
+            Settings {
+                max_buffer_ns: 300_000_000,
+                ..VAR
+            },
+            false,
+        ),
+    ] {
+        let mut b = FarBuffer::new(settings);
+        let mut nack = Vec::new();
+        let mut t = 0;
+        // 0..200 every 5 ms but 10, asked and never answered in time.
+        for seq in 0..200u32 {
+            t = i64::from(seq) * 5 * MS;
+            release(&mut b, t);
+            b.due_nacks(t, &mut nack);
+            if seq != 10 {
+                give(&mut b, t, seq);
+            }
+        }
+        let late = b.next_frame().unwrap() - head(10).first;
+        assert_eq!(give(&mut b, t, 10), Arrival::TooLate);
+        let c = b.counters().read();
+        assert_eq!(c.too_late, 1);
+        let ms = b.status(t).buffer_ms;
+        if grows {
+            assert_eq!(c.holds, 1, "{c:?}");
+            assert!(
+                (ms - (300.0 + late as f64 / 48.0)).abs() < 0.01,
+                "{ms} {late}"
+            );
+            // The line waits as long: nothing more is due until it
+            // caught up again.
+            assert_eq!(b.due(t), Due::Silence);
+        } else {
+            assert_eq!((c.holds, ms), (0, 300.0), "{c:?}");
+        }
+    }
+}
