@@ -78,13 +78,13 @@ fn the_buffer_holds_against_a_drifting_sender_for_half_an_hour() {
     }
 }
 
-/// The default 1.5 s buffer on a slow Wi-Fi path (dstack #543, the re-ask
+/// A fixed 1.5 s buffer on a slow Wi-Fi path (dstack #543, the re-ask
 /// back-off): 5 % lost each way, 0-30 ms jitter, and every 10 s a 5 s
 /// stretch where each way takes 350 ms more (a round trip of ~0.7 s, far
 /// past the asks' longest wait). Nothing is concealed, and a lost packet is
 /// asked a few times, not the fixed retry's ~100.
 #[test]
-fn the_default_buffer_recovers_on_a_slow_path_with_few_asks() {
+fn a_fixed_1_5_s_buffer_recovers_on_a_slow_path_with_few_asks() {
     let slow = Path {
         burst_every_ns: 10_000 * MS,
         burst_len_ns: 5_000 * MS,
@@ -104,7 +104,13 @@ fn the_default_buffer_recovers_on_a_slow_path_with_few_asks() {
                 settle_ns: 20_000 * MS,
                 seed,
             },
-            Settings::default(),
+            // v0.6.285's fixed 1.5 s buffer, named (the default is the
+            // variable one since v0.6.286: its own test below).
+            Settings {
+                buffer_ns: 1_500_000_000,
+                max_buffer_ns: 1_500_000_000,
+                ..Settings::default()
+            },
         );
         let c = o.counts;
         assert_eq!((c.concealed, c.too_late, o.wrong), (0, 0, 0), "{o:?}");
