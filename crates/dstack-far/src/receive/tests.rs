@@ -163,7 +163,12 @@ fn a_packet_missing_for_the_whole_default_buffer_is_asked_under_a_fifth_as_often
     // a fixed 15 ms retry a missing packet was asked ~100 times, and the
     // sender sent it again each time: up to ~6800 resends a second for a
     // 204 a second stream on a slow Wi-Fi path.
-    let mut b = FarBuffer::new(Settings::default());
+    // v0.6.281's fixed 1.5 s buffer, named (the default is variable now).
+    let mut b = FarBuffer::new(Settings {
+        buffer_ns: 1_500_000_000,
+        max_buffer_ns: 1_500_000_000,
+        ..Settings::default()
+    });
     let mut nack = Vec::new();
     give(&mut b, 0, 0);
     give(&mut b, 5 * MS, 2);
