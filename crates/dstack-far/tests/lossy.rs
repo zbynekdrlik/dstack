@@ -121,10 +121,10 @@ fn a_fixed_1_5_s_buffer_recovers_on_a_slow_path_with_few_asks() {
 
 /// The default (variable) buffer on the same slow path: the 300 ms floor
 /// is shorter than the round trip, so the first slow stretch's resends
-/// come too late; each grows the buffer by how late it came, and from
-/// then on everything is recovered.
+/// come too late; each grows the buffer by how late it came, so at most
+/// 10 datagrams of the minute are lost (a fixed 300 ms buffer: 286).
 #[test]
-fn the_variable_default_grows_on_a_slow_path_and_then_recovers_everything() {
+fn the_variable_default_grows_on_a_slow_path_and_loses_at_most_10_datagrams() {
     let slow = Path {
         burst_every_ns: 10_000 * MS,
         burst_len_ns: 5_000 * MS,
