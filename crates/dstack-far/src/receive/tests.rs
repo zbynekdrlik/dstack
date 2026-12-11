@@ -105,7 +105,7 @@ fn a_frame_never_received_plays_as_concealed_silence() {
 }
 
 #[test]
-fn a_gap_is_asked_after_the_grace_and_again_every_retry_until_its_release() {
+fn a_gap_is_asked_after_the_grace_then_ever_less_often_until_its_release() {
     let mut b = FarBuffer::new(T300);
     let mut nack = Vec::new();
     for seq in 0..3 {
@@ -125,29 +125,60 @@ fn a_gap_is_asked_after_the_grace_and_again_every_retry_until_its_release() {
     assert_eq!(b.due_nacks(45 * MS, &mut nack), Some(7));
     // Lost once, however often asked.
     assert_eq!(b.counters().read().lost, 1);
-    // Asked every ms from here: once a retry while its first sample
-    // (1720, released at 300 + 15 ms) is not.
-    let mut asks = 2;
+    // The next ask waits twice the retry (30 ms), then the waits stop at
+    // the buffer / 8 (37.5 ms): a slow path is not asked faster than an
+    // answer can come back (dstack #543, zbynek-nb's resend flood).
+    assert_eq!(b.due_nacks(75 * MS - 1, &mut nack), None);
+    let mut at = vec![30 * MS, 45 * MS];
     let mut t = 46 * MS;
     while t < 400 * MS {
         if t % (5 * MS) == 0 {
             release(&mut b, t);
         }
         if b.due_nacks(t, &mut nack).is_some() {
-            asks += 1;
+            at.push(t);
             assert_eq!(nack, [Range { first: 3, count: 1 }]);
         }
         t += MS;
     }
-    // Asks at 30, 45, ..., 315 ms (20: at 315 the release reached 1720,
-    // not past it), and none once 1720 was released (at 320 ms).
-    assert_eq!(asks, 20);
-    assert_eq!(b.counters().read().asked, 20);
+    // Asks at 30, 45, 75, then every 37.5 ms (on this 1 ms walk: 113,
+    // 151, 189, 227, 265, 303), and none once 1720 was released (320 ms).
+    let ms: Vec<i64> = at.iter().map(|t| t / MS).collect();
+    assert_eq!(ms, [30, 45, 75, 113, 151, 189, 227, 265, 303]);
+    assert_eq!(b.counters().read().asked, 9);
     assert_eq!(b.status(t).pending, 0);
     // Released up to 1000 + 95 ms x 48 = 5560: 4560 frames, of which
     // packets 0, 1, 2 and 4 came (960): 3 and everything past 4 is
     // silence.
     assert_eq!(b.counters().read().concealed, 3600);
+}
+
+#[test]
+fn a_packet_missing_for_the_whole_default_buffer_is_asked_about_a_dozen_times() {
+    // dstack #543 (zbynek-nb, 10./11.12.2026): with the 1.5 s default and
+    // a fixed 15 ms retry a missing packet was asked ~100 times, and the
+    // sender sent it again each time: up to ~6800 resends a second for a
+    // 204 a second stream on a slow Wi-Fi path.
+    let mut b = FarBuffer::new(Settings::default());
+    let mut nack = Vec::new();
+    give(&mut b, 0, 0);
+    give(&mut b, 5 * MS, 2);
+    let mut t = 6 * MS;
+    while t < 2_000 * MS {
+        if t % (5 * MS) == 0 {
+            release(&mut b, t);
+        }
+        b.due_nacks(t, &mut nack);
+        t += MS;
+    }
+    let c = b.counters().read();
+    assert_eq!(c.lost, 1);
+    assert!(
+        (10..=12).contains(&c.asked),
+        "asked {} times in the buffer",
+        c.asked
+    );
+    assert_eq!(b.status(t).pending, 0);
 }
 
 #[test]
