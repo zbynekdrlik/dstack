@@ -279,6 +279,18 @@ impl Session {
         self.log_missing();
     }
 
+    /// The time since trouble, for [`follow::look_due`] (dstack #598): 0
+    /// when a stream reported an error not yet handled, else the time the
+    /// named run's output has been missing; `None` while all is well.
+    pub fn trouble_ms(&self) -> Option<u64> {
+        if self.failed.load(Ordering::Relaxed) {
+            return Some(0);
+        }
+        self.missing
+            .as_ref()
+            .map(|(since, _)| u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX))
+    }
+
     /// The wait's line due now, if any (asked at each read of the list).
     fn log_missing(&mut self) {
         let Some((since, log)) = &mut self.missing else {

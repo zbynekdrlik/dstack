@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.288
+
+- **Fix: dlisten came back up to 5 s after a short output blip (#598, mbc 12.12.2026).** Windows dropped mbc's Headphones endpoint for 0.11 s (Realtek jack detection) and the headphones stayed silent 4.85 s: dlisten read its output list only every 5 s. After a stream error, and while a named run's output is missing, it now reads the list at every 250 ms tick for 30 s, then every 5 s again (`dlisten::follow::look_due`, `QUICK_LOOK_MS`).
+- **No API change.** No latency change.
+
 ## 0.6.287
 
 - **Fix: a far sender that stops was taken for a stall (#543, dcontroller's E2E on v0.6.286).** The variable buffer grew to its 1.5 s ceiling after the last datagram, counted a hold, and a stream starting within 10 minutes started at 1.5 s (a notebook that pauses then played 1.5 s late for ~25 minutes); the silence played between the last datagram and `idle` counted `concealed` on every stop.

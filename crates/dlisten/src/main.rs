@@ -39,7 +39,8 @@ use win as os;
 const TICK: Duration = Duration::from_millis(250);
 /// Every how many ticks the status is logged (10 s).
 const LOG_EVERY: u32 = 40;
-/// Every how many ticks the output devices are read again (5 s).
+/// Every how many ticks the output devices are read again (5 s; every tick
+/// for a while after trouble, [`dlisten::follow::look_due`], dstack #598).
 const OUTPUTS_EVERY: u32 = 20;
 
 fn main() -> ExitCode {
@@ -131,7 +132,7 @@ fn run(o: &Options) -> Result<(), String> {
             next_tick = (next_tick + TICK).max(Instant::now());
             ticks = ticks.wrapping_add(1);
             session.keep_pulled();
-            if ticks.is_multiple_of(OUTPUTS_EVERY) {
+            if dlisten::follow::look_due(ticks, OUTPUTS_EVERY, session.trouble_ms()) {
                 session.refresh_outputs();
             }
             if ticks.is_multiple_of(LOG_EVERY) {

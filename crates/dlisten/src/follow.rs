@@ -179,8 +179,7 @@ pub const QUICK_LOOK_MS: u64 = 30_000;
 /// pinned output went missing). On 12.12.2026 a 0.11 s Headphones blip on
 /// mbc cost 4.85 s of silence: the list was read only every 5 s.
 pub fn look_due(tick: u32, every: u32, trouble_ms: Option<u64>) -> bool {
-    let _ = trouble_ms;
-    tick.is_multiple_of(every)
+    trouble_ms.is_some_and(|ms| ms < QUICK_LOOK_MS) || tick.is_multiple_of(every)
 }
 
 #[cfg(test)]
