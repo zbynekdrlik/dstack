@@ -169,5 +169,18 @@ impl MissingLog {
     }
 }
 
+/// How long after trouble (a stream error, the pinned output gone) the
+/// output list is read at every tick (dstack #598).
+pub const QUICK_LOOK_MS: u64 = 30_000;
+
+/// Whether the main thread reads the output list at tick `tick` (dstack
+/// #598): every `every` ticks, and at every tick for [`QUICK_LOOK_MS`]
+/// after trouble (`trouble_ms`: the time since a stream error or since the
+/// pinned output went missing). On 12.12.2026 a 0.11 s Headphones blip on
+/// mbc cost 4.85 s of silence: the list was read only every 5 s.
+pub fn look_due(tick: u32, every: u32, trouble_ms: Option<u64>) -> bool {
+    trouble_ms.is_some_and(|ms| ms < QUICK_LOOK_MS) || tick.is_multiple_of(every)
+}
+
 #[cfg(test)]
 mod tests;

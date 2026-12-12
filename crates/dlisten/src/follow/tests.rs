@@ -224,3 +224,23 @@ fn the_output_playing_renamed_keeps_playing() {
         );
     }
 }
+
+/// dstack #598: mbc's Headphones endpoint gone for 0.11 s (12.12.2026)
+/// cost 4.85 s of silence, the list read only every 5 s (20 ticks).
+#[test]
+fn the_list_is_read_every_tick_for_30_s_after_trouble_then_every_20_ticks() {
+    // No trouble: every 20th tick only.
+    let calm: Vec<u32> = (1..=40).filter(|&t| look_due(t, 20, None)).collect();
+    assert_eq!(calm, vec![20, 40]);
+    // A stream error just now, and the output missing up to the bound:
+    // every tick.
+    for t in [1, 2, 3, 19, 21] {
+        assert!(look_due(t, 20, Some(0)), "tick {t}");
+        assert!(look_due(t, 20, Some(QUICK_LOOK_MS - 1)), "tick {t}");
+    }
+    // From the bound on: back to every 20th tick.
+    for ms in [QUICK_LOOK_MS, QUICK_LOOK_MS + 1, 3_600_000] {
+        assert!(!look_due(21, 20, Some(ms)), "{ms} ms");
+        assert!(look_due(40, 20, Some(ms)), "{ms} ms");
+    }
+}
