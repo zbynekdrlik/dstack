@@ -323,6 +323,8 @@ fn one_long_wait_for_the_release_holds_only_up_to_the_ceiling() {
     // held only the 1.2 s up to the 1.5 s ceiling.
     let _ = b.due(2_300 * MS);
     assert_eq!(b.status(2_300 * MS).buffer_ms, 1_500.0);
+    // The sender is back: the hold counts.
+    give(&mut b, 2_300 * MS, 1);
     assert_eq!(b.counters().read().holds, 1);
 }
 
@@ -360,6 +362,8 @@ fn a_release_up_to_the_newest_frame_is_no_stall_yet() {
     // At 305 ms the line is exactly at datagram 0's end: all of it plays,
     // nothing is missing past it yet.
     assert_eq!(b.due(305 * MS), Due::Stream(240));
+    // Datagram 1 comes on time: no stall was there to count.
+    give(&mut b, 305 * MS, 1);
     assert_eq!(b.counters().read().holds, 0);
 }
 
@@ -375,14 +379,67 @@ fn a_copy_of_an_old_datagram_during_a_stall_is_no_new_stall() {
         release(&mut b, t);
         t += 10 * MS;
     }
-    assert_eq!(b.counters().read().holds, 1);
+    // Not counted yet: a hold is a stall only once the sender is back.
+    assert_eq!(b.counters().read().holds, 0);
     // A copy of the newest datagram (no newer audio) and one of an older:
-    // the stall goes on, still one hold.
+    // the stall goes on.
     assert_eq!(give(&mut b, t, 9), Arrival::Duplicate);
     assert_eq!(give(&mut b, t, 3), Arrival::Duplicate);
     while t < 900 * MS {
         release(&mut b, t);
         t += 10 * MS;
     }
+    assert_eq!(b.counters().read().holds, 0);
+    // The sender is back: one stall, one hold.
+    assert_eq!(give(&mut b, t, 10), Arrival::Stored);
     assert_eq!(b.counters().read().holds, 1);
+}
+
+#[test]
+fn a_sender_that_stops_is_an_end_not_a_stall() {
+    // dcontroller's E2E (12.12.2026): a far sender sends 2 s and stops.
+    let mut b = FarBuffer::new(VAR);
+    let mut t = 0;
+    for seq in 0..400u32 {
+        t = i64::from(seq) * 5 * MS;
+        release(&mut b, t);
+        give(&mut b, t, seq);
+    }
+    // A copy of the last datagram in between (no newer audio): still an
+    // end. Past the idle (3 s after the last datagram) the release waited
+    // up to the ceiling and then played silence, all of it after the end.
+    while t < 4_000 * MS {
+        t += 10 * MS;
+        release(&mut b, t);
+    }
+    // (A copy keeps the stream alive: the idle comes 3 s after it.)
+    assert_eq!(give(&mut b, t, 399), Arrival::Duplicate);
+    while t < 7_100 * MS {
+        t += 10 * MS;
+        release(&mut b, t);
+    }
+    let c = b.counters().read();
+    assert_eq!((c.idles, c.holds, c.concealed), (1, 0, 0), "{c:?}");
+    // A new stream within 10 minutes starts where the last one was
+    // before its end: the floor, not the ceiling.
+    t += 60_000 * MS;
+    let h = Audio {
+        stream: 8,
+        ..head(0)
+    };
+    assert_eq!(b.on_packet(t, &h, &pcm(0)), Arrival::Started);
+    assert_eq!(b.status(t).buffer_ms, 300.0);
+}
+
+#[test]
+fn a_stall_that_comes_back_counts_its_hold_and_the_silence_it_played() {
+    // The ceiling's run (above): the sender is back after 2.5 s, so the
+    // silence played past its last datagram was a stall's, counted.
+    let (b, _, silent) = run(VAR, 6, 2_000 * MS, 2_500 * MS, None);
+    let c = b.counters().read();
+    assert_eq!(c.holds, 1, "{c:?}");
+    assert!(
+        c.concealed > 40_000 && (silent..=silent + 2).contains(&(c.concealed as usize)),
+        "{c:?}"
+    );
 }

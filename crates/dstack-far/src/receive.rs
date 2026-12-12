@@ -22,7 +22,9 @@
 //!   everything received: the line waits, nothing is dropped or counted
 //!   concealed) and on a **resend after its release** (the round trip
 //!   outran the buffer: the line waits by how late it came), each counted
-//!   in `holds`, up to [`Settings::max_buffer_ns`] (1.5 s by default; past
+//!   in `holds` (a stall once the sender is back: when `idle` comes first
+//!   it was an END, the buffer goes back to what it was and the silence
+//!   after the last datagram is not counted concealed), up to [`Settings::max_buffer_ns`] (1.5 s by default; past
 //!   it the release goes on and the missing frames play as silence). Out of
 //!   a hold it shrinks toward the worst gap between arrivals (or a grow's
 //!   need) of the last [`GAP_MINUTES`] minutes and [`GAP_MARGIN_NS`], never
@@ -292,6 +294,16 @@ impl Stream {
         (self.target_lead - self.frames as f64) * 1e3 / f64::from(self.rate)
     }
 
+    /// The buffer without a hold still open (one that may be an end), ms.
+    fn settled_buffer_ms(&self) -> f64 {
+        let lead = if self.holding {
+            self.before_hold
+        } else {
+            self.target_lead
+        };
+        (lead - self.frames as f64) * 1e3 / f64::from(self.rate)
+    }
+
     /// Keeps the gap between two arrivals in its minute's worst; minutes
     /// with no arrival read 0.
     fn note_gap(&mut self, now_ns: i64, gap_ns: i64) {
@@ -367,8 +379,15 @@ struct Stream {
     /// The floor's and the ceiling's leads, samples.
     floor_lead: f64,
     ceil_lead: f64,
-    /// The release holds for a stall now.
+    /// The release holds for a stall now (a stall once the sender is
+    /// back, an end if `idle` comes first).
     holding: bool,
+    /// The target lead before this hold (an end goes back to it).
+    before_hold: f64,
+    /// Frames released as silence past the newest frame received: a
+    /// stall's (counted concealed when the sender is back) or an end's
+    /// (not counted).
+    tail: u64,
     /// The stream's first frame: while `play` is still it, nothing was
     /// released (the start's shift may move the line).
     first_frame: u64,
@@ -483,8 +502,13 @@ impl FarBuffer {
         // the last hold. A restart after an idle (a stall past the idle)
         // then starts where the last stream was, not at the floor.
         let learned = self.stream.as_ref().and_then(|old| {
-            learned_recent(now_ns, old.last_arrival_ns)
-                .then(|| ((old.buffer_ms() * 1e6) as u64, old.gaps, old.gap_minute))
+            learned_recent(now_ns, old.last_arrival_ns).then(|| {
+                (
+                    (old.settled_buffer_ms() * 1e6) as u64,
+                    old.gaps,
+                    old.gap_minute,
+                )
+            })
         });
         if let Some(old) = &self.stream {
             Counters::add(&self.counters.restarts, 1);
@@ -529,6 +553,8 @@ impl FarBuffer {
             floor_lead: frames as f64 + floor_ns as f64 * rate / 1e9,
             ceil_lead: frames as f64 + ceil_ns as f64 * rate / 1e9,
             holding: false,
+            before_hold: 0.0,
+            tail: 0,
             first_frame: head.first,
             gaps: learned.map_or([0; GAP_MINUTES], |l| l.1),
             gap_minute: learned.map_or(now_ns.div_euclid(60_000_000_000), |l| l.2),
@@ -586,8 +612,13 @@ impl FarBuffer {
         s.note_gap(now_ns, now_ns - s.last_arrival_ns);
         s.last_arrival_ns = now_ns;
         s.idle = false;
+        if end > s.newest_end {
+            Counters::add(&self.counters.concealed, s.tail);
+            s.tail = 0;
+        }
         if s.holding && end > s.newest_end {
             s.holding = false;
+            Counters::add(&self.counters.holds, 1);
             tracing::info!(
                 stream = s.id,
                 buffer_ms = s.buffer_ms(),
@@ -746,11 +777,20 @@ impl FarBuffer {
             if !s.idle {
                 s.idle = true;
                 Counters::add(&self.counters.idles, 1);
+                // An end, not a stall: what came after the last datagram
+                // (the hold's growth, the silence released) is not the
+                // path's (module doc).
+                if s.holding {
+                    s.holding = false;
+                    s.target_lead = s.before_hold;
+                }
                 tracing::warn!(
                     stream = s.id,
                     idle_ms = idle_ns / 1_000_000,
-                    "far: nothing from the sender: idle, playing silence"
+                    uncounted_silence_frames = s.tail,
+                    "far: nothing from the sender: idle, playing silence (an end: what came after its last datagram is not counted)"
                 );
+                s.tail = 0;
             }
             return Due::Silence;
         }
@@ -776,19 +816,19 @@ impl FarBuffer {
         // concealed) and the buffer grows by the wait; at it the release
         // goes on and the frames missing play as silence.
         let over = pos - s.newest_end.max(s.play) as f64;
-        if over > 0.0 && s.target_lead < s.ceil_lead {
+        if over > 0.0 && s.ceil_lead > s.floor_lead {
             let held = over.min(s.ceil_lead - s.target_lead);
-            s.line.shift(-held);
-            s.target_lead += held;
             if !s.holding {
                 s.holding = true;
-                Counters::add(&self.counters.holds, 1);
-                tracing::warn!(
+                s.before_hold = s.target_lead;
+                tracing::info!(
                     stream = s.id,
                     buffer_ms = s.buffer_ms(),
-                    "far: a stall: the release waits, the buffer grows (up to its ceiling)"
+                    "far: nothing new: the release waits, the buffer grows (up to its ceiling)"
                 );
             }
+            s.line.shift(-held);
+            s.target_lead += held;
             pos = s.line.pos(now_ns).floor();
         }
         Due::Stream((pos as u64).saturating_sub(s.play).min(self.cap) as usize)
@@ -814,7 +854,11 @@ impl FarBuffer {
                 self.tags[slot] = u64::MAX;
             } else {
                 o.fill(0.0);
-                concealed += 1;
+                if s.holding && idx >= s.newest_end {
+                    s.tail += 1;
+                } else {
+                    concealed += 1;
+                }
             }
         }
         s.play += n as u64;

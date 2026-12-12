@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.287
+
+- **Fix: a far sender that stops was taken for a stall (#543, dcontroller's E2E on v0.6.286).** The variable buffer grew to its 1.5 s ceiling after the last datagram, counted a hold, and a stream starting within 10 minutes started at 1.5 s (a notebook that pauses then played 1.5 s late for ~25 minutes); the silence played between the last datagram and `idle` counted `concealed` on every stop.
+  - A hold is now provisional: when a newer datagram comes (the sender is back) it was a stall (`holds` counts it, the buffer keeps its growth, the silence played past the last datagram counts `concealed`); when `idle` comes first it was an END (the buffer goes back to what it was before the hold, no hold, that silence not counted; the idle line says how many frames). A restart starts at the buffer the last stream had before an open hold.
+  - `holds` therefore moves when the sender comes back, not when the release starts to wait. A fixed buffer (`max_buffer_ns == buffer_ns`) counts as before.
+- **No API change.** No latency change beyond the fix.
+
 ## 0.6.286
 
 - **The far buffer is variable (#543, owner 10.12.2026): 300 ms on a calm path, up to 1.5 s for a stall, nothing dropped when it grows.**
