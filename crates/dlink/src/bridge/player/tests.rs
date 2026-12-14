@@ -325,6 +325,39 @@ fn a_stopped_pump_plays_silence_counts_underruns_and_recovers() {
     assert!(stats.played() > played);
 }
 
+/// A new player on the same [`Stats`] counts on from its totals (dlisten's
+/// output switch makes a new player on the session's one `Stats`; dlisten's
+/// trouble watch reads the rise of those totals, dstack #600): a count that
+/// started again at 0 would read as no rise and hide the faults after it.
+#[test]
+fn a_new_player_on_the_same_stats_counts_on_from_its_totals() {
+    let mut s = Sim::new(48_000, 48_000, 0.0, 2, 2);
+    s.run(2.0);
+    s.pumping = false;
+    s.run(0.2);
+    let stats = s.player.stats();
+    assert_eq!(stats.underruns(), 1);
+    let played = stats.played();
+    let b = buffer(48_000);
+    s.player = Player::new(
+        Arc::clone(&s.fifo),
+        48_000,
+        48_000,
+        b,
+        b.chunk_ns(),
+        Arc::clone(&stats),
+    )
+    .unwrap();
+    assert_eq!(stats.underruns(), 1, "a new player keeps the total");
+    assert_eq!(stats.played(), played, "a new player keeps the total");
+    s.pumping = true;
+    s.run(1.0);
+    s.pumping = false;
+    s.run(0.2);
+    assert_eq!(stats.underruns(), 2, "the next dropout adds to the total");
+    assert!(stats.played() > played, "playing adds to the total");
+}
+
 /// No growth after a dropout (dstack #247): each underrun primes to the
 /// same target, the count goes up, and once playing again the depth sits
 /// at the target, not over it.

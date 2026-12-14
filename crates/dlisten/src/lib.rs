@@ -48,6 +48,7 @@ pub mod autostart;
 pub mod cli;
 pub mod follow;
 pub mod status;
+pub mod trouble;
 
 // The endpoint bridge dlisten shares with dsend (dstack #164), under the
 // paths dlisten had.
