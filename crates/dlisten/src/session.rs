@@ -81,6 +81,10 @@ pub struct Session {
     /// ([`Session::keep_pulled`]).
     pull_stats: Arc<PullStats>,
     watch: IdleWatch,
+    /// Which counter rose when (dstack #600, [`dlisten::trouble`]), and
+    /// the clock its looks are timed on.
+    trouble: dlisten::trouble::Watch,
+    started: Instant,
     stats: Arc<Stats>,
     rate: u32,
     /// The app buffer the players keep (dstack #247).
@@ -209,6 +213,8 @@ impl Session {
             pull_stats: pull.stats(),
             pull: Arc::new(SharedPull::new(pull)),
             watch: IdleWatch::default(),
+            trouble: dlisten::trouble::Watch::new(dlisten::trouble::Counts::default()),
+            started: Instant::now(),
             stats: Arc::default(),
             rate,
             buffer,
@@ -564,6 +570,43 @@ impl Session {
                 rose = look.restarts_rose,
                 frames = self.pull_stats.frames(),
                 "dlisten: the RX pull started again at now (a gap past the FIFO or a clock step)"
+            );
+        }
+        self.log_trouble();
+    }
+
+    /// One line with each counter's rise since the last such line, at most
+    /// once a second ([`dlisten::trouble`], dstack #600): what came with an
+    /// underrun, an excess skip or an output gap, and when.
+    fn log_trouble(&mut self) {
+        let s = Snapshot::read(&self.fifo, &self.stats, self.rate);
+        let now = dlisten::trouble::Counts {
+            underruns: s.underruns,
+            recentres: s.recentres,
+            resyncs: s.resyncs,
+            overflows: s.overflows,
+            convert_errors: s.convert_errors,
+            output_gaps: s.output_gaps,
+            pull_restarts: self.pull_stats.restarts(),
+        };
+        let ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if let Some(rise) = self.trouble.look(now, ms) {
+            tracing::warn!(
+                underruns = rise.underruns,
+                recentres = rise.recentres,
+                resyncs = rise.resyncs,
+                overflows = rise.overflows,
+                convert_errors = rise.convert_errors,
+                output_gaps = rise.output_gaps,
+                pull_restarts = rise.pull_restarts,
+                depth_ms = format!("{:.2}", s.depth_ms),
+                target_ms = format!("{:.2}", s.target_ms),
+                ppm = format!("{:.1}", s.ppm),
+                priming = s.priming,
+                output_lost_ms_total = format!("{:.1}", s.output_lost_ms),
+                underruns_total = s.underruns,
+                pulls = self.pull_stats.pulls(),
+                "dlisten: playback trouble since the last such line (counts are the rise)"
             );
         }
     }

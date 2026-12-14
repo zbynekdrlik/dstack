@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.289
+
+- **dlisten logs what came with each playback fault (#600, mbc 14.12.2026).** The 10 s status line carried only totals, so 86 windows with an underrun or an output gap on mbc could not be told apart. The main thread now looks every 250 ms tick and logs `dlisten: playback trouble since the last such line (counts are the rise)` with each counter's rise (underruns, recentres, resyncs, overflows, convert_errors, output_gaps, pull_restarts), the depth, target, ppm, priming and the totals, at most once a second (`dlisten::trouble`).
+- **No API change.** No latency change.
+
 ## 0.6.288
 
 - **Fix: dlisten came back up to 5 s after a short output blip (#598, mbc 12.12.2026).** Windows dropped mbc's Headphones endpoint for 0.11 s (Realtek jack detection) and the headphones stayed silent 4.85 s: dlisten read its output list only every 5 s. After a stream error, and while a named run's output is missing, it now reads the list at every 250 ms tick for 30 s, then every 5 s again (`dlisten::follow::look_due`, `QUICK_LOOK_MS`).
