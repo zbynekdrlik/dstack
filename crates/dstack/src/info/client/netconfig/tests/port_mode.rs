@@ -299,18 +299,25 @@ fn the_port_mode_is_read_from_the_device_at_the_address() {
 
 /// After the write is out, a read-back that fails (here a reply that does
 /// not read) is "not shown yet": the call ends `NotConfirmed`, never an
-/// error a caller could take for "not sent" (the review of #608).
+/// error a caller could take for "not sent", logs a line a read and reads
+/// once a [`RESEND`] (the reviews of #608).
 #[test]
 fn a_read_back_that_fails_after_the_write_ends_not_confirmed() {
     let (at, t) = mode_device_then(TEAC.to_vec(), true, true);
-    let got = mode_write_and_confirm(
-        &client(),
-        at,
-        ASKER_MAC,
-        TEAC_MAC,
-        PortMode::Switched,
-        Duration::from_millis(900),
-    );
+    let wait = Duration::from_millis(900);
+    let mut got = None;
+    crate::test_log::undecided();
+    let warned = crate::test_log::capture_warnings(|| {
+        got = Some(mode_write_and_confirm(
+            &client(),
+            at,
+            ASKER_MAC,
+            TEAC_MAC,
+            PortMode::Switched,
+            wait,
+        ));
+    });
+    let got = got.unwrap();
     assert!(
         matches!(
             got,
@@ -321,4 +328,8 @@ fn a_read_back_that_fails_after_the_write_ends_not_confirmed() {
         "{got:?}"
     );
     assert_eq!(t.join().unwrap().0.len(), 1, "one write");
+    // One line a failed read, a read once a RESEND: 900 ms holds 4 at most.
+    let lines = warned.matches("the read-back did not confirm it").count();
+    let most = usize::try_from(wait.as_millis() / RESEND.as_millis()).unwrap() + 1;
+    assert!((1..=most).contains(&lines), "{lines} lines: {warned}");
 }

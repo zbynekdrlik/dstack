@@ -697,7 +697,7 @@ pub(super) fn mode_write_and_confirm(
                 // The write is out: an error reading it back (a local one
                 // too) is logged, never returned as one a caller could take
                 // for "not sent".
-                tracing::warn!(device = %at, error = %e, "the port-mode write is sent; reading it back failed, still trying");
+                tracing::warn!(device = %at, error = %e, "the port-mode write is sent; the read-back did not confirm it, still trying");
                 std::thread::sleep(RESEND.min(left));
             }
         }
