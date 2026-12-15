@@ -620,21 +620,73 @@ mod tests {
         );
     }
 
+    /// Names that differ only in case are one name to `matching`, so they
+    /// are one name to the labels and the pin too (the second review of
+    /// #605).
+    #[test]
+    fn names_that_differ_in_case_are_told_apart_by_id() {
+        let o = |name: &str, id: &str| Output {
+            name: name.into(),
+            id: Some(id.into()),
+            default: false,
+            config: "48000 Hz, 2 ch, f32".into(),
+        };
+        let list = vec![o("USB DAC", "a"), o("usb dac", "b")];
+        assert_eq!(pin_of(&list, 1).as_deref(), Some("b"));
+        assert_eq!(matching(&list, &pin_of(&list, 1).unwrap()), Some(1));
+        assert_eq!(
+            labels(&list),
+            vec!["USB DAC [a]".to_string(), "usb dac [b]".into()]
+        );
+    }
+
     /// A saved choice survives a list that changed shape: an older run's
     /// plain name (saved before labels) and a label whose name no longer
     /// repeats are still found, before any fallback (#539 review).
     #[test]
     fn a_saved_choice_is_found_by_label_then_id_then_name() {
         let list = alsa();
-        // An older run saved the plain name: its first output, as before.
+        // An older run saved a plain name that now repeats: no output is
+        // surely it, so the fallback with its note (never the first of the
+        // name in silence; the second review of #605).
+        let plain = choose(
+            &list,
+            None,
+            Some("HDA Intel PCH, HDMI 1"),
+            Fallback::Default,
+        );
+        assert!(plain.unwrap().1.is_some());
+        // A plain name that is unique: found.
         assert_eq!(
             choose(
                 &list,
                 None,
-                Some("HDA Intel PCH, HDMI 1"),
+                Some("USB Audio and HID, USB Audio"),
                 Fallback::Default
             ),
-            Ok((2, None))
+            Ok((5, None))
+        );
+        // Two outputs of one name, no id: one label for both, so neither is
+        // surely the saved one.
+        let mut twins = vec![list[2].clone(), list[3].clone()];
+        twins[0].id = None;
+        twins[1].id = None;
+        let twin = choose(
+            &twins,
+            None,
+            Some("HDA Intel PCH, HDMI 1"),
+            Fallback::Default,
+        );
+        assert!(twin.unwrap().1.is_some());
+        // An id holding " [" still parses out of its label.
+        let mut odd = list.clone();
+        odd[4].id = Some("alsa:odd [x".into());
+        let label = labels(&odd)[4].clone();
+        assert_eq!(label, "HDA Intel PCH, HDMI 1 [alsa:odd [x]");
+        let one = vec![odd[0].clone(), odd[4].clone()];
+        assert_eq!(
+            choose(&one, None, Some(&label), Fallback::Default),
+            Ok((1, None))
         );
         // Saved as a label, the list now holds one PCM of that name: by
         // the id in the label.
