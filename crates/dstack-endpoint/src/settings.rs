@@ -94,7 +94,27 @@ pub fn save(file: &Path, s: &Settings) -> Result<(), String> {
         f.sync_all()
     })();
     written.map_err(|e| format!("the settings {}: {e}", temp.display()))?;
-    std::fs::rename(&temp, file).map_err(|e| format!("the settings {}: {e}", file.display()))
+    std::fs::rename(&temp, file).map_err(|e| format!("the settings {}: {e}", file.display()))?;
+    sync_dir(file)
+}
+
+/// The folder's entry of a renamed `file` on disk (Unix: a power cut then
+/// never brings the old file back). Windows' `MoveFileEx` (std's rename)
+/// has no such call short of write-through; NTFS journals the rename.
+#[cfg(unix)]
+fn sync_dir(file: &Path) -> Result<(), String> {
+    let dir = match file.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    std::fs::File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| format!("the settings {}: {e}", dir.display()))
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_file: &Path) -> Result<(), String> {
+    Ok(())
 }
 
 #[cfg(test)]

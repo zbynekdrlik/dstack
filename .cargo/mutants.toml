@@ -144,6 +144,10 @@ exclude_globs = [
 # process-wide profile's wrappers (its logic is `clock::ProfileCell`,
 # tested); setting the profile in a test would change every other test.
 exclude_re = [
+  # The settings file's folder sync after the rename (dstack #602): an
+  # fsync has no effect a test can see (only a power cut shows it), and
+  # its non-Unix twin of the same name is `Ok(())` already.
+  "settings.rs.*replace sync_dir -> Result",
   # dlink::Kept's Device impl for Link is glue over Link::ended/stop
   # (dstack #537); its wiring is crates/dlink/tests/kept.rs (a whole
   # device on loopback, not run per mutant). The keeper's decisions are
