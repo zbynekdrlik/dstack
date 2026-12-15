@@ -32,6 +32,20 @@ impl Driver {
         self.leg_read = read;
     }
 
+    /// The leg filter check's probe (dstack #609; tests: a fake one, the
+    /// same on every OS).
+    pub(crate) fn set_filter_probe(
+        &mut self,
+        probe: fn(Ipv4Addr) -> crate::host::leg_filter::Probed,
+    ) {
+        self.filter_probe = probe;
+        // The first look only arms the watch; a test's tick probes at once.
+        #[cfg(test)]
+        {
+            self.filter = crate::host::leg_filter::FilterWatch::armed();
+        }
+    }
+
     /// The recorder's CPU read and the dump's process read (tests: fakes,
     /// the same on every OS).
     pub(crate) fn set_recorder_reads(

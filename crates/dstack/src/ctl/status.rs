@@ -341,6 +341,10 @@ impl Json {
 ///   local client that stated itself within the hour: `name`, `version`).
 ///   A WARN `a dstack device below the network floor` goes with each, once
 ///   an hour.
+/// - `leg_filter` (dstack #609), on a two-leg PC's device once its first
+///   check ran: `filtered` (the OS refused a datagram to a non-Dante port
+///   on the leg: the filter works), `open` (it went out: no working filter;
+///   dcontroller alarms) or `unknown` (the probe's send failed otherwise).
 /// - `app` (dstack #104), only once the app set a hook
 ///   ([`Media::set_app_status`]), its thread's first call returned, and
 ///   while it returns a JSON object: that object, compact (the cached part:
@@ -361,9 +365,18 @@ pub fn status(media: &Media) -> String {
     engine_part(&mut j, media);
     mdns_part(&mut j, media);
     network_part(&mut j, media);
+    leg_filter_part(&mut j, media);
     app_part(&mut j, media);
     j.close('}');
     j.out
+}
+
+/// The leg filter's verdict (dstack #609, see [`status`]): absent while
+/// the device does not check its leg or has not checked it yet.
+fn leg_filter_part(j: &mut Json, media: &Media) {
+    if let Some(v) = media.leg_filter.last() {
+        j.word("leg_filter", v.word());
+    }
 }
 
 /// The network floor's part (dstack #321, see [`status`]).
