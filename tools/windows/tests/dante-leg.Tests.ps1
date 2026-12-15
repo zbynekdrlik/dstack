@@ -226,7 +226,7 @@ Check 'install creates the eleven rules on the Dante adapter and reads them back
     (Last $out) -eq 0 -and $script:Store.Count -eq 11 -and
     @($script:Store | Where-Object { (@($_.InterfaceAlias) -join ',') -ne 'Dante70' -or $_.Action -ne 'Block' }).Count -eq 0
 }
-Check 'a second install replaces the group: still ten rules, check passes' {
+Check 'a second install replaces the group: still eleven rules, check passes' {
     $out = Install-DanteLeg -Interface 'Dante70'
     (Last $out) -eq 0 -and $script:Store.Count -eq 11 -and (Last (Test-DanteLeg -Interface 'Dante70')) -eq 0
 }
