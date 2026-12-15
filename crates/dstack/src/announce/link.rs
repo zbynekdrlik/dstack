@@ -64,11 +64,11 @@ pub use client::Link;
 pub const PORT: u16 = 18699;
 /// The hub's address on the PC.
 pub const HUB: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, PORT);
-/// A link with no frame for this long is withdrawn (the `info::share`
-/// lease's 3 s).
-pub const LEASE: Duration = Duration::from_secs(3);
-/// A link pings this often.
-pub const PING_EVERY: Duration = Duration::from_secs(1);
+/// A link with no frame for this long is withdrawn: the `info::share`
+/// members' lease (3 s).
+pub const LEASE: Duration = Duration::from_nanos(crate::info::share::LEASE_NS);
+/// A link pings this often: as an `info::share` member renews its lease.
+pub const PING_EVERY: Duration = crate::info::share::LEASE_EVERY;
 /// A link whose hub went away connects again this often.
 pub const RECONNECT_EVERY: Duration = Duration::from_secs(1);
 /// How long a device's start waits for the hub's connection.
@@ -83,6 +83,9 @@ pub const READ_WAIT: Duration = Duration::from_millis(250);
 pub const WRITE_WAIT: Duration = Duration::from_secs(1);
 /// The hub serves at most this many links.
 pub const MAX_LINKS: usize = 32;
+/// A link announces at most this many records (iemmixer's device has
+/// about 200).
+pub const MAX_RECORDS: usize = 1024;
 
 /// Where a device's records go: its process's own daemon, or the PC's hub
 /// through its link.

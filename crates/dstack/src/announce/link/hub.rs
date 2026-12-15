@@ -10,8 +10,10 @@
 //!   ([`Mdns::shared`]: one socket an address, bound to it on Windows, with
 //!   its reopen watch; the same daemon a device process ran before);
 //! - registers and withdraws the link's records on it ([`check_record`]: a
-//!   record of the Hello's address only; [`Owners`]: a name another link
-//!   holds is refused, so one app's goodbye never takes another's record);
+//!   record of the Hello's address only, at most [`MAX_RECORDS`] a link;
+//!   [`Owners`]: a name another app's link holds is refused, so one app's
+//!   goodbye never takes another's record, while a newer link of the same
+//!   app takes its names over);
 //! - hands every datagram the daemon's socket hears to a listening link
 //!   ([`ToDevice::Heard`]), so the device's mDNS meter and its neighbours'
 //!   discovery read as before;
@@ -19,7 +21,8 @@
 //!   device's goodbyes confirmed);
 //! - withdraws every record the link holds when it ends ([`ended`]: closed,
 //!   failed, or no frame within [`LEASE`]): a crashed app's records get
-//!   their goodbyes at once (they lingered to the TTL, 120 s, before).
+//!   their goodbyes at once (before, they lingered in the peers' caches to
+//!   their TTL: 120 s for SRV and A, 75 min for PTR and TXT).
 //!
 //! The hub's own end sends no goodbyes when its process is killed (the
 //! records stay in the peers' caches for their TTL while the service
@@ -36,45 +39,71 @@ use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 
-use super::super::mdns::{GOODBYE_WAIT, Heard, Mdns};
+use super::super::mdns::{GOODBYE_WAIT, Heard, Mdns, warn_at};
 use super::super::{AGAIN_TRIES, ServiceRecord, retried};
 use super::wire::{Frames, PROTO, ToDevice, ToHub, read_into, write_frame};
-use super::{LEASE, MAX_LINKS, WRITE_WAIT};
+use super::{LEASE, MAX_LINKS, MAX_RECORDS, WRITE_WAIT};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Which link holds each record name (lower case, as mDNS compares).
+/// Which link holds each record name (lower case, as mDNS compares), and
+/// whose link it is (its app and address, [`Admitted::who`]).
 #[derive(Debug, Default)]
 pub struct Owners {
-    names: HashMap<String, u64>,
+    names: HashMap<String, (u64, String)>,
+}
+
+/// What a claim of a name gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Claim {
+    /// The name was free, or already this link's.
+    Taken,
+    /// A link of the same app and address held it and this one takes it
+    /// over: the old link's end withdraws it no more. A device whose link
+    /// ended registers its records again on a new link at once, maybe
+    /// before the hub's thread of the old one closed it.
+    TakenOver,
+    /// Another app's (or address's) link holds it.
+    Refused,
 }
 
 impl Owners {
-    /// `name` for link `link`: true when it is free or already this
-    /// link's; false when another link holds it.
-    pub fn claim(&mut self, name: &str, link: u64) -> bool {
-        *self.names.entry(name.to_lowercase()).or_insert(link) == link
+    /// `name` for link `link` of `who`.
+    pub fn claim(&mut self, name: &str, link: u64, who: &str) -> Claim {
+        let held = self
+            .names
+            .entry(name.to_lowercase())
+            .or_insert_with(|| (link, who.to_string()));
+        if held.0 == link {
+            return Claim::Taken;
+        }
+        if held.1 != who {
+            return Claim::Refused;
+        }
+        held.0 = link;
+        Claim::TakenOver
     }
 
     /// `name` given up by `link`: true when it was this link's (then it is
     /// free); another link's name is kept.
     pub fn release(&mut self, name: &str, link: u64) -> bool {
         let name = name.to_lowercase();
-        if self.names.get(&name) != Some(&link) {
+        if self.names.get(&name).map(|h| h.0) != Some(link) {
             return false;
         }
         self.names.remove(&name);
         true
     }
 
-    /// Every name `link` held, now free, sorted.
+    /// Every name `link` held, now free, sorted (a name another link took
+    /// over is not among them).
     pub fn release_all(&mut self, link: u64) -> Vec<String> {
         let mut gone: Vec<String> = self
             .names
             .iter()
-            .filter(|(_, l)| **l == link)
+            .filter(|(_, h)| h.0 == link)
             .map(|(n, _)| n.clone())
             .collect();
         gone.sort();
@@ -91,6 +120,13 @@ pub struct Admitted {
     pub ip: Ipv4Addr,
     pub app: String,
     pub version: String,
+}
+
+impl Admitted {
+    /// Whose link it is, for [`Owners`]: its app and address.
+    pub fn who(&self) -> String {
+        format!("{}@{}", self.app, self.ip)
+    }
 }
 
 /// The link's first frame `first` taken, or why not: it must be a Hello of
@@ -156,13 +192,34 @@ pub fn held_locally(ip: Ipv4Addr) -> bool {
     if_addrs::get_if_addrs().is_ok_and(|all| all.iter().any(|i| i.ip() == IpAddr::V4(ip)))
 }
 
+/// Whether a link that holds `held` names may register `name` (lower
+/// case): a name it holds already (a change), or one more while under
+/// [`MAX_RECORDS`].
+pub fn room_for(held: &BTreeSet<String>, name: &str) -> bool {
+    held.contains(name) || held.len() < MAX_RECORDS
+}
+
+/// Asks `done` until it says so or `within` passed (a look every 5 ms):
+/// whether it did.
+pub fn wait_for(mut done: impl FnMut() -> bool, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    loop {
+        if done() {
+            return true;
+        }
+        if deadline.saturating_duration_since(Instant::now()).is_zero() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// The hub's state shared by its links.
 struct State {
     owners: Mutex<Owners>,
     /// Each live link's stream (a clone), so the hub's drop can close it.
     links: Mutex<HashMap<u64, TcpStream>>,
     next: AtomicU64,
-    held: fn(Ipv4Addr) -> bool,
     stop: AtomicBool,
 }
 
@@ -178,17 +235,11 @@ impl Hub {
     /// Serves links on `listener` (127.0.0.1 and [`super::PORT`] in
     /// production), each device address checked by [`held_locally`].
     pub fn start(listener: TcpListener) -> io::Result<Hub> {
-        Hub::start_held(listener, held_locally)
-    }
-
-    /// [`Hub::start`] with the local-address check `held` (tests).
-    pub fn start_held(listener: TcpListener, held: fn(Ipv4Addr) -> bool) -> io::Result<Hub> {
         let addr = listener.local_addr()?;
         let state = Arc::new(State {
             owners: Mutex::default(),
             links: Mutex::default(),
             next: AtomicU64::new(1),
-            held,
             stop: AtomicBool::new(false),
         });
         let theirs = Arc::clone(&state);
@@ -226,16 +277,18 @@ impl Drop for Hub {
             let _closed = s.shutdown(Shutdown::Both);
         }
         // Each link's thread withdraws its records and leaves the list.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !lock(&self.state.links).is_empty() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
+        let state = &self.state;
+        if !wait_for(|| lock(&state.links).is_empty(), Duration::from_secs(5)) {
+            warn!("mDNS hub: a link's thread did not end within 5 s of the stop");
         }
     }
 }
 
 /// The accept loop: a thread per link, at most [`MAX_LINKS`] (past it the
-/// connection is refused with a reason).
+/// connection is refused with a reason). A failed accept (no descriptor
+/// left) is warned about at each power of two and waited 100 ms after.
 fn accept_links(listener: &TcpListener, state: &Arc<State>) {
+    let mut failed = 0u64;
     for stream in listener.incoming() {
         if state.stop.load(Ordering::SeqCst) {
             return;
@@ -243,7 +296,11 @@ fn accept_links(listener: &TcpListener, state: &Arc<State>) {
         let stream = match stream {
             Ok(s) => s,
             Err(e) => {
-                warn!(error = %e, "mDNS hub: a link not accepted");
+                failed += 1;
+                if warn_at(failed) {
+                    warn!(error = %e, failed, "mDNS hub: a link not accepted");
+                }
+                std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
         };
@@ -273,10 +330,19 @@ fn accept_links(listener: &TcpListener, state: &Arc<State>) {
     }
 }
 
-/// Sends `why` as the link's refusal and closes it.
+/// Sends `why` as the link's refusal and closes it: its writing side first,
+/// then what the device sent is read for at most 100 ms (a socket closed
+/// with unread bytes resets, and the device would read the reset instead
+/// of the reason).
 fn refuse(stream: &TcpStream, why: &str) {
     let mut s = stream;
     let _sent = send(&mut s, &ToDevice::Refused { why: why.into() });
+    let _shut = stream.shutdown(Shutdown::Write);
+    let _set = stream.set_read_timeout(Some(Duration::from_millis(100)));
+    let mut sink = Frames::default();
+    while matches!(read_into(&mut s, &mut sink), Ok(n) if n > 0) {
+        sink = Frames::default();
+    }
     let _closed = stream.shutdown(Shutdown::Both);
 }
 
@@ -316,6 +382,8 @@ struct Link<'a> {
     /// The names it registered (lower case).
     owned: BTreeSet<String>,
     forward: Option<Forward>,
+    /// Its frames refused so far (warned at each power of two).
+    refusals: u64,
 }
 
 /// The thread handing the daemon's datagrams to a listening link.
@@ -339,7 +407,7 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
         }
     };
     let mut frames = Frames::default();
-    let device = match next_frame(&mut stream, &mut frames).and_then(|f| admit(&f, state.held)) {
+    let device = match next_frame(&mut stream, &mut frames).and_then(|f| admit(&f, held_locally)) {
         Ok(d) => d,
         Err(why) => {
             warn!(why, "mDNS hub: a link refused");
@@ -375,6 +443,7 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
         writer,
         owned: BTreeSet::new(),
         forward: None,
+        refusals: 0,
     };
     let why = loop {
         match next_frame(&mut stream, &mut frames) {
@@ -386,18 +455,26 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
 }
 
 impl Link<'_> {
+    /// One frame to the device; a failed write ends the link (the frame
+    /// may be cut, so the stream cannot go on), as the listener's does.
     fn reply(&self, msg: &ToDevice) {
-        if let Err(e) = send(&mut *lock(&self.writer), msg) {
-            // The read side ends the link on the same socket's failure.
-            warn!(error = %e, app = self.device.app, "mDNS hub: a reply not sent");
+        let mut w = lock(&self.writer);
+        if let Err(e) = send(&mut *w, msg) {
+            warn!(error = %e, app = self.device.app, "mDNS hub: a reply not sent; the link ends");
+            let _closed = w.shutdown(Shutdown::Both);
         }
     }
 
-    fn refused(&self, why: String) {
-        warn!(
-            app = self.device.app,
-            why, "mDNS hub: a link's frame refused"
-        );
+    fn refused(&mut self, why: String) {
+        self.refusals += 1;
+        if warn_at(self.refusals) {
+            warn!(
+                app = self.device.app,
+                refusals = self.refusals,
+                why,
+                "mDNS hub: a link's frame refused"
+            );
+        }
         self.reply(&ToDevice::Refused { why });
     }
 
@@ -424,8 +501,17 @@ impl Link<'_> {
             Err(e) => return self.refused(format!("a record mdns-sd refuses: {e}")),
         };
         let name = info.get_fullname().to_lowercase();
-        if !lock(&self.state.owners).claim(&name, self.id) {
-            return self.refused("a record another link announces".into());
+        if !room_for(&self.owned, &name) {
+            return self.refused(format!("a link announces at most {MAX_RECORDS} records"));
+        }
+        let claim = lock(&self.state.owners).claim(&name, self.id, &self.device.who());
+        match claim {
+            Claim::Taken => {}
+            Claim::TakenOver => info!(
+                app = self.device.app,
+                "mDNS hub: a record taken over from an older link of the same app"
+            ),
+            Claim::Refused => return self.refused("a record another link announces".into()),
         }
         let daemon = self.mdns.daemon();
         match retried(AGAIN_TRIES, || daemon.register(info.clone())).0 {
@@ -446,7 +532,10 @@ impl Link<'_> {
         if !self.owned.remove(&name) {
             return self.refused("a withdrawal of a record this link does not hold".into());
         }
-        lock(&self.state.owners).release(&name, self.id);
+        // A name a newer link of the app took over is its own now.
+        if !lock(&self.state.owners).release(&name, self.id) {
+            return;
+        }
         let daemon = self.mdns.daemon();
         if let Err(e) = retried(AGAIN_TRIES, || daemon.unregister(&name)).0 {
             self.refused(format!("the daemon refused a withdrawal: {e}"));

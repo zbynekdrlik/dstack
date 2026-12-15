@@ -9,10 +9,10 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::super::client::{Link, welcomed};
+use super::super::client::{Link, Told, ping_due, read_ended, welcomed};
 use super::super::hub::Hub;
 use super::super::wire::{PROTO, ToDevice};
-use super::super::{Records, WELCOME_WAIT};
+use super::super::{PING_EVERY, Records, WELCOME_WAIT};
 use super::hub::{counts, hub, one_daemon, within};
 use crate::announce::mdns::{GOODBYE_WAIT, Heard, Mdns};
 use crate::announce::{Announcer, CHAN_SERVICE, ServiceRecord};
@@ -101,7 +101,10 @@ fn a_device_s_records_go_through_the_link_and_its_goodbye_is_confirmed() {
     a.announce(&[record("link-test-a", LO)]).unwrap();
     b.announce(&[record("link-test-b", LO), record("link-test-c", LO)])
         .unwrap();
+    // The hub's answer ends the wait at once, not the wait's bound.
+    let since = Instant::now();
     link.settle(GOODBYE_WAIT).unwrap();
+    assert!(since.elapsed() < GOODBYE_WAIT / 2, "{:?}", since.elapsed());
     assert_eq!(counts(&mdns).0 - reg, 3);
     assert_eq!(link.records(), 3);
     link.withdraw(&mut a, GOODBYE_WAIT).unwrap();
@@ -199,9 +202,60 @@ fn a_link_registers_its_records_again_once_its_hub_is_back() {
     link.settle(GOODBYE_WAIT).unwrap();
     assert_eq!(counts(&mdns).0 - reg, 2, "both registered again");
     assert_eq!(second.links(), 1);
+    // And once more: each return counted.
+    drop(second);
+    assert!(within(Duration::from_secs(2), || !link.up()));
+    let third = Hub::start(TcpListener::bind(addr).unwrap()).unwrap();
+    assert!(within(Duration::from_secs(5), || link.up()));
+    assert_eq!(link.reconnects(), 2);
     let (_, unreg) = counts(&mdns);
     link.withdraw(&mut a, GOODBYE_WAIT).unwrap();
     assert_eq!(counts(&mdns).1 - unreg, 2);
     drop(link);
-    drop(second);
+    drop(third);
+}
+
+/// A device stopped while its hub is gone: nothing of it is on a hub, so
+/// its goodbye is no error (a warning says why none was sent).
+#[test]
+fn a_goodbye_while_the_hub_is_gone_is_no_error() {
+    let _one = one_daemon();
+    let first = hub();
+    let link = Link::shared(LO, first.addr(), "link-test").unwrap();
+    let mut a = Announcer::new(Records::Hub(Arc::clone(&link)));
+    a.announce(&[record("link-test-gone", LO)]).unwrap();
+    link.settle(GOODBYE_WAIT).unwrap();
+    drop(first);
+    assert!(within(Duration::from_secs(2), || !link.up()));
+    assert_eq!(link.withdraw(&mut a, GOODBYE_WAIT), Ok(()));
+    assert_eq!(link.records(), 0, "forgotten for the hub's return");
+}
+
+#[test]
+fn a_read_goes_on_with_bytes_or_an_empty_wait_and_ends_otherwise() {
+    use std::io::{Error, ErrorKind};
+    assert_eq!(read_ended(&Ok(5)), None);
+    assert_eq!(read_ended(&Err(Error::from(ErrorKind::WouldBlock))), None);
+    assert_eq!(read_ended(&Err(Error::from(ErrorKind::TimedOut))), None);
+    assert_eq!(read_ended(&Ok(0)).as_deref(), Some("the hub closed it"));
+    let reset = read_ended(&Err(Error::from(ErrorKind::ConnectionReset)));
+    assert!(reset.is_some_and(|w| !w.is_empty()));
+}
+
+#[test]
+fn a_ping_is_due_a_second_after_the_last() {
+    assert!(!ping_due(PING_EVERY - Duration::from_millis(1)));
+    assert!(ping_due(PING_EVERY));
+    assert!(ping_due(PING_EVERY * 2));
+}
+
+#[test]
+fn a_reconnect_s_failure_is_told_once_until_it_changes_or_the_link_is_back() {
+    let mut t = Told::default();
+    assert!(t.new_reason("no hub"));
+    assert!(!t.new_reason("no hub"));
+    assert!(t.new_reason("protocol 2"));
+    assert!(!t.new_reason("protocol 2"));
+    t.clear();
+    assert!(t.new_reason("protocol 2"));
 }

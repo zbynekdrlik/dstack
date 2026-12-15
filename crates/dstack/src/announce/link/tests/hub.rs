@@ -21,22 +21,81 @@ const LO: Ipv4Addr = Ipv4Addr::LOCALHOST;
 #[test]
 fn a_name_is_its_link_s_until_that_link_gives_it_up() {
     let mut o = Owners::default();
-    assert!(o.claim("A._x", 1));
-    assert!(
-        o.claim("a._X", 1),
+    assert_eq!(o.claim("A._x", 1, "obs"), Claim::Taken);
+    assert_eq!(
+        o.claim("a._X", 1, "obs"),
+        Claim::Taken,
         "its own again (names compare without case)"
     );
-    assert!(!o.claim("a._x", 2), "another link's");
+    assert_eq!(o.claim("a._x", 2, "sp"), Claim::Refused, "another app's");
     assert!(!o.release("a._x", 2), "not link 2's");
-    assert!(o.claim("b", 1));
-    assert!(o.claim("c", 2));
+    assert_eq!(o.claim("b", 1, "obs"), Claim::Taken);
+    assert_eq!(o.claim("c", 2, "sp"), Claim::Taken);
     assert_eq!(o.release_all(1), ["a._x", "b"]);
-    assert!(o.claim("a._x", 2), "free once given up");
+    assert_eq!(o.claim("a._x", 2, "sp"), Claim::Taken, "free once given up");
     assert!(o.release("A._X", 2));
     assert!(!o.release("a._x", 2), "already free");
-    assert!(o.claim("a._x", 3));
+    assert_eq!(o.claim("a._x", 3, "sp"), Claim::Taken);
     assert_eq!(o.release_all(2), ["c"]);
     assert_eq!(o.release_all(2), Vec::<String>::new());
+}
+
+#[test]
+fn a_newer_link_of_the_same_app_takes_its_names_over() {
+    let mut o = Owners::default();
+    assert_eq!(o.claim("a", 1, "obs@127.0.0.1"), Claim::Taken);
+    assert_eq!(o.claim("b", 1, "obs@127.0.0.1"), Claim::Taken);
+    assert_eq!(o.claim("a", 2, "obs@127.0.0.1"), Claim::TakenOver);
+    assert_eq!(
+        o.claim("a", 2, "obs@127.0.0.1"),
+        Claim::Taken,
+        "its own now"
+    );
+    assert_eq!(
+        o.claim("a", 3, "obs@127.0.0.2"),
+        Claim::Refused,
+        "another address"
+    );
+    assert!(!o.release("a", 1), "the old link's no more");
+    assert_eq!(o.release_all(1), ["b"], "the old link's end takes only b");
+    assert_eq!(o.release_all(2), ["a"]);
+}
+
+#[test]
+fn a_link_s_owner_key_is_its_app_and_address() {
+    let a = Admitted {
+        ip: LO,
+        app: "obs64".into(),
+        version: "x".into(),
+    };
+    assert_eq!(a.who(), "obs64@127.0.0.1");
+}
+
+#[test]
+fn a_link_has_room_for_a_new_name_under_its_most_and_always_for_its_own() {
+    let mut held: std::collections::BTreeSet<String> = (0..super::super::MAX_RECORDS - 1)
+        .map(|n| n.to_string())
+        .collect();
+    assert!(room_for(&held, "new"));
+    held.insert("last".into());
+    assert!(!room_for(&held, "new"), "at the most");
+    assert!(room_for(&held, "last"), "a change of its own");
+}
+
+#[test]
+fn a_wait_ends_when_done_or_at_its_bound() {
+    let mut asked = 0;
+    assert!(wait_for(
+        || {
+            asked += 1;
+            asked == 3
+        },
+        Duration::from_secs(5)
+    ));
+    assert_eq!(asked, 3, "asked until done");
+    let since = Instant::now();
+    assert!(!wait_for(|| false, Duration::from_millis(50)));
+    assert!(since.elapsed() >= Duration::from_millis(50));
 }
 
 fn hello(proto: u16, ip: Ipv4Addr) -> ToHub {
@@ -194,10 +253,20 @@ impl Raw {
         }
     }
 
-    /// Hello, welcomed.
+    /// Hello (the app `obs`), welcomed.
     pub(super) fn linked(hub: SocketAddr) -> Raw {
+        Raw::linked_as(hub, "obs")
+    }
+
+    /// Hello of `app`, welcomed.
+    pub(super) fn linked_as(hub: SocketAddr, app: &str) -> Raw {
         let mut r = Raw::to(hub);
-        r.send(&hello(PROTO, LO));
+        r.send(&ToHub::Hello {
+            proto: PROTO,
+            version: "0.6.297".into(),
+            app: app.into(),
+            ip: LO,
+        });
         assert!(matches!(
             r.answer(),
             Some(ToDevice::Welcome { proto: PROTO, .. })
@@ -310,8 +379,8 @@ fn a_name_another_link_holds_is_refused_and_its_record_kept() {
     let _one = one_daemon();
     let mdns = Mdns::shared(LO).unwrap();
     let hub = hub();
-    let mut a = Raw::linked(hub.addr());
-    let mut b = Raw::linked(hub.addr());
+    let mut a = Raw::linked_as(hub.addr(), "obs");
+    let mut b = Raw::linked_as(hub.addr(), "songplayer");
     a.send(&ToHub::Register(record("hub-test-twice", LO)));
     a.sync(1);
     let (reg, unreg) = counts(&mdns);
@@ -326,6 +395,40 @@ fn a_name_another_link_holds_is_refused_and_its_record_kept() {
     assert_eq!(counts(&mdns).1, unreg, "B's end takes none of A's");
     a.close();
     assert!(within(Duration::from_secs(2), || counts(&mdns).1 - unreg == 1));
+}
+
+/// #612's review: a device whose link ended registers its records again on
+/// a new link at once, maybe before the hub's thread closed the old one.
+/// The new link of the same app takes them over; the old one's end and its
+/// own withdrawal take nothing of them.
+#[test]
+fn a_newer_link_of_the_same_app_takes_over_and_the_old_one_s_end_keeps_its_records() {
+    let _one = one_daemon();
+    let mdns = Mdns::shared(LO).unwrap();
+    let hub = hub();
+    let mut old = Raw::linked(hub.addr());
+    old.send(&ToHub::Register(record("hub-test-over-a", LO)));
+    old.send(&ToHub::Register(record("hub-test-over-b", LO)));
+    old.sync(1);
+    let mut new = Raw::linked(hub.addr());
+    new.send(&ToHub::Register(record("hub-test-over-a", LO)));
+    assert_eq!(new.sync(1), [], "taken over, not refused");
+    let (_, unreg) = counts(&mdns);
+    old.send(&ToHub::Unregister {
+        fullname: "TX 1@hub-test-over-a._netaudio-chan._udp.local.".into(),
+    });
+    assert_eq!(old.sync(2), []);
+    assert_eq!(
+        counts(&mdns).1,
+        unreg,
+        "the old link's withdrawal takes none"
+    );
+    old.close();
+    // The old link's end withdraws b only.
+    assert!(within(Duration::from_secs(2), || counts(&mdns).1 - unreg == 1));
+    assert!(within(Duration::from_secs(2), || hub.links() == 1));
+    new.close();
+    assert!(within(Duration::from_secs(2), || counts(&mdns).1 - unreg == 2));
 }
 
 #[test]
@@ -389,8 +492,12 @@ fn a_hello_of_another_protocol_or_address_and_a_frame_not_read_end_the_link() {
 fn the_hub_refuses_a_link_past_its_most() {
     let _one = one_daemon();
     let hub = hub();
-    let held: Vec<Raw> = (0..MAX_LINKS).map(|_| Raw::to(hub.addr())).collect();
-    assert!(within(Duration::from_secs(2), || hub.links() == MAX_LINKS));
+    // Linked and pinging, so none ends on its lease before the last comes.
+    let mut held: Vec<Raw> = (0..MAX_LINKS).map(|_| Raw::linked(hub.addr())).collect();
+    for r in &mut held {
+        r.send(&ToHub::Ping);
+    }
+    assert_eq!(hub.links(), MAX_LINKS);
     let mut over = Raw::to(hub.addr());
     match over.next() {
         Some(ToDevice::Refused { why }) => assert!(why.contains("at most 32"), "{why}"),

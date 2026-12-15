@@ -56,8 +56,9 @@ struct Inner {
 }
 
 impl Inner {
-    /// `msg` to the hub when connected; a failed write drops the writer
-    /// (the read side sees the same end and reconnects).
+    /// `msg` to the hub when connected; a failed write closes the link (a
+    /// frame may be cut, so the stream cannot go on): the read side sees
+    /// the end at once and connects again.
     fn send(&mut self, msg: &ToHub) -> bool {
         let Some(w) = self.writer.as_mut() else {
             return false;
@@ -67,9 +68,56 @@ impl Inner {
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
             .and_then(|f| write_frame(w, &f));
         if sent.is_err() {
+            let _closed = w.shutdown(Shutdown::Both);
             self.writer = None;
         }
         sent.is_ok()
+    }
+}
+
+/// What a read of the hub's stream means for the link: `None` it goes on
+/// (bytes came, or the read's wait ended with nothing), `Some(why)` it
+/// ended (the hub closed it, or the read failed).
+pub fn read_ended(read: &io::Result<usize>) -> Option<String> {
+    match read {
+        Ok(0) => Some("the hub closed it".into()),
+        Ok(_) => None,
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) =>
+        {
+            None
+        }
+        Err(e) => Some(e.to_string()),
+    }
+}
+
+/// Whether a ping is due `since` the last.
+pub fn ping_due(since: Duration) -> bool {
+    since >= PING_EVERY
+}
+
+/// The last reason a reconnect failed, so each new one is told once.
+#[derive(Debug, Default)]
+pub struct Told {
+    last: Option<String>,
+}
+
+impl Told {
+    /// Whether `why` is new (another than the last told): then it is told.
+    pub fn new_reason(&mut self, why: &str) -> bool {
+        if self.last.as_deref() == Some(why) {
+            return false;
+        }
+        self.last = Some(why.to_string());
+        true
+    }
+
+    /// The link is back: the next failure is told again.
+    pub fn clear(&mut self) {
+        self.last = None;
     }
 }
 
@@ -391,7 +439,9 @@ impl Link {
 
     /// A device's goodbye: the records `announcer` registered withdrawn
     /// (every other device's on the link kept), waited for until the hub
-    /// sent them, at most `wait`.
+    /// sent them, at most `wait`. While the link is down there is nothing
+    /// to withdraw (no hub holds the device's records; the link forgets
+    /// them for its return): a warning, not an error.
     pub fn withdraw<R: Registry>(
         &self,
         announcer: &mut Announcer<R>,
@@ -400,6 +450,13 @@ impl Link {
         announcer
             .announce(&[])
             .map_err(|e| format!("the mDNS withdrawal: {e}"))?;
+        if !self.up() {
+            warn!(
+                "no mDNS goodbyes: the PC's mDNS service (dmdns) is not linked, so it holds \
+                 none of this device's records"
+            );
+            return Ok(());
+        }
         self.settle(wait)
             .map_err(|e| format!("the mDNS goodbyes were not confirmed: {e}"))
     }
@@ -433,6 +490,7 @@ fn run(
     hello: &ToHub,
 ) {
     let mut pinged = Instant::now();
+    let mut told = Told::default();
     loop {
         if stopping(stopped) {
             return;
@@ -442,22 +500,36 @@ fn run(
                 Err(RecvTimeoutError::Timeout) => {}
                 _ => return,
             }
-            if let Ok((stream, frames)) = handshake(to, hello) {
-                let Ok(writer) = stream.try_clone() else {
-                    continue;
-                };
-                let n = shared.restore(writer);
-                shared.reconnects.fetch_add(1, Ordering::Relaxed);
-                info!(
-                    records = n,
-                    "the mDNS hub's link is back: the records registered again"
-                );
-                conn = Some((stream, frames));
-                pinged = Instant::now();
+            let linked = handshake(to, hello).and_then(|(stream, frames)| {
+                let writer = stream
+                    .try_clone()
+                    .map_err(|e| format!("the mDNS hub link's socket: {e}"))?;
+                Ok((stream, frames, writer))
+            });
+            match linked {
+                Err(why) => {
+                    if told.new_reason(&why) {
+                        warn!(
+                            why,
+                            "the mDNS hub's link is not back yet (trying every second)"
+                        );
+                    }
+                }
+                Ok((stream, frames, writer)) => {
+                    told.clear();
+                    let n = shared.restore(writer);
+                    shared.reconnects.fetch_add(1, Ordering::Relaxed);
+                    info!(
+                        records = n,
+                        "the mDNS hub's link is back: the records registered again"
+                    );
+                    conn = Some((stream, frames));
+                    pinged = Instant::now();
+                }
             }
             continue;
         };
-        if pinged.elapsed() >= PING_EVERY {
+        if ping_due(pinged.elapsed()) {
             lock(&shared.inner).send(&ToHub::Ping);
             pinged = Instant::now();
         }
@@ -471,19 +543,7 @@ fn run(
                 Err(e) => break Some(format!("a frame not read: {e}")),
             }
         };
-        let why = why.or_else(|| match read_into(stream, frames) {
-            Ok(0) => Some("the hub closed it".to_string()),
-            Ok(_) => None,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                None
-            }
-            Err(e) => Some(e.to_string()),
-        });
+        let why = why.or_else(|| read_ended(&read_into(stream, frames)));
         if let Some(why) = why {
             shared.lost();
             let _closed = stream.shutdown(Shutdown::Both);
