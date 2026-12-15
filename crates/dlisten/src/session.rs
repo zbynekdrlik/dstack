@@ -118,6 +118,10 @@ pub struct Session {
     /// A stream reported an error ([`audio::open`]): opened again at the
     /// next refresh.
     failed: Arc<AtomicBool>,
+    /// The contract API's own look (dstack #602): the underruns and the
+    /// samples written at its last reading (dtray's hook keeps its own).
+    api_seen: u64,
+    api_written: Vec<u64>,
 }
 
 /// The outputs' names, the one playing and the `--output` text waited for,
@@ -136,6 +140,23 @@ pub enum Event {
     Stop,
     /// dtray's Output menu: play on output `n`.
     Output(usize),
+    /// The contract API (dstack #602): switch on (`true`) or off, asked
+    /// by `caller`; the outcome goes back on `reply`. Applied only when
+    /// `ticket` is taken up (the API gave up otherwise).
+    State {
+        on: bool,
+        caller: String,
+        ticket: dlisten::contract::Ticket,
+        reply: Sender<Result<(), String>>,
+    },
+    /// The contract API: play on the output named `output` (a config's),
+    /// found in the live list.
+    Config {
+        output: String,
+        caller: String,
+        ticket: dlisten::contract::Ticket,
+        reply: Sender<Result<(), String>>,
+    },
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -231,6 +252,8 @@ impl Session {
             waiting: false,
             missing: None,
             failed: Arc::default(),
+            api_seen: 0,
+            api_written: Vec::new(),
         };
         match current {
             Some(index) => {
@@ -400,7 +423,10 @@ impl Session {
             tracing::info!(output = %name, "dlisten: dtray's choice: this run now waits for this output only");
             self.want = Want::Named(name.clone());
         }
-        let s = Settings { output: Some(name) };
+        let s = Settings {
+            output: Some(name),
+            ..Settings::default()
+        };
         settings::save(&self.settings_file, &s)
     }
 
@@ -446,6 +472,46 @@ impl Session {
                 .map_err(|_| "dlisten is stopping".to_string())?;
             Ok(String::new())
         });
+    }
+
+    /// dtray's app status (the same JSON its hook gives) read for the
+    /// contract API (dstack #602), with the API's own look at the
+    /// underruns and the samples written.
+    pub fn app_json(&mut self) -> String {
+        let s = Snapshot::read(&self.fifo, &self.stats, self.rate);
+        let before = std::mem::replace(&mut self.api_seen, s.underruns);
+        let channels = self.link.media().rx_channels();
+        let flowing = status::flowing(&self.api_written, &channels);
+        self.api_written = status::written(&channels);
+        let shown = lock(&self.shown);
+        status::app_status(&AppView {
+            snap: &s,
+            underruns_before: before,
+            flowing,
+            outputs: &shown.names,
+            current: shown.current,
+            waiting_for: shown.waiting_for.as_deref(),
+            pinned: shown.pinned.as_deref(),
+        })
+    }
+
+    /// The contract API's choice: plays on the output named exactly `name`
+    /// in the live list, as dtray's choice does.
+    pub fn choose_output_named(&mut self, name: &str) -> Result<(), String> {
+        let index = dlisten::contract::output_index(name, &self.output_names())?;
+        self.choose_output(index)
+    }
+
+    /// The outputs' names, in the order an index counts them.
+    pub fn output_names(&self) -> Vec<String> {
+        self.outputs.iter().map(|o| o.name.clone()).collect()
+    }
+
+    /// The output playing (`None` while a named run waits for its output).
+    pub fn output_name(&self) -> Option<String> {
+        self.current
+            .and_then(|i| self.outputs.get(i))
+            .map(|o| o.name.clone())
     }
 
     /// Reads the output devices again (one plugged in or out, a format

@@ -12,7 +12,7 @@ fn args(text: &str) -> Vec<String> {
 
 fn run(text: &str) -> Options {
     match parse(&args(text)) {
-        Ok(Command::Run(o)) => o,
+        Ok(Command::Run(o)) => *o,
         other => panic!("{text:?}: {other:?}"),
     }
 }
@@ -41,7 +41,24 @@ fn no_arguments_run_at_the_defaults() {
             process_id: None,
             state: None,
             mono: false,
+            api: None,
+            api_token_file: None,
+            machine: None,
         }
+    );
+}
+
+#[test]
+fn the_contract_s_api_address_and_machine_name_are_read() {
+    let o = run("--api 0.0.0.0:8711 --machine mbc-snv --api-token-file /etc/x/token");
+    assert_eq!(o.api, Some("0.0.0.0:8711".parse().unwrap()));
+    assert_eq!(o.api_token_file, Some(PathBuf::from("/etc/x/token")));
+    assert_eq!(o.machine.as_deref(), Some("mbc-snv"));
+    assert_eq!(error("--api 8711"), "--api is <ip:port>, not \"8711\"");
+    assert_eq!(error("--api"), "--api needs a value");
+    assert_eq!(
+        parse(&["--machine".to_string(), "  ".to_string()]).unwrap_err(),
+        "--machine needs a name"
     );
 }
 

@@ -46,6 +46,7 @@
 
 pub mod autostart;
 pub mod cli;
+pub mod contract;
 pub mod follow;
 pub mod status;
 pub mod trouble;

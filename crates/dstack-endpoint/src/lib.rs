@@ -34,6 +34,7 @@
 
 pub mod alert;
 pub mod cli;
+pub mod contract;
 pub mod endpoints;
 pub mod host;
 /// The run's log file, now dlink's (`dlink::logfile`, so dtray's tray

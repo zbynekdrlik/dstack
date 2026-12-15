@@ -77,6 +77,10 @@ exclude_globs = [
   "crates/dlisten/src/session.rs",
   "crates/dlisten/src/os_linux.rs",
   "crates/dlisten/src/win.rs",
+  # The contract API's glue (dstack #602): the server's thread to the main
+  # loop's events; what it says is dlisten::contract's (tested) and the
+  # server is dstack_endpoint::contract's (tested).
+  "crates/dlisten/src/api.rs",
   # The shared endpoint glue (dstack #164): cpal's device list, the PC's
   # name and routed address, the log, Ctrl+C, the Windows console and box;
   # run by dlisten's and dsend's binaries, by hand.
@@ -140,6 +144,10 @@ exclude_globs = [
 # process-wide profile's wrappers (its logic is `clock::ProfileCell`,
 # tested); setting the profile in a test would change every other test.
 exclude_re = [
+  # The settings file's folder sync after the rename (dstack #602): an
+  # fsync has no effect a test can see (only a power cut shows it), and
+  # its non-Unix twin of the same name is `Ok(())` already.
+  "settings.rs.*sync_dir",
   # dlink::Kept's Device impl for Link is glue over Link::ended/stop
   # (dstack #537); its wiring is crates/dlink/tests/kept.rs (a whole
   # device on loopback, not run per mutant). The keeper's decisions are
