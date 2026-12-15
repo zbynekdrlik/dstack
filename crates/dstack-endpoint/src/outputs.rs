@@ -573,16 +573,24 @@ mod tests {
         );
         // A pin names a repeated name's output by its id, a unique one by
         // its name; either matches back to it.
-        assert_eq!(pin_of(&list, 4), "alsa:plughw:CARD=PCH,DEV=7");
-        assert_eq!(pin_of(&list, 5), "USB Audio and HID, USB Audio");
+        assert_eq!(
+            pin_of(&list, 4).as_deref(),
+            Some("alsa:plughw:CARD=PCH,DEV=7")
+        );
+        assert_eq!(
+            pin_of(&list, 5).as_deref(),
+            Some("USB Audio and HID, USB Audio")
+        );
         for i in 0..list.len() {
-            assert_eq!(matching(&list, &pin_of(&list, i)), Some(i), "{i}");
+            let pin = pin_of(&list, i).unwrap();
+            assert_eq!(matching(&list, &pin), Some(i), "{i}");
         }
-        // A repeated name with no id read: the name alone.
+        // A repeated name with no id read: the label is the name alone, and
+        // there is no pin (the name would match another output first).
         let mut blind = list.clone();
         blind[3].id = None;
         assert_eq!(labels(&blind)[3], "HDA Intel PCH, HDMI 1");
-        assert_eq!(pin_of(&blind, 3), "HDA Intel PCH, HDMI 1");
+        assert_eq!(pin_of(&blind, 3), None);
         // A saved choice is a label: found again by it.
         assert_eq!(
             choose(
@@ -592,6 +600,50 @@ mod tests {
                 Fallback::Default
             ),
             Ok((4, None))
+        );
+    }
+
+    /// A saved choice survives a list that changed shape: an older run's
+    /// plain name (saved before labels) and a label whose name no longer
+    /// repeats are still found, before any fallback (#539 review).
+    #[test]
+    fn a_saved_choice_is_found_by_label_then_id_then_name() {
+        let list = alsa();
+        // An older run saved the plain name: its first output, as before.
+        assert_eq!(
+            choose(
+                &list,
+                None,
+                Some("HDA Intel PCH, HDMI 1"),
+                Fallback::Default
+            ),
+            Ok((2, None))
+        );
+        // Saved as a label, the list now holds one PCM of that name: by
+        // the id in the label.
+        let one = vec![list[0].clone(), list[4].clone()];
+        assert_eq!(labels(&one)[1], "HDA Intel PCH, HDMI 1");
+        assert_eq!(
+            choose(
+                &one,
+                None,
+                Some("HDA Intel PCH, HDMI 1 [alsa:plughw:CARD=PCH,DEV=7]"),
+                Fallback::Default
+            ),
+            Ok((1, None))
+        );
+        // A label whose output is gone: the fallback with its note.
+        let gone = vec![list[0].clone(), list[2].clone()];
+        assert!(
+            choose(
+                &gone,
+                None,
+                Some("HDA Intel PCH, HDMI 1 [alsa:plughw:CARD=PCH,DEV=7]"),
+                Fallback::Default
+            )
+            .unwrap()
+            .1
+            .is_some()
         );
     }
 
