@@ -79,9 +79,11 @@ fn a_stopped_link_frees_its_ports_whatever_its_hooks_hold() {
     }
 }
 
-/// A status call in flight at the stop (a hook that takes 400 ms; the
-/// stop starts once the second call has begun): the stop waits for it, and
-/// the next start on the same ports works.
+/// A status call in flight at the stop: the hook takes 1.5 s (longer than
+/// the device's stop, shorter than `AppHook::clear`'s 2 s wait), and the
+/// stop starts once the second call has begun, so the call is still
+/// running when the hooks are cleared. Without the wait the call's copy
+/// would still hold the media, and the next start, at once, would fail.
 #[test]
 fn a_stop_during_a_status_call_still_frees_the_ports() {
     let dir = tempfile::tempdir().unwrap();
@@ -94,7 +96,7 @@ fn a_stop_during_a_status_call_still_frees_the_ports() {
         link.set_app_status(move || {
             let _ = media.rx_channels();
             let _ = entered_tx.lock().unwrap().send(());
-            std::thread::sleep(Duration::from_millis(400));
+            std::thread::sleep(Duration::from_millis(1500));
             "{}".to_string()
         });
         for call in 0..2 {
