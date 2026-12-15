@@ -692,6 +692,26 @@ mod tests {
         );
     }
 
+    /// The last review of #605: ids that differ only in case are two
+    /// outputs; an exact id wins over a case-insensitive one, so each
+    /// pins.
+    #[test]
+    fn ids_that_differ_in_case_each_pin() {
+        let o = |id: &str| Output {
+            name: "HDA".into(),
+            id: Some(id.into()),
+            default: false,
+            config: "48000 Hz, 2 ch, f32".into(),
+        };
+        let list = vec![o("alsa:HW:1"), o("alsa:hw:1")];
+        for i in 0..list.len() {
+            let pin = pin_of(&list, i).unwrap();
+            assert_eq!(matching(&list, &pin), Some(i), "{pin}");
+        }
+        // Any case still finds an id when no exact one is there.
+        assert_eq!(matching(&list[1..], "ALSA:HW:1"), Some(0));
+    }
+
     /// A saved choice survives a list that changed shape: an older run's
     /// plain name (saved before labels) and a label whose name no longer
     /// repeats are still found, before any fallback (#539 review).
