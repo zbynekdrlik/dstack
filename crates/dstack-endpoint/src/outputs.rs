@@ -14,8 +14,25 @@ pub struct Output {
     pub id: Option<String>,
     /// The system's default output.
     pub default: bool,
-    /// Its default config (rate, channels, format), as the line shows it.
+    /// Its default config (rate, channels, format), as the line shows it;
+    /// [`unknown_config`]'s text when it cannot be read.
     pub config: String,
+}
+
+/// How [`Output::config`] starts when the config cannot be read.
+const UNKNOWN_CONFIG: &str = "no default config: ";
+
+/// [`Output::config`]'s text for a config that cannot be read (`error`).
+pub fn unknown_config(error: &str) -> String {
+    format!("{UNKNOWN_CONFIG}{error}")
+}
+
+impl Output {
+    /// Whether its config was read. An ALSA PCM held by a stream (dlisten's
+    /// own) lists busy, its config unread (#539): that is no other format.
+    pub fn config_known(&self) -> bool {
+        !self.config.starts_with(UNKNOWN_CONFIG)
+    }
 }
 
 /// The error for a PC with no output device (a CI runner, a server).
@@ -32,7 +49,12 @@ pub fn list_text(outputs: &[Output]) -> Result<String, String> {
         .iter()
         .map(|o| {
             let mark = if o.default { '*' } else { ' ' };
-            format!("{mark} {} ({})", o.name, o.config)
+            // The id tells apart outputs of one name: ALSA lists each PCM
+            // of a card under the card's description (#539).
+            match &o.id {
+                Some(id) => format!("{mark} {} ({}) id={id}", o.name, o.config),
+                None => format!("{mark} {} ({})", o.name, o.config),
+            }
         })
         .collect::<Vec<_>>()
         .join("\n"))
@@ -46,20 +68,122 @@ pub fn is_default(id: Option<&str>, default: Option<&str>) -> bool {
     matches!((id, default), (Some(a), Some(b)) if a == b)
 }
 
-/// The output to play on: the first whose name holds `wanted` (any case),
-/// else (no `wanted`) the default one. An error names what is missing.
+/// The output a text names (`--output`), any case: the first whose id is
+/// the text (with or without its host part: `hw:CARD=PCH,DEV=7` is
+/// `alsa:hw:CARD=PCH,DEV=7`), else whose name is the text, else whose name
+/// holds it, else whose id holds it (`plughw:CARD=HID` names the card's
+/// `plughw:CARD=HID,DEV=0`). ALSA lists every PCM of a card under one
+/// name; only the id tells them apart (#539).
+pub fn matching(outputs: &[Output], text: &str) -> Option<usize> {
+    // An id is the text (or its part after the host): exactly first (ids
+    // that differ only in case are two outputs), then in any case.
+    let id_is = |id: &str, text: &str| {
+        id == text || id.split_once(':').is_some_and(|(_, device)| device == text)
+    };
+    let exact = outputs
+        .iter()
+        .position(|o| o.id.as_deref().is_some_and(|id| id_is(id, text)));
+    let text = text.to_lowercase();
+    let id_of = |o: &Output| o.id.as_deref().map(str::to_lowercase);
+    exact
+        .or_else(|| {
+            outputs
+                .iter()
+                .position(|o| id_of(o).is_some_and(|id| id_is(&id, &text)))
+        })
+        .or_else(|| outputs.iter().position(|o| o.name.to_lowercase() == text))
+        .or_else(|| {
+            outputs
+                .iter()
+                .position(|o| o.name.to_lowercase().contains(&text))
+        })
+        .or_else(|| {
+            outputs
+                .iter()
+                .position(|o| id_of(o).is_some_and(|id| id.contains(&text)))
+        })
+}
+
+/// Whether another output in `outputs` carries output `index`'s name, in
+/// any case (as [`matching`] compares names).
+fn repeated(outputs: &[Output], index: usize) -> bool {
+    let name = outputs[index].name.to_lowercase();
+    outputs
+        .iter()
+        .enumerate()
+        .any(|(i, o)| i != index && o.name.to_lowercase() == name)
+}
+
+/// Each output's label, the name a list shows and a choice is saved and
+/// asked by (dtray's menu, the contract API): its name, or its name and
+/// `[id]` when another output carries the same name (ALSA lists every PCM
+/// of a card under one name, #539; Windows endpoints keep their names).
+pub fn labels(outputs: &[Output]) -> Vec<String> {
+    (0..outputs.len())
+        .map(|i| match &outputs[i].id {
+            Some(id) if repeated(outputs, i) => format!("{} [{id}]", outputs[i].name),
+            _ => outputs[i].name.clone(),
+        })
+        .collect()
+}
+
+/// The text a run pins output `index` by (dtray's choice in a named run):
+/// its name when [`matching`] takes that name back to it, else its id when
+/// that does (a repeated name, or a name another output's id equals); else
+/// `None` (a repeated name with no id, or a name no text takes back to
+/// this output): a pin always matches its own output, and a choice with no
+/// pin is refused rather than pinned to another.
+pub fn pin_of(outputs: &[Output], index: usize) -> Option<String> {
+    let back = |text: &String| matching(outputs, text) == Some(index);
+    let name = (!repeated(outputs, index)).then(|| outputs[index].name.clone());
+    name.filter(back)
+        .or_else(|| outputs[index].id.clone().filter(back))
+}
+
+/// The output a saved choice names: its label ([`labels`]), else the
+/// whole label `<name> [<id>]` of an output whose name no longer repeats,
+/// else its name in any case (saved before labels); each only when it
+/// names one output alone.
+fn saved_position(outputs: &[Output], saved: &str) -> Option<usize> {
+    let labels = labels(outputs);
+    let by_label = |i: &usize| labels[*i] == saved;
+    // The whole label of an output whose name no longer repeats (never a
+    // tail of the saved text: an id may end another id).
+    let by_id = |i: &usize| {
+        outputs[*i]
+            .id
+            .as_deref()
+            .is_some_and(|id| saved == format!("{} [{id}]", outputs[*i].name))
+    };
+    let by_name = |i: &usize| outputs[*i].name.to_lowercase() == saved.to_lowercase();
+    only(outputs.len(), by_label)
+        .or_else(|| only(outputs.len(), by_id))
+        .or_else(|| only(outputs.len(), by_name))
+}
+
+/// The one index below `n` that `hit` holds for; `None` for none or
+/// several. A saved text must name one output alone: two outputs of one
+/// name with no id share a label, and a plain name that now repeats
+/// names neither.
+fn only(n: usize, hit: impl Fn(&usize) -> bool) -> Option<usize> {
+    let mut hits = (0..n).filter(hit);
+    let first = hits.next()?;
+    hits.next().is_none().then_some(first)
+}
+
+/// The output to play on: the one `wanted` names ([`matching`]), else (no
+/// `wanted`) the default one. An error names what is missing.
 pub fn pick(outputs: &[Output], wanted: Option<&str>) -> Result<usize, String> {
     if outputs.is_empty() {
         return Err(NONE.to_string());
     }
     match wanted {
-        Some(w) => {
-            let w = w.to_lowercase();
-            outputs
-                .iter()
-                .position(|o| o.name.to_lowercase().contains(&w))
-                .ok_or_else(|| format!("no output's name holds {w:?} (see --list-outputs)"))
-        }
+        Some(w) => matching(outputs, w).ok_or_else(|| {
+            format!(
+                "no output's name holds {:?} (see --list-outputs)",
+                w.to_lowercase()
+            )
+        }),
         None => outputs
             .iter()
             .position(|o| o.default)
@@ -132,7 +256,8 @@ fn fall_back(outputs: &[Output], fallback: Fallback) -> Result<(usize, Took), St
 }
 
 /// The output to play on at the start: `--output` (`wanted`) first, then
-/// the one the tray's menu saved (`saved`, by its exact name), then the
+/// the one the tray's menu saved (`saved`: its label, the id in it, or its
+/// exact name), then the
 /// binary's [`Fallback`]. A saved output that is gone falls back to the
 /// same, and a fallback with no default output marked takes the first
 /// listed; both with the note to log (WARN) as the second value.
@@ -156,7 +281,7 @@ pub fn choose(
             (i, note)
         });
     };
-    match outputs.iter().position(|o| o.name == name) {
+    match saved_position(outputs, name) {
         Some(i) => Ok((i, None)),
         None => fall_back(outputs, fallback).map(|(i, took)| {
             let note = format!(
@@ -207,7 +332,7 @@ pub fn refind(old: &Output, now: &[Output]) -> Refind {
     match position_of(old, now) {
         Some(index) => Refind::Same {
             index,
-            changed: now[index].config != old.config,
+            changed: now[index].config_known() && now[index].config != old.config,
         },
         None if now.is_empty() => Refind::Gone,
         None => Refind::Default(now.iter().position(|o| o.default).unwrap_or(0)),
@@ -394,9 +519,317 @@ mod tests {
     fn the_list_marks_the_default() {
         assert_eq!(
             list_text(&outputs()).unwrap(),
-            "  Speakers (Realtek) (48000 Hz, 2 ch, f32)\n\
-             * HDMI Monitor (48000 Hz, 2 ch, f32)\n  \
-             Headphones (48000 Hz, 2 ch, f32)"
+            "  Speakers (Realtek) (48000 Hz, 2 ch, f32) id={0.0.0.00000000}.{Speakers (Realtek)}\n\
+             * HDMI Monitor (48000 Hz, 2 ch, f32) id={0.0.0.00000000}.{HDMI Monitor}\n  \
+             Headphones (48000 Hz, 2 ch, f32) id={0.0.0.00000000}.{Headphones}"
+        );
+        // An output whose id cannot be read: no id part.
+        let mut blind = outputs();
+        blind[0].id = None;
+        assert!(
+            list_text(&blind)
+                .unwrap()
+                .starts_with("  Speakers (Realtek) (48000 Hz, 2 ch, f32)\n")
+        );
+    }
+
+    /// mediabox-besiedka-snv, 15.12.2026 (#539): cpal 0.18 lists each ALSA
+    /// PCM of a card under the card's description, so "HDA Intel PCH, HDMI
+    /// 1" was there six times (hw, plughw, hdmi, dmix ...) and `--output`
+    /// could not tell them apart. The PCM id does.
+    fn alsa() -> Vec<Output> {
+        let o = |name: &str, id: &str, config: &str| Output {
+            name: name.into(),
+            id: Some(format!("alsa:{id}")),
+            default: false,
+            config: config.into(),
+        };
+        let busy = "no default config: The requested device is temporarily busy.";
+        vec![
+            o("Discard all samples", "null", "48000 Hz, 2 ch, f32"),
+            o("HDA Intel PCH, BenQ GL2480", "hdmi:CARD=PCH,DEV=0", busy),
+            o(
+                "HDA Intel PCH, HDMI 1",
+                "hdmi:CARD=PCH,DEV=1",
+                "48000 Hz, 2 ch, i32",
+            ),
+            o(
+                "HDA Intel PCH, HDMI 1",
+                "hw:CARD=PCH,DEV=7",
+                "48000 Hz, 2 ch, i32",
+            ),
+            o(
+                "HDA Intel PCH, HDMI 1",
+                "plughw:CARD=PCH,DEV=7",
+                "48000 Hz, 2 ch, f32",
+            ),
+            o(
+                "USB Audio and HID, USB Audio",
+                "plughw:CARD=HID,DEV=0",
+                "48000 Hz, 2 ch, i16",
+            ),
+        ]
+    }
+
+    #[test]
+    fn an_alsa_output_is_matched_by_its_pcm_id_first() {
+        let list = alsa();
+        // The PCM id, with or without the host part, in any case.
+        assert_eq!(matching(&list, "hw:CARD=PCH,DEV=7"), Some(3));
+        assert_eq!(matching(&list, "alsa:hw:CARD=PCH,DEV=7"), Some(3));
+        assert_eq!(matching(&list, "PLUGHW:card=pch,dev=7"), Some(4));
+        // A name still matches as before: exact, then held.
+        assert_eq!(matching(&list, "hda intel pch, hdmi 1"), Some(2));
+        assert_eq!(matching(&list, "HDMI 1"), Some(2));
+        // The stable card name the doc gives: an id that holds it.
+        assert_eq!(matching(&list, "plughw:CARD=HID"), Some(5));
+        assert_eq!(matching(&list, "nothing like it"), None);
+        // `pick` (`--output` at a start) follows the same order.
+        assert_eq!(pick(&list, Some("hw:CARD=PCH,DEV=7")), Ok(3));
+        assert_eq!(pick(&list, Some("plughw:CARD=HID")), Ok(5));
+    }
+
+    /// #539: dtray's list, the contract API's outputs and a saved choice
+    /// name an output by its label: its name when no other output carries
+    /// it (every Windows endpoint), else its name and id, so the six "HDA
+    /// Intel PCH, HDMI 1" PCMs are six choices, not one.
+    #[test]
+    fn a_repeated_name_is_told_apart_by_its_id_in_the_labels() {
+        let list = alsa();
+        assert_eq!(
+            labels(&list),
+            vec![
+                "Discard all samples".to_string(),
+                "HDA Intel PCH, BenQ GL2480".into(),
+                "HDA Intel PCH, HDMI 1 [alsa:hdmi:CARD=PCH,DEV=1]".into(),
+                "HDA Intel PCH, HDMI 1 [alsa:hw:CARD=PCH,DEV=7]".into(),
+                "HDA Intel PCH, HDMI 1 [alsa:plughw:CARD=PCH,DEV=7]".into(),
+                "USB Audio and HID, USB Audio".into(),
+            ]
+        );
+        // Unique names (Windows): the labels are the names.
+        let win = outputs();
+        assert_eq!(
+            labels(&win),
+            win.iter().map(|o| o.name.clone()).collect::<Vec<_>>()
+        );
+        // A pin names a repeated name's output by its id, a unique one by
+        // its name; either matches back to it.
+        assert_eq!(
+            pin_of(&list, 4).as_deref(),
+            Some("alsa:plughw:CARD=PCH,DEV=7")
+        );
+        assert_eq!(
+            pin_of(&list, 5).as_deref(),
+            Some("USB Audio and HID, USB Audio")
+        );
+        for i in 0..list.len() {
+            let pin = pin_of(&list, i).unwrap();
+            assert_eq!(matching(&list, &pin), Some(i), "{i}");
+        }
+        // A repeated name with no id read: the label is the name alone, and
+        // there is no pin (the name would match another output first).
+        let mut blind = list.clone();
+        blind[3].id = None;
+        assert_eq!(labels(&blind)[3], "HDA Intel PCH, HDMI 1");
+        assert_eq!(pin_of(&blind, 3), None);
+        // A saved choice is a label: found again by it.
+        assert_eq!(
+            choose(
+                &list,
+                None,
+                Some("HDA Intel PCH, HDMI 1 [alsa:plughw:CARD=PCH,DEV=7]"),
+                Fallback::Default
+            ),
+            Ok((4, None))
+        );
+    }
+
+    /// Names that differ only in case are one name to `matching`, so they
+    /// are one name to the labels and the pin too (the second review of
+    /// #605).
+    #[test]
+    fn names_that_differ_in_case_are_told_apart_by_id() {
+        let o = |name: &str, id: &str| Output {
+            name: name.into(),
+            id: Some(id.into()),
+            default: false,
+            config: "48000 Hz, 2 ch, f32".into(),
+        };
+        let list = vec![o("USB DAC", "a"), o("usb dac", "b")];
+        assert_eq!(pin_of(&list, 1).as_deref(), Some("b"));
+        assert_eq!(matching(&list, &pin_of(&list, 1).unwrap()), Some(1));
+        assert_eq!(
+            labels(&list),
+            vec!["USB DAC [a]".to_string(), "usb dac [b]".into()]
+        );
+    }
+
+    /// The third review of #605: a pin always matches its own output back,
+    /// a saved label never picks an output by a tail of its id alone, and
+    /// a saved plain name is found in any case.
+    #[test]
+    fn pins_and_saved_choices_never_land_on_another_output() {
+        let o = |name: &str, id: &str| Output {
+            name: name.into(),
+            id: Some(id.into()),
+            default: false,
+            config: "48000 Hz, 2 ch, f32".into(),
+        };
+        // A unique name equal to another output's id: the id step of
+        // `matching` would take the other one, so the pin is the id.
+        let list = vec![o("Out", "alsa:default"), o("default", "alsa:hw:1")];
+        for i in 0..list.len() {
+            let pin = pin_of(&list, i).unwrap();
+            assert_eq!(matching(&list, &pin), Some(i), "{pin}");
+        }
+        // A saved label whose output is gone, another output's id its tail.
+        let left = vec![o("Card", "x")];
+        assert!(
+            choose(&left, None, Some("Card [a [x]"), Fallback::Default)
+                .unwrap()
+                .1
+                .is_some()
+        );
+        // A saved plain name in another case: found.
+        let dac = vec![o("Speakers", "s"), o("USB DAC", "d")];
+        assert_eq!(
+            choose(&dac, None, Some("usb dac"), Fallback::Default),
+            Ok((1, None))
+        );
+    }
+
+    /// The last review of #605: ids that differ only in case are two
+    /// outputs; an exact id wins over a case-insensitive one, so each
+    /// pins.
+    #[test]
+    fn ids_that_differ_in_case_each_pin() {
+        let o = |id: &str| Output {
+            name: "HDA".into(),
+            id: Some(id.into()),
+            default: false,
+            config: "48000 Hz, 2 ch, f32".into(),
+        };
+        let list = vec![o("alsa:HW:1"), o("alsa:hw:1")];
+        for i in 0..list.len() {
+            let pin = pin_of(&list, i).unwrap();
+            assert_eq!(matching(&list, &pin), Some(i), "{pin}");
+        }
+        // Any case still finds an id when no exact one is there.
+        assert_eq!(matching(&list[1..], "ALSA:HW:1"), Some(0));
+    }
+
+    /// A saved choice survives a list that changed shape: an older run's
+    /// plain name (saved before labels) and a label whose name no longer
+    /// repeats are still found, before any fallback (#539 review).
+    #[test]
+    fn a_saved_choice_is_found_by_label_then_id_then_name() {
+        let list = alsa();
+        // An older run saved a plain name that now repeats: no output is
+        // surely it, so the fallback with its note (never the first of the
+        // name in silence; the second review of #605).
+        let plain = choose(
+            &list,
+            None,
+            Some("HDA Intel PCH, HDMI 1"),
+            Fallback::Default,
+        );
+        assert!(plain.unwrap().1.is_some());
+        // A plain name that is unique: found.
+        assert_eq!(
+            choose(
+                &list,
+                None,
+                Some("USB Audio and HID, USB Audio"),
+                Fallback::Default
+            ),
+            Ok((5, None))
+        );
+        // Two outputs of one name, no id: one label for both, so neither is
+        // surely the saved one.
+        let mut twins = vec![list[2].clone(), list[3].clone()];
+        twins[0].id = None;
+        twins[1].id = None;
+        let twin = choose(
+            &twins,
+            None,
+            Some("HDA Intel PCH, HDMI 1"),
+            Fallback::Default,
+        );
+        assert!(twin.unwrap().1.is_some());
+        // An id holding " [" still parses out of its label.
+        let mut odd = list.clone();
+        odd[4].id = Some("alsa:odd [x".into());
+        let label = labels(&odd)[4].clone();
+        assert_eq!(label, "HDA Intel PCH, HDMI 1 [alsa:odd [x]");
+        let one = vec![odd[0].clone(), odd[4].clone()];
+        assert_eq!(
+            choose(&one, None, Some(&label), Fallback::Default),
+            Ok((1, None))
+        );
+        // Saved as a label, the list now holds one PCM of that name: by
+        // the id in the label.
+        let one = vec![list[0].clone(), list[4].clone()];
+        assert_eq!(labels(&one)[1], "HDA Intel PCH, HDMI 1");
+        assert_eq!(
+            choose(
+                &one,
+                None,
+                Some("HDA Intel PCH, HDMI 1 [alsa:plughw:CARD=PCH,DEV=7]"),
+                Fallback::Default
+            ),
+            Ok((1, None))
+        );
+        // A label whose output is gone: the fallback with its note.
+        let gone = vec![list[0].clone(), list[2].clone()];
+        assert!(
+            choose(
+                &gone,
+                None,
+                Some("HDA Intel PCH, HDMI 1 [alsa:plughw:CARD=PCH,DEV=7]"),
+                Fallback::Default
+            )
+            .unwrap()
+            .1
+            .is_some()
+        );
+    }
+
+    /// #539: while dlisten plays on an ALSA PCM, the next list read shows
+    /// that PCM busy (its config cannot be read), and the run took it for
+    /// a format change: it reopened every 5 s and failed on its own hold.
+    #[test]
+    fn an_unreadable_config_is_no_config_change() {
+        let list = alsa();
+        let playing = list[3].clone();
+        assert!(playing.config_known());
+        assert!(!list[1].config_known());
+        let mut now = list.clone();
+        now[3].config = "no default config: The requested device is temporarily busy.".into();
+        assert_eq!(
+            refind(&playing, &now),
+            Refind::Same {
+                index: 3,
+                changed: false
+            }
+        );
+        // A readable, other config still reopens.
+        now[3].config = "44100 Hz, 2 ch, i32".into();
+        assert_eq!(
+            refind(&playing, &now),
+            Refind::Same {
+                index: 3,
+                changed: true
+            }
+        );
+        // The text endpoints writes for an unreadable config is the one
+        // `config_known` tells.
+        assert!(
+            !Output {
+                config: unknown_config("x"),
+                ..playing
+            }
+            .config_known()
         );
     }
 

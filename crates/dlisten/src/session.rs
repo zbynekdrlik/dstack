@@ -30,7 +30,7 @@ use dlink::{Block, Link, Map, Process};
 use dlisten::cli::{self, Options};
 use dlisten::fifo::Fifo;
 use dlisten::follow::{self, Line, MissingLog, Step, Want};
-use dlisten::outputs::Output;
+use dlisten::outputs::{self, Output};
 use dlisten::player::{Player, Stats, fifo_for};
 use dlisten::settings::{self, Settings};
 use dlisten::status::{self, AppView, Snapshot};
@@ -341,22 +341,48 @@ impl Session {
             .ok_or_else(|| format!("no output {index}"))?;
         let config = audio::config_of(device)?;
         let out_rate = config.sample_rate();
-        let player = Player::new(
-            Arc::clone(&self.fifo),
-            self.rate,
-            out_rate,
-            self.buffer,
-            // The output callback writes the FIFO (its RX pull, dstack
-            // #307), a period at a time: the app buffer's chunk.
-            self.buffer.chunk_ns(),
-            Arc::clone(&self.stats),
-        )
-        .map_err(|e| format!("the rate conversion {} to {out_rate} Hz: {e}", self.rate))?
-        .with_mono(self.mono);
+        let player = || {
+            Player::new(
+                Arc::clone(&self.fifo),
+                self.rate,
+                out_rate,
+                self.buffer,
+                // The output callback writes the FIFO (its RX pull, dstack
+                // #307), a period at a time: the app buffer's chunk.
+                self.buffer.chunk_ns(),
+                Arc::clone(&self.stats),
+            )
+            .map(|p| p.with_mono(self.mono))
+            .map_err(|e| format!("the rate conversion {} to {out_rate} Hz: {e}", self.rate))
+        };
+        // Off Windows the callback's period is the app buffer's chunk: an
+        // ALSA PCM's own default was 16384 frames on HDMI (0.34 s), an
+        // underrun a second against the 11 ms FIFO (#539). WASAPI shared
+        // keeps its own (its gap logic, `fill_pulled`, is tuned to it).
+        let period = (!cfg!(windows)).then(|| {
+            let range = match config.buffer_size() {
+                cpal::SupportedBufferSize::Range { min, max } => Some((*min, *max)),
+                cpal::SupportedBufferSize::Unknown => None,
+            };
+            dstack_endpoint::stream::period_frames(self.buffer.chunk_ns(), out_rate, range)
+        });
         // The new stream is opened while the old one plays (a failure
         // leaves the old one playing); the old one stops before the new
         // one starts: the FIFO has one reader.
-        let stream = audio::open(device, &config, player, &self.pull, &self.failed)?;
+        let (stream, period) =
+            match audio::open(device, &config, player()?, &self.pull, &self.failed, period) {
+                Ok(stream) => (stream, period),
+                Err(e) if period.is_some() => {
+                    tracing::warn!(
+                        period,
+                        "dlisten: the output refused the period: opening it with its own ({e})"
+                    );
+                    let stream =
+                        audio::open(device, &config, player()?, &self.pull, &self.failed, None)?;
+                    (stream, None)
+                }
+                Err(e) => return Err(e),
+            };
         let was = self.playing.take().and(self.current);
         match audio::start(stream) {
             Ok(p) => self.playing = Some(p),
@@ -388,6 +414,7 @@ impl Session {
             out_rate,
             out_channels = config.channels(),
             format = %config.sample_format(),
+            period = period.map_or_else(|| "its own".to_string(), |f| f.to_string()),
             "dlisten: playing on the output (its own default config)"
         );
         self.show();
@@ -397,7 +424,7 @@ impl Session {
     /// The outputs, the one playing and the text waited for, for the hooks.
     fn show(&self) {
         let shown = Shown {
-            names: self.outputs.iter().map(|o| o.name.clone()).collect(),
+            names: outputs::labels(&self.outputs),
             current: self.current,
             waiting_for: self
                 .missing
@@ -412,19 +439,33 @@ impl Session {
     /// run is named after it from now on (its exact name: the user's
     /// newest choice, still never left for another output).
     pub fn choose_output(&mut self, index: usize) -> Result<(), String> {
+        // A named run pins the choice by what matches it again; an output
+        // with no id whose name another carries has no such text, so the
+        // run refuses it rather than keep a pin to another output (#539).
+        let label = outputs::labels(&self.outputs)
+            .get(index)
+            .cloned()
+            .ok_or_else(|| format!("no output {index}"))?;
+        let pin = match self.named() {
+            Some(_) => Some(outputs::pin_of(&self.outputs, index).ok_or_else(|| {
+                format!("{label:?} shares its name and has no id: a named run cannot pin it")
+            })?),
+            None => None,
+        };
         // A choice ends a wait by itself: no "is there again" line for it.
         let missing = self.missing.take();
         if let Err(e) = self.play(index) {
             self.missing = missing;
             return Err(e);
         }
-        let name = self.outputs[index].name.clone();
-        if self.named().is_some() {
-            tracing::info!(output = %name, "dlisten: dtray's choice: this run now waits for this output only");
-            self.want = Want::Named(name.clone());
+        // The label (a name, with its id when another output carries the
+        // name: ALSA, #539) is what is saved.
+        if let Some(pin) = pin {
+            tracing::info!(output = %label, pin, "dlisten: dtray's choice: this run now waits for this output only");
+            self.want = Want::Named(pin);
         }
         let s = Settings {
-            output: Some(name),
+            output: Some(label),
             ..Settings::default()
         };
         settings::save(&self.settings_file, &s)
@@ -502,16 +543,17 @@ impl Session {
         self.choose_output(index)
     }
 
-    /// The outputs' names, in the order an index counts them.
+    /// The outputs' labels (names, with the id where a name repeats:
+    /// [`outputs::labels`]), in the order an index counts them.
     pub fn output_names(&self) -> Vec<String> {
-        self.outputs.iter().map(|o| o.name.clone()).collect()
+        outputs::labels(&self.outputs)
     }
 
-    /// The output playing (`None` while a named run waits for its output).
+    /// The output playing's label (`None` while a named run waits for its
+    /// output).
     pub fn output_name(&self) -> Option<String> {
         self.current
-            .and_then(|i| self.outputs.get(i))
-            .map(|o| o.name.clone())
+            .and_then(|i| outputs::labels(&self.outputs).get(i).cloned())
     }
 
     /// Reads the output devices again (one plugged in or out, a format

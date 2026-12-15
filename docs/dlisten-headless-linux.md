@@ -15,9 +15,19 @@ dlisten plays a Dante flow on a local output. On a desktop it starts at the user
 dlisten --list-outputs
 ```
 
-cpal lists ALSA names such as `plughw:CARD=HID,DEV=0`. `--output` takes the exact name, or else the first output whose name holds the text, in any case. Use the card's stable name, `plughw:CARD=<id>`, never a card number, because card numbers move between boots. Prefer `plughw:`: it converts the rate and format to what the card takes (for example a 48 kHz S16_LE USB card).
+On Linux cpal lists every ALSA PCM of a card (`hw:`, `plughw:`, `hdmi:`, `dmix:` ...) under the card's description, so one name appears several times. Each line ends with the output's id, which tells them apart:
+
+```
+  HDA Intel PCH, HDMI 1 (48000 Hz, 2 ch, i32) id=alsa:hw:CARD=PCH,DEV=7
+  HDA Intel PCH, HDMI 1 (48000 Hz, 2 ch, f32) id=alsa:plughw:CARD=PCH,DEV=7
+  USB Audio and HID, USB Audio (48000 Hz, 2 ch, i16) id=alsa:plughw:CARD=HID,DEV=0
+```
+
+`--output` takes, in this order (any case): an id (with or without `alsa:`), an exact name, a part of a name, a part of an id. Pin a Linux output by its id, never by a name that repeats: `--output plughw:CARD=PCH,DEV=7`, or `--output plughw:CARD=HID` for the first PCM of the card `HID`. Use the card's stable name (`CARD=<id>`), never a card number, because card numbers move between boots (both forms are listed). Prefer `plughw:`: it converts the format to what the card takes. An output another program holds lists as `no default config: ... busy`.
 
 While the named output is missing, dlisten plays nothing and waits for it. It never falls back to another output.
+
+On Linux dlisten asks the output for a period of its app buffer's chunk (10 ms by default: 480 frames at 48 kHz, two periods of buffer), within what the device takes; the `playing on the output` line logs it (`period=`). A device that refuses it opens with its own period and a WARN. ALSA's own default on an HDMI PCM is far longer (16384 frames, 0.34 s), which the 11 ms FIFO cannot ride: dstack #539.
 
 ## The unit
 
@@ -36,7 +46,7 @@ StateDirectory=dlisten
 ExecStart=/usr/local/bin/dlisten \
     --name <device-name> \
     --iface <dante-leg> \
-    --output plughw:CARD=<id> \
+    --output <id from --list-outputs> \
     --rate 48000 \
     --state /var/lib/dlisten/<device-name>.toml \
     --subscribe 1=<tx channel>@<transmitter> \
@@ -64,4 +74,5 @@ systemctl daemon-reload && systemctl enable --now dlisten
   - the flow is granted (`RX flow granted device=<transmitter>`);
   - `rx_loss` is 0;
   - the output has no underruns.
-- An ALSA card with a long period needs a larger `--app-buffer-ms`: at least half the period plus one block (see `dlisten --help`).
+- `/proc/asound/card<N>/pcm<D>p/sub0/hw_params` shows the period and buffer the output runs with.
+- A card that refused the chunk-sized period plays with its own; a long one needs a larger `--app-buffer-ms`: at least half the period plus one block (see `dlisten --help`).

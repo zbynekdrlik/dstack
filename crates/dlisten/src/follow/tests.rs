@@ -244,3 +244,32 @@ fn the_list_is_read_every_tick_for_30_s_after_trouble_then_every_20_ticks() {
         assert!(look_due(40, 20, Some(ms)), "{ms} ms");
     }
 }
+
+/// #539, mediabox-besiedka-snv 15.12.2026: the ALSA PCM a named run plays
+/// on reads busy in the next list (its own hold); that is no format
+/// change, and the run never reopens it for that.
+#[test]
+fn the_output_playing_read_busy_is_kept_without_a_reopen() {
+    let pcm = |id: &str, config: &str| Output {
+        name: "HDA Intel PCH, HDMI 1".into(),
+        id: Some(format!("alsa:{id}")),
+        default: false,
+        config: config.into(),
+    };
+    let want = Want::of(Some("hw:CARD=PCH,DEV=7"));
+    let list = [
+        pcm("hdmi:CARD=PCH,DEV=1", "48000 Hz, 2 ch, i32"),
+        pcm("hw:CARD=PCH,DEV=7", "48000 Hz, 2 ch, i32"),
+    ];
+    // The pin names the PCM by its id, though both carry one name.
+    assert_eq!(start(&list, &want, None), Ok((Some(1), None)));
+    let mut now = list.clone();
+    now[1].config = "no default config: The requested device is temporarily busy.".into();
+    assert_eq!(
+        next(&want, Some(&list[1]), &now),
+        Step::Keep {
+            index: 1,
+            reopen: false
+        }
+    );
+}
