@@ -56,13 +56,12 @@ Check 'TCP in leaves ssh, the MCP and dsync''s status port 8898 open; TCP out on
     (Same $in.LocalPort @('1-21', '23-8091', '8093-8897', '8899-65535')) -and
     (Same $out.RemotePort @('1-21', '23-8091', '8093-65535'))
 }
-Check 'UDP out: every port but Dante''s and DHCP''s, to anything but Dante''s groups (#609)' {
+Check 'UDP out: every port but Dante''s and DHCP''s, whatever the address (a group is no pass: SSDP, LLMNR) (#609)' {
     $r = @(Get-DanteLegRules | Where-Object { $_.DisplayName -eq "$($script:Group): UDP out" })[0]
     $r.Direction -eq 'Outbound' -and $r.Protocol -eq 'UDP' -and
     (Same $r.RemotePort @('1-66', '68-318', '321-4320', '4322-4439', '4487-5352', '5354-8699', '8709-8799',
             '8832-14335', '14592-29799', '31880-65535')) -and
-    (Same $r.RemoteAddress @('0.0.0.0-223.255.255.255', '224.0.1.0-224.0.1.128', '224.0.1.133-238.255.255.255',
-            '240.0.0.0-255.255.255.255')) -and -not $r.Contains('LocalPort')
+    -not $r.Contains('RemoteAddress') -and -not $r.Contains('LocalPort')
 }
 Check 'the Dante UDP ports complement covers every other port' {
     Same (Get-PortComplement -Ports $script:DanteUdpPorts) @(
