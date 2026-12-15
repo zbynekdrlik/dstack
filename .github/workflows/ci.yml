@@ -74,7 +74,12 @@ jobs:
       # workspace member, so its test runs by name (Linux: the ALSA host).
       - name: vendored cpal, no link-synchronized ALSA timestamps (dstack #539)
         if: runner.os == 'Linux'
-        run: cargo test --locked -p cpal --lib dstack_tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p cpal --lib dstack_tests 2>&1 | tee cpal-test.log
+          # A renamed or cfg'd-out test would pass as "0 passed": require it ran.
+          grep -q "test result: ok. 1 passed" cpal-test.log
       # Linux only: one release build of dlink, and the code path is the
       # same on Windows (the converter's FMA copy is chosen at run time).
       - name: The 44.1 kHz conversion's cost at 64 x 64 channels (dstack #462, optimised)

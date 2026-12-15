@@ -406,10 +406,7 @@ impl Device {
         // A zero get_htstamp() at prepare time indicates the device does not support hardware timestamps (e.g. PulseAudio ALSA plugin).
         // Related: https://bugs.freedesktop.org/show_bug.cgi?id=88503
         let creation_ts = handle.status()?.get_htstamp();
-        let timestamp_mode = timestamp_mode_of(
-            creation_ts.tv_sec == 0 && creation_ts.tv_nsec == 0,
-            hw_params.supports_audio_ts_type(alsa::pcm::AudioTstampType::LinkSynchronized),
-        );
+        let timestamp_mode = timestamp_mode_of(creation_ts.tv_sec == 0 && creation_ts.tv_nsec == 0);
         drop(hw_params);
 
         let period_size = period_size as usize;
@@ -697,26 +694,27 @@ enum TimestampMode {
     // Subtracting creation_ts (same clock, captured at prepare time) gives elapsed time
     // since stream creation. Uses CLOCK_MONOTONIC_RAW when available, CLOCK_MONOTONIC otherwise.
     SystemClock,
-
-    // The hardware maps the audio sample counter to CLOCK_MONOTONIC_RAW via TSC
-    // cross-timestamps (LinkSynchronized), giving a timestamp that tracks the actual audio
-    // clock rather than DMA interrupt delivery time. Higher fidelity than SystemClock.
-    // Never chosen in dstack's copy (timestamp_mode_of, vendor/cpal/DSTACK.md).
-    #[allow(dead_code)]
-    AudioLink,
+    // dstack's copy has no `AudioLink` mode (the link-synchronized cross-timestamp):
+    // asking every status for it flooded an Intel HDA's kernel log (vendor/cpal/DSTACK.md).
 }
 
 /// The stream's timestamp mode: no hardware timestamps (a plugin such as
-/// PulseAudio's) gives the creation instant; else the system clock, even
+/// PulseAudio's) gives the creation instant; else the system clock, also
 /// where the hardware offers the audio link's cross-timestamp (dstack
 /// change, vendor/cpal/DSTACK.md: asking every status for it flooded an
 /// Intel HDA's kernel log with `GTSCC capture Timedout!`, dstack #539).
-fn timestamp_mode_of(no_hw_timestamps: bool, _link_synchronized: bool) -> TimestampMode {
+fn timestamp_mode_of(no_hw_timestamps: bool) -> TimestampMode {
     if no_hw_timestamps {
         TimestampMode::CreationInstant
     } else {
         TimestampMode::SystemClock
     }
+}
+
+/// The audio timestamp type a status asks for: the compat one in every
+/// mode (dstack's copy, vendor/cpal/DSTACK.md).
+fn audio_ts_type_of(_mode: TimestampMode) -> alsa::pcm::AudioTstampType {
+    alsa::pcm::AudioTstampType::Compat
 }
 
 #[cfg(test)]
@@ -729,9 +727,12 @@ mod dstack_tests {
     /// reads the stream's timestamps: the system clock always.
     #[test]
     fn a_link_synchronized_timestamp_is_never_asked() {
-        assert_eq!(timestamp_mode_of(false, true), TimestampMode::SystemClock);
-        assert_eq!(timestamp_mode_of(false, false), TimestampMode::SystemClock);
-        assert_eq!(timestamp_mode_of(true, true), TimestampMode::CreationInstant);
+        assert_eq!(timestamp_mode_of(false), TimestampMode::SystemClock);
+        assert_eq!(timestamp_mode_of(true), TimestampMode::CreationInstant);
+        // Every status the stream builds asks the compat timestamp only.
+        for mode in [TimestampMode::SystemClock, TimestampMode::CreationInstant] {
+            assert_eq!(audio_ts_type_of(mode), alsa::pcm::AudioTstampType::Compat);
+        }
     }
 }
 
@@ -819,30 +820,6 @@ impl StreamInner {
                 // monotonic clock. Subtracting creation_ts (same clock, prepare() time)
                 // gives elapsed time since stream creation in any PCM state.
                 htstamp_elapsed(status, self.creation_ts)
-            }
-            TimestampMode::AudioLink => {
-                // audio_htstamp measures elapsed time since snd_pcm_start() via hardware
-                // sample counter and TSC cross-timestamp, so it is only valid in RUNNING state.
-                if status.get_state() != alsa::pcm::State::Running {
-                    // After xrun recovery, snd_pcm_prepare() does not reset trigger_htstamp
-                    // (only snd_pcm_start() does), so it keeps its pre-xrun value while the
-                    // hardware counter has not yet restarted.
-                    htstamp_elapsed(status, self.creation_ts)
-                } else {
-                    // When running, add (trigger_ts − creation_ts) to express elapsed time
-                    // since stream creation rather than since the last snd_pcm_start().
-                    let trigger_ts = status.get_trigger_htstamp();
-                    let trigger_offset = timespec_diff_nanos(trigger_ts, self.creation_ts);
-                    if trigger_offset < 0 {
-                        // trigger_ts predates creation_ts (driver bug); fall back to
-                        // htstamp − creation_ts to preserve a monotone result.
-                        htstamp_elapsed(status, self.creation_ts)
-                    } else {
-                        let audio_ts = status.get_audio_htstamp();
-                        let nanos = timespec_to_nanos(audio_ts) + trigger_offset;
-                        StreamInstant::from_nanos(nanos as u64)
-                    }
-                }
             }
         }
     }
@@ -1172,12 +1149,7 @@ fn poll_for_period(
         return Ok(Poll::Pending);
     }
 
-    let audio_ts_type = match stream.timestamp_mode {
-        TimestampMode::AudioLink => alsa::pcm::AudioTstampType::LinkSynchronized,
-        TimestampMode::SystemClock | TimestampMode::CreationInstant => {
-            alsa::pcm::AudioTstampType::Compat
-        }
-    };
+    let audio_ts_type = audio_ts_type_of(stream.timestamp_mode);
     // From the guard above we know that this poll is not a spurious wakeup,
     // so we also know we can query the device in a stable state.
     let status = alsa::pcm::StatusBuilder::new()
@@ -1460,10 +1432,7 @@ impl StreamTrait for Stream {
 
     fn now(&self) -> StreamInstant {
         if self.inner.timestamp_mode != TimestampMode::CreationInstant {
-            let audio_ts_type = match self.inner.timestamp_mode {
-                TimestampMode::AudioLink => alsa::pcm::AudioTstampType::LinkSynchronized,
-                _ => alsa::pcm::AudioTstampType::Compat,
-            };
+            let audio_ts_type = audio_ts_type_of(self.inner.timestamp_mode);
             if let Ok(status) = alsa::pcm::StatusBuilder::new()
                 .audio_htstamp_config(audio_ts_type, false)
                 .build(&self.inner.handle)
