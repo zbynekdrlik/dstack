@@ -338,6 +338,34 @@ fn the_etag_follows_the_config_s_content() {
 }
 
 #[test]
+fn the_etag_is_fnv_1a_of_the_json_text() {
+    // FNV-1a 64 of `{"output":"Headphones"}`, computed outside the crate.
+    assert_eq!(
+        etag_of(&json!({"output": "Headphones"})),
+        "\"6cb5393ccd44216b\""
+    );
+}
+
+#[test]
+fn a_body_up_to_the_bound_is_taken_and_a_larger_one_refused() {
+    rt().block_on(async {
+        let fake = Arc::new(Fake::new());
+        let app = router(info(true), fake.clone());
+        let tag = etag_of(&fake.config());
+        // 8 KiB of config: inside the 64 KiB bound.
+        let big = json!({"output": "x".repeat(8 * 1024)}).to_string();
+        let (code, _, v) = call(&app, "PUT", "/api/config", &[("if-match", &tag)], &big).await;
+        assert_eq!(code, StatusCode::OK, "{v}");
+        let tag = etag_of(&fake.config());
+        let huge = json!({"output": "x".repeat(MAX_BODY)}).to_string();
+        let (code, _, v) = call(&app, "PUT", "/api/config", &[("if-match", &tag)], &huge).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        assert!(v["error"].as_str().unwrap().starts_with("body:"), "{v}");
+        assert_eq!(MAX_BODY, 65_536);
+    });
+}
+
+#[test]
 fn state_asked_reads_on_and_off_only() {
     assert_eq!(state_asked(br#"{"state": "on"}"#), Ok(true));
     assert_eq!(state_asked(br#"{"state": "off"}"#), Ok(false));

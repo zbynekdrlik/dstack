@@ -194,6 +194,16 @@ mod tests {
     }
 
     #[test]
+    fn this_pc_s_machine_is_the_configured_name_with_its_rig_addresses() {
+        // No mediabox identity file on a dev box or a CI runner.
+        assert!(!std::path::Path::new(MEDIABOX_FILE).exists());
+        let m = this_machine(Some("test-pc")).unwrap().unwrap();
+        assert_eq!(m.name, "test-pc");
+        assert!(m.addresses.iter().all(|a| !a.is_loopback()), "{m:?}");
+        assert_eq!(this_machine(None).unwrap(), None);
+    }
+
+    #[test]
     fn the_status_form_is_name_and_dotted_addresses() {
         let m = Machine {
             name: "mbc-snv".into(),

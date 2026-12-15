@@ -21,6 +21,7 @@ use dstack_endpoint::host::{self, init_log};
 
 use session::{Event, Session};
 
+mod api;
 mod audio;
 #[cfg(not(windows))]
 mod os_linux;
@@ -39,6 +40,8 @@ use win as os;
 const TICK: Duration = Duration::from_millis(250);
 /// Every how many ticks the status is logged (10 s).
 const LOG_EVERY: u32 = 40;
+/// Every how many ticks the contract API's view is refreshed (1 s).
+const API_EVERY: u32 = 4;
 /// Every how many ticks the output devices are read again (5 s; every tick
 /// for a while after trouble, [`dlisten::follow::look_due`], dstack #598).
 const OUTPUTS_EVERY: u32 = 20;
@@ -117,11 +120,32 @@ fn run(o: &Options) -> Result<(), String> {
     let state = session::state_of(o, &name);
     let log = state.with_extension("log");
     host::start_log("dlisten", &log);
+    let settings_file = dlisten::settings::path_for(&state);
     let (events, inbox) = mpsc::channel();
-    let mut session = Session::start(o, events.clone())?;
+    // Off through the contract API (dstack #602) survives a restart.
+    let off = load_settings(&settings_file).off;
+    let mut session = if off {
+        tracing::info!(
+            settings = %settings_file.display(),
+            "dlisten: off (switched off through the contract API): no output, no Dante device"
+        );
+        None
+    } else {
+        Some(Session::start(o, events.clone())?)
+    };
+    let view = api::Shared::default();
+    show(&view, session.as_mut(), &settings_file, o);
+    if let Some(addr) = o.api {
+        api::start(addr, o.machine.as_deref(), view.clone(), events.clone())?;
+    } else if off {
+        tracing::warn!(
+            "dlisten: off and no --api to switch it on: remove the state=off line from the settings file"
+        );
+    }
 
+    let stopper = events.clone();
     host::on_ctrl_c("dlisten", move || {
-        let _ = events.send(Event::Stop);
+        let _ = stopper.send(Event::Stop);
     })?;
 
     let mut ticks: u32 = 0;
@@ -131,15 +155,20 @@ fn run(o: &Options) -> Result<(), String> {
         if Instant::now() >= next_tick {
             next_tick = (next_tick + TICK).max(Instant::now());
             ticks = ticks.wrapping_add(1);
-            session.keep_pulled();
-            if dlisten::follow::look_due(ticks, OUTPUTS_EVERY, session.trouble_ms()) {
-                session.refresh_outputs();
+            if let Some(s) = session.as_mut() {
+                s.keep_pulled();
+                if dlisten::follow::look_due(ticks, OUTPUTS_EVERY, s.trouble_ms()) {
+                    s.refresh_outputs();
+                }
+                if ticks.is_multiple_of(LOG_EVERY) {
+                    tracing::info!("dlisten: {}", s.line());
+                }
+                if let Some(why) = s.ended() {
+                    break Err(format!("the Dante device ended: {why}"));
+                }
             }
-            if ticks.is_multiple_of(LOG_EVERY) {
-                tracing::info!("dlisten: {}", session.line());
-            }
-            if let Some(why) = session.ended() {
-                break Err(format!("the Dante device ended: {why}"));
+            if ticks.is_multiple_of(API_EVERY) {
+                show(&view, session.as_mut(), &settings_file, o);
             }
         }
         match event {
@@ -147,17 +176,136 @@ fn run(o: &Options) -> Result<(), String> {
                 tracing::info!("dlisten: Ctrl+C, stopping");
                 break Ok(());
             }
-            Ok(Event::Output(n)) => {
-                if let Err(e) = session.choose_output(n) {
-                    tracing::warn!("dlisten: the output {n}: {e}");
+            Ok(Event::Output(n)) => match session.as_mut() {
+                Some(s) => {
+                    if let Err(e) = s.choose_output(n) {
+                        tracing::warn!("dlisten: the output {n}: {e}");
+                    }
                 }
+                None => tracing::warn!("dlisten: the output {n}: dlisten is off"),
+            },
+            Ok(Event::Config {
+                index,
+                caller,
+                reply,
+            }) => {
+                let done = match session.as_mut() {
+                    Some(s) => s.choose_output(index),
+                    None => Err("dlisten is off: switch it on first".into()),
+                };
+                match &done {
+                    Ok(()) => tracing::info!(
+                        caller,
+                        index,
+                        "dlisten: the contract API's output choice applied"
+                    ),
+                    Err(e) => tracing::warn!(
+                        caller,
+                        index,
+                        "dlisten: the contract API's output choice refused: {e}"
+                    ),
+                }
+                show(&view, session.as_mut(), &settings_file, o);
+                let _ = reply.send(done);
+            }
+            Ok(Event::State { on, caller, reply }) => {
+                let done = switch(on, &caller, &mut session, o, &settings_file, &events);
+                show(&view, session.as_mut(), &settings_file, o);
+                let _ = reply.send(done);
             }
             // The tick above ran when it was due.
             Err(RecvTimeoutError::Timeout) => {}
-            // The session holds a sender (its command hook): never.
+            // `events` stays here: never while running.
             Err(RecvTimeoutError::Disconnected) => break Ok(()),
         }
     };
-    session.stop();
+    if let Some(s) = session {
+        s.stop();
+    }
     result
+}
+
+/// The settings file's settings (the defaults, logged, when unreadable).
+fn load_settings(file: &std::path::Path) -> dlisten::settings::Settings {
+    dlisten::settings::load(file).unwrap_or_else(|e| {
+        tracing::warn!("dlisten: {e}; taken as the defaults");
+        dlisten::settings::Settings::default()
+    })
+}
+
+/// Switches dlisten on (a new session) or off (the session stopped: the
+/// output closed, the Dante device's goodbyes sent), and keeps the state
+/// in the settings file for the next start (dstack #602). Asked by the
+/// contract API's `caller`.
+fn switch(
+    on: bool,
+    caller: &str,
+    session: &mut Option<Session>,
+    o: &Options,
+    settings_file: &std::path::Path,
+    events: &mpsc::Sender<Event>,
+) -> Result<(), String> {
+    let before = if session.is_some() { "on" } else { "off" };
+    let asked = if on { "on" } else { "off" };
+    if on == session.is_some() {
+        tracing::info!(caller, before, asked, "dlisten: already {asked}");
+        return Ok(());
+    }
+    if on {
+        let started = Session::start(o, events.clone()).map_err(|e| {
+            tracing::warn!(caller, before, asked, "dlisten: switching on failed: {e}");
+            format!("the start failed: {e}")
+        })?;
+        *session = Some(started);
+    } else if let Some(s) = session.take() {
+        s.stop();
+    }
+    let mut saved = load_settings(settings_file);
+    saved.off = !on;
+    if let Err(e) = dlisten::settings::save(settings_file, &saved) {
+        tracing::warn!(
+            caller,
+            "dlisten: {asked}, but not kept for the next start: {e}"
+        );
+    }
+    tracing::info!(
+        caller,
+        before,
+        after = asked,
+        "dlisten: switched {asked} through the contract API"
+    );
+    Ok(())
+}
+
+/// Refreshes the contract API's view from the session (or the off state:
+/// the output it would play is the settings' choice, else `--output`).
+fn show(
+    view: &api::Shared,
+    session: Option<&mut Session>,
+    settings_file: &std::path::Path,
+    o: &Options,
+) {
+    let next = match session {
+        Some(s) => api::View {
+            fields: dlisten::contract::fields_on(&s.app_json()),
+            output: s.output_name(),
+            outputs: s.output_names(),
+            on: true,
+        },
+        None => {
+            let output = dlisten::settings::load(settings_file)
+                .ok()
+                .and_then(|s| s.output)
+                .or_else(|| o.output.clone());
+            api::View {
+                fields: dlisten::contract::fields_off(output.as_deref()),
+                output,
+                outputs: Vec::new(),
+                on: false,
+            }
+        }
+    };
+    *view
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
 }

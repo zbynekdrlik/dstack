@@ -77,6 +77,10 @@ exclude_globs = [
   "crates/dlisten/src/session.rs",
   "crates/dlisten/src/os_linux.rs",
   "crates/dlisten/src/win.rs",
+  # The contract API's glue (dstack #602): the server's thread to the main
+  # loop's events; what it says is dlisten::contract's (tested) and the
+  # server is dstack_endpoint::contract's (tested).
+  "crates/dlisten/src/api.rs",
   # The shared endpoint glue (dstack #164): cpal's device list, the PC's
   # name and routed address, the log, Ctrl+C, the Windows console and box;
   # run by dlisten's and dsend's binaries, by hand.

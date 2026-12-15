@@ -5,6 +5,7 @@
 //! process's arguments and environment and passes them in.
 
 use std::ffi::OsString;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use dlink::{Config, Place, Ports};
@@ -50,6 +51,14 @@ receives, played on the output at its own rate and clock.
                               device on this PC holds Dante's defaults
   --process-id <n>            the device's process id, with --ports
   --state <file>              where Dante Controller's settings are kept
+  --api <ip:port>             serve the rig-service contract (dcontroller's
+                              status, config and on/off: GET /api/status,
+                              PUT /api/state) on that address; off stops
+                              the output and the Dante device and is kept
+                              for the next start (default: no API)
+  --machine <name>            the machine's rig name in the API's status
+                              (mbc-snv); /etc/mediabox/machine.json wins
+                              where it is there; never the hostname
   --version, -V               the version
   --help, -h                  this text
 
@@ -70,7 +79,7 @@ pub const SUFFIX: &str = "-dlisten";
 pub use dstack_endpoint::cli::{NAME_MAX, parse_ports};
 
 /// The flags that take a value.
-const VALUE_FLAGS: [&str; 13] = [
+const VALUE_FLAGS: [&str; 15] = [
     "--output",
     "--channels",
     "--name",
@@ -84,6 +93,8 @@ const VALUE_FLAGS: [&str; 13] = [
     "--ports",
     "--process-id",
     "--state",
+    "--api",
+    "--machine",
 ];
 
 /// One `--subscribe`.
@@ -113,6 +124,10 @@ pub struct Options {
     pub state: Option<PathBuf>,
     /// `--mono`: every RX channel summed at 0 dB to both speakers.
     pub mono: bool,
+    /// `--api`: where the rig-service contract is served (dstack #602).
+    pub api: Option<SocketAddr>,
+    /// `--machine`: the machine's rig name for the contract's status.
+    pub machine: Option<String>,
 }
 
 impl Options {
@@ -136,7 +151,7 @@ impl Options {
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    Run(Options),
+    Run(Box<Options>),
     ListOutputs,
     /// Start at logon (`on`) with these arguments, or not.
     Autostart {
@@ -191,6 +206,8 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         process_id: None,
         state: None,
         mono: false,
+        api: None,
+        machine: None,
     };
     let mut list = false;
     let mut it = args.iter();
@@ -222,6 +239,20 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 o.channels = n;
             }
             "--subscribe" => o.subscribe.push(parse_subscribe(value)?),
+            "--api" => {
+                o.api = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("--api is <ip:port>, not {value:?}"))?,
+                );
+            }
+            "--machine" => {
+                let name = value.trim();
+                if name.is_empty() {
+                    return Err("--machine needs a name".into());
+                }
+                o.machine = Some(name.to_string());
+            }
             _ => match parse_shared(flag, value, o.place.is_some()) {
                 Some(v) => o.set(v?),
                 None => return Err(format!("unknown argument {flag:?}")),
@@ -237,7 +268,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     Ok(if list {
         Command::ListOutputs
     } else {
-        Command::Run(o)
+        Command::Run(Box::new(o))
     })
 }
 

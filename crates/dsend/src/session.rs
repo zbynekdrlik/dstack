@@ -476,6 +476,7 @@ impl Session {
         self.capture(index)?;
         let s = Settings {
             output: Some(self.outputs[index].name.clone()),
+            ..Settings::default()
         };
         settings::save(&self.settings_file, &s)
     }
