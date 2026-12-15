@@ -176,6 +176,29 @@ for port in 5960 5354 9999 1900; do
     got="$(python3 "$dir/udp.py" 203.0.113.1 203.0.113.2 "$port")"
     [ "$got" = "dropped" ] || fail "UDP out to $port on the leg: $got, not dropped"
 done
+# From a Dante port only to an asker's ephemeral port (32768-65535, both
+# OSes' ranges): an answer leaves, any other datagram from a Dante port
+# (5960, 1900) is dropped (#610's second review).
+cat >"$dir/udpfrom.py" <<'PY'
+import socket, sys
+src, sport, dst, port = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind((src, sport))
+try:
+    s.sendto(b"x", (dst, port))
+    print("sent")
+except PermissionError:
+    print("dropped")
+PY
+for to in 50000 64000 33000; do
+    got="$(python3 "$dir/udpfrom.py" 203.0.113.1 8701 203.0.113.2 "$to")"
+    [ "$got" = "sent" ] || fail "UDP out from 8701 to the ephemeral $to on the leg: $got, not sent"
+done
+for to in 5960 1900 9999; do
+    got="$(python3 "$dir/udpfrom.py" 203.0.113.1 8701 203.0.113.2 "$to")"
+    [ "$got" = "dropped" ] || fail "UDP out from 8701 to $to on the leg: $got, not dropped"
+done
 # A group address is no pass by itself: SSDP, LLMNR and WS-Discovery to
 # their groups are dropped; Dante's ports to its groups leave (#609 review).
 ip route add 224.0.0.0/4 dev tl0 2>/dev/null || true
