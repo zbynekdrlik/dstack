@@ -20,6 +20,9 @@
 #     dstack flow range) and to Dante's multicast groups; on the OS's
 #     ephemeral ports (49152-65535) only from remote port 5353 (the unicast
 #     mDNS answers to a query sent to the group).
+#   - UDP out, except to Dante's ports; from a Dante port also to an
+#     asker's ephemeral port 32768-65535 (our devices' answers). Two rules
+#     (dstack #609: only Dante traffic on the Dante VLAN, both directions).
 #   - UDP in and out of Windows' own services' host and Bonjour's mDNS host
 #     (svchost.exe: mDNS, LLMNR, SSDP, WS-Discovery, the DHCP client;
 #     mDNSResponder.exe), so no non-Dante service announces or answers on the
@@ -213,10 +216,11 @@ function Get-DanteLegRules {
         })
     # UDP out is an allow list too (dstack #609, owner 15.12.2026: only
     # Dante traffic on the Dante VLAN): every remote port but Dante's,
-    # whatever the address (no DHCP: a Windows leg is static, and the
-    # DHCP client's svchost is blocked on it anyway) (a group is no pass by itself:
-    # SSDP, LLMNR, WS-Discovery to their groups are blocked; every Dante
-    # group flow uses a Dante port). A reply to a datagram that came in (an
+    # whatever the address (a group is no pass by itself: SSDP, LLMNR,
+    # WS-Discovery to their groups are blocked; every Dante group flow uses
+    # a Dante port). No DHCP exception: a Windows leg is static, and the
+    # DHCP client (svchost.exe, from local port 68) is blocked on the leg by
+    # both the svchost program rule (Block, UDP in and out) and this rule. A reply to a datagram that came in (an
     # ARC or info answer to Dante Controller's ephemeral port, a unicast
     # mDNS answer) belongs to the inbound flow and passes (stateful).
     # Two rules, as Linux's `dport @dante_udp` or `sport @dante_udp dport
