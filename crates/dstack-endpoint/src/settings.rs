@@ -95,7 +95,12 @@ pub fn save(file: &Path, s: &Settings) -> Result<(), String> {
     })();
     written.map_err(|e| format!("the settings {}: {e}", temp.display()))?;
     std::fs::rename(&temp, file).map_err(|e| format!("the settings {}: {e}", file.display()))?;
-    sync_dir(file)
+    // The new file is in place: a folder that takes no fsync (some file
+    // systems refuse one on a folder) is logged, never a failed save.
+    if let Err(e) = sync_dir(file) {
+        tracing::warn!("{e}: saved, its folder not synced");
+    }
+    Ok(())
 }
 
 /// The folder's entry of a renamed `file` on disk (Unix: a power cut then
