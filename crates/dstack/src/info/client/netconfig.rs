@@ -37,8 +37,15 @@
 //!   reboot, clear = switched (netaudio's `redundancy_from_flags`); its
 //!   write: `07 3a 00 13 .. 64`, body `00 00 00 00 00 01 00 0v`, v 1
 //!   redundant, 0 switched (netaudio's `set_dante_redundancy`), the header
-//!   naming the asker's MAC. Read on a TEAC ML-32D (3, redundant) and an
-//!   AIC128-D (0, switched) on 15.12.2026; no capture of the write exists.
+//!   naming the asker's MAC. The word reads only where bit 0 of the
+//!   network info's `u16` at body 0x02 is set (the mode is reported): set
+//!   on a TEAC ML-32D and a Sennheiser EW-DX EM 2, clear on an AIC128-D
+//!   (whose mode word is 0 while Dante Controller shows it redundant), an
+//!   ESI planet 22 and a TiGHT AV AU-X2O-DA (15.12.2026). Whether a device
+//!   offers the choice at all is its board info's capability bit 0x2000
+//!   ([`super::Capabilities::switch_redundancy`]), as Dante Controller
+//!   decides it: of the five only the TEAC. dcontroller's write on the
+//!   TEAC (15.12.2026) is the write's proof; no capture of it exists.
 //!
 //! No reply to either is known: a write is confirmed by reading the
 //! network info back, a reboot by the device's return. The configured
@@ -74,6 +81,10 @@ const MODE_CURRENT_REDUNDANT: u16 = 0x0001;
 const MODE_CONFIGURED_REDUNDANT: u16 = 0x0002;
 /// The port-mode word sits this far past the descriptor.
 const MODE_GAP: usize = 4;
+/// The word saying whether the mode word is reported: its place in the
+/// network-info body and its bit.
+const MODE_REPORTED_AT: usize = 0x02;
+const MODE_REPORTED: u16 = 0x0001;
 /// The port-mode write's body length.
 pub(super) const MODE_WRITE_LEN: usize = 8;
 /// The write's body length and the reboot's body.
@@ -260,9 +271,16 @@ impl PortModes {
 }
 
 /// The port mode in a network-info body: the word after the descriptor
-/// (the configured records' descriptor), `None` when the body has no descriptor that reads
-/// or the word holds a bit not known (no write is ever based on it).
+/// (the configured records' descriptor). `None` when the device does not
+/// report it (bit 0 of the word at body 0x02 clear: Dante Controller then
+/// ignores the word too), when the body has no descriptor that reads, or
+/// when the word holds a bit not known (no write is ever based on it).
+/// Whether the device offers the choice is its board info's
+/// ([`super::Capabilities::switch_redundancy`], [`port_mode`]).
 pub fn parse_port_mode(body: &[u8]) -> Option<PortModes> {
+    if u16_at(body, MODE_REPORTED_AT)? & MODE_REPORTED == 0 {
+        return None;
+    }
     let n = usize::from(u16_at(body, 0)?);
     let descriptor = RECORDS + RECORD_LEN * n;
     let size = u16_at(body, descriptor)?;
@@ -537,9 +555,7 @@ pub(super) fn takes_static(
     write: Ask,
     wait: Duration,
 ) -> Result<(), InfoError> {
-    let body = ask(sock, at, None, Ask::Board, wait)?;
-    let caps = super::parse_capabilities(&body).ok_or(InfoError::Malformed { ask: Ask::Board })?;
-    if caps.static_ipv4() {
+    if capabilities_at(sock, at, wait)?.static_ipv4() {
         return Ok(());
     }
     Err(InfoError::Invalid {
@@ -586,33 +602,64 @@ pub(super) fn write_and_confirm(
     }
 }
 
-/// The port mode of the device at `device` ([`parse_port_mode`]), asked
-/// from our interface at `iface`; `Malformed` when the reply carries none
-/// that reads.
+/// The port mode of the device at `device`, asked from our interface at
+/// `iface`, as Dante Controller shows it (dstack #607): `Ok(None)` when the
+/// device does not offer the choice (its board info lacks
+/// [`super::Capabilities::switch_redundancy`]: Dante Controller's "This
+/// feature cannot be configured"), `Ok(Some(..))` when it does (the mode
+/// running and the one the next reboot takes, [`parse_port_mode`]), an
+/// error when it does not read: no answer within `wait` (one wait for both
+/// reads), or `Malformed` when a device that offers the choice does not
+/// report its mode.
 pub fn port_mode(
     iface: Ipv4Addr,
     device: Ipv4Addr,
     wait: Duration,
-) -> Result<PortModes, InfoError> {
-    let sock = on_group(iface, Ask::Network)?;
+) -> Result<Option<PortModes>, InfoError> {
+    // The first read is the board info's.
+    let sock = on_group(iface, Ask::Board)?;
     port_mode_on(&sock, SocketAddrV4::new(device, REQUEST_PORT), wait)
 }
 
-/// [`port_mode`] on `sock`, the device at `at`.
+/// [`port_mode`] on `sock`, the device at `at`: the board info first, the
+/// network info only for a device that offers the choice.
 pub(super) fn port_mode_on(
     sock: &UdpSocket,
     at: SocketAddrV4,
     wait: Duration,
-) -> Result<PortModes, InfoError> {
-    let body = ask(sock, at, None, Ask::Network, wait)?;
-    parse_port_mode(&body).ok_or(InfoError::Malformed { ask: Ask::Network })
+) -> Result<Option<PortModes>, InfoError> {
+    let deadline = Instant::now() + wait;
+    if !capabilities_at(sock, at, wait)?.switch_redundancy() {
+        return Ok(None);
+    }
+    let left = deadline.saturating_duration_since(Instant::now());
+    let body = ask(sock, at, None, Ask::Network, left)?;
+    parse_port_mode(&body)
+        .map(Some)
+        .ok_or(InfoError::Malformed { ask: Ask::Network })
+}
+
+/// The capabilities in the board info of the device at `at`
+/// ([`super::parse_capabilities`]): what Dante Controller greys out from
+/// (static addressing, the port mode). A board info that does not read is
+/// `Malformed`.
+pub(super) fn capabilities_at(
+    sock: &UdpSocket,
+    at: SocketAddrV4,
+    wait: Duration,
+) -> Result<super::Capabilities, InfoError> {
+    let body = ask(sock, at, None, Ask::Board, wait)?;
+    super::parse_capabilities(&body).ok_or(InfoError::Malformed { ask: Ask::Board })
 }
 
 /// Sets the port mode of the device at `device`, whose primary MAC is
 /// `mac`, asked from our interface at `iface` (its MAC in the header).
-/// Reads the device first and refuses, unsent ([`InfoError::Invalid`]),
-/// another device at the address or a mode word not known; a device
-/// already configured as asked gets no write. Then sends the write once
+/// Reads the device's board info first and refuses, unsent
+/// ([`InfoError::Invalid`]), a device that does not offer the choice
+/// ([`port_mode`]'s `Ok(None)`); then reads its network info and refuses,
+/// unsent, another device at the address or a mode word not known (or not
+/// reported); a device already configured as asked gets no write. Then
+/// sends the write once
 /// and reads the network info every [`RESEND`] until the configured mode
 /// is `mode`; [`InfoError::NotConfirmed`] once `wait` has passed. The new
 /// mode runs after the device's [`reboot`] ([`PortModes::reboot_needed`]).
@@ -628,7 +675,7 @@ pub fn set_port_mode(
     device_mac(mac, write)?;
     let me = asker_of(iface, write)?;
     let sock = on_group(iface, write)?;
-    mode_write_and_confirm(
+    checked_mode_write(
         &sock,
         SocketAddrV4::new(device, REQUEST_PORT),
         me.mac,
@@ -636,6 +683,29 @@ pub fn set_port_mode(
         mode,
         wait,
     )
+}
+
+/// [`set_port_mode`] on `sock` after its local checks: the board info
+/// first ([`capabilities_at`]; a device that does not offer the choice is
+/// refused unsent, as [`takes_static`] refuses a static address), then
+/// [`mode_write_and_confirm`] in what is left of the one `wait`.
+pub(super) fn checked_mode_write(
+    sock: &UdpSocket,
+    at: SocketAddrV4,
+    from: [u8; 6],
+    mac: [u8; 6],
+    mode: PortMode,
+    wait: Duration,
+) -> Result<PortModes, InfoError> {
+    let deadline = Instant::now() + wait;
+    if !capabilities_at(sock, at, wait)?.switch_redundancy() {
+        return Err(InfoError::Invalid {
+            ask: Ask::SetPortMode(mode),
+            why: "the device at this address does not offer the port mode (its board info's capabilities lack 0x2000; Dante Controller: \"This feature cannot be configured\"); its MAC is not checked before this refusal",
+        });
+    }
+    let left = deadline.saturating_duration_since(Instant::now());
+    mode_write_and_confirm(sock, at, from, mac, mode, left)
 }
 
 /// The device's port mode read at `at` for `write`: its primary MAC must
@@ -657,7 +727,7 @@ fn modes_of(
     }
     parse_port_mode(&body).ok_or(InfoError::Invalid {
         ask: write,
-        why: "the device's port mode does not read (no descriptor, or a bit not known): no write is based on it",
+        why: "the device's port mode does not read (not reported, no descriptor, or a bit not known): no write is based on it",
     })
 }
 
