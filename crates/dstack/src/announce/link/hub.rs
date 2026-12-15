@@ -39,8 +39,9 @@ use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 
-use super::super::mdns::{GOODBYE_WAIT, Heard, Mdns, warn_at};
+use super::super::mdns::{GOODBYE_WAIT, Heard, Mdns};
 use super::super::{AGAIN_TRIES, ServiceRecord, retried};
+use super::client::counted;
 use super::wire::{Frames, PROTO, ToDevice, ToHub, read_into, write_frame};
 use super::{LEASE, MAX_LINKS, MAX_RECORDS, WRITE_WAIT};
 
@@ -278,9 +279,11 @@ impl Drop for Hub {
         }
         // Each link's thread withdraws its records and leaves the list.
         let state = &self.state;
-        if !wait_for(|| lock(&state.links).is_empty(), Duration::from_secs(5)) {
-            warn!("mDNS hub: a link's thread did not end within 5 s of the stop");
-        }
+        let ended = wait_for(|| lock(&state.links).is_empty(), Duration::from_secs(5));
+        info!(
+            links_ended = ended,
+            "mDNS hub stopped (links ended within 5 s)"
+        );
     }
 }
 
@@ -288,7 +291,7 @@ impl Drop for Hub {
 /// connection is refused with a reason). A failed accept (no descriptor
 /// left) is warned about at each power of two and waited 100 ms after.
 fn accept_links(listener: &TcpListener, state: &Arc<State>) {
-    let mut failed = 0u64;
+    let failed = AtomicU64::new(0);
     for stream in listener.incoming() {
         if state.stop.load(Ordering::SeqCst) {
             return;
@@ -296,8 +299,7 @@ fn accept_links(listener: &TcpListener, state: &Arc<State>) {
         let stream = match stream {
             Ok(s) => s,
             Err(e) => {
-                failed += 1;
-                if warn_at(failed) {
+                if let Some(failed) = counted(&failed) {
                     warn!(error = %e, failed, "mDNS hub: a link not accepted");
                 }
                 std::thread::sleep(Duration::from_millis(100));
@@ -383,7 +385,7 @@ struct Link<'a> {
     owned: BTreeSet<String>,
     forward: Option<Forward>,
     /// Its frames refused so far (warned at each power of two).
-    refusals: u64,
+    refusals: AtomicU64,
 }
 
 /// The thread handing the daemon's datagrams to a listening link.
@@ -443,7 +445,7 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
         writer,
         owned: BTreeSet::new(),
         forward: None,
-        refusals: 0,
+        refusals: AtomicU64::new(0),
     };
     let why = loop {
         match next_frame(&mut stream, &mut frames) {
@@ -466,13 +468,10 @@ impl Link<'_> {
     }
 
     fn refused(&mut self, why: String) {
-        self.refusals += 1;
-        if warn_at(self.refusals) {
+        if let Some(refusals) = counted(&self.refusals) {
             warn!(
                 app = self.device.app,
-                refusals = self.refusals,
-                why,
-                "mDNS hub: a link's frame refused"
+                refusals, why, "mDNS hub: a link's frame refused"
             );
         }
         self.reply(&ToDevice::Refused { why });
@@ -518,12 +517,10 @@ impl Link<'_> {
             Ok(()) => {
                 self.owned.insert(name);
             }
-            Err(e) => {
-                if !self.owned.contains(&name) {
-                    lock(&self.state.owners).release(&name, self.id);
-                }
-                self.refused(format!("the daemon refused a record: {e}"));
-            }
+            // The name stays claimed by the link (its end withdraws it, a
+            // no-op for a name the daemon never took): a daemon that refuses
+            // a record it built is one whose queue stays full, gone anyway.
+            Err(e) => self.refused(format!("the daemon refused a record: {e}")),
         }
     }
 

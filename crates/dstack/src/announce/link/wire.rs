@@ -350,11 +350,15 @@ impl Frames {
     }
 }
 
+/// The bytes one read takes at most (16 KiB; a frame longer comes in
+/// several reads).
+const READ_BUF: usize = 16_384;
+
 /// One read of `r` into `frames`: how many bytes came (0: the stream
 /// ended). The stream's errors (a read timeout among them) are returned as
 /// they are.
 pub fn read_into(r: &mut impl Read, frames: &mut Frames) -> io::Result<usize> {
-    let mut buf = [0u8; 16 * 1024];
+    let mut buf = [0u8; READ_BUF];
     let n = r.read(&mut buf)?;
     frames.push(&buf[..n]);
     Ok(n)

@@ -182,8 +182,15 @@ fn a_link_registers_its_records_again_once_its_hub_is_back() {
     let mut a = Announcer::new(Records::Hub(Arc::clone(&link)));
     a.announce(&[record("link-test-back", LO)]).unwrap();
     link.settle(GOODBYE_WAIT).unwrap();
+    // The status reads the link's own flag (`mdns_via`), holding no link.
+    let up = link.up_flag();
+    assert!(up.load(std::sync::atomic::Ordering::Relaxed));
     drop(first);
     assert!(within(Duration::from_secs(2), || !link.up()));
+    assert!(
+        !up.load(std::sync::atomic::Ordering::Relaxed),
+        "the same flag"
+    );
     let e = link.settle(GOODBYE_WAIT).unwrap_err();
     assert!(e.contains("not linked"), "{e}");
     // A record registered meanwhile is kept for the hub's return.
@@ -240,6 +247,42 @@ fn a_read_goes_on_with_bytes_or_an_empty_wait_and_ends_otherwise() {
     assert_eq!(read_ended(&Ok(0)).as_deref(), Some("the hub closed it"));
     let reset = read_ended(&Err(Error::from(ErrorKind::ConnectionReset)));
     assert!(reset.is_some_and(|w| !w.is_empty()));
+}
+
+/// A hub that welcomes and then answers nothing: a Sync is not confirmed
+/// within its wait.
+#[test]
+fn a_sync_the_hub_never_answers_is_an_error_after_its_wait() {
+    use super::super::wire::{ToDevice, write_frame};
+    let listener = TcpListener::bind((LO, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mute = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let welcome = ToDevice::Welcome {
+            proto: PROTO,
+            version: "mute".into(),
+        };
+        write_frame(&mut s, &welcome.encode().unwrap()).unwrap();
+        // Hold the link, reading what comes, until the device closes it.
+        let mut buf = [0u8; 256];
+        while matches!(std::io::Read::read(&mut s, &mut buf), Ok(n) if n > 0) {}
+    });
+    let link = Link::shared(Ipv4Addr::new(127, 0, 0, 3), addr, "link-test").unwrap();
+    let wait = Duration::from_millis(200);
+    let since = Instant::now();
+    let e = link.settle(wait).unwrap_err();
+    assert!(e.contains("did not confirm"), "{e}");
+    assert!(since.elapsed() >= wait);
+    drop(link);
+    mute.join().unwrap();
+}
+
+#[test]
+fn each_refusal_is_counted_and_warned_at_each_power_of_two() {
+    let c = std::sync::atomic::AtomicU64::new(0);
+    let warned: Vec<Option<u64>> = (0..5).map(|_| super::super::client::counted(&c)).collect();
+    assert_eq!(warned, [Some(1), Some(2), None, Some(4), None]);
+    assert_eq!(c.load(std::sync::atomic::Ordering::Relaxed), 5);
 }
 
 #[test]

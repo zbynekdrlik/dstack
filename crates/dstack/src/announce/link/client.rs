@@ -94,6 +94,13 @@ pub fn read_ended(read: &io::Result<usize>) -> Option<String> {
     }
 }
 
+/// One more on `counter`: the count now when it is to be warned about (the
+/// 1st, 2nd, 4th, ... [`warn_at`]), else `None`.
+pub fn counted(counter: &AtomicU64) -> Option<u64> {
+    let n = counter.fetch_add(1, Ordering::Relaxed) + 1;
+    warn_at(n).then_some(n)
+}
+
 /// Whether a ping is due `since` the last.
 pub fn ping_due(since: Duration) -> bool {
     since >= PING_EVERY
@@ -145,8 +152,7 @@ impl Shared {
                 self.synced_cv.notify_all();
             }
             ToDevice::Refused { why } => {
-                let n = self.refusals.fetch_add(1, Ordering::Relaxed) + 1;
-                if warn_at(n) {
+                if let Some(n) = counted(&self.refusals) {
                     warn!(
                         refusals = n,
                         why, "the mDNS hub refused a frame of this process"
@@ -227,15 +233,8 @@ fn handshake(to: SocketAddr, hello: &ToHub) -> Result<(TcpStream, Frames), Strin
                 WELCOME_WAIT.as_millis()
             ));
         }
-        match read_into(&mut stream, &mut frames) {
-            Ok(0) => return Err("the mDNS hub closed the link at the Hello".into()),
-            Ok(_) => {}
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) => {}
-            Err(e) => return Err(format!("the mDNS hub link: {e}")),
+        if let Some(why) = read_ended(&read_into(&mut stream, &mut frames)) {
+            return Err(format!("the mDNS hub link ended at the Hello: {why}"));
         }
     }
 }
