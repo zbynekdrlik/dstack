@@ -692,7 +692,15 @@ pub(super) fn mode_write_and_confirm(
         }
         match modes_of(sock, at, mac, write, left) {
             Ok(m) if m.configured == mode => return Ok(m),
-            Ok(_) | Err(_) => std::thread::sleep(RESEND.min(left)),
+            Ok(_) => std::thread::sleep(RESEND.min(left)),
+            Err(e) => {
+                // The write is out: a local error is logged, never returned
+                // as one a caller could take for "not sent".
+                if matches!(e, InfoError::Io { .. }) {
+                    tracing::warn!(device = %at, error = %e, "the port-mode write is sent; reading it back failed here, still trying");
+                }
+                std::thread::sleep(RESEND.min(left));
+            }
         }
     }
 }

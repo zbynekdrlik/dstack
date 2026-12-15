@@ -108,6 +108,16 @@ struct Writes(Vec<Vec<u8>>);
 /// A stand-in device on loopback answering network-info reads with `body`;
 /// a port-mode write sets the configured bit when `takes`.
 fn mode_device(body: Vec<u8>, takes: bool) -> (SocketAddrV4, JoinHandle<Writes>) {
+    mode_device_then(body, takes, false)
+}
+
+/// [`mode_device`] whose network replies after a write do not read
+/// (cut to 3 bytes), when `garbled`.
+fn mode_device_then(
+    body: Vec<u8>,
+    takes: bool,
+    garbled: bool,
+) -> (SocketAddrV4, JoinHandle<Writes>) {
     let dev = UdpSocket::bind("127.0.0.1:0").unwrap();
     let SocketAddr::V4(at) = dev.local_addr().unwrap() else {
         unreachable!()
@@ -126,7 +136,11 @@ fn mode_device(body: Vec<u8>, takes: bool) -> (SocketAddrV4, JoinHandle<Writes>)
                     out.extend_from_slice(&[2, 0, 0, 0, 0, 0x11, 0, 0]);
                     out.extend_from_slice(b"Audinate");
                     out.extend_from_slice(&[0x07, 0x2e, 0x00, 0x11, 0, 0, 0, 0]);
-                    out.extend_from_slice(&body);
+                    if garbled && !writes.is_empty() {
+                        out.extend_from_slice(&body[..3]);
+                    } else {
+                        out.extend_from_slice(&body);
+                    }
                     dev.send_to(&out, from).unwrap();
                 }
                 (0x3a, 0x13) => {
@@ -281,4 +295,30 @@ fn the_port_mode_is_read_from_the_device_at_the_address() {
         Err(InfoError::Malformed { ask: Ask::Network })
     ));
     t.join().unwrap();
+}
+
+/// After the write is out, a read-back that fails (here a reply that does
+/// not read) is "not shown yet": the call ends `NotConfirmed`, never an
+/// error a caller could take for "not sent" (the review of #608).
+#[test]
+fn a_read_back_that_fails_after_the_write_ends_not_confirmed() {
+    let (at, t) = mode_device_then(TEAC.to_vec(), true, true);
+    let got = mode_write_and_confirm(
+        &client(),
+        at,
+        ASKER_MAC,
+        TEAC_MAC,
+        PortMode::Switched,
+        Duration::from_millis(900),
+    );
+    assert!(
+        matches!(
+            got,
+            Err(InfoError::NotConfirmed {
+                ask: Ask::SetPortMode(PortMode::Switched)
+            })
+        ),
+        "{got:?}"
+    );
+    assert_eq!(t.join().unwrap().0.len(), 1, "one write");
 }
