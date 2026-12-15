@@ -58,7 +58,12 @@ fn the_site_s_replies_read_their_port_mode() {
 
 #[test]
 fn each_bit_is_its_own_mode_and_an_unknown_bit_is_no_mode() {
-    let modes = |current, configured| Some(PortModes { current, configured });
+    let modes = |current, configured| {
+        Some(PortModes {
+            current,
+            configured,
+        })
+    };
     use PortMode::{Redundant, Switched};
     assert_eq!(parse_port_mode(&teac_with(0)), modes(Switched, Switched));
     // Bit 0 is what runs, bit 1 what the next reboot takes.
@@ -174,7 +179,12 @@ fn a_port_mode_write_the_device_ignores_is_not_confirmed() {
         Duration::from_millis(900),
     );
     assert!(
-        matches!(got, Err(InfoError::NotConfirmed { ask: Ask::SetPortMode(PortMode::Switched) })),
+        matches!(
+            got,
+            Err(InfoError::NotConfirmed {
+                ask: Ask::SetPortMode(PortMode::Switched)
+            })
+        ),
         "{got:?}"
     );
     assert!(started.elapsed() >= Duration::from_millis(900));
@@ -187,7 +197,13 @@ fn no_port_mode_write_goes_to_another_device_or_an_unknown_word() {
     let (at, t) = mode_device(TEAC.to_vec(), true);
     let got = mode_write_and_confirm(&client(), at, ASKER_MAC, AIC_MAC, PortMode::Switched, WAIT);
     assert!(
-        matches!(got, Err(InfoError::Invalid { ask: Ask::SetPortMode(_), .. })),
+        matches!(
+            got,
+            Err(InfoError::Invalid {
+                ask: Ask::SetPortMode(_),
+                ..
+            })
+        ),
         "{got:?}"
     );
     assert!(t.join().unwrap().0.is_empty());
@@ -195,13 +211,26 @@ fn no_port_mode_write_goes_to_another_device_or_an_unknown_word() {
     let (at, t) = mode_device(teac_with(4), true);
     let got = mode_write_and_confirm(&client(), at, ASKER_MAC, TEAC_MAC, PortMode::Switched, WAIT);
     assert!(
-        matches!(got, Err(InfoError::Invalid { ask: Ask::SetPortMode(_), .. })),
+        matches!(
+            got,
+            Err(InfoError::Invalid {
+                ask: Ask::SetPortMode(_),
+                ..
+            })
+        ),
         "{got:?}"
     );
     assert!(t.join().unwrap().0.is_empty());
     // Already configured as asked: no write, the modes as they are.
     let (at, t) = mode_device(TEAC.to_vec(), true);
-    let got = mode_write_and_confirm(&client(), at, ASKER_MAC, TEAC_MAC, PortMode::Redundant, WAIT);
+    let got = mode_write_and_confirm(
+        &client(),
+        at,
+        ASKER_MAC,
+        TEAC_MAC,
+        PortMode::Redundant,
+        WAIT,
+    );
     assert_eq!(
         got,
         Ok(PortModes {

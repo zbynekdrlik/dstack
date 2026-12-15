@@ -55,6 +55,14 @@ fn main() -> ExitCode {
                         n.reboot_needed()
                     );
                 }
+                // The port mode (dstack #607): Dante Controller's Switch Configuration.
+                match dstack::info::client::parse_port_mode(&body) {
+                    Some(m) => println!(
+                        "{device}: port mode {:?}, after the next reboot {:?}",
+                        m.current, m.configured
+                    ),
+                    None => println!("{device}: port mode not read"),
+                }
             }
             Err(e) => {
                 eprintln!("{device}: {e}");

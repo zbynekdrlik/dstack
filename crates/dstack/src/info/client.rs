@@ -143,6 +143,9 @@ pub enum Ask {
     },
     /// A reboot (netaudio's `reboot`, dstack #580).
     Reboot,
+    /// A port-mode write (netaudio's `set_dante_redundancy`, dstack #607,
+    /// [`netconfig`]).
+    SetPortMode(netconfig::PortMode),
     /// A bridge device's figures (dstack's own, [`super::bridge`]).
     BridgeFigures,
     /// A dstack device's clock figures (dstack's own,
@@ -183,7 +186,7 @@ impl Ask {
             Ask::Network => [0x00, 0x13],
             Ask::SampleRate | Ask::SetSampleRate(_) => [0x00, 0x81],
             Ask::SetEncoding(_) => [0x00, 0x83],
-            Ask::SetAddressing { .. } => [0x00, 0x13],
+            Ask::SetAddressing { .. } | Ask::SetPortMode(_) => [0x00, 0x13],
             Ask::Reboot => [0x00, 0x90],
             Ask::BridgeFigures => super::bridge::REQUEST_CODE,
             Ask::ClockFigures => super::clock_figures::REQUEST_CODE,
@@ -207,6 +210,7 @@ impl Ask {
             }
             Ask::SetAddressing { .. } => (0x64, netconfig::WRITE_LEN),
             Ask::Reboot => (0x64, netconfig::REBOOT_BODY.len()),
+            Ask::SetPortMode(_) => (0x64, netconfig::MODE_WRITE_LEN),
         }
     }
 
@@ -226,7 +230,7 @@ impl Ask {
     /// the rest.
     fn request_group(self) -> u8 {
         match self {
-            Ask::SetAddressing { .. } => 0x3a,
+            Ask::SetAddressing { .. } | Ask::SetPortMode(_) => 0x3a,
             Ask::Reboot => 0x3e,
             _ => 0x31,
         }
@@ -241,7 +245,9 @@ impl Ask {
             Ask::Clock => Some([0x00, 0x20]),
             Ask::Network => Some([0x00, 0x11]),
             Ask::SampleRate | Ask::SetSampleRate(_) => Some([0x00, 0x80]),
-            Ask::SetEncoding(_) | Ask::SetAddressing { .. } | Ask::Reboot => None,
+            Ask::SetEncoding(_) | Ask::SetAddressing { .. } | Ask::Reboot | Ask::SetPortMode(_) => {
+                None
+            }
             Ask::BridgeFigures => Some(super::bridge::REPLY_CODE),
             Ask::ClockFigures => Some(super::clock_figures::REPLY_CODE),
             Ask::SubChanges { .. } => Some(super::sub_changes::REPLY_CODE),
@@ -487,6 +493,7 @@ pub fn request(seq: u16, from: [u8; 8], ask: Ask) -> Vec<u8> {
             out[HEADER_LEN..].copy_from_slice(&netconfig::write_body(port, addressing));
         }
         Ask::Reboot => out[HEADER_LEN..].copy_from_slice(&netconfig::REBOOT_BODY),
+        Ask::SetPortMode(mode) => out[HEADER_LEN..].copy_from_slice(&netconfig::mode_body(mode)),
         _ => {}
     }
     out
@@ -965,7 +972,10 @@ pub use changes::{Cursor, MAX_SUB_CHANGE_PAGES, SubChanges, sub_changes};
 mod resend;
 pub use resend::{MAX_RESEND_PAGES, resend_state, resend_switch};
 pub mod netconfig;
-pub use netconfig::{Addressing, NetPort, reboot, set_addressing};
+pub use netconfig::{
+    Addressing, NetPort, PortMode, PortModes, parse_port_mode, port_mode, reboot, set_addressing,
+    set_port_mode,
+};
 
 #[cfg(test)]
 mod tests;

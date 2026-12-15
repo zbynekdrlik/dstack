@@ -31,6 +31,15 @@
 //!   Controller's frame (captured 10.12.2026, #588); netaudio's group byte
 //!   `3a` there is ignored by Yamaha's AIC128-D and UltimoX cards.
 //!
+//! - the port mode (dstack #607, Dante Controller's Switch Configuration):
+//!   a `u16` after the descriptor's size and pointer (body `0x08 + 28 n`):
+//!   bit 0 set = redundant now, bit 1 set = redundant after the next
+//!   reboot, clear = switched (netaudio's `redundancy_from_flags`); its
+//!   write: `07 3a 00 13 .. 64`, body `00 00 00 00 00 01 00 0v`, v 1
+//!   redundant, 0 switched (netaudio's `set_dante_redundancy`), the header
+//!   naming the asker's MAC. Read on a TEAC ML-32D (3, redundant) and an
+//!   AIC128-D (0, switched) on 15.12.2026; no capture of the write exists.
+//!
 //! No reply to either is known: a write is confirmed by reading the
 //! network info back, a reboot by the device's return. The configured
 //! record holds DNS before the gateway (netaudio's order, the only source
@@ -60,6 +69,13 @@ const CONFIGURED_GAP: usize = 8;
 /// The descriptor sits where the next record would start.
 const RECORDS: usize = 0x04;
 const RECORD_LEN: usize = 28;
+/// The port-mode word's bits: redundant now, redundant after the reboot.
+const MODE_CURRENT_REDUNDANT: u16 = 0x0001;
+const MODE_CONFIGURED_REDUNDANT: u16 = 0x0002;
+/// The port-mode word sits this far past the descriptor.
+const MODE_GAP: usize = 4;
+/// The port-mode write's body length.
+pub(super) const MODE_WRITE_LEN: usize = 8;
 /// The write's body length and the reboot's body.
 pub(super) const WRITE_LEN: usize = 36;
 pub(super) const REBOOT_BODY: [u8; 4] = [0x00, 0x01, 0x00, 0x00];
@@ -218,6 +234,66 @@ impl NetInterface {
             None => self.runs(a),
         }
     }
+}
+
+/// A device's port mode, Dante Controller's Switch Configuration (dstack
+/// #607): the secondary port a redundant network of its own, or switched
+/// (a second port of the primary's network).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortMode {
+    Switched,
+    Redundant,
+}
+
+/// The port mode that runs and the one the next reboot takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortModes {
+    pub current: PortMode,
+    pub configured: PortMode,
+}
+
+impl PortModes {
+    /// Whether the configured mode waits for a reboot ([`reboot`]).
+    pub fn reboot_needed(&self) -> bool {
+        self.current != self.configured
+    }
+}
+
+/// The port mode in a network-info body: the word after the descriptor
+/// (the configured records' descriptor), `None` when the body has no descriptor that reads
+/// or the word holds a bit not known (no write is ever based on it).
+pub fn parse_port_mode(body: &[u8]) -> Option<PortModes> {
+    let n = usize::from(u16_at(body, 0)?);
+    let descriptor = RECORDS + RECORD_LEN * n;
+    let size = u16_at(body, descriptor)?;
+    let pointer = u16_at(body, descriptor + 2)?;
+    if size != CONFIGURED_LEN || usize::from(pointer) != descriptor + CONFIGURED_GAP + 8 {
+        return None;
+    }
+    let word = u16_at(body, descriptor + MODE_GAP)?;
+    if word & !(MODE_CURRENT_REDUNDANT + MODE_CONFIGURED_REDUNDANT) != 0 {
+        return None;
+    }
+    let mode = |bit: u16| {
+        if word & bit == 0 {
+            PortMode::Switched
+        } else {
+            PortMode::Redundant
+        }
+    };
+    Some(PortModes {
+        current: mode(MODE_CURRENT_REDUNDANT),
+        configured: mode(MODE_CONFIGURED_REDUNDANT),
+    })
+}
+
+/// The port-mode write's body for `mode`.
+pub(super) fn mode_body(mode: PortMode) -> [u8; MODE_WRITE_LEN] {
+    let v = match mode {
+        PortMode::Switched => 0,
+        PortMode::Redundant => 1,
+    };
+    [0, 0, 0, 0, 0, 1, 0, v]
 }
 
 /// The configured records after `n` interface records in a network-info
@@ -504,6 +580,112 @@ pub(super) fn write_and_confirm(
         }
         match the_device(sock, at, mac, port, write, left) {
             Ok(list) if list[port.index()].shows(a) => return Ok(list[port.index()]),
+            Err(e @ InfoError::Io { .. }) => return Err(e),
+            Ok(_) | Err(_) => std::thread::sleep(RESEND.min(left)),
+        }
+    }
+}
+
+/// The port mode of the device at `device` ([`parse_port_mode`]), asked
+/// from our interface at `iface`; `Malformed` when the reply carries none
+/// that reads.
+pub fn port_mode(
+    iface: Ipv4Addr,
+    device: Ipv4Addr,
+    wait: Duration,
+) -> Result<PortModes, InfoError> {
+    let sock = on_group(iface, Ask::Network)?;
+    let body = ask(
+        &sock,
+        SocketAddrV4::new(device, REQUEST_PORT),
+        None,
+        Ask::Network,
+        wait,
+    )?;
+    parse_port_mode(&body).ok_or(InfoError::Malformed { ask: Ask::Network })
+}
+
+/// Sets the port mode of the device at `device`, whose primary MAC is
+/// `mac`, asked from our interface at `iface` (its MAC in the header).
+/// Reads the device first and refuses, unsent ([`InfoError::Invalid`]),
+/// another device at the address or a mode word not known; a device
+/// already configured as asked gets no write. Then sends the write once
+/// and reads the network info every [`RESEND`] until the configured mode
+/// is `mode`; [`InfoError::NotConfirmed`] once `wait` has passed. The new
+/// mode runs after the device's [`reboot`] ([`PortModes::reboot_needed`]).
+/// One call, one write: the caller (dcontroller) logs it.
+pub fn set_port_mode(
+    iface: Ipv4Addr,
+    device: Ipv4Addr,
+    mac: [u8; 6],
+    mode: PortMode,
+    wait: Duration,
+) -> Result<PortModes, InfoError> {
+    let write = Ask::SetPortMode(mode);
+    device_mac(mac, write)?;
+    let me = asker_of(iface, write)?;
+    let sock = on_group(iface, write)?;
+    mode_write_and_confirm(
+        &sock,
+        SocketAddrV4::new(device, REQUEST_PORT),
+        me.mac,
+        mac,
+        mode,
+        wait,
+    )
+}
+
+/// The device's port mode read at `at` for `write`: its primary MAC must
+/// be `mac`, its word known.
+fn modes_of(
+    sock: &UdpSocket,
+    at: SocketAddrV4,
+    mac: [u8; 6],
+    write: Ask,
+    wait: Duration,
+) -> Result<PortModes, InfoError> {
+    let body = ask(sock, at, None, Ask::Network, wait)?;
+    let list = parse_network(&body).ok_or(InfoError::Malformed { ask: Ask::Network })?;
+    if list.first().map(|p| p.mac) != Some(mac) {
+        return Err(InfoError::Invalid {
+            ask: write,
+            why: "another device answers at the address (its primary MAC is not the one given)",
+        });
+    }
+    parse_port_mode(&body).ok_or(InfoError::Invalid {
+        ask: write,
+        why: "the device's port mode does not read (no descriptor, or a bit not known): no write is based on it",
+    })
+}
+
+/// [`set_port_mode`] on `sock`, the header naming `from` (the asker's
+/// MAC). After the write is sent, only a socket error ends the wait early.
+pub(super) fn mode_write_and_confirm(
+    sock: &UdpSocket,
+    at: SocketAddrV4,
+    from: [u8; 6],
+    mac: [u8; 6],
+    mode: PortMode,
+    wait: Duration,
+) -> Result<PortModes, InfoError> {
+    let write = Ask::SetPortMode(mode);
+    let deadline = Instant::now() + wait;
+    let before = modes_of(sock, at, mac, write, wait)?;
+    if before.configured == mode {
+        return Ok(before);
+    }
+    if Instant::now() + RESEND >= deadline {
+        // No time left to read it back: not sent.
+        return Err(InfoError::Timeout { ask: Ask::Network });
+    }
+    send_from(sock, at, id_of(from), write)?;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(InfoError::NotConfirmed { ask: write });
+        }
+        match modes_of(sock, at, mac, write, left) {
+            Ok(m) if m.configured == mode => return Ok(m),
             Err(e @ InfoError::Io { .. }) => return Err(e),
             Ok(_) | Err(_) => std::thread::sleep(RESEND.min(left)),
         }
