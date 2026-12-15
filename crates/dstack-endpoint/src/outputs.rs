@@ -75,16 +75,22 @@ pub fn is_default(id: Option<&str>, default: Option<&str>) -> bool {
 /// `plughw:CARD=HID,DEV=0`). ALSA lists every PCM of a card under one
 /// name; only the id tells them apart (#539).
 pub fn matching(outputs: &[Output], text: &str) -> Option<usize> {
+    // An id is the text (or its part after the host): exactly first (ids
+    // that differ only in case are two outputs), then in any case.
+    let id_is = |id: &str, text: &str| {
+        id == text || id.split_once(':').is_some_and(|(_, device)| device == text)
+    };
+    let exact = outputs
+        .iter()
+        .position(|o| o.id.as_deref().is_some_and(|id| id_is(id, text)));
     let text = text.to_lowercase();
     let id_of = |o: &Output| o.id.as_deref().map(str::to_lowercase);
-    let id_is = |o: &Output| {
-        id_of(o).is_some_and(|id| {
-            id == text || id.split_once(':').is_some_and(|(_, device)| device == text)
+    exact
+        .or_else(|| {
+            outputs
+                .iter()
+                .position(|o| id_of(o).is_some_and(|id| id_is(&id, &text)))
         })
-    };
-    outputs
-        .iter()
-        .position(id_is)
         .or_else(|| outputs.iter().position(|o| o.name.to_lowercase() == text))
         .or_else(|| {
             outputs
@@ -124,8 +130,9 @@ pub fn labels(outputs: &[Output]) -> Vec<String> {
 /// The text a run pins output `index` by (dtray's choice in a named run):
 /// its name when [`matching`] takes that name back to it, else its id when
 /// that does (a repeated name, or a name another output's id equals); else
-/// `None` (a repeated name with no id): a pin always matches its own
-/// output.
+/// `None` (a repeated name with no id, or a name no text takes back to
+/// this output): a pin always matches its own output, and a choice with no
+/// pin is refused rather than pinned to another.
 pub fn pin_of(outputs: &[Output], index: usize) -> Option<String> {
     let back = |text: &String| matching(outputs, text) == Some(index);
     let name = (!repeated(outputs, index)).then(|| outputs[index].name.clone());
