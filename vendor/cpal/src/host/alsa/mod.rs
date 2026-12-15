@@ -701,17 +701,19 @@ enum TimestampMode {
     // The hardware maps the audio sample counter to CLOCK_MONOTONIC_RAW via TSC
     // cross-timestamps (LinkSynchronized), giving a timestamp that tracks the actual audio
     // clock rather than DMA interrupt delivery time. Higher fidelity than SystemClock.
+    // Never chosen in dstack's copy (timestamp_mode_of, vendor/cpal/DSTACK.md).
+    #[allow(dead_code)]
     AudioLink,
 }
 
 /// The stream's timestamp mode: no hardware timestamps (a plugin such as
-/// PulseAudio's) gives the creation instant; else the system clock, or the
-/// audio link's cross-timestamp where the hardware offers one.
-fn timestamp_mode_of(no_hw_timestamps: bool, link_synchronized: bool) -> TimestampMode {
+/// PulseAudio's) gives the creation instant; else the system clock, even
+/// where the hardware offers the audio link's cross-timestamp (dstack
+/// change, vendor/cpal/DSTACK.md: asking every status for it flooded an
+/// Intel HDA's kernel log with `GTSCC capture Timedout!`, dstack #539).
+fn timestamp_mode_of(no_hw_timestamps: bool, _link_synchronized: bool) -> TimestampMode {
     if no_hw_timestamps {
         TimestampMode::CreationInstant
-    } else if link_synchronized {
-        TimestampMode::AudioLink
     } else {
         TimestampMode::SystemClock
     }

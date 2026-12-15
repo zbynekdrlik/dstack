@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.293
+
+- **Fix: no link-synchronized ALSA timestamps (#539, a Linux media box 15.12.2026).** cpal 0.18.2 built every ALSA status with `AudioTstampType::LinkSynchronized` wherever the hardware advertised it; on an Intel HDA the cross-timestamp timed out and the kernel logged `snd_hda_intel ... GTSCC capture Timedout!` 357,587 times in 8 minutes while dlisten played on the HDMI PCM. cpal is now vendored (`vendor/cpal`, one change, `vendor/cpal/DSTACK.md`) through `[patch.crates-io]`: an ALSA stream takes the system clock. dstack never reads the callback timestamps, so nothing else changes.
+- **The patch covers dstack's own builds** (dlisten, dsend, dtray). An application that depends on `dstack-endpoint` by git and plays through ALSA builds upstream cpal unless its workspace adds the same `[patch.crates-io] cpal` line. No API change, no latency change.
+
 ## 0.6.292
 
 - **Fix: dlisten on Linux (ALSA) could not play (#539, a Linux media box 15.12.2026).** Three faults, each seen there:
