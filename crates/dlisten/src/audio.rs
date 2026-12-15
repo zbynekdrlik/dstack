@@ -23,7 +23,8 @@ pub struct Playing {
 }
 
 /// Opens (does not start) a stream of `player` on `device` at `config`
-/// (its default): the driver's callback first brings the FIFO up to date
+/// (its default), with a callback of `period` frames when one is asked
+/// (off Windows, dstack #539; else the driver's own): the driver's callback first brings the FIFO up to date
 /// from the RX rings (`pull`, dstack #307: the thread with the deadline
 /// reads the network audio itself), then pulls the frames, each made into
 /// the driver's sample format. A stream error (the output lost, its driver
@@ -34,14 +35,20 @@ pub fn open(
     player: Player,
     pull: &Arc<SharedPull>,
     failed: &Arc<AtomicBool>,
+    period: Option<u32>,
 ) -> Result<cpal::Stream, String> {
     let (pull, failed) = (Arc::clone(pull), Arc::clone(failed));
-    match config.sample_format() {
-        SampleFormat::F32 => build::<f32>(device, config, player, pull, failed),
-        SampleFormat::I16 => build::<i16>(device, config, player, pull, failed),
-        SampleFormat::I32 => build::<i32>(device, config, player, pull, failed),
-        SampleFormat::U16 => build::<u16>(device, config, player, pull, failed),
-        SampleFormat::F64 => build::<f64>(device, config, player, pull, failed),
+    let mut stream = config.config();
+    if let Some(frames) = period {
+        stream.buffer_size = cpal::BufferSize::Fixed(frames);
+    }
+    let format = config.sample_format();
+    match format {
+        SampleFormat::F32 => build::<f32>(device, &stream, player, pull, failed),
+        SampleFormat::I16 => build::<i16>(device, &stream, player, pull, failed),
+        SampleFormat::I32 => build::<i32>(device, &stream, player, pull, failed),
+        SampleFormat::U16 => build::<u16>(device, &stream, player, pull, failed),
+        SampleFormat::F64 => build::<f64>(device, &stream, player, pull, failed),
         other => Err(format!(
             "the output's sample format {other} is not supported"
         )),
@@ -58,15 +65,15 @@ pub fn start(stream: cpal::Stream) -> Result<Playing, String> {
 
 fn build<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
-    config: &cpal::SupportedStreamConfig,
+    config: &cpal::StreamConfig,
     mut player: Player,
     pull: Arc<SharedPull>,
     failed: Arc<AtomicBool>,
 ) -> Result<cpal::Stream, String> {
-    let outputs = usize::from(config.channels());
+    let outputs = usize::from(config.channels);
     device
         .build_output_stream::<T, _, _>(
-            config.config(),
+            *config,
             move |data: &mut [T], _| {
                 // Never waits: only an old stream's last callback during an
                 // output switch, or the main thread's idle drain, can hold

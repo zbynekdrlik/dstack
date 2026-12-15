@@ -341,22 +341,48 @@ impl Session {
             .ok_or_else(|| format!("no output {index}"))?;
         let config = audio::config_of(device)?;
         let out_rate = config.sample_rate();
-        let player = Player::new(
-            Arc::clone(&self.fifo),
-            self.rate,
-            out_rate,
-            self.buffer,
-            // The output callback writes the FIFO (its RX pull, dstack
-            // #307), a period at a time: the app buffer's chunk.
-            self.buffer.chunk_ns(),
-            Arc::clone(&self.stats),
-        )
-        .map_err(|e| format!("the rate conversion {} to {out_rate} Hz: {e}", self.rate))?
-        .with_mono(self.mono);
+        let player = || {
+            Player::new(
+                Arc::clone(&self.fifo),
+                self.rate,
+                out_rate,
+                self.buffer,
+                // The output callback writes the FIFO (its RX pull, dstack
+                // #307), a period at a time: the app buffer's chunk.
+                self.buffer.chunk_ns(),
+                Arc::clone(&self.stats),
+            )
+            .map(|p| p.with_mono(self.mono))
+            .map_err(|e| format!("the rate conversion {} to {out_rate} Hz: {e}", self.rate))
+        };
+        // Off Windows the callback's period is the app buffer's chunk: an
+        // ALSA PCM's own default was 16384 frames on HDMI (0.34 s), an
+        // underrun a second against the 11 ms FIFO (#539). WASAPI shared
+        // keeps its own (its gap logic, `fill_pulled`, is tuned to it).
+        let period = (!cfg!(windows)).then(|| {
+            let range = match config.buffer_size() {
+                cpal::SupportedBufferSize::Range { min, max } => Some((*min, *max)),
+                cpal::SupportedBufferSize::Unknown => None,
+            };
+            dstack_endpoint::stream::period_frames(self.buffer.chunk_ns(), out_rate, range)
+        });
         // The new stream is opened while the old one plays (a failure
         // leaves the old one playing); the old one stops before the new
         // one starts: the FIFO has one reader.
-        let stream = audio::open(device, &config, player, &self.pull, &self.failed)?;
+        let (stream, period) =
+            match audio::open(device, &config, player()?, &self.pull, &self.failed, period) {
+                Ok(stream) => (stream, period),
+                Err(e) if period.is_some() => {
+                    tracing::warn!(
+                        period,
+                        "dlisten: the output refused the period: opening it with its own ({e})"
+                    );
+                    let stream =
+                        audio::open(device, &config, player()?, &self.pull, &self.failed, None)?;
+                    (stream, None)
+                }
+                Err(e) => return Err(e),
+            };
         let was = self.playing.take().and(self.current);
         match audio::start(stream) {
             Ok(p) => self.playing = Some(p),
@@ -388,6 +414,7 @@ impl Session {
             out_rate,
             out_channels = config.channels(),
             format = %config.sample_format(),
+            period = period.map_or_else(|| "its own".to_string(), |f| f.to_string()),
             "dlisten: playing on the output (its own default config)"
         );
         self.show();

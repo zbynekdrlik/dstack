@@ -22,8 +22,8 @@ use crate::outputs::{self, Output, Refind};
 /// What the run plays on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Want {
-    /// `--output <text>`: only an output whose name is the text or holds
-    /// it (any case); none other, ever.
+    /// `--output <text>`: only an output whose id or name is the text or
+    /// holds it (any case, [`matching`]); none other, ever.
     Named(String),
     /// No `--output`: the saved choice or the default at the start, then
     /// the output playing, the default when it goes.
@@ -64,16 +64,11 @@ pub fn start(
     }
 }
 
-/// The output a [`Want::Named`] run may play on in `list`: the first whose
-/// name is `text` (any case), else the first whose name holds it.
+/// The output a [`Want::Named`] run may play on in `list`: by its id, its
+/// exact name, then a name or an id that holds the text
+/// ([`outputs::matching`], any case).
 pub fn matching(list: &[Output], text: &str) -> Option<usize> {
-    let text = text.to_lowercase();
-    list.iter()
-        .position(|o| o.name.to_lowercase() == text)
-        .or_else(|| {
-            list.iter()
-                .position(|o| o.name.to_lowercase().contains(&text))
-        })
+    outputs::matching(list, text)
 }
 
 /// What to do with the new list `now`, `playing` the output that plays
@@ -86,9 +81,11 @@ pub fn next(want: &Want, playing: Option<&Output>, now: &[Output]) -> Step {
         if let Some(p) = playing
             && let Some(index) = outputs::position_of(p, now)
         {
+            // A config that cannot be read now (an ALSA PCM held by this
+            // stream reads busy, #539) is no other format.
             return Step::Keep {
                 index,
-                reopen: now[index].config != p.config,
+                reopen: now[index].config_known() && now[index].config != p.config,
             };
         }
         return matching(now, text).map_or(Step::Wait, Step::Open);

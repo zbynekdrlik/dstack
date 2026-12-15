@@ -14,8 +14,25 @@ pub struct Output {
     pub id: Option<String>,
     /// The system's default output.
     pub default: bool,
-    /// Its default config (rate, channels, format), as the line shows it.
+    /// Its default config (rate, channels, format), as the line shows it;
+    /// [`unknown_config`]'s text when it cannot be read.
     pub config: String,
+}
+
+/// How [`Output::config`] starts when the config cannot be read.
+const UNKNOWN_CONFIG: &str = "no default config: ";
+
+/// [`Output::config`]'s text for a config that cannot be read (`error`).
+pub fn unknown_config(error: &str) -> String {
+    format!("{UNKNOWN_CONFIG}{error}")
+}
+
+impl Output {
+    /// Whether its config was read. An ALSA PCM held by a stream (dlisten's
+    /// own) lists busy, its config unread (#539): that is no other format.
+    pub fn config_known(&self) -> bool {
+        !self.config.starts_with(UNKNOWN_CONFIG)
+    }
 }
 
 /// The error for a PC with no output device (a CI runner, a server).
@@ -32,7 +49,12 @@ pub fn list_text(outputs: &[Output]) -> Result<String, String> {
         .iter()
         .map(|o| {
             let mark = if o.default { '*' } else { ' ' };
-            format!("{mark} {} ({})", o.name, o.config)
+            // The id tells apart outputs of one name: ALSA lists each PCM
+            // of a card under the card's description (#539).
+            match &o.id {
+                Some(id) => format!("{mark} {} ({}) id={id}", o.name, o.config),
+                None => format!("{mark} {} ({})", o.name, o.config),
+            }
         })
         .collect::<Vec<_>>()
         .join("\n"))
@@ -46,20 +68,49 @@ pub fn is_default(id: Option<&str>, default: Option<&str>) -> bool {
     matches!((id, default), (Some(a), Some(b)) if a == b)
 }
 
-/// The output to play on: the first whose name holds `wanted` (any case),
-/// else (no `wanted`) the default one. An error names what is missing.
+/// The output a text names (`--output`), any case: the first whose id is
+/// the text (with or without its host part: `hw:CARD=PCH,DEV=7` is
+/// `alsa:hw:CARD=PCH,DEV=7`), else whose name is the text, else whose name
+/// holds it, else whose id holds it (`plughw:CARD=HID` names the card's
+/// `plughw:CARD=HID,DEV=0`). ALSA lists every PCM of a card under one
+/// name; only the id tells them apart (#539).
+pub fn matching(outputs: &[Output], text: &str) -> Option<usize> {
+    let text = text.to_lowercase();
+    let id_of = |o: &Output| o.id.as_deref().map(str::to_lowercase);
+    let id_is = |o: &Output| {
+        id_of(o).is_some_and(|id| {
+            id == text || id.split_once(':').is_some_and(|(_, device)| device == text)
+        })
+    };
+    outputs
+        .iter()
+        .position(id_is)
+        .or_else(|| outputs.iter().position(|o| o.name.to_lowercase() == text))
+        .or_else(|| {
+            outputs
+                .iter()
+                .position(|o| o.name.to_lowercase().contains(&text))
+        })
+        .or_else(|| {
+            outputs
+                .iter()
+                .position(|o| id_of(o).is_some_and(|id| id.contains(&text)))
+        })
+}
+
+/// The output to play on: the one `wanted` names ([`matching`]), else (no
+/// `wanted`) the default one. An error names what is missing.
 pub fn pick(outputs: &[Output], wanted: Option<&str>) -> Result<usize, String> {
     if outputs.is_empty() {
         return Err(NONE.to_string());
     }
     match wanted {
-        Some(w) => {
-            let w = w.to_lowercase();
-            outputs
-                .iter()
-                .position(|o| o.name.to_lowercase().contains(&w))
-                .ok_or_else(|| format!("no output's name holds {w:?} (see --list-outputs)"))
-        }
+        Some(w) => matching(outputs, w).ok_or_else(|| {
+            format!(
+                "no output's name holds {:?} (see --list-outputs)",
+                w.to_lowercase()
+            )
+        }),
         None => outputs
             .iter()
             .position(|o| o.default)
@@ -207,7 +258,7 @@ pub fn refind(old: &Output, now: &[Output]) -> Refind {
     match position_of(old, now) {
         Some(index) => Refind::Same {
             index,
-            changed: now[index].config != old.config,
+            changed: now[index].config_known() && now[index].config != old.config,
         },
         None if now.is_empty() => Refind::Gone,
         None => Refind::Default(now.iter().position(|o| o.default).unwrap_or(0)),

@@ -38,7 +38,7 @@ pub fn outputs() -> Result<(Vec<cpal::Device>, Vec<Output>), String> {
             id: id_of(d),
             default: crate::outputs::is_default(id_of(d).as_deref(), default.as_deref()),
             config: d.default_output_config().map_or_else(
-                |e| format!("no default config: {e}"),
+                |e| crate::outputs::unknown_config(&e.to_string()),
                 |c| {
                     format!(
                         "{} Hz, {} ch, {}",

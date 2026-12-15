@@ -26,6 +26,20 @@ pub fn is_discontinuity(kind: ErrorKind) -> bool {
     matches!(kind, ErrorKind::Xrun)
 }
 
+/// The period (frames a callback) an output stream asks for off Windows:
+/// the app buffer's chunk (`chunk_ns`) at the output's `rate`, within the
+/// device's supported `range` (min, max) when it tells one; never 0. ALSA's
+/// own default period on an HDMI PCM was 16384 frames (0.34 s) against
+/// dlisten's 11 ms FIFO: an underrun a second (#539).
+pub fn period_frames(chunk_ns: u64, rate: u32, range: Option<(u32, u32)>) -> u32 {
+    let frames = u128::from(chunk_ns) * u128::from(rate) / 1_000_000_000;
+    let frames = u32::try_from(frames).unwrap_or(u32::MAX).max(1);
+    match range {
+        Some((min, max)) if min <= max => frames.clamp(min, max),
+        _ => frames,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
