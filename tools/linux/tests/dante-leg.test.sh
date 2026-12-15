@@ -327,7 +327,11 @@ flood="$(send 192.0.2.1 5353 3000 answer)"
 [ "$flood" -le 1000 ] || fail "the flood passed $flood of 3000 mDNS datagrams: not capped"
 [ "$(capped)" = "$((3000 - flood))" ] || fail "the cap's counter $(capped) is not the $((3000 - flood)) dropped"
 [ "$(queries_capped)" = "0" ] || fail "the query cap counted answers"
-[ "$(send 192.0.2.1 5354 3000 query)" = "3000" ] || fail "UDP to the group on another port was capped"
+# UDP to the group on another port is not the caps' (their counters stay)
+# but no Dante port either: the leg's allow list drops it (#609).
+before_caps="$(capped)"
+[ "$(send 192.0.2.1 5354 3000 query)" = "0" ] || fail "UDP to the group on a non-Dante port left the leg"
+[ "$(capped)" = "$before_caps" ] || fail "the mDNS cap counted UDP to another port"
 # Another NIC (TEST-NET-2); the sender's IP_MULTICAST_IF picks it.
 ip link add dl1 type dummy
 ip addr add 198.51.100.1/24 dev dl1
