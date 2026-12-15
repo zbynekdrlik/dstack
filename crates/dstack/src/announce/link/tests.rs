@@ -123,3 +123,72 @@ fn the_command_line_s_errors_and_answers_end_the_process_at_once() {
     assert_eq!(cli::main(&args(&["--version"])), ExitCode::SUCCESS);
     assert_eq!(cli::main(&args(&["--help"])), ExitCode::SUCCESS);
 }
+
+/// A stream that takes `room` bytes, then fails every write; it records
+/// its close.
+struct Tight {
+    room: usize,
+    took: Vec<u8>,
+    closed: std::cell::Cell<bool>,
+}
+
+impl std::io::Write for Tight {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.room == 0 {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        let n = buf.len().min(self.room);
+        self.room -= n;
+        self.took.extend_from_slice(&buf[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Stream for Tight {
+    fn close(&self) {
+        self.closed.set(true);
+    }
+}
+
+fn tight(room: usize) -> Tight {
+    Tight {
+        room,
+        took: Vec::new(),
+        closed: std::cell::Cell::new(false),
+    }
+}
+
+#[test]
+fn a_frame_sent_whole_keeps_the_stream_and_a_cut_one_closes_it() {
+    let mut s = tight(100);
+    assert!(send_or_close(&mut s, &[0x05]));
+    assert_eq!(s.took, [0, 1, 0x05]);
+    assert!(!s.closed.get());
+    // Room for part of the frame: what went is a cut frame, so the stream
+    // cannot go on (the hub's replies, its listener and the device's
+    // sends all close on it, #612's review).
+    let mut s = tight(2);
+    assert!(!send_or_close(&mut s, &[0x06, 0, 0, 0, 1]));
+    assert_eq!(s.took, [0, 5]);
+    assert!(s.closed.get());
+    let mut s = tight(0);
+    assert!(!send_or_close(&mut s, &[0x05]));
+    assert!(s.closed.get());
+}
+
+#[test]
+fn a_goodbye_is_confirmed_or_unneeded_while_unlinked_else_an_error() {
+    use client::{NOT_LINKED, goodbye_of};
+    assert_eq!(goodbye_of(Ok(())), Ok(()));
+    assert_eq!(
+        goodbye_of(Err(NOT_LINKED.into())),
+        Ok(()),
+        "no hub holds them"
+    );
+    let e = goodbye_of(Err("late".into())).unwrap_err();
+    assert!(e.contains("not confirmed: late"), "{e}");
+}

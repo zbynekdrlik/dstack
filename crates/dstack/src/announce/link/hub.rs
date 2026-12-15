@@ -30,7 +30,7 @@
 //! [`Hub`]'s drop (tests) closes every link, which withdraws.
 
 use std::collections::{BTreeSet, HashMap};
-use std::io::{self, Write};
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -42,7 +42,7 @@ use tracing::{info, warn};
 use super::super::mdns::{GOODBYE_WAIT, Heard, Mdns};
 use super::super::{AGAIN_TRIES, ServiceRecord, retried};
 use super::client::counted;
-use super::wire::{Frames, PROTO, ToDevice, ToHub, read_into, write_frame};
+use super::wire::{Frames, PROTO, ToDevice, ToHub, read_into};
 use super::{LEASE, MAX_LINKS, MAX_RECORDS, WRITE_WAIT};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -61,17 +61,19 @@ pub struct Owners {
 pub enum Claim {
     /// The name was free, or already this link's.
     Taken,
-    /// A link of the same app and address held it and this one takes it
-    /// over: the old link's end withdraws it no more. A device whose link
-    /// ended registers its records again on a new link at once, maybe
-    /// before the hub's thread of the old one closed it.
+    /// An OLDER link of the same app and address held it and this newer one
+    /// takes it over: the old link's end withdraws it no more. A device
+    /// whose link ended registers its records again on a new link at once,
+    /// maybe before the hub's thread of the old one closed it.
     TakenOver,
-    /// Another app's (or address's) link holds it.
+    /// Another app's (or address's) link holds it, or a newer link of the
+    /// same app (a late frame of an old link never takes a name back).
     Refused,
 }
 
 impl Owners {
-    /// `name` for link `link` of `who`.
+    /// `name` for link `link` of `who` (link ids grow with each link the
+    /// hub accepts: a larger id is a newer link).
     pub fn claim(&mut self, name: &str, link: u64, who: &str) -> Claim {
         let held = self
             .names
@@ -80,7 +82,7 @@ impl Owners {
         if held.0 == link {
             return Claim::Taken;
         }
-        if held.1 != who {
+        if held.1 != who || link < held.0 {
             return Claim::Refused;
         }
         held.0 = link;
@@ -282,7 +284,7 @@ impl Drop for Hub {
         let ended = wait_for(|| lock(&state.links).is_empty(), Duration::from_secs(5));
         info!(
             links_ended = ended,
-            "mDNS hub stopped (links ended within 5 s)"
+            "mDNS hub stopped (links_ended=false: a link's thread still ran 5 s after the stop)"
         );
     }
 }
@@ -332,28 +334,43 @@ fn accept_links(listener: &TcpListener, state: &Arc<State>) {
     }
 }
 
+/// How long a refusal reads what the device sent before the close, in all.
+pub const REFUSE_DRAIN: Duration = Duration::from_millis(100);
+
 /// Sends `why` as the link's refusal and closes it: its writing side first,
-/// then what the device sent is read for at most 100 ms (a socket closed
-/// with unread bytes resets, and the device would read the reset instead
-/// of the reason).
-fn refuse(stream: &TcpStream, why: &str) {
+/// then what the device sent is read for at most [`REFUSE_DRAIN`] in all (a
+/// socket closed with unread bytes resets, and the device would read the
+/// reset instead of the reason; a device that keeps sending never holds the
+/// accept thread longer).
+pub(crate) fn refuse(stream: &TcpStream, why: &str) {
     let mut s = stream;
     let _sent = send(&mut s, &ToDevice::Refused { why: why.into() });
     let _shut = stream.shutdown(Shutdown::Write);
-    let _set = stream.set_read_timeout(Some(Duration::from_millis(100)));
+    let deadline = Instant::now() + REFUSE_DRAIN;
     let mut sink = Frames::default();
-    while matches!(read_into(&mut s, &mut sink), Ok(n) if n > 0) {
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
+        if !matches!(read_into(&mut s, &mut sink), Ok(n) if n > 0) {
+            break;
+        }
         sink = Frames::default();
     }
     let _closed = stream.shutdown(Shutdown::Both);
 }
 
-/// One frame to the device.
-fn send(w: &mut impl Write, msg: &ToDevice) -> io::Result<()> {
-    let frame = msg
-        .encode()
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    write_frame(w, &frame)
+/// One frame to the device; a failed write closes the stream
+/// ([`super::send_or_close`]). Whether it was sent.
+fn send<S: super::Stream>(w: &mut S, msg: &ToDevice) -> bool {
+    match msg.encode() {
+        Ok(frame) => super::send_or_close(w, &frame),
+        Err(e) => {
+            warn!(error = %e, "mDNS hub: a frame not encoded");
+            false
+        }
+    }
 }
 
 /// The device's frames read from `stream` until a whole one or the read's
@@ -429,7 +446,7 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
         proto: PROTO,
         version: env!("CARGO_PKG_VERSION").into(),
     };
-    if send(&mut *lock(&writer), &welcome).is_err() {
+    if !send(&mut *lock(&writer), &welcome) {
         return;
     }
     info!(
@@ -460,10 +477,11 @@ impl Link<'_> {
     /// One frame to the device; a failed write ends the link (the frame
     /// may be cut, so the stream cannot go on), as the listener's does.
     fn reply(&self, msg: &ToDevice) {
-        let mut w = lock(&self.writer);
-        if let Err(e) = send(&mut *w, msg) {
-            warn!(error = %e, app = self.device.app, "mDNS hub: a reply not sent; the link ends");
-            let _closed = w.shutdown(Shutdown::Both);
+        if !send(&mut *lock(&self.writer), msg) {
+            warn!(
+                app = self.device.app,
+                "mDNS hub: a reply not sent; the link ends"
+            );
         }
     }
 
@@ -503,24 +521,34 @@ impl Link<'_> {
         if !room_for(&self.owned, &name) {
             return self.refused(format!("a link announces at most {MAX_RECORDS} records"));
         }
-        let claim = lock(&self.state.owners).claim(&name, self.id, &self.device.who());
-        match claim {
-            Claim::Taken => {}
-            Claim::TakenOver => info!(
-                app = self.device.app,
-                "mDNS hub: a record taken over from an older link of the same app"
-            ),
-            Claim::Refused => return self.refused("a record another link announces".into()),
-        }
+        // Claimed and registered under one lock: an older link's end
+        // releases and withdraws its names before or after, never between.
         let daemon = self.mdns.daemon();
-        match retried(AGAIN_TRIES, || daemon.register(info.clone())).0 {
-            Ok(()) => {
+        let (claim, registered) = {
+            let mut owners = lock(&self.state.owners);
+            let claim = owners.claim(&name, self.id, &self.device.who());
+            let registered = (claim != Claim::Refused)
+                .then(|| retried(AGAIN_TRIES, || daemon.register(info.clone())).0);
+            (claim, registered)
+        };
+        match (claim, registered) {
+            (Claim::Refused, _) => self.refused("a record another link announces".into()),
+            (claim, Some(registered)) => {
+                if claim == Claim::TakenOver {
+                    info!(
+                        app = self.device.app,
+                        "mDNS hub: a record taken over from an older link of the same app"
+                    );
+                }
+                // Held either way: a name the daemon refused stays the
+                // link's (counted, withdrawn by its end or its withdrawal, a
+                // no-op for a name the daemon never took).
                 self.owned.insert(name);
+                if let Err(e) = registered {
+                    self.refused(format!("the daemon refused a record: {e}"));
+                }
             }
-            // The name stays claimed by the link (its end withdraws it, a
-            // no-op for a name the daemon never took): a daemon that refuses
-            // a record it built is one whose queue stays full, gone anyway.
-            Err(e) => self.refused(format!("the daemon refused a record: {e}")),
+            (_, None) => {}
         }
     }
 
@@ -529,12 +557,16 @@ impl Link<'_> {
         if !self.owned.remove(&name) {
             return self.refused("a withdrawal of a record this link does not hold".into());
         }
-        // A name a newer link of the app took over is its own now.
-        if !lock(&self.state.owners).release(&name, self.id) {
-            return;
-        }
+        // Released and withdrawn under one lock; a name a newer link of
+        // the app took over is its own now (nothing withdrawn).
         let daemon = self.mdns.daemon();
-        if let Err(e) = retried(AGAIN_TRIES, || daemon.unregister(&name)).0 {
+        let withdrawn = {
+            let mut owners = lock(&self.state.owners);
+            owners
+                .release(&name, self.id)
+                .then(|| retried(AGAIN_TRIES, || daemon.unregister(&name)).0)
+        };
+        if let Some(Err(e)) = withdrawn {
             self.refused(format!("the daemon refused a withdrawal: {e}"));
         }
     }
@@ -554,11 +586,9 @@ impl Link<'_> {
                     let Ok(d) = heard.recv_timeout(Duration::from_millis(100)) else {
                         continue;
                     };
-                    let mut w = lock(&writer);
-                    if send(&mut *w, &ToDevice::Heard(d)).is_err() {
-                        // A device that reads nothing for the write's wait:
-                        // its link ends (a frame may be cut, so never go on).
-                        let _closed = w.shutdown(Shutdown::Both);
+                    // A device that reads nothing for the write's wait: its
+                    // link ends (`send` closed it: a frame may be cut).
+                    if !send(&mut *lock(&writer), &ToDevice::Heard(d)) {
                         return;
                     }
                 }
@@ -576,12 +606,19 @@ impl Link<'_> {
             f.stop.store(true, Ordering::Relaxed);
             let _ended = f.thread.join();
         }
-        let names = lock(&self.state.owners).release_all(self.id);
+        // Released and withdrawn under one lock: a newer link's claim of a
+        // name comes before both or after both, never between (its record
+        // then withdrawn by this end).
         let daemon = self.mdns.daemon();
-        let failed = names
-            .iter()
-            .filter(|n| retried(AGAIN_TRIES, || daemon.unregister(n)).0.is_err())
-            .count();
+        let (names, failed) = {
+            let mut owners = lock(&self.state.owners);
+            let names = owners.release_all(self.id);
+            let failed = names
+                .iter()
+                .filter(|n| retried(AGAIN_TRIES, || daemon.unregister(n)).0.is_err())
+                .count();
+            (names, failed)
+        };
         let _closed = lock(&self.writer).shutdown(Shutdown::Both);
         info!(
             app = self.device.app,

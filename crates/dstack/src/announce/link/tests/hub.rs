@@ -52,6 +52,11 @@ fn a_newer_link_of_the_same_app_takes_its_names_over() {
         "its own now"
     );
     assert_eq!(
+        o.claim("a", 1, "obs@127.0.0.1"),
+        Claim::Refused,
+        "the older link never takes it back"
+    );
+    assert_eq!(
         o.claim("a", 3, "obs@127.0.0.2"),
         Claim::Refused,
         "another address"
@@ -413,11 +418,19 @@ fn a_newer_link_of_the_same_app_takes_over_and_the_old_one_s_end_keeps_its_recor
     let mut new = Raw::linked(hub.addr());
     new.send(&ToHub::Register(record("hub-test-over-a", LO)));
     assert_eq!(new.sync(1), [], "taken over, not refused");
-    let (_, unreg) = counts(&mdns);
+    let (reg, unreg) = counts(&mdns);
+    // A late Register of the old link (a frame it sent before its end)
+    // takes nothing back.
+    old.send(&ToHub::Register(record("hub-test-over-a", LO)));
+    match &old.sync(2)[..] {
+        [ToDevice::Refused { why }] => assert!(why.contains("another link"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(counts(&mdns).0, reg, "not registered again");
     old.send(&ToHub::Unregister {
         fullname: "TX 1@hub-test-over-a._netaudio-chan._udp.local.".into(),
     });
-    assert_eq!(old.sync(2), []);
+    assert_eq!(old.sync(3), []);
     assert_eq!(
         counts(&mdns).1,
         unreg,
@@ -549,6 +562,52 @@ fn the_hub_hands_what_its_socket_hears_to_a_listening_link() {
     }
     assert_eq!(heard, 1, "one copy a datagram");
     r.close();
+}
+
+/// #612's review: a refusal reads what the device sent for at most
+/// `REFUSE_DRAIN` in all, even from a device that keeps sending (the
+/// accept thread refuses past `MAX_LINKS`), and the device reads the
+/// reason, not a reset.
+#[test]
+fn a_refusal_drains_a_bounded_time_and_the_device_reads_its_reason() {
+    let listener = TcpListener::bind((LO, 0)).unwrap();
+    let mut device = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (hub_side, _) = listener.accept().unwrap();
+    let mut writer = device.try_clone().unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let theirs = std::sync::Arc::clone(&stop);
+    // A device that keeps sending while it is refused.
+    let trickle = std::thread::spawn(move || {
+        while !theirs.load(std::sync::atomic::Ordering::Relaxed) {
+            if writer.write_all(&[0, 1, 0x05]).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let since = Instant::now();
+    refuse(&hub_side, "full");
+    let took = since.elapsed();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    trickle.join().unwrap();
+    assert!(took >= REFUSE_DRAIN, "{took:?}");
+    assert!(took < REFUSE_DRAIN * 3, "{took:?}");
+    device
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut frames = Frames::default();
+    let mut got = None;
+    while got.is_none() {
+        assert!(
+            read_into(&mut device, &mut frames).unwrap() > 0,
+            "no reason read"
+        );
+        got = frames.take().unwrap();
+    }
+    assert_eq!(
+        ToDevice::decode(&got.unwrap()),
+        Ok(ToDevice::Refused { why: "full".into() })
+    );
 }
 
 #[test]

@@ -87,6 +87,37 @@ pub const MAX_LINKS: usize = 32;
 /// about 200).
 pub const MAX_RECORDS: usize = 1024;
 
+/// A link's stream as a sender sees it: written, and closed once a write
+/// failed.
+pub trait Stream: std::io::Write {
+    /// Both ways shut: the reader on the other side reads the end.
+    fn close(&self);
+}
+
+impl Stream for std::net::TcpStream {
+    fn close(&self) {
+        let _closed = self.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+impl Stream for &std::net::TcpStream {
+    fn close(&self) {
+        let _closed = self.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// `frame` (a message's tag and payload) sent on `s` with its length;
+/// a failed write closes `s` (part of the frame may have gone, so the
+/// stream cannot go on: either side's reader then sees the link end).
+/// Whether it was sent.
+pub fn send_or_close<S: Stream>(s: &mut S, frame: &[u8]) -> bool {
+    if wire::write_frame(s, frame).is_ok() {
+        return true;
+    }
+    s.close();
+    false
+}
+
 /// Where a device's records go: its process's own daemon, or the PC's hub
 /// through its link.
 pub enum Records {

@@ -56,24 +56,31 @@ struct Inner {
 }
 
 impl Inner {
-    /// `msg` to the hub when connected; a failed write closes the link (a
-    /// frame may be cut, so the stream cannot go on): the read side sees
-    /// the end at once and connects again.
+    /// `msg` to the hub when connected; a failed write closes the link
+    /// ([`super::send_or_close`]): the read side sees the end at once and
+    /// connects again. A message too long to encode is not sent (warned),
+    /// the link kept.
     fn send(&mut self, msg: &ToHub) -> bool {
         let Some(w) = self.writer.as_mut() else {
             return false;
         };
-        let sent = msg
-            .encode()
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
-            .and_then(|f| write_frame(w, &f));
-        if sent.is_err() {
-            let _closed = w.shutdown(Shutdown::Both);
-            self.writer = None;
+        let frame = match msg.encode() {
+            Ok(f) => f,
+            Err(e) => {
+                warn!(error = %e, "a frame to the mDNS hub not encoded");
+                return false;
+            }
+        };
+        if super::send_or_close(w, &frame) {
+            return true;
         }
-        sent.is_ok()
+        self.writer = None;
+        false
     }
 }
+
+/// [`Link::settle`]'s error while the link is down.
+pub const NOT_LINKED: &str = "the mDNS hub is not linked";
 
 /// What a read of the hub's stream means for the link: `None` it goes on
 /// (bytes came, or the read's wait ended with nothing), `Some(why)` it
@@ -417,7 +424,7 @@ impl Link {
             let id = inner.sent_sync.wrapping_add(1);
             inner.sent_sync = id;
             if !inner.send(&ToHub::Sync { id }) {
-                return Err("the mDNS hub is not linked".into());
+                return Err(NOT_LINKED.into());
             }
             id
         };
@@ -449,15 +456,24 @@ impl Link {
         announcer
             .announce(&[])
             .map_err(|e| format!("the mDNS withdrawal: {e}"))?;
-        if !self.up() {
+        goodbye_of(self.settle(wait))
+    }
+}
+
+/// A goodbye's end from its Sync's: confirmed, or [`NOT_LINKED`] (a
+/// warning: no hub holds the device's records, the link forgot them), else
+/// an error.
+pub fn goodbye_of(settled: Result<(), String>) -> Result<(), String> {
+    match settled {
+        Ok(()) => Ok(()),
+        Err(e) if e == NOT_LINKED => {
             warn!(
                 "no mDNS goodbyes: the PC's mDNS service (dmdns) is not linked, so it holds \
                  none of this device's records"
             );
-            return Ok(());
+            Ok(())
         }
-        self.settle(wait)
-            .map_err(|e| format!("the mDNS goodbyes were not confirmed: {e}"))
+        Err(e) => Err(format!("the mDNS goodbyes were not confirmed: {e}")),
     }
 }
 
