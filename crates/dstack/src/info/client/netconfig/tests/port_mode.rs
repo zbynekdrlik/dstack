@@ -45,15 +45,64 @@ fn the_site_s_replies_read_their_port_mode() {
             configured: PortMode::Redundant
         })
     );
-    // The AIC128-D (its secondary carries a network of its own): switched.
-    assert_eq!(
-        parse_port_mode(&AIC128),
-        Some(PortModes {
-            current: PortMode::Switched,
-            configured: PortMode::Switched
-        })
-    );
+    // The AIC128-D does not report its mode (the word at 0x02 is 0): no
+    // mode read. Its mode word is 0, yet Dante Controller shows it
+    // Redundant (15.12.2026); v0.6.294 read it Switched.
+    assert_eq!(parse_port_mode(&AIC128), None);
     assert!(!parse_port_mode(&TEAC).unwrap().reboot_needed());
+}
+
+/// The TEAC ML-32D switched (dcontroller's read on 15.12.2026 after its
+/// write and reboot, dstack #607; addresses and MAC replaced by
+/// documentation ones, every other byte as captured): one interface, the
+/// word at 0x02 1, the mode word 0. Dante Controller: Current Switched,
+/// configurable.
+const TEAC_SWITCHED: [u8; 64] = [
+    0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x03, 0xe8, 0x00, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x11,
+    0xc0, 0x00, 0x02, 0x6a, 0xff, 0xff, 0xff, 0x00, 0xc0, 0x00, 0x02, 0x01, 0xc0, 0x00, 0x02, 0x01,
+    0x00, 0x18, 0x00, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// An ESI planet 22's network info (an UltimoX card, read on 15.12.2026,
+/// replaced the same way; a TiGHT AV AU-X2O-DA's differs only in its
+/// address and MAC): one static interface at 100 Mbit/s, the word at 0x02
+/// 0, the mode word 0. Dante Controller: Current blank, not configurable.
+const ONE_PORT: [u8; 64] = [
+    0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x64, 0x00, 0x03, 0x02, 0x00, 0x00, 0x00, 0x00, 0x21,
+    0xc0, 0x00, 0x02, 0x0b, 0xff, 0xff, 0xff, 0x00, 0xc0, 0x00, 0x02, 0x01, 0xc0, 0x00, 0x02, 0x01,
+    0x00, 0x18, 0x00, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// dcontroller#268: a mode word reads only where the device reports it
+/// (bit 0 of the word at body 0x02), as Dante Controller shows it
+/// (15.12.2026): the switched TEAC and the Sennheiser (1) read Switched;
+/// the ESI and TiGHT (0, one interface) show none, the AIC128-D (0, two
+/// interfaces) Redundant whatever its mode word says.
+#[test]
+fn a_mode_reads_only_where_the_device_reports_it() {
+    let switched = Some(PortModes {
+        current: PortMode::Switched,
+        configured: PortMode::Switched,
+    });
+    assert_eq!(parse_port_mode(&TEAC_SWITCHED), switched);
+    assert_eq!(parse_port_mode(&RECEIVER), switched);
+    assert_eq!(parse_port_mode(&ONE_PORT), None);
+    // The word at 0x02 alone decides: the TEAC's bodies with it cleared
+    // read nothing, whatever the mode word holds.
+    let mut unreported = TEAC.to_vec();
+    unreported[0x03] = 0;
+    assert_eq!(parse_port_mode(&unreported), None);
+    let mut unreported = TEAC_SWITCHED.to_vec();
+    unreported[0x03] = 0;
+    assert_eq!(parse_port_mode(&unreported), None);
+    // Reported on the one-port body: its mode word reads.
+    let mut reported = ONE_PORT.to_vec();
+    reported[0x03] = 1;
+    assert_eq!(parse_port_mode(&reported), switched);
+    // A body too short for the word at 0x02 reads nothing.
+    assert_eq!(parse_port_mode(&TEAC_SWITCHED[..3]), None);
 }
 
 #[test]
