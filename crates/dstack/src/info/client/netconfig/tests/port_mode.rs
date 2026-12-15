@@ -260,3 +260,25 @@ fn no_port_mode_write_goes_out_without_time_to_read_it_back() {
     assert!(matches!(got, Err(InfoError::Timeout { .. })), "{got:?}");
     assert!(t.join().unwrap().0.is_empty());
 }
+
+/// The read alone (the review of #608): the port mode of the device at an
+/// address, from its network info; a device whose word does not read is
+/// `Malformed`, never a mode.
+#[test]
+fn the_port_mode_is_read_from_the_device_at_the_address() {
+    let (at, t) = mode_device(teac_with(2), false);
+    assert_eq!(
+        port_mode_on(&client(), at, WAIT),
+        Ok(PortModes {
+            current: PortMode::Switched,
+            configured: PortMode::Redundant
+        })
+    );
+    assert!(t.join().unwrap().0.is_empty(), "a read writes nothing");
+    let (at, t) = mode_device(teac_with(4), false);
+    assert!(matches!(
+        port_mode_on(&client(), at, WAIT),
+        Err(InfoError::Malformed { ask: Ask::Network })
+    ));
+    t.join().unwrap();
+}
