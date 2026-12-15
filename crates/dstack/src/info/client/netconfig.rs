@@ -555,9 +555,7 @@ pub(super) fn takes_static(
     write: Ask,
     wait: Duration,
 ) -> Result<(), InfoError> {
-    let body = ask(sock, at, None, Ask::Board, wait)?;
-    let caps = super::parse_capabilities(&body).ok_or(InfoError::Malformed { ask: Ask::Board })?;
-    if caps.static_ipv4() {
+    if capabilities_at(sock, at, wait)?.static_ipv4() {
         return Ok(());
     }
     Err(InfoError::Invalid {
@@ -618,7 +616,8 @@ pub fn port_mode(
     device: Ipv4Addr,
     wait: Duration,
 ) -> Result<Option<PortModes>, InfoError> {
-    let sock = on_group(iface, Ask::Network)?;
+    // The first read is the board info's.
+    let sock = on_group(iface, Ask::Board)?;
     port_mode_on(&sock, SocketAddrV4::new(device, REQUEST_PORT), wait)
 }
 
@@ -630,7 +629,7 @@ pub(super) fn port_mode_on(
     wait: Duration,
 ) -> Result<Option<PortModes>, InfoError> {
     let deadline = Instant::now() + wait;
-    if !offers_port_mode(sock, at, wait)? {
+    if !capabilities_at(sock, at, wait)?.switch_redundancy() {
         return Ok(None);
     }
     let left = deadline.saturating_duration_since(Instant::now());
@@ -640,17 +639,17 @@ pub(super) fn port_mode_on(
         .ok_or(InfoError::Malformed { ask: Ask::Network })
 }
 
-/// Whether the device at `at` offers the port mode: its board info's
-/// [`super::Capabilities::switch_redundancy`]. A board info that does not
-/// read is `Malformed`.
-pub(super) fn offers_port_mode(
+/// The capabilities in the board info of the device at `at`
+/// ([`super::parse_capabilities`]): what Dante Controller greys out from
+/// (static addressing, the port mode). A board info that does not read is
+/// `Malformed`.
+pub(super) fn capabilities_at(
     sock: &UdpSocket,
     at: SocketAddrV4,
     wait: Duration,
-) -> Result<bool, InfoError> {
+) -> Result<super::Capabilities, InfoError> {
     let body = ask(sock, at, None, Ask::Board, wait)?;
-    let caps = super::parse_capabilities(&body).ok_or(InfoError::Malformed { ask: Ask::Board })?;
-    Ok(caps.switch_redundancy())
+    super::parse_capabilities(&body).ok_or(InfoError::Malformed { ask: Ask::Board })
 }
 
 /// Sets the port mode of the device at `device`, whose primary MAC is
@@ -687,7 +686,7 @@ pub fn set_port_mode(
 }
 
 /// [`set_port_mode`] on `sock` after its local checks: the board info
-/// first ([`offers_port_mode`]; a device that does not offer the choice is
+/// first ([`capabilities_at`]; a device that does not offer the choice is
 /// refused unsent, as [`takes_static`] refuses a static address), then
 /// [`mode_write_and_confirm`] in what is left of the one `wait`.
 pub(super) fn checked_mode_write(
@@ -699,10 +698,10 @@ pub(super) fn checked_mode_write(
     wait: Duration,
 ) -> Result<PortModes, InfoError> {
     let deadline = Instant::now() + wait;
-    if !offers_port_mode(sock, at, wait)? {
+    if !capabilities_at(sock, at, wait)?.switch_redundancy() {
         return Err(InfoError::Invalid {
             ask: Ask::SetPortMode(mode),
-            why: "this device does not offer the port mode (its board info's capabilities lack 0x2000; Dante Controller: \"This feature cannot be configured\")",
+            why: "the device at this address does not offer the port mode (its board info's capabilities lack 0x2000; Dante Controller: \"This feature cannot be configured\"); its MAC is not checked before this refusal",
         });
     }
     let left = deadline.saturating_duration_since(Instant::now());

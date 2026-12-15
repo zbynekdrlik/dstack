@@ -185,6 +185,40 @@ fn mode_device_then(
     takes: bool,
     garbled: bool,
 ) -> (SocketAddrV4, JoinHandle<Writes>) {
+    mode_stand_in(
+        body,
+        Shape {
+            board,
+            takes,
+            garbled,
+            board_delay: Duration::ZERO,
+            network_silent: false,
+        },
+    )
+}
+
+/// How a [`mode_stand_in`] answers.
+struct Shape {
+    /// Its board info.
+    board: Vec<u8>,
+    /// A port-mode write sets the configured bit.
+    takes: bool,
+    /// Network replies after a write do not read (cut to 3 bytes).
+    garbled: bool,
+    /// The board info's reply comes this late.
+    board_delay: Duration,
+    /// No network read is answered.
+    network_silent: bool,
+}
+
+fn mode_stand_in(body: Vec<u8>, shape: Shape) -> (SocketAddrV4, JoinHandle<Writes>) {
+    let Shape {
+        board,
+        takes,
+        garbled,
+        board_delay,
+        network_silent,
+    } = shape;
     let dev = UdpSocket::bind("127.0.0.1:0").unwrap();
     let SocketAddr::V4(at) = dev.local_addr().unwrap() else {
         unreachable!()
@@ -207,6 +241,7 @@ fn mode_device_then(
             out.extend_from_slice(&[2, 0, 0, 0, 0, 0x11, 0, 0]);
             out.extend_from_slice(b"Audinate");
             match (d[25], d[27]) {
+                (0x31, 0x13) if network_silent => got.networks += 1,
                 (0x31, 0x13) => {
                     got.networks += 1;
                     out.extend_from_slice(&[0x07, 0x2e, 0x00, 0x11, 0, 0, 0, 0]);
@@ -219,6 +254,7 @@ fn mode_device_then(
                 }
                 (0x31, 0x61) => {
                     got.boards += 1;
+                    std::thread::sleep(board_delay);
                     out.extend_from_slice(&[0x07, 0x2e, 0x00, 0x60, 0, 0, 0, 0]);
                     out.extend_from_slice(&board);
                     dev.send_to(&out, from).unwrap();
@@ -510,21 +546,86 @@ fn a_port_mode_write_to_a_device_without_the_choice_is_refused_unsent() {
     assert_eq!(got.boards, 1);
 }
 
-/// The board read and the write share the one wait: a write whose board
-/// read took the wait sends nothing.
+/// The board read and the write share the one wait: with the board info
+/// 200 ms late, a wait of `RESEND` + 100 ms leaves no time to read the
+/// write back, so nothing is sent (the whole wait handed to the write
+/// would send it).
 #[test]
 fn the_board_read_and_the_write_share_one_wait() {
-    let (at, t) = mode_device(TEAC_SWITCHED.to_vec(), true);
+    let delay = Duration::from_millis(200);
+    let (at, t) = mode_stand_in(
+        TEAC_SWITCHED.to_vec(),
+        Shape {
+            board: hex(TEAC_BOARD),
+            takes: true,
+            garbled: false,
+            board_delay: delay,
+            network_silent: false,
+        },
+    );
     let got = checked_mode_write(
         &client(),
         at,
         ASKER_MAC,
         TEAC_MAC,
         PortMode::Redundant,
-        RESEND / 2,
+        RESEND + delay / 2,
     );
-    assert!(matches!(got, Err(InfoError::Timeout { .. })), "{got:?}");
-    assert!(t.join().unwrap().writes.is_empty());
+    assert!(
+        matches!(got, Err(InfoError::Timeout { ask: Ask::Network })),
+        "{got:?}"
+    );
+    let got = t.join().unwrap();
+    assert!(got.writes.is_empty(), "nothing sent");
+    assert_eq!(got.boards, 1);
+}
+
+/// The read's two asks share the one wait too: a board info 300 ms late
+/// and a network info never answered end at the wait (400 ms), not at the
+/// board's delay plus a whole wait.
+#[test]
+fn the_port_mode_read_s_two_asks_share_one_wait() {
+    let (at, t) = mode_stand_in(
+        TEAC_SWITCHED.to_vec(),
+        Shape {
+            board: hex(TEAC_BOARD),
+            takes: false,
+            garbled: false,
+            board_delay: Duration::from_millis(300),
+            network_silent: true,
+        },
+    );
+    let wait = Duration::from_millis(400);
+    let started = Instant::now();
+    let got = port_mode_on(&client(), at, wait);
+    let took = started.elapsed();
+    assert_eq!(got, Err(InfoError::Timeout { ask: Ask::Network }));
+    assert!(
+        took >= wait && took < wait + Duration::from_millis(250),
+        "{took:?}"
+    );
+    assert_eq!(t.join().unwrap().networks, 1);
+}
+
+/// The public read refuses an interface this host does not have, as an
+/// error (never `Ok(None)`): the socket's join fails before any ask.
+#[test]
+fn the_port_mode_read_on_an_interface_not_here_is_an_error() {
+    let got = port_mode(
+        Ipv4Addr::new(192, 0, 2, 77),
+        Ipv4Addr::new(192, 0, 2, 78),
+        Duration::from_millis(300),
+    );
+    assert!(
+        matches!(
+            got,
+            Err(InfoError::Io {
+                ask: Ask::Board,
+                ..
+            })
+        ),
+        "{got:?}"
+    );
 }
 
 /// After the write is out, a read-back that fails (here a reply that does
