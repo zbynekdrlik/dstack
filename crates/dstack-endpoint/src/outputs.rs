@@ -122,30 +122,33 @@ pub fn labels(outputs: &[Output]) -> Vec<String> {
 }
 
 /// The text a run pins output `index` by (dtray's choice in a named run):
-/// its id when another output carries its name, else its name; either
-/// matches it again ([`matching`]). `None` for a repeated name whose id
-/// cannot be read: the name would match another output first.
+/// its name when [`matching`] takes that name back to it, else its id when
+/// that does (a repeated name, or a name another output's id equals); else
+/// `None` (a repeated name with no id): a pin always matches its own
+/// output.
 pub fn pin_of(outputs: &[Output], index: usize) -> Option<String> {
-    match &outputs[index].id {
-        Some(id) if repeated(outputs, index) => Some(id.clone()),
-        None if repeated(outputs, index) => None,
-        _ => Some(outputs[index].name.clone()),
-    }
+    let back = |text: &String| matching(outputs, text) == Some(index);
+    let name = (!repeated(outputs, index)).then(|| outputs[index].name.clone());
+    name.filter(back)
+        .or_else(|| outputs[index].id.clone().filter(back))
 }
 
-/// The output a saved choice names: its label ([`labels`]), else the id
-/// a label carries (`<name> [<id>]`: the name may no longer repeat), else
-/// its exact name (saved before labels, or a name that now repeats).
+/// The output a saved choice names: its label ([`labels`]), else the
+/// whole label `<name> [<id>]` of an output whose name no longer repeats,
+/// else its name in any case (saved before labels); each only when it
+/// names one output alone.
 fn saved_position(outputs: &[Output], saved: &str) -> Option<usize> {
     let labels = labels(outputs);
     let by_label = |i: &usize| labels[*i] == saved;
+    // The whole label of an output whose name no longer repeats (never a
+    // tail of the saved text: an id may end another id).
     let by_id = |i: &usize| {
         outputs[*i]
             .id
             .as_deref()
-            .is_some_and(|id| saved.ends_with(&format!(" [{id}]")))
+            .is_some_and(|id| saved == format!("{} [{id}]", outputs[*i].name))
     };
-    let by_name = |i: &usize| outputs[*i].name == saved;
+    let by_name = |i: &usize| outputs[*i].name.to_lowercase() == saved.to_lowercase();
     only(outputs.len(), by_label)
         .or_else(|| only(outputs.len(), by_id))
         .or_else(|| only(outputs.len(), by_name))
