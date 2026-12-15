@@ -23,6 +23,8 @@ struct Fake {
     gate: Mutex<Option<mpsc::Receiver<()>>>,
     entered: Mutex<Option<mpsc::Sender<()>>>,
     callers: Mutex<Vec<String>>,
+    /// The next write panics once.
+    panic_once: std::sync::atomic::AtomicBool,
 }
 
 impl Fake {
@@ -35,6 +37,7 @@ impl Fake {
             gate: Mutex::new(None),
             entered: Mutex::new(None),
             callers: Mutex::new(Vec::new()),
+            panic_once: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -55,6 +58,12 @@ impl Service for Fake {
     }
     fn apply_config(&self, config: Value, caller: &str) -> Result<Value, String> {
         self.callers.lock().unwrap().push(caller.to_string());
+        assert!(
+            !self
+                .panic_once
+                .swap(false, std::sync::atomic::Ordering::SeqCst),
+            "a test panic"
+        );
         if let Some(why) = &self.refuse {
             return Err(why.clone());
         }
@@ -72,6 +81,12 @@ impl Service for Fake {
     }
     fn set_state(&self, on: bool, caller: &str) -> Result<(), String> {
         self.callers.lock().unwrap().push(caller.to_string());
+        assert!(
+            !self
+                .panic_once
+                .swap(false, std::sync::atomic::Ordering::SeqCst),
+            "a test panic"
+        );
         if let Some(tx) = self.entered.lock().unwrap().take() {
             let _ = tx.send(());
         }
@@ -138,7 +153,7 @@ fn rt() -> tokio::runtime::Runtime {
 #[test]
 fn the_status_carries_the_contract_s_fixed_fields_over_the_service_s() {
     rt().block_on(async {
-        let app = router(info(true), Arc::new(Fake::new()));
+        let app = router(info(true), None, Arc::new(Fake::new()));
         let (code, _, v) = call(&app, "GET", "/api/status", &[], "").await;
         assert_eq!(code, StatusCode::OK);
         assert_eq!(v["app"], "dlisten");
@@ -177,7 +192,7 @@ fn a_status_without_a_machine_leaves_machine_out() {
 fn the_config_round_trip_needs_the_current_etag() {
     rt().block_on(async {
         let fake = Arc::new(Fake::new());
-        let app = router(info(true), fake.clone());
+        let app = router(info(true), None, fake.clone());
         let (code, etag, v) = call(&app, "GET", "/api/config", &[], "").await;
         assert_eq!(code, StatusCode::OK);
         assert_eq!(v["output"], "Headphones");
@@ -208,7 +223,7 @@ fn a_refused_or_unreadable_config_is_a_400_with_its_error() {
         let mut fake = Fake::new();
         fake.refuse = Some("output: no such output".into());
         let fake = Arc::new(fake);
-        let app = router(info(true), fake.clone());
+        let app = router(info(true), None, fake.clone());
         let tag = etag_of(&fake.config());
         let (code, _, v) = call(
             &app,
@@ -232,7 +247,7 @@ fn a_refused_or_unreadable_config_is_a_400_with_its_error() {
 #[test]
 fn schema_and_sources_are_the_service_s() {
     rt().block_on(async {
-        let app = router(info(true), Arc::new(Fake::new()));
+        let app = router(info(true), None, Arc::new(Fake::new()));
         let (_, _, v) = call(&app, "GET", "/api/schema", &[], "").await;
         assert_eq!(v["properties"]["output"]["x-options"], "outputs");
         let (_, _, v) = call(&app, "GET", "/api/sources", &[], "").await;
@@ -247,7 +262,7 @@ fn schema_and_sources_are_the_service_s() {
 fn off_and_on_answer_202_with_the_status_read_back() {
     rt().block_on(async {
         let fake = Arc::new(Fake::new());
-        let app = router(info(true), fake.clone());
+        let app = router(info(true), None, fake.clone());
         let (code, _, v) = call(&app, "PUT", "/api/state", &[], r#"{"state": "off"}"#).await;
         assert_eq!(code, StatusCode::ACCEPTED, "{v}");
         assert_eq!(v["state"], "off");
@@ -265,7 +280,7 @@ fn off_and_on_answer_202_with_the_status_read_back() {
 #[test]
 fn a_bad_state_body_a_refusal_and_a_service_that_is_not_switchable_are_400() {
     rt().block_on(async {
-        let app = router(info(true), Arc::new(Fake::new()));
+        let app = router(info(true), None, Arc::new(Fake::new()));
         for body in ["{}", r#"{"state": "standby"}"#, "nope"] {
             let (code, _, v) = call(&app, "PUT", "/api/state", &[], body).await;
             assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
@@ -274,7 +289,7 @@ fn a_bad_state_body_a_refusal_and_a_service_that_is_not_switchable_are_400() {
         let mut fixed = Fake::new();
         fixed.switchable = false;
         let fixed = Arc::new(fixed);
-        let app = router(info(true), fixed.clone());
+        let app = router(info(true), None, fixed.clone());
         let (code, _, v) = call(&app, "PUT", "/api/state", &[], r#"{"state": "off"}"#).await;
         assert_eq!(code, StatusCode::BAD_REQUEST);
         assert_eq!(v["error"], "this service is not switchable");
@@ -282,7 +297,7 @@ fn a_bad_state_body_a_refusal_and_a_service_that_is_not_switchable_are_400() {
         assert!(fixed.callers.lock().unwrap().is_empty());
         let mut refusing = Fake::new();
         refusing.refuse = Some("the output is gone".into());
-        let app = router(info(true), Arc::new(refusing));
+        let app = router(info(true), None, Arc::new(refusing));
         let (code, _, v) = call(&app, "PUT", "/api/state", &[], r#"{"state": "off"}"#).await;
         assert_eq!(code, StatusCode::BAD_REQUEST);
         assert_eq!(v["error"], "the output is gone");
@@ -297,7 +312,7 @@ fn a_second_change_while_one_runs_is_a_409_and_nothing_queues() {
         let (entered_tx, entered) = mpsc::channel();
         *fake.gate.lock().unwrap() = Some(gate);
         *fake.entered.lock().unwrap() = Some(entered_tx);
-        let app = router(info(true), fake.clone());
+        let app = router(info(true), None, fake.clone());
         let first = {
             let app = app.clone();
             tokio::spawn(async move {
@@ -326,6 +341,79 @@ fn a_second_change_while_one_runs_is_a_409_and_nothing_queues() {
 }
 
 #[test]
+fn a_write_that_panics_answers_500_and_frees_the_slot() {
+    rt().block_on(async {
+        let fake = Arc::new(Fake::new());
+        let app = router(info(true), None, fake.clone());
+        fake.panic_once
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let (code, _, v) = call(&app, "PUT", "/api/state", &[], r#"{"state": "off"}"#).await;
+        assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(v["error"], "the change failed");
+        let (code, _, v) = call(&app, "PUT", "/api/state", &[], r#"{"state": "off"}"#).await;
+        assert_eq!(code, StatusCode::ACCEPTED, "the slot is free again: {v}");
+        fake.panic_once
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let tag = etag_of(&fake.config());
+        let new = r#"{"output": "Speakers", "mono": false}"#;
+        let (code, _, _) = call(&app, "PUT", "/api/config", &[("if-match", &tag)], new).await;
+        assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR);
+        let (code, _, v) = call(&app, "PUT", "/api/config", &[("if-match", &tag)], new).await;
+        assert_eq!(code, StatusCode::OK, "the slot is free again: {v}");
+    });
+}
+
+#[test]
+fn with_a_token_a_write_needs_it_and_a_read_does_not() {
+    rt().block_on(async {
+        let fake = Arc::new(Fake::new());
+        let app = router(info(true), Some("s3cret".into()), fake.clone());
+        let off = r#"{"state": "off"}"#;
+        for headers in [
+            vec![],
+            vec![("authorization", "Bearer wrong!")],
+            vec![("authorization", "s3cret")],
+        ] {
+            let (code, _, v) = call(&app, "PUT", "/api/state", &headers, off).await;
+            assert_eq!(code, StatusCode::UNAUTHORIZED, "{headers:?}");
+            assert_eq!(v["error"], "a write needs the bearer token");
+        }
+        let tag = etag_of(&fake.config());
+        let (code, _, _) = call(&app, "PUT", "/api/config", &[("if-match", &tag)], "{}").await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+        assert!(
+            fake.callers.lock().unwrap().is_empty(),
+            "nothing reached the service"
+        );
+        let (code, _, _) = call(&app, "GET", "/api/status", &[], "").await;
+        assert_eq!(code, StatusCode::OK, "reads need no token");
+        let (code, _, v) = call(
+            &app,
+            "PUT",
+            "/api/state",
+            &[("authorization", "Bearer s3cret")],
+            off,
+        )
+        .await;
+        assert_eq!(code, StatusCode::ACCEPTED, "{v}");
+        assert_eq!(v["state"], "off");
+    });
+}
+
+#[test]
+fn authorized_compares_the_whole_bearer_token() {
+    assert!(authorized(None, None));
+    assert!(authorized(None, Some("anything")));
+    assert!(authorized(Some("abc"), Some("Bearer abc")));
+    assert!(!authorized(Some("abc"), None));
+    assert!(!authorized(Some("abc"), Some("Bearer abd")));
+    assert!(!authorized(Some("abc"), Some("Bearer ab")));
+    assert!(!authorized(Some("abc"), Some("Bearer abcd")));
+    assert!(!authorized(Some("abc"), Some("bearer abc")));
+    assert!(!authorized(Some("abc"), Some("abc")));
+}
+
+#[test]
 fn the_etag_follows_the_config_s_content() {
     let a = json!({"output": "Headphones"});
     assert_eq!(etag_of(&a), etag_of(&json!({"output": "Headphones"})));
@@ -350,7 +438,7 @@ fn the_etag_is_fnv_1a_of_the_json_text() {
 fn a_body_up_to_the_bound_is_taken_and_a_larger_one_refused() {
     rt().block_on(async {
         let fake = Arc::new(Fake::new());
-        let app = router(info(true), fake.clone());
+        let app = router(info(true), None, fake.clone());
         let tag = etag_of(&fake.config());
         // 8 KiB of config: inside the 64 KiB bound.
         let big = json!({"output": "x".repeat(8 * 1024)}).to_string();
@@ -378,7 +466,13 @@ fn state_asked_reads_on_and_off_only() {
 fn serve_answers_over_tcp_and_names_the_caller() {
     use std::io::{Read, Write};
     let fake = Arc::new(Fake::new());
-    let (_thread, addr) = serve("127.0.0.1:0".parse().unwrap(), info(true), fake.clone()).unwrap();
+    let (_thread, addr) = serve(
+        "127.0.0.1:0".parse().unwrap(),
+        info(true),
+        None,
+        fake.clone(),
+    )
+    .unwrap();
     let mut s = std::net::TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let body = r#"{"state": "off"}"#;
@@ -401,6 +495,6 @@ fn serve_answers_over_tcp_and_names_the_caller() {
 fn serve_fails_at_once_on_a_taken_port() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = taken.local_addr().unwrap();
-    let e = serve(addr, info(true), Arc::new(Fake::new())).unwrap_err();
+    let e = serve(addr, info(true), None, Arc::new(Fake::new())).unwrap_err();
     assert!(e.starts_with(&format!("the contract API on {addr}")), "{e}");
 }

@@ -141,16 +141,21 @@ pub enum Event {
     /// dtray's Output menu: play on output `n`.
     Output(usize),
     /// The contract API (dstack #602): switch on (`true`) or off, asked
-    /// by `caller`; the outcome goes back on `reply`.
+    /// by `caller`; the outcome goes back on `reply`. Not applied past
+    /// `deadline` (the API has stopped waiting: a late change would apply
+    /// after its caller was told it failed).
     State {
         on: bool,
         caller: String,
+        deadline: Instant,
         reply: Sender<Result<(), String>>,
     },
-    /// The contract API: play on output `index` (a config's `output`).
+    /// The contract API: play on the output named `output` (a config's),
+    /// found in the live list.
     Config {
-        index: usize,
+        output: String,
         caller: String,
+        deadline: Instant,
         reply: Sender<Result<(), String>>,
     },
 }
@@ -489,6 +494,13 @@ impl Session {
             waiting_for: shown.waiting_for.as_deref(),
             pinned: shown.pinned.as_deref(),
         })
+    }
+
+    /// The contract API's choice: plays on the output named exactly `name`
+    /// in the live list, as dtray's choice does.
+    pub fn choose_output_named(&mut self, name: &str) -> Result<(), String> {
+        let index = dlisten::contract::output_index(name, &self.output_names())?;
+        self.choose_output(index)
     }
 
     /// The outputs' names, in the order an index counts them.

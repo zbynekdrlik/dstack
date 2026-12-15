@@ -11,7 +11,7 @@
 use std::net::SocketAddr;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dlisten::contract as said;
 use dstack_endpoint::contract::{self, Info, Service};
@@ -19,9 +19,14 @@ use serde_json::{Map, Value};
 
 use crate::session::Event;
 
-/// The longest a change waits for the main loop (a start of the Dante
-/// device takes seconds; a slower one is reported, never left hanging).
-const WAIT: Duration = Duration::from_secs(30);
+/// How long the main loop may take a change up after it was asked: later
+/// it is refused, not applied (the main loop is busy for a start's few
+/// seconds at most).
+const DEADLINE: Duration = Duration::from_secs(10);
+/// The longest a change waits for the main loop's reply: past the deadline
+/// and the slowest apply (a Dante device start), so a change is never
+/// applied after its caller was told it failed.
+const WAIT: Duration = Duration::from_secs(60);
 
 /// What the main loop last saw.
 #[derive(Debug, Default)]
@@ -49,12 +54,15 @@ struct Api {
 
 impl Api {
     /// Sends `make(reply)` to the main loop and waits for its outcome.
-    fn ask(&self, make: impl FnOnce(Sender<Result<(), String>>) -> Event) -> Result<(), String> {
+    fn ask(
+        &self,
+        make: impl FnOnce(Instant, Sender<Result<(), String>>) -> Event,
+    ) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
         self.events
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .send(make(tx))
+            .send(make(Instant::now() + DEADLINE, tx))
             .map_err(|_| "dlisten is stopping".to_string())?;
         rx.recv_timeout(WAIT)
             .map_err(|_| format!("dlisten did not answer within {} s", WAIT.as_secs()))?
@@ -71,21 +79,19 @@ impl Service for Api {
     }
 
     fn apply_config(&self, config: Value, caller: &str) -> Result<Value, String> {
-        let (on, outputs) = {
-            let v = lock(&self.view);
-            (v.on, v.outputs.clone())
-        };
-        if !on {
+        if !lock(&self.view).on {
             return Err("dlisten is off: switch it on first".into());
         }
-        let index = said::output_asked(&config, &outputs)?;
+        let output = said::output_asked(&config)?;
         let caller = caller.to_string();
-        self.ask(|reply| Event::Config {
-            index,
+        let asked = output.clone();
+        self.ask(|deadline, reply| Event::Config {
+            output: asked,
             caller,
+            deadline,
             reply,
         })?;
-        Ok(said::config_of(Some(&outputs[index])))
+        Ok(said::config_of(Some(&output)))
     }
 
     fn schema(&self) -> Value {
@@ -103,17 +109,36 @@ impl Service for Api {
 
     fn set_state(&self, on: bool, caller: &str) -> Result<(), String> {
         let caller = caller.to_string();
-        self.ask(|reply| Event::State { on, caller, reply })
+        self.ask(|deadline, reply| Event::State {
+            on,
+            caller,
+            deadline,
+            reply,
+        })
     }
 }
 
-/// Serves the contract on `addr` for the main loop's `view` and `events`.
+/// Serves the contract on `addr` for the main loop's `view` and `events`;
+/// writes need the token in `token_file` (its first line) when given.
 pub fn start(
     addr: SocketAddr,
     machine: Option<&str>,
+    token_file: Option<&std::path::Path>,
     view: Shared,
     events: Sender<Event>,
 ) -> Result<(), String> {
+    let token = match token_file {
+        Some(f) => {
+            let text = std::fs::read_to_string(f)
+                .map_err(|e| format!("--api-token-file {}: {e}", f.display()))?;
+            let t = text.lines().next().unwrap_or("").trim().to_string();
+            if t.is_empty() {
+                return Err(format!("--api-token-file {}: empty", f.display()));
+            }
+            Some(t)
+        }
+        None => None,
+    };
     let machine = contract::machine::this_machine(machine)?;
     let run_id = format!(
         "{}-{:x}",
@@ -132,5 +157,5 @@ pub fn start(
         view,
         events: Mutex::new(events),
     };
-    contract::serve(addr, info, Arc::new(api)).map(|_| ())
+    contract::serve(addr, info, token, Arc::new(api)).map(|_| ())
 }

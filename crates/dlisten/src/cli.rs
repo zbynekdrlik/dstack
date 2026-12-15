@@ -56,6 +56,8 @@ receives, played on the output at its own rate and clock.
                               PUT /api/state) on that address; off stops
                               the output and the Dante device and is kept
                               for the next start (default: no API)
+  --api-token-file <file>     writes (PUT) need `Authorization: Bearer
+                              <the file's first line>` (default: open)
   --machine <name>            the machine's rig name in the API's status
                               (mbc-snv); /etc/mediabox/machine.json wins
                               where it is there; never the hostname
@@ -79,7 +81,7 @@ pub const SUFFIX: &str = "-dlisten";
 pub use dstack_endpoint::cli::{NAME_MAX, parse_ports};
 
 /// The flags that take a value.
-const VALUE_FLAGS: [&str; 15] = [
+const VALUE_FLAGS: [&str; 16] = [
     "--output",
     "--channels",
     "--name",
@@ -94,6 +96,7 @@ const VALUE_FLAGS: [&str; 15] = [
     "--process-id",
     "--state",
     "--api",
+    "--api-token-file",
     "--machine",
 ];
 
@@ -126,6 +129,8 @@ pub struct Options {
     pub mono: bool,
     /// `--api`: where the rig-service contract is served (dstack #602).
     pub api: Option<SocketAddr>,
+    /// `--api-token-file`: the bearer token's file for the API's writes.
+    pub api_token_file: Option<PathBuf>,
     /// `--machine`: the machine's rig name for the contract's status.
     pub machine: Option<String>,
 }
@@ -207,6 +212,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         state: None,
         mono: false,
         api: None,
+        api_token_file: None,
         machine: None,
     };
     let mut list = false;
@@ -246,6 +252,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                         .map_err(|_| format!("--api is <ip:port>, not {value:?}"))?,
                 );
             }
+            "--api-token-file" => o.api_token_file = Some(PathBuf::from(value)),
             "--machine" => {
                 let name = value.trim();
                 if name.is_empty() {

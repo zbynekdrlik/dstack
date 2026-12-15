@@ -122,26 +122,45 @@ fn run(o: &Options) -> Result<(), String> {
     host::start_log("dlisten", &log);
     let settings_file = dlisten::settings::path_for(&state);
     let (events, inbox) = mpsc::channel();
+    // The API first: a bind failure ends the start before any device.
+    let view = api::Shared::default();
+    if let Some(addr) = o.api {
+        api::start(
+            addr,
+            o.machine.as_deref(),
+            o.api_token_file.as_deref(),
+            view.clone(),
+            events.clone(),
+        )?;
+    }
     // Off through the contract API (dstack #602) survives a restart.
-    let off = load_settings(&settings_file).off;
+    let loaded = dlisten::settings::load(&settings_file);
+    let (off, mut problem) = dlisten::contract::start_off(&loaded, o.api.is_some());
+    if let Err(e) = &loaded {
+        tracing::warn!("dlisten: {e}");
+    }
     let mut session = if off {
         tracing::info!(
             settings = %settings_file.display(),
-            "dlisten: off (switched off through the contract API): no output, no Dante device"
+            problem = problem.as_deref().unwrap_or("none"),
+            "dlisten: off: no output, no Dante device"
         );
+        if o.api.is_none() {
+            tracing::warn!(
+                "dlisten: off and no --api to switch it on: remove the state=off line from the settings file"
+            );
+        }
         None
     } else {
         Some(Session::start(o, events.clone())?)
     };
-    let view = api::Shared::default();
-    show(&view, session.as_mut(), &settings_file, o);
-    if let Some(addr) = o.api {
-        api::start(addr, o.machine.as_deref(), view.clone(), events.clone())?;
-    } else if off {
-        tracing::warn!(
-            "dlisten: off and no --api to switch it on: remove the state=off line from the settings file"
-        );
-    }
+    show(
+        &view,
+        session.as_mut(),
+        &settings_file,
+        o,
+        problem.as_deref(),
+    );
 
     let stopper = events.clone();
     host::on_ctrl_c("dlisten", move || {
@@ -168,7 +187,13 @@ fn run(o: &Options) -> Result<(), String> {
                 }
             }
             if ticks.is_multiple_of(API_EVERY) {
-                show(&view, session.as_mut(), &settings_file, o);
+                show(
+                    &view,
+                    session.as_mut(),
+                    &settings_file,
+                    o,
+                    problem.as_deref(),
+                );
             }
         }
         match event {
@@ -185,32 +210,87 @@ fn run(o: &Options) -> Result<(), String> {
                 None => tracing::warn!("dlisten: the output {n}: dlisten is off"),
             },
             Ok(Event::Config {
-                index,
+                output,
                 caller,
+                deadline,
                 reply,
             }) => {
-                let done = match session.as_mut() {
-                    Some(s) => s.choose_output(index),
-                    None => Err("dlisten is off: switch it on first".into()),
+                let done = if Instant::now() > deadline {
+                    Err("asked too long ago: not applied".to_string())
+                } else {
+                    match session.as_mut() {
+                        Some(s) => s.choose_output_named(&output),
+                        None => Err("dlisten is off: switch it on first".into()),
+                    }
                 };
                 match &done {
                     Ok(()) => tracing::info!(
                         caller,
-                        index,
+                        output,
                         "dlisten: the contract API's output choice applied"
                     ),
                     Err(e) => tracing::warn!(
                         caller,
-                        index,
+                        output,
                         "dlisten: the contract API's output choice refused: {e}"
                     ),
                 }
-                show(&view, session.as_mut(), &settings_file, o);
+                show(
+                    &view,
+                    session.as_mut(),
+                    &settings_file,
+                    o,
+                    problem.as_deref(),
+                );
                 let _ = reply.send(done);
             }
-            Ok(Event::State { on, caller, reply }) => {
-                let done = switch(on, &caller, &mut session, o, &settings_file, &events);
-                show(&view, session.as_mut(), &settings_file, o);
+            Ok(Event::State {
+                on,
+                caller,
+                deadline,
+                reply,
+            }) => {
+                let before = if session.is_some() { "on" } else { "off" };
+                let asked = if on { "on" } else { "off" };
+                let done = if Instant::now() > deadline {
+                    Err("asked too long ago: not applied".to_string())
+                } else {
+                    dlisten::contract::switch(
+                        on,
+                        &mut session,
+                        &settings_file,
+                        || Session::start(o, events.clone()),
+                        Session::stop,
+                    )
+                };
+                let after = if session.is_some() { "on" } else { "off" };
+                match &done {
+                    Ok(()) => {
+                        // A switch that saved the file reads it again.
+                        problem = None;
+                        tracing::info!(
+                            caller,
+                            before,
+                            asked,
+                            after,
+                            "dlisten: switched through the contract API"
+                        );
+                    }
+                    Err(e) => tracing::warn!(
+                        caller,
+                        before,
+                        asked,
+                        after,
+                        "dlisten: the switch refused: {e}"
+                    ),
+                }
+                show(
+                    &view,
+                    session.as_mut(),
+                    &settings_file,
+                    o,
+                    problem.as_deref(),
+                );
                 let _ = reply.send(done);
             }
             // The tick above ran when it was due.
@@ -225,65 +305,15 @@ fn run(o: &Options) -> Result<(), String> {
     result
 }
 
-/// The settings file's settings (the defaults, logged, when unreadable).
-fn load_settings(file: &std::path::Path) -> dlisten::settings::Settings {
-    dlisten::settings::load(file).unwrap_or_else(|e| {
-        tracing::warn!("dlisten: {e}; taken as the defaults");
-        dlisten::settings::Settings::default()
-    })
-}
-
-/// Switches dlisten on (a new session) or off (the session stopped: the
-/// output closed, the Dante device's goodbyes sent), and keeps the state
-/// in the settings file for the next start (dstack #602). Asked by the
-/// contract API's `caller`.
-fn switch(
-    on: bool,
-    caller: &str,
-    session: &mut Option<Session>,
-    o: &Options,
-    settings_file: &std::path::Path,
-    events: &mpsc::Sender<Event>,
-) -> Result<(), String> {
-    let before = if session.is_some() { "on" } else { "off" };
-    let asked = if on { "on" } else { "off" };
-    if on == session.is_some() {
-        tracing::info!(caller, before, asked, "dlisten: already {asked}");
-        return Ok(());
-    }
-    if on {
-        let started = Session::start(o, events.clone()).map_err(|e| {
-            tracing::warn!(caller, before, asked, "dlisten: switching on failed: {e}");
-            format!("the start failed: {e}")
-        })?;
-        *session = Some(started);
-    } else if let Some(s) = session.take() {
-        s.stop();
-    }
-    let mut saved = load_settings(settings_file);
-    saved.off = !on;
-    if let Err(e) = dlisten::settings::save(settings_file, &saved) {
-        tracing::warn!(
-            caller,
-            "dlisten: {asked}, but not kept for the next start: {e}"
-        );
-    }
-    tracing::info!(
-        caller,
-        before,
-        after = asked,
-        "dlisten: switched {asked} through the contract API"
-    );
-    Ok(())
-}
-
 /// Refreshes the contract API's view from the session (or the off state:
-/// the output it would play is the settings' choice, else `--output`).
+/// the output it would play is the settings' choice, else `--output`;
+/// `problem` makes an off dlisten bad).
 fn show(
     view: &api::Shared,
     session: Option<&mut Session>,
     settings_file: &std::path::Path,
     o: &Options,
+    problem: Option<&str>,
 ) {
     let next = match session {
         Some(s) => api::View {
@@ -298,7 +328,7 @@ fn show(
                 .and_then(|s| s.output)
                 .or_else(|| o.output.clone());
             api::View {
-                fields: dlisten::contract::fields_off(output.as_deref()),
+                fields: dlisten::contract::fields_off(output.as_deref(), problem),
                 output,
                 outputs: Vec::new(),
                 on: false,

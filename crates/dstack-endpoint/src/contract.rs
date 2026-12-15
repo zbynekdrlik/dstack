@@ -79,6 +79,9 @@ pub struct Info {
 
 struct Shared {
     info: Info,
+    /// The bearer token a write must carry (contract §5); `None`: writes
+    /// are open to the rig's LAN. Never logged.
+    token: Option<String>,
     service: Arc<dyn Service>,
     /// A write runs (a second answers 409).
     changing: AtomicBool,
@@ -156,6 +159,40 @@ pub fn state_asked(body: &[u8]) -> Result<bool, String> {
     }
 }
 
+/// Whether a write's `Authorization` header (`header`) carries `token`
+/// (`Bearer <token>`); any write passes when no token is set. The bytes are
+/// compared in full, whatever differs first.
+pub fn authorized(token: Option<&str>, header: Option<&str>) -> bool {
+    let Some(token) = token else {
+        return true;
+    };
+    let Some(given) = header.and_then(|h| h.strip_prefix("Bearer ")) else {
+        return false;
+    };
+    let (a, b) = (given.as_bytes(), token.as_bytes());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// A write's refusal when it lacks the token (401), else `None`.
+fn unauthorized(s: &Shared, req: &Request, caller: &str, route: &str) -> Option<Response> {
+    let header = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    if authorized(s.token.as_deref(), header) {
+        return None;
+    }
+    tracing::warn!(
+        caller,
+        route,
+        "contract: a write without the bearer token refused"
+    );
+    Some(error(
+        StatusCode::UNAUTHORIZED,
+        "a write needs the bearer token",
+    ))
+}
+
 fn error(code: StatusCode, text: &str) -> Response {
     (code, axum::Json(json!({ "error": text }))).into_response()
 }
@@ -198,6 +235,9 @@ async fn get_sources(State(s): State<Arc<Shared>>) -> Response {
 
 async fn put_config(State(s): State<Arc<Shared>>, req: Request) -> Response {
     let caller = caller_of(&req);
+    if let Some(r) = unauthorized(&s, &req, &caller, "/api/config") {
+        return r;
+    }
     let asked = req
         .headers()
         .get(header::IF_MATCH)
@@ -252,6 +292,9 @@ async fn put_config(State(s): State<Arc<Shared>>, req: Request) -> Response {
 
 async fn put_state(State(s): State<Arc<Shared>>, req: Request) -> Response {
     let caller = caller_of(&req);
+    if let Some(r) = unauthorized(&s, &req, &caller, "/api/state") {
+        return r;
+    }
     let body = match body_of(req).await {
         Ok(b) => b,
         Err(r) => return r,
@@ -309,10 +352,11 @@ async fn put_state(State(s): State<Arc<Shared>>, req: Request) -> Response {
     }
 }
 
-/// The contract's routes over `service`.
-pub fn router(info: Info, service: Arc<dyn Service>) -> Router {
+/// The contract's routes over `service`; writes need `token` when set.
+pub fn router(info: Info, token: Option<String>, service: Arc<dyn Service>) -> Router {
     let shared = Arc::new(Shared {
         info,
+        token,
         service,
         changing: AtomicBool::new(false),
     });
@@ -332,6 +376,7 @@ pub fn router(info: Info, service: Arc<dyn Service>) -> Router {
 pub fn serve(
     addr: SocketAddr,
     info: Info,
+    token: Option<String>,
     service: Arc<dyn Service>,
 ) -> Result<(std::thread::JoinHandle<()>, SocketAddr), String> {
     let listener =
@@ -351,7 +396,10 @@ pub fn serve(
             "contract: serving the rig-service API without a machine name (no /etc/mediabox/machine.json, no --machine): dcontroller groups it by address"
         ),
     }
-    let app = router(info, service);
+    if token.is_none() {
+        tracing::info!(%addr, "contract: writes are open (no bearer token set)");
+    }
+    let app = router(info, token, service);
     std::thread::Builder::new()
         .name("dstack-contract".into())
         .spawn(move || {

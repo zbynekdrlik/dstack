@@ -94,23 +94,69 @@ pub fn resolve(
     }
 }
 
+/// Interface name prefixes that are never a rig network (any case): a
+/// container or VM bridge, a VPN (Tailscale, WireGuard, ZeroTier), WSL's
+/// and Hyper-V's virtual adapters.
+pub const VIRTUAL_PREFIXES: [&str; 14] = [
+    "docker",
+    "br-",
+    "veth",
+    "virbr",
+    "vethernet",
+    "tailscale",
+    "wg",
+    "zt",
+    "tun",
+    "lxc",
+    "lxd",
+    "podman",
+    "vmnet",
+    "vboxnet",
+];
+
+/// The PC's addresses on its rig networks, from `(interface name, address)`
+/// pairs: an interface whose name starts with a [`VIRTUAL_PREFIXES`] entry
+/// and the shared address space 100.64/10 (Tailscale's) are left out, then
+/// [`rig_addresses`].
+pub fn rig_addresses_of(ifaces: &[(String, Ipv4Addr)]) -> Vec<Ipv4Addr> {
+    let ips: Vec<Ipv4Addr> = ifaces
+        .iter()
+        .filter(|(name, ip)| {
+            let name = name.to_ascii_lowercase();
+            let cgnat = ip.octets()[0] == 100 && (ip.octets()[1] & 0xc0) == 64;
+            !cgnat && !VIRTUAL_PREFIXES.iter().any(|p| name.starts_with(p))
+        })
+        .map(|(_, ip)| *ip)
+        .collect();
+    rig_addresses(&ips)
+}
+
 /// The machine on this PC: [`MEDIABOX_FILE`] when it is there (Linux),
-/// else `configured` with the PC's IPv4 addresses.
+/// else `configured` with the PC's rig addresses.
 pub fn this_machine(configured: Option<&str>) -> Result<Option<Machine>, String> {
-    let file = match std::fs::read_to_string(MEDIABOX_FILE) {
+    this_machine_from(std::path::Path::new(MEDIABOX_FILE), configured)
+}
+
+/// [`this_machine`] with the identity file at `file`.
+pub fn this_machine_from(
+    file: &std::path::Path,
+    configured: Option<&str>,
+) -> Result<Option<Machine>, String> {
+    let text = match std::fs::read_to_string(file) {
         Ok(t) => Some(t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("{MEDIABOX_FILE}: {e}")),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
     };
-    let ips: Vec<Ipv4Addr> = if_addrs::get_if_addrs()
+    let ifaces: Vec<(String, Ipv4Addr)> = if_addrs::get_if_addrs()
         .map_err(|e| format!("the PC's addresses: {e}"))?
         .into_iter()
         .filter_map(|i| match i.addr {
-            if_addrs::IfAddr::V4(v4) => Some(v4.ip),
+            if_addrs::IfAddr::V4(v4) => Some((i.name, v4.ip)),
             if_addrs::IfAddr::V6(_) => None,
         })
         .collect();
-    resolve(file.as_deref(), configured, &ips)
+    let ips = rig_addresses_of(&ifaces);
+    resolve(text.as_deref(), configured, &ips)
 }
 
 #[cfg(test)]
@@ -194,13 +240,60 @@ mod tests {
     }
 
     #[test]
-    fn this_pc_s_machine_is_the_configured_name_with_its_rig_addresses() {
-        // No mediabox identity file on a dev box or a CI runner.
-        assert!(!std::path::Path::new(MEDIABOX_FILE).exists());
-        let m = this_machine(Some("test-pc")).unwrap().unwrap();
+    fn this_pc_s_machine_is_the_file_s_or_the_configured_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let none = dir.path().join("machine.json");
+        let m = this_machine_from(&none, Some("test-pc")).unwrap().unwrap();
         assert_eq!(m.name, "test-pc");
         assert!(m.addresses.iter().all(|a| !a.is_loopback()), "{m:?}");
-        assert_eq!(this_machine(None).unwrap(), None);
+        assert_eq!(this_machine_from(&none, None).unwrap(), None);
+        std::fs::write(&none, r#"{"name": "cam2", "addresses": ["10.77.9.62"]}"#).unwrap();
+        let m = this_machine_from(&none, Some("test-pc")).unwrap().unwrap();
+        assert_eq!(m.name, "cam2");
+        assert_eq!(m.addresses, vec![ip("10.77.9.62")]);
+        // A folder where the file should be is an error, never the config.
+        let e = this_machine_from(dir.path(), Some("test-pc")).unwrap_err();
+        assert!(e.starts_with(&dir.path().display().to_string()), "{e}");
+    }
+
+    #[test]
+    fn virtual_interfaces_and_tailscale_s_range_are_no_rig_network() {
+        let ifaces: Vec<(String, Ipv4Addr)> = [
+            ("enp5s0f1.70", "10.77.7.40"),
+            ("Ethernet 3", "10.77.7.32"),
+            ("docker0", "172.17.0.1"),
+            ("br-1a2b", "172.18.0.1"),
+            ("vethab12", "172.19.0.1"),
+            ("virbr0", "192.168.122.1"),
+            ("vEthernet (WSL)", "172.20.0.1"),
+            ("tailscale0", "100.104.8.125"),
+            ("Tailscale", "100.82.64.27"),
+            ("wg0", "10.200.0.1"),
+            ("zt0", "10.147.17.1"),
+            ("tun0", "10.8.0.1"),
+            ("lxcbr0", "10.0.3.1"),
+            ("lxdbr0", "10.0.4.1"),
+            ("podman0", "10.88.0.1"),
+            ("vmnet8", "192.168.200.1"),
+            ("vboxnet0", "192.168.56.1"),
+            ("Ethernet 9", "100.64.0.1"),
+            ("Ethernet 8", "100.127.255.254"),
+            ("Ethernet 7", "100.128.0.1"),
+            ("Ethernet 6", "100.63.255.255"),
+            ("lo", "127.0.0.1"),
+        ]
+        .iter()
+        .map(|(n, a)| (n.to_string(), ip(a)))
+        .collect();
+        assert_eq!(
+            rig_addresses_of(&ifaces),
+            vec![
+                ip("10.77.7.32"),
+                ip("10.77.7.40"),
+                ip("100.63.255.255"),
+                ip("100.128.0.1")
+            ]
+        );
     }
 
     #[test]

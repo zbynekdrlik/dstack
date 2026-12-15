@@ -14,7 +14,11 @@
 //!   command line's.
 //! - Sources: `outputs`, the names a config may give.
 
+use std::path::Path;
+
 use serde_json::{Map, Value, json};
+
+use crate::settings::{self, Settings};
 
 /// The contract fields of a running dlisten, from its dtray app status
 /// JSON (`app_status`).
@@ -48,11 +52,20 @@ pub fn fields_on(app_status: &str) -> Map<String, Value> {
 }
 
 /// The contract fields of a dlisten switched off: fine and off, with the
-/// output it would play on (`None`: the default output).
-pub fn fields_off(output: Option<&str>) -> Map<String, Value> {
+/// output it would play on (`None`: the default output); `problem` makes it
+/// `bad` (off because its settings could not be read).
+pub fn fields_off(output: Option<&str>, problem: Option<&str>) -> Map<String, Value> {
     let mut m = Map::new();
-    m.insert("health".into(), json!("ok"));
-    m.insert("problems".into(), json!([]));
+    match problem {
+        Some(p) => {
+            m.insert("health".into(), json!("bad"));
+            m.insert("problems".into(), json!([p]));
+        }
+        None => {
+            m.insert("health".into(), json!("ok"));
+            m.insert("problems".into(), json!([]));
+        }
+    }
     m.insert("state".into(), json!("off"));
     m.insert(
         "line".into(),
@@ -96,21 +109,79 @@ pub fn sources(outputs: &[String], on: bool) -> Value {
     }
 }
 
-/// The output a config asks for: its index in `outputs` (an exact name).
-pub fn output_asked(config: &Value, outputs: &[String]) -> Result<usize, String> {
+/// The output name a config asks for (checked against the live list on
+/// the main thread: [`output_index`]).
+pub fn output_asked(config: &Value) -> Result<String, String> {
     let Some(obj) = config.as_object() else {
         return Err("config: an object expected".into());
     };
     if let Some(key) = obj.keys().find(|k| k.as_str() != "output") {
         return Err(format!("{key}: not a dlisten setting"));
     }
-    let Some(name) = obj.get("output").and_then(Value::as_str) else {
-        return Err("output: an output's name expected".into());
-    };
+    obj.get("output")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| "output: an output's name expected".into())
+}
+
+/// The index of the output named exactly `name` in the live list.
+pub fn output_index(name: &str, outputs: &[String]) -> Result<usize, String> {
     outputs
         .iter()
         .position(|o| o == name)
         .ok_or_else(|| format!("output: no output named {name:?}"))
+}
+
+/// Whether a start is off, and why it is bad, from the settings file's
+/// read (`loaded`) with or without the contract API (`api`). Unreadable
+/// with the API: off and bad (an owner's off must never fail open into a
+/// device that sends); without the API: on, as before #602 (nothing could
+/// have switched it off).
+pub fn start_off(loaded: &Result<Settings, String>, api: bool) -> (bool, Option<String>) {
+    match loaded {
+        Ok(s) => (s.off, None),
+        Err(e) if api => (
+            true,
+            Some(format!("{e}: kept off until the file is readable")),
+        ),
+        Err(_) => (false, None),
+    }
+}
+
+/// Switches dlisten on or off (dstack #602): `start` makes a running
+/// session, `stop` ends one; `current` holds it. The state is kept in
+/// `settings_file` (`state=off`), its output choice untouched:
+/// - off: the file first; a failed save refuses and keeps the session;
+/// - on: the start first, then the file; a failed save stops the new
+///   session again and refuses;
+/// - a settings file that cannot be read refuses before anything changes.
+pub fn switch<S>(
+    on: bool,
+    current: &mut Option<S>,
+    settings_file: &Path,
+    start: impl FnOnce() -> Result<S, String>,
+    stop: impl FnOnce(S),
+) -> Result<(), String> {
+    if on == current.is_some() {
+        return Ok(());
+    }
+    let mut saved = settings::load(settings_file)?;
+    saved.off = !on;
+    if on {
+        let started = start().map_err(|e| format!("the start failed: {e}"))?;
+        if let Err(e) = settings::save(settings_file, &saved) {
+            stop(started);
+            return Err(format!("not kept for the next start: {e}"));
+        }
+        *current = Some(started);
+    } else {
+        settings::save(settings_file, &saved)
+            .map_err(|e| format!("not kept for the next start: {e}"))?;
+        if let Some(s) = current.take() {
+            stop(s);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -169,13 +240,17 @@ mod tests {
 
     #[test]
     fn off_is_fine_and_off_with_the_output_it_would_play() {
-        let m = fields_off(Some("Headphones"));
+        let m = fields_off(Some("Headphones"), None);
         assert_eq!(m["health"], "ok");
         assert_eq!(m["problems"], json!([]));
         assert_eq!(m["state"], "off");
         assert_eq!(m["output"], "Headphones");
         assert!(m["line"].as_str().unwrap().starts_with("off"));
-        assert_eq!(fields_off(None)["output"], Value::Null);
+        assert_eq!(fields_off(None, None)["output"], Value::Null);
+        let bad = fields_off(None, Some("the settings x: denied"));
+        assert_eq!(bad["health"], "bad");
+        assert_eq!(bad["problems"], json!(["the settings x: denied"]));
+        assert_eq!(bad["state"], "off");
     }
 
     #[test]
@@ -200,34 +275,179 @@ mod tests {
     }
 
     #[test]
-    fn a_config_names_one_listed_output_exactly() {
-        let n = names();
+    fn a_config_names_one_output_and_the_live_list_finds_it_exactly() {
         assert_eq!(
-            output_asked(&json!({"output": "Headphones (Realtek(R) Audio)"}), &n),
-            Ok(1)
+            output_asked(&json!({"output": "Headphones (Realtek(R) Audio)"})),
+            Ok("Headphones (Realtek(R) Audio)".into())
         );
         assert_eq!(
-            output_asked(&json!({"output": "Speakers (Realtek(R) Audio)"}), &n),
-            Ok(0)
-        );
-        assert_eq!(
-            output_asked(&json!({"output": "Headphones"}), &n),
-            Err("output: no output named \"Headphones\"".into())
-        );
-        assert_eq!(
-            output_asked(&json!({"output": null}), &n),
+            output_asked(&json!({"output": null})),
             Err("output: an output's name expected".into())
         );
         assert_eq!(
-            output_asked(
-                &json!({"output": "Speakers (Realtek(R) Audio)", "mono": true}),
-                &n
-            ),
+            output_asked(&json!({"output": "x", "mono": true})),
             Err("mono: not a dlisten setting".into())
         );
         assert_eq!(
-            output_asked(&json!(["x"]), &n),
+            output_asked(&json!(["x"])),
             Err("config: an object expected".into())
         );
+        let n = names();
+        assert_eq!(output_index("Headphones (Realtek(R) Audio)", &n), Ok(1));
+        assert_eq!(output_index("Speakers (Realtek(R) Audio)", &n), Ok(0));
+        assert_eq!(
+            output_index("Headphones", &n),
+            Err("output: no output named \"Headphones\"".into())
+        );
+    }
+
+    #[test]
+    fn an_unreadable_settings_file_keeps_an_api_run_off_and_bad() {
+        let off = Ok(Settings {
+            off: true,
+            ..Settings::default()
+        });
+        assert_eq!(start_off(&off, true), (true, None));
+        assert_eq!(start_off(&off, false), (true, None));
+        assert_eq!(start_off(&Ok(Settings::default()), true), (false, None));
+        let broken: Result<Settings, String> = Err("the settings x: denied".into());
+        assert_eq!(
+            start_off(&broken, true),
+            (
+                true,
+                Some("the settings x: denied: kept off until the file is readable".into())
+            )
+        );
+        assert_eq!(start_off(&broken, false), (false, None));
+    }
+
+    /// A session stand-in: its number, and the stops it saw.
+    #[derive(Debug, PartialEq)]
+    struct Fake(u32);
+
+    #[test]
+    fn off_saves_first_and_stops_on_starts_first_and_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pc-dlisten.settings");
+        settings::save(
+            &file,
+            &Settings {
+                output: Some("Headphones".into()),
+                off: false,
+            },
+        )
+        .unwrap();
+        let mut current = Some(Fake(1));
+        let mut stopped = Vec::new();
+        switch(
+            false,
+            &mut current,
+            &file,
+            || panic!("no start"),
+            |s| stopped.push(s),
+        )
+        .unwrap();
+        assert_eq!(current, None);
+        assert_eq!(stopped, vec![Fake(1)]);
+        let kept = settings::load(&file).unwrap();
+        assert!(kept.off);
+        assert_eq!(
+            kept.output.as_deref(),
+            Some("Headphones"),
+            "the choice stays"
+        );
+        // Off again: nothing happens.
+        switch(
+            false,
+            &mut current,
+            &file,
+            || panic!("no start"),
+            |_| panic!("no stop"),
+        )
+        .unwrap();
+        switch(
+            true,
+            &mut current,
+            &file,
+            || Ok(Fake(2)),
+            |_| panic!("no stop"),
+        )
+        .unwrap();
+        assert_eq!(current, Some(Fake(2)));
+        let kept = settings::load(&file).unwrap();
+        assert!(!kept.off);
+        assert_eq!(kept.output.as_deref(), Some("Headphones"));
+        switch(
+            true,
+            &mut current,
+            &file,
+            || panic!("no start"),
+            |_| panic!("no stop"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_failed_start_stays_off_with_the_file_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pc-dlisten.settings");
+        let off = Settings {
+            output: None,
+            off: true,
+        };
+        settings::save(&file, &off).unwrap();
+        let mut current: Option<Fake> = None;
+        let e = switch(
+            true,
+            &mut current,
+            &file,
+            || Err("no output".into()),
+            |_| panic!("no stop"),
+        )
+        .unwrap_err();
+        assert_eq!(e, "the start failed: no output");
+        assert_eq!(current, None);
+        assert_eq!(settings::load(&file).unwrap(), off);
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_be_read_or_written_refuses_and_keeps_the_state() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder where the file should be: unreadable and unwritable.
+        let file = dir.path().join("pc-dlisten.settings");
+        std::fs::create_dir(&file).unwrap();
+        let mut current = Some(Fake(1));
+        let e = switch(
+            false,
+            &mut current,
+            &file,
+            || panic!("no start"),
+            |_| panic!("no stop"),
+        )
+        .unwrap_err();
+        assert!(e.starts_with("the settings "), "{e}");
+        assert_eq!(current, Some(Fake(1)), "never stopped");
+        // Readable but not writable: a read-only file.
+        let under = dir.path().join("ro-dlisten.settings");
+        settings::save(&under, &Settings::default()).unwrap();
+        let mut ro = std::fs::metadata(&under).unwrap().permissions();
+        ro.set_readonly(true);
+        std::fs::set_permissions(&under, ro).unwrap();
+        let e = switch(
+            false,
+            &mut current,
+            &under,
+            || panic!("no start"),
+            |_| panic!("no stop"),
+        )
+        .unwrap_err();
+        assert!(e.starts_with("not kept for the next start"), "{e}");
+        assert_eq!(current, Some(Fake(1)), "off refused: the session stays");
+        let mut off: Option<Fake> = None;
+        let mut stopped = Vec::new();
+        let e = switch(true, &mut off, &under, || Ok(Fake(3)), |s| stopped.push(s)).unwrap_err();
+        assert!(e.starts_with("not kept for the next start"), "{e}");
+        assert_eq!(off, None);
+        assert_eq!(stopped, vec![Fake(3)], "the new session is stopped again");
     }
 }
