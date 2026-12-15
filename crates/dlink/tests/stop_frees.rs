@@ -79,8 +79,9 @@ fn a_stopped_link_frees_its_ports_whatever_its_hooks_hold() {
     }
 }
 
-/// A status call in flight at the stop (a hook that takes 400 ms): the
-/// stop waits for it, and the next start on the same ports works.
+/// A status call in flight at the stop (a hook that takes 400 ms; the
+/// stop starts once the second call has begun): the stop waits for it, and
+/// the next start on the same ports works.
 #[test]
 fn a_stop_during_a_status_call_still_frees_the_ports() {
     let dir = tempfile::tempdir().unwrap();
@@ -88,12 +89,19 @@ fn a_stop_during_a_status_call_still_frees_the_ports() {
     for round in 0..2 {
         let link = start_on(&state, CALL_PORTS, 11);
         let media = Arc::clone(link.media());
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let entered_tx = std::sync::Mutex::new(entered_tx);
         link.set_app_status(move || {
             let _ = media.rx_channels();
+            let _ = entered_tx.lock().unwrap().send(());
             std::thread::sleep(Duration::from_millis(400));
             "{}".to_string()
         });
-        std::thread::sleep(Duration::from_millis(1300));
+        for call in 0..2 {
+            entered
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|e| panic!("round {round} call {call}: {e}"));
+        }
         assert_eq!(link.stop(), Stopped::Done, "round {round}");
     }
     // The ports are free for another start.

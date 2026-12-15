@@ -95,6 +95,9 @@ struct State {
     started: bool,
     /// The owner is gone: the thread ends.
     stop: bool,
+    /// The status thread (a clear from inside the hook never waits for its
+    /// own call).
+    thread: Option<std::thread::ThreadId>,
 }
 
 #[derive(Default)]
@@ -210,8 +213,9 @@ impl AppHook {
     /// media, and every flow socket in it, alive past the device's stop.
     /// The thread holds its own copy only while it calls the hook, so this
     /// waits for a call in flight to return, at most [`CLEAR_WAIT`] (a hook
-    /// stalled longer keeps its captures until it returns: warned). The
-    /// thread waits on with no hook and ends with the owner.
+    /// stalled longer keeps its captures until it returns: warned). Called
+    /// from inside the hook it never waits for that call. The thread waits
+    /// on with no hook and ends with the owner.
     pub fn clear(&self) {
         let old = {
             let mut s = lock(&self.shared.state);
@@ -220,7 +224,9 @@ impl AppHook {
             s.called = None;
             let old = s.hook.take();
             let end = Instant::now() + CLEAR_WAIT;
-            while s.calling {
+            // From inside the hook: its own call never ends while it waits.
+            let own = s.thread == Some(std::thread::current().id());
+            while s.calling && !own {
                 let left = end.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     warn!(
@@ -254,6 +260,7 @@ impl Drop for AppHook {
 /// The thread: calls the hook as [`next`] decides, until the stop.
 fn run(shared: &Shared) {
     let mut s = lock(&shared.state);
+    s.thread = Some(std::thread::current().id());
     while !s.stop {
         if s.hook.is_none() {
             // No hook yet: wait for one (or the stop).
