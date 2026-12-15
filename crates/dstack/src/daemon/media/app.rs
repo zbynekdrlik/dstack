@@ -95,6 +95,9 @@ struct State {
     started: bool,
     /// The owner is gone: the thread ends.
     stop: bool,
+    /// The status thread (a clear from inside the hook never waits for its
+    /// own call).
+    thread: Option<std::thread::ThreadId>,
 }
 
 #[derive(Default)]
@@ -126,9 +129,12 @@ impl AppHook {
     /// holds the thread: the new one is first called once the old call
     /// returns, and the status has no app part until then.
     pub fn set(&self, f: AppStatus) {
+        // The old hook is dropped after the lock (its captures may own this
+        // hook's owner, whose drop takes the same lock).
+        let old;
         let start = {
             let mut s = lock(&self.shared.state);
-            s.hook = Some(f);
+            old = s.hook.replace(f);
             s.generation += 1;
             s.part = None;
             s.called = None;
@@ -140,6 +146,7 @@ impl AppHook {
             self.panic_warned.store(false, Ordering::Relaxed);
             !std::mem::replace(&mut s.started, true)
         };
+        drop(old);
         self.shared.wake.notify_all();
         if start {
             let shared = Arc::clone(&self.shared);
@@ -197,6 +204,52 @@ impl AppHook {
     }
 }
 
+/// The longest [`AppHook::clear`] waits for a call in flight to return.
+pub const CLEAR_WAIT: Duration = Duration::from_secs(2);
+
+impl AppHook {
+    /// Drops the hook (dstack #602): a hook that holds the device's media
+    /// (dlisten's holds it for its RX channels) would otherwise keep the
+    /// media, and every flow socket in it, alive past the device's stop.
+    /// The thread holds its own copy only while it calls the hook, so this
+    /// waits for a call in flight to return, at most [`CLEAR_WAIT`] (a hook
+    /// stalled longer keeps its captures until it returns: warned). Called
+    /// from inside the hook it never waits for that call. The thread waits
+    /// on with no hook and ends with the owner.
+    pub fn clear(&self) {
+        let old = {
+            let mut s = lock(&self.shared.state);
+            s.generation += 1;
+            s.part = None;
+            s.called = None;
+            let old = s.hook.take();
+            let end = Instant::now() + CLEAR_WAIT;
+            // From inside the hook: its own call never ends while it waits.
+            let own = s.thread == Some(std::thread::current().id());
+            while s.calling && !own {
+                let left = end.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    warn!(
+                        wait_ms = CLEAR_WAIT.as_millis(),
+                        "the app's status hook is still in a call: it keeps what it holds until it returns"
+                    );
+                    break;
+                }
+                s = self
+                    .shared
+                    .wake
+                    .wait_timeout(s, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+            old
+        };
+        // After the lock: the captures may own this hook's owner.
+        drop(old);
+        self.shared.wake.notify_all();
+    }
+}
+
 impl Drop for AppHook {
     fn drop(&mut self) {
         lock(&self.shared.state).stop = true;
@@ -207,20 +260,28 @@ impl Drop for AppHook {
 /// The thread: calls the hook as [`next`] decides, until the stop.
 fn run(shared: &Shared) {
     let mut s = lock(&shared.state);
+    s.thread = Some(std::thread::current().id());
     while !s.stop {
-        let Some(hook) = s.hook.clone() else {
+        if s.hook.is_none() {
             // No hook yet: wait for one (or the stop).
             s = shared.wake.wait(s).unwrap_or_else(PoisonError::into_inner);
             continue;
-        };
+        }
         match next(Instant::now(), s.called) {
             Next::Call => {
                 let generation = s.generation;
+                // The thread's copy lives only through the call, dropped
+                // before the lock is taken again (its captures may own the
+                // hook's owner, whose drop takes this lock).
+                let Some(hook) = s.hook.clone() else { continue };
                 s.calling = true;
                 drop(s);
                 let text = catch_unwind(AssertUnwindSafe(|| hook()));
+                drop(hook);
                 s = lock(&shared.state);
                 s.calling = false;
+                // A clear waits for the call's end.
+                shared.wake.notify_all();
                 if s.generation != generation {
                     continue;
                 }
@@ -258,6 +319,11 @@ impl CommandHook {
     /// Sets the hook (a later call replaces it).
     pub fn set(&self, f: AppCommand) {
         *self.hook.lock().unwrap_or_else(PoisonError::into_inner) = Some(f);
+    }
+
+    /// Drops the hook ([`AppHook::clear`]'s reason, dstack #602).
+    pub fn clear(&self) {
+        *self.hook.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// The hook's answer to `words`, `None` without a hook. The hook runs

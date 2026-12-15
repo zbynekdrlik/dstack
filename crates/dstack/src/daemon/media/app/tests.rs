@@ -278,3 +278,132 @@ fn the_thread_ends_with_its_owner() {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+/// dstack #602: a cleared hook and what it holds go at once, not with the
+/// hook's owner (a hook holding the media kept every socket bound).
+#[test]
+fn a_cleared_hook_drops_what_it_holds_and_answers_nothing() {
+    let hook = AppHook::default();
+    let held = Arc::new(());
+    let inner = Arc::clone(&held);
+    let n = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&n);
+    hook.set(Arc::new(move || {
+        let _ = &inner;
+        calls.fetch_add(1, Ordering::Relaxed);
+        "{}".to_string()
+    }));
+    count_reaches(&n, 1);
+    assert_eq!(read_until(&hook, Option::is_some), Some("{}".to_string()));
+    hook.clear();
+    let end = Instant::now() + WITHIN;
+    while Arc::strong_count(&held) > 1 {
+        assert!(Instant::now() < end, "the cleared hook is still held");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(hook.read(), None, "no hook, no part");
+    // The thread lives on: a hook set again is called.
+    let again = Arc::new(AtomicUsize::new(0));
+    let c = Arc::clone(&again);
+    hook.set(Arc::new(move || {
+        c.fetch_add(1, Ordering::Relaxed);
+        "{\"a\":1}".to_string()
+    }));
+    count_reaches(&again, 1);
+    assert_eq!(
+        read_until(&hook, Option::is_some),
+        Some("{\"a\":1}".to_string())
+    );
+}
+
+#[test]
+fn a_cleared_command_hook_drops_what_it_holds_and_is_no_hook() {
+    let hook = CommandHook::default();
+    let held = Arc::new(());
+    let inner = Arc::clone(&held);
+    hook.set(Arc::new(move |w: &str| {
+        let _ = &inner;
+        Ok(w.to_string())
+    }));
+    assert_eq!(hook.call("x"), Some(Ok("x".to_string())));
+    hook.clear();
+    assert_eq!(Arc::strong_count(&held), 1);
+    assert_eq!(hook.call("x"), None);
+}
+
+/// A clear while the hook's call runs waits for it: once `clear` returns,
+/// nothing of the hook is held any more.
+#[test]
+fn a_clear_waits_for_a_call_in_flight_and_then_nothing_is_held() {
+    let hook = AppHook::default();
+    let held = Arc::new(());
+    let inner = Arc::clone(&held);
+    let (entered_tx, entered) = mpsc::channel();
+    let entered_tx = Mutex::new(entered_tx);
+    hook.set(Arc::new(move || {
+        let _ = &inner;
+        let _ = entered_tx.lock().unwrap().send(());
+        std::thread::sleep(Duration::from_millis(300));
+        "{}".to_string()
+    }));
+    entered.recv_timeout(WITHIN).unwrap();
+    let t0 = Instant::now();
+    hook.clear();
+    assert!(
+        t0.elapsed() >= Duration::from_millis(100),
+        "waited for the call"
+    );
+    assert_eq!(Arc::strong_count(&held), 1, "nothing of the hook held");
+    assert_eq!(hook.read(), None);
+}
+
+/// A call stalled past [`CLEAR_WAIT`]: the clear gives up waiting (bounded),
+/// and the captures go when the call returns.
+#[test]
+fn a_clear_gives_up_on_a_call_stalled_past_its_wait() {
+    let hook = AppHook::default();
+    let held = Arc::new(());
+    let inner = Arc::clone(&held);
+    let (entered_tx, entered) = mpsc::channel();
+    let entered_tx = Mutex::new(entered_tx);
+    let stall = CLEAR_WAIT + Duration::from_secs(2);
+    hook.set(Arc::new(move || {
+        let _ = &inner;
+        let _ = entered_tx.lock().unwrap().send(());
+        std::thread::sleep(stall);
+        "{}".to_string()
+    }));
+    entered.recv_timeout(WITHIN).unwrap();
+    let t0 = Instant::now();
+    hook.clear();
+    let waited = t0.elapsed();
+    assert!(waited >= CLEAR_WAIT, "waited {waited:?}");
+    assert!(waited < stall, "gave up before the call's end: {waited:?}");
+    assert_eq!(Arc::strong_count(&held), 2, "the call still holds it");
+    let end = Instant::now() + WITHIN;
+    while Arc::strong_count(&held) > 1 {
+        assert!(Instant::now() < end, "never dropped");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A clear from inside the hook (the status thread itself) never waits for
+/// its own call.
+#[test]
+fn a_clear_from_inside_the_hook_does_not_wait_for_itself() {
+    let hook = Arc::new(AppHook::default());
+    let weak = Arc::downgrade(&hook);
+    let (done_tx, done) = mpsc::channel();
+    let done_tx = Mutex::new(done_tx);
+    hook.set(Arc::new(move || {
+        if let Some(h) = weak.upgrade() {
+            let t0 = Instant::now();
+            h.clear();
+            let _ = done_tx.lock().unwrap().send(t0.elapsed());
+        }
+        "{}".to_string()
+    }));
+    let took = done.recv_timeout(WITHIN).unwrap();
+    assert!(took < CLEAR_WAIT / 2, "waited for its own call: {took:?}");
+    assert_eq!(hook.read(), None);
+}

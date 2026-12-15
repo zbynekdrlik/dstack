@@ -368,6 +368,16 @@ impl Media {
         lock(&self.clients).lowest_below_floor(crate::network_floor::now_ns())
     }
 
+    /// Drops the app's status and command hooks (dstack #602): `Link::stop`
+    /// calls it once the device stopped, so a hook that holds this media
+    /// (an `Arc<Media>` for its RX channels) never keeps the media, and its
+    /// sockets, alive past the stop. A later `set_app_*` sets them again.
+    pub fn clear_app_hooks(&self) {
+        self.app.clear();
+        self.app_command.clear();
+        info!("the app's status and command hooks dropped (the device stops)");
+    }
+
     /// Sets the app's command hook (dstack #139): a control request
     /// `app <words>` (the Unix socket, and the local endpoint dtray uses,
     /// [`crate::ctl::local`]) calls `f` with `<words>`, and answers `ok` for
