@@ -79,14 +79,14 @@ impl Owners {
             .names
             .entry(name.to_lowercase())
             .or_insert_with(|| (link, who.to_string()));
-        if held.0 == link {
-            return Claim::Taken;
+        match link.cmp(&held.0) {
+            std::cmp::Ordering::Equal => Claim::Taken,
+            std::cmp::Ordering::Greater if held.1 == who => {
+                held.0 = link;
+                Claim::TakenOver
+            }
+            _ => Claim::Refused,
         }
-        if held.1 != who || link < held.0 {
-            return Claim::Refused;
-        }
-        held.0 = link;
-        Claim::TakenOver
     }
 
     /// `name` given up by `link`: true when it was this link's (then it is
@@ -219,7 +219,14 @@ pub fn wait_for(mut done: impl FnMut() -> bool, within: Duration) -> bool {
 
 /// The hub's state shared by its links.
 struct State {
+    /// Held only for a claim or a release, never across a daemon call.
     owners: Mutex<Owners>,
+    /// One lock an address (its daemon's): a link's claim and registration,
+    /// and its release and withdrawal, each run under its address's lock,
+    /// so a newer link's claim comes before or after an older link's
+    /// release and withdrawal, never between; a slow daemon on one address
+    /// never holds another address's links.
+    serial: Mutex<HashMap<Ipv4Addr, Arc<Mutex<()>>>>,
     /// Each live link's stream (a clone), so the hub's drop can close it.
     links: Mutex<HashMap<u64, TcpStream>>,
     next: AtomicU64,
@@ -241,6 +248,7 @@ impl Hub {
         let addr = listener.local_addr()?;
         let state = Arc::new(State {
             owners: Mutex::default(),
+            serial: Mutex::default(),
             links: Mutex::default(),
             next: AtomicU64::new(1),
             stop: AtomicBool::new(false),
@@ -284,7 +292,7 @@ impl Drop for Hub {
         let ended = wait_for(|| lock(&state.links).is_empty(), Duration::from_secs(5));
         info!(
             links_ended = ended,
-            "mDNS hub stopped (links_ended=false: a link's thread still ran 5 s after the stop)"
+            "mDNS hub stopped (links_ended: every link's thread ended within 5 s)"
         );
     }
 }
@@ -480,7 +488,7 @@ impl Link<'_> {
         if !send(&mut *lock(&self.writer), msg) {
             warn!(
                 app = self.device.app,
-                "mDNS hub: a reply not sent; the link ends"
+                "mDNS hub: a reply not sent (a write that failed ends the link)"
             );
         }
     }
@@ -521,35 +529,34 @@ impl Link<'_> {
         if !room_for(&self.owned, &name) {
             return self.refused(format!("a link announces at most {MAX_RECORDS} records"));
         }
-        // Claimed and registered under one lock: an older link's end
-        // releases and withdraws its names before or after, never between.
-        let daemon = self.mdns.daemon();
-        let (claim, registered) = {
-            let mut owners = lock(&self.state.owners);
-            let claim = owners.claim(&name, self.id, &self.device.who());
-            let registered = (claim != Claim::Refused)
-                .then(|| retried(AGAIN_TRIES, || daemon.register(info.clone())).0);
-            (claim, registered)
-        };
-        match (claim, registered) {
-            (Claim::Refused, _) => self.refused("a record another link announces".into()),
-            (claim, Some(registered)) => {
-                if claim == Claim::TakenOver {
-                    info!(
-                        app = self.device.app,
-                        "mDNS hub: a record taken over from an older link of the same app"
-                    );
-                }
-                // Held either way: a name the daemon refused stays the
-                // link's (counted, withdrawn by its end or its withdrawal, a
-                // no-op for a name the daemon never took).
-                self.owned.insert(name);
-                if let Err(e) = registered {
-                    self.refused(format!("the daemon refused a record: {e}"));
-                }
-            }
-            (_, None) => {}
+        // Claimed and registered under the address's lock: an older link's
+        // end releases and withdraws its names before or after, never
+        // between.
+        let serial = self.serial();
+        let _serial = lock(&serial);
+        let claim = lock(&self.state.owners).claim(&name, self.id, &self.device.who());
+        if claim == Claim::Refused {
+            return self.refused("a record another link announces".into());
         }
+        let daemon = self.mdns.daemon();
+        let registered = retried(AGAIN_TRIES, || daemon.register(info.clone())).0;
+        // Held either way: a name the daemon refused stays the link's
+        // (counted, withdrawn by its end or its withdrawal, a no-op for a
+        // name the daemon never took).
+        self.owned.insert(name);
+        match (registered, claim) {
+            (Err(e), _) => self.refused(format!("the daemon refused a record: {e}")),
+            (Ok(()), Claim::TakenOver) => info!(
+                app = self.device.app,
+                "mDNS hub: a record taken over from an older link of the same app"
+            ),
+            (Ok(()), _) => {}
+        }
+    }
+
+    /// This link's address's lock (see [`State`]'s `serial`).
+    fn serial(&self) -> Arc<Mutex<()>> {
+        Arc::clone(lock(&self.state.serial).entry(self.device.ip).or_default())
     }
 
     fn unregister(&mut self, fullname: &str) {
@@ -557,16 +564,15 @@ impl Link<'_> {
         if !self.owned.remove(&name) {
             return self.refused("a withdrawal of a record this link does not hold".into());
         }
-        // Released and withdrawn under one lock; a name a newer link of
-        // the app took over is its own now (nothing withdrawn).
+        // Released and withdrawn under the address's lock; a name a newer
+        // link of the app took over is its own now (nothing withdrawn).
+        let serial = self.serial();
+        let _serial = lock(&serial);
+        if !lock(&self.state.owners).release(&name, self.id) {
+            return;
+        }
         let daemon = self.mdns.daemon();
-        let withdrawn = {
-            let mut owners = lock(&self.state.owners);
-            owners
-                .release(&name, self.id)
-                .then(|| retried(AGAIN_TRIES, || daemon.unregister(&name)).0)
-        };
-        if let Some(Err(e)) = withdrawn {
+        if let Err(e) = retried(AGAIN_TRIES, || daemon.unregister(&name)).0 {
             self.refused(format!("the daemon refused a withdrawal: {e}"));
         }
     }
@@ -586,9 +592,14 @@ impl Link<'_> {
                     let Ok(d) = heard.recv_timeout(Duration::from_millis(100)) else {
                         continue;
                     };
-                    // A device that reads nothing for the write's wait: its
-                    // link ends (`send` closed it: a frame may be cut).
-                    if !send(&mut *lock(&writer), &ToDevice::Heard(d)) {
+                    // A datagram past a frame is skipped (a UDP datagram
+                    // always fits: 1 + 6 + 65507 bytes); a device that reads
+                    // nothing for the write's wait ends its link (closed: a
+                    // frame may be cut).
+                    let Ok(frame) = ToDevice::Heard(d).encode() else {
+                        continue;
+                    };
+                    if !super::send_or_close(&mut *lock(&writer), &frame) {
                         return;
                     }
                 }
@@ -606,13 +617,14 @@ impl Link<'_> {
             f.stop.store(true, Ordering::Relaxed);
             let _ended = f.thread.join();
         }
-        // Released and withdrawn under one lock: a newer link's claim of a
-        // name comes before both or after both, never between (its record
-        // then withdrawn by this end).
+        // Released and withdrawn under the address's lock: a newer link's
+        // claim of a name comes before both or after both, never between
+        // (its record then withdrawn by this end).
         let daemon = self.mdns.daemon();
         let (names, failed) = {
-            let mut owners = lock(&self.state.owners);
-            let names = owners.release_all(self.id);
+            let serial = self.serial();
+            let _serial = lock(&serial);
+            let names = lock(&self.state.owners).release_all(self.id);
             let failed = names
                 .iter()
                 .filter(|n| retried(AGAIN_TRIES, || daemon.unregister(n)).0.is_err())

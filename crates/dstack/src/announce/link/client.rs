@@ -79,8 +79,16 @@ impl Inner {
     }
 }
 
-/// [`Link::settle`]'s error while the link is down.
-pub const NOT_LINKED: &str = "the mDNS hub is not linked";
+/// Why [`Link::settle`] was not confirmed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Settle {
+    /// The link is down: no hub holds this process's records now.
+    #[error("the mDNS hub is not linked")]
+    NotLinked,
+    /// The hub did not answer within the wait (ms).
+    #[error("the mDNS hub did not confirm within {0} ms")]
+    Late(u128),
+}
 
 /// What a read of the hub's stream means for the link: `None` it goes on
 /// (bytes came, or the read's wait ended with nothing), `Some(why)` it
@@ -418,13 +426,13 @@ impl Link {
 
     /// Waits until the hub ran every frame sent before this call (a
     /// withdrawal's goodbyes sent), at most `wait`.
-    pub fn settle(&self, wait: Duration) -> Result<(), String> {
+    pub fn settle(&self, wait: Duration) -> Result<(), Settle> {
         let id = {
             let mut inner = lock(&self.shared.inner);
             let id = inner.sent_sync.wrapping_add(1);
             inner.sent_sync = id;
             if !inner.send(&ToHub::Sync { id }) {
-                return Err(NOT_LINKED.into());
+                return Err(Settle::NotLinked);
             }
             id
         };
@@ -435,10 +443,7 @@ impl Link {
             .wait_timeout_while(synced, wait, |s| *s < id)
             .unwrap_or_else(PoisonError::into_inner);
         if *synced < id {
-            return Err(format!(
-                "the mDNS hub did not confirm within {} ms",
-                wait.as_millis()
-            ));
+            return Err(Settle::Late(wait.as_millis()));
         }
         Ok(())
     }
@@ -460,13 +465,13 @@ impl Link {
     }
 }
 
-/// A goodbye's end from its Sync's: confirmed, or [`NOT_LINKED`] (a
+/// A goodbye's end from its Sync's: confirmed, or [`Settle::NotLinked`] (a
 /// warning: no hub holds the device's records, the link forgot them), else
 /// an error.
-pub fn goodbye_of(settled: Result<(), String>) -> Result<(), String> {
+pub fn goodbye_of(settled: Result<(), Settle>) -> Result<(), String> {
     match settled {
         Ok(()) => Ok(()),
-        Err(e) if e == NOT_LINKED => {
+        Err(Settle::NotLinked) => {
             warn!(
                 "no mDNS goodbyes: the PC's mDNS service (dmdns) is not linked, so it holds \
                  none of this device's records"

@@ -564,6 +564,53 @@ fn the_hub_hands_what_its_socket_hears_to_a_listening_link() {
     r.close();
 }
 
+/// A refusal of a device that already closed ends at once (its read sees
+/// the end), not at the drain's bound.
+#[test]
+fn a_refusal_of_a_closed_device_ends_at_once() {
+    let listener = TcpListener::bind((LO, 0)).unwrap();
+    let device = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (hub_side, _) = listener.accept().unwrap();
+    drop(device);
+    let since = Instant::now();
+    refuse(&hub_side, "full");
+    assert!(since.elapsed() < REFUSE_DRAIN / 2, "{:?}", since.elapsed());
+}
+
+/// A record the daemon refused stays the link's: its withdrawal is the
+/// daemon's to refuse, never "a record this link does not hold" (#612's
+/// third review).
+#[test]
+fn a_record_the_daemon_refused_stays_the_link_s() {
+    let _one = one_daemon();
+    let mdns = Mdns::shared(LO).unwrap();
+    let hub = hub();
+    let mut r = Raw::linked(hub.addr());
+    // The daemon gone: it refuses every command from now on.
+    let _stopping = mdns.daemon().shutdown().unwrap();
+    assert!(within(Duration::from_secs(2), || mdns
+        .daemon()
+        .get_metrics()
+        .is_err()));
+    r.send(&ToHub::Register(record("hub-test-refused", LO)));
+    match r.answer() {
+        Some(ToDevice::Refused { why }) => {
+            assert!(why.contains("daemon refused a record"), "{why}")
+        }
+        other => panic!("{other:?}"),
+    }
+    r.send(&ToHub::Unregister {
+        fullname: "TX 1@hub-test-refused._netaudio-chan._udp.local.".into(),
+    });
+    match r.answer() {
+        Some(ToDevice::Refused { why }) => {
+            assert!(why.contains("daemon refused a withdrawal"), "{why}")
+        }
+        other => panic!("{other:?}"),
+    }
+    r.close();
+}
+
 /// #612's review: a refusal reads what the device sent for at most
 /// `REFUSE_DRAIN` in all, even from a device that keeps sending (the
 /// accept thread refuses past `MAX_LINKS`), and the device reads the

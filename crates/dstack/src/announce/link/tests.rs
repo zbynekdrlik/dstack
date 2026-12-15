@@ -180,15 +180,52 @@ fn a_frame_sent_whole_keeps_the_stream_and_a_cut_one_closes_it() {
     assert!(s.closed.get());
 }
 
+/// A real stream whose write fails is shut both ways: its own read ends at
+/// once (the reader thread beside it sees the end), for the stream and for
+/// a reference to it.
+#[test]
+fn a_failed_write_on_a_real_stream_shuts_it_both_ways() {
+    use std::io::Read;
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::time::Instant;
+    for by_ref in [false, true] {
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut ours = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (_peer, _) = l.accept().unwrap();
+        // The next write fails (EPIPE, WSAESHUTDOWN).
+        ours.shutdown(Shutdown::Write).unwrap();
+        ours.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let sent = if by_ref {
+            send_or_close(&mut &ours, &[0x05])
+        } else {
+            send_or_close(&mut ours, &[0x05])
+        };
+        assert!(!sent);
+        let since = Instant::now();
+        let read = ours.read(&mut [0u8; 1]);
+        let timed_out = read.as_ref().is_err_and(|e| {
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            )
+        });
+        assert!(!timed_out, "by_ref {by_ref}: {read:?}");
+        assert!(since.elapsed() < Duration::from_secs(1), "by_ref {by_ref}");
+    }
+}
+
 #[test]
 fn a_goodbye_is_confirmed_or_unneeded_while_unlinked_else_an_error() {
-    use client::{NOT_LINKED, goodbye_of};
+    use client::{Settle, goodbye_of};
     assert_eq!(goodbye_of(Ok(())), Ok(()));
     assert_eq!(
-        goodbye_of(Err(NOT_LINKED.into())),
+        goodbye_of(Err(Settle::NotLinked)),
         Ok(()),
         "no hub holds them"
     );
-    let e = goodbye_of(Err("late".into())).unwrap_err();
-    assert!(e.contains("not confirmed: late"), "{e}");
+    let e = goodbye_of(Err(Settle::Late(3000))).unwrap_err();
+    assert!(
+        e.contains("not confirmed: the mDNS hub did not confirm within 3000 ms"),
+        "{e}"
+    );
 }

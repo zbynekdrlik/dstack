@@ -192,7 +192,7 @@ fn a_link_registers_its_records_again_once_its_hub_is_back() {
         "the same flag"
     );
     let e = link.settle(GOODBYE_WAIT).unwrap_err();
-    assert!(e.contains("not linked"), "{e}");
+    assert_eq!(e, super::super::client::Settle::NotLinked);
     // A record registered meanwhile is kept for the hub's return.
     a.announce(&[
         record("link-test-back", LO),
@@ -271,7 +271,7 @@ fn a_sync_the_hub_never_answers_is_an_error_after_its_wait() {
     let wait = Duration::from_millis(200);
     let since = Instant::now();
     let e = link.settle(wait).unwrap_err();
-    assert!(e.contains("did not confirm"), "{e}");
+    assert_eq!(e, super::super::client::Settle::Late(200));
     assert!(since.elapsed() >= wait);
     drop(link);
     mute.join().unwrap();
