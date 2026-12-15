@@ -394,9 +394,111 @@ mod tests {
     fn the_list_marks_the_default() {
         assert_eq!(
             list_text(&outputs()).unwrap(),
-            "  Speakers (Realtek) (48000 Hz, 2 ch, f32)\n\
-             * HDMI Monitor (48000 Hz, 2 ch, f32)\n  \
-             Headphones (48000 Hz, 2 ch, f32)"
+            "  Speakers (Realtek) (48000 Hz, 2 ch, f32) id={0.0.0.00000000}.{Speakers (Realtek)}\n\
+             * HDMI Monitor (48000 Hz, 2 ch, f32) id={0.0.0.00000000}.{HDMI Monitor}\n  \
+             Headphones (48000 Hz, 2 ch, f32) id={0.0.0.00000000}.{Headphones}"
+        );
+        // An output whose id cannot be read: no id part.
+        let mut blind = outputs();
+        blind[0].id = None;
+        assert!(
+            list_text(&blind)
+                .unwrap()
+                .starts_with("  Speakers (Realtek) (48000 Hz, 2 ch, f32)\n")
+        );
+    }
+
+    /// mediabox-besiedka-snv, 15.12.2026 (#539): cpal 0.18 lists each ALSA
+    /// PCM of a card under the card's description, so "HDA Intel PCH, HDMI
+    /// 1" was there six times (hw, plughw, hdmi, dmix ...) and `--output`
+    /// could not tell them apart. The PCM id does.
+    fn alsa() -> Vec<Output> {
+        let o = |name: &str, id: &str, config: &str| Output {
+            name: name.into(),
+            id: Some(format!("alsa:{id}")),
+            default: false,
+            config: config.into(),
+        };
+        let busy = "no default config: The requested device is temporarily busy.";
+        vec![
+            o("Discard all samples", "null", "48000 Hz, 2 ch, f32"),
+            o("HDA Intel PCH, BenQ GL2480", "hdmi:CARD=PCH,DEV=0", busy),
+            o(
+                "HDA Intel PCH, HDMI 1",
+                "hdmi:CARD=PCH,DEV=1",
+                "48000 Hz, 2 ch, i32",
+            ),
+            o(
+                "HDA Intel PCH, HDMI 1",
+                "hw:CARD=PCH,DEV=7",
+                "48000 Hz, 2 ch, i32",
+            ),
+            o(
+                "HDA Intel PCH, HDMI 1",
+                "plughw:CARD=PCH,DEV=7",
+                "48000 Hz, 2 ch, f32",
+            ),
+            o(
+                "USB Audio and HID, USB Audio",
+                "plughw:CARD=HID,DEV=0",
+                "48000 Hz, 2 ch, i16",
+            ),
+        ]
+    }
+
+    #[test]
+    fn an_alsa_output_is_matched_by_its_pcm_id_first() {
+        let list = alsa();
+        // The PCM id, with or without the host part, in any case.
+        assert_eq!(matching(&list, "hw:CARD=PCH,DEV=7"), Some(3));
+        assert_eq!(matching(&list, "alsa:hw:CARD=PCH,DEV=7"), Some(3));
+        assert_eq!(matching(&list, "PLUGHW:card=pch,dev=7"), Some(4));
+        // A name still matches as before: exact, then held.
+        assert_eq!(matching(&list, "hda intel pch, hdmi 1"), Some(2));
+        assert_eq!(matching(&list, "HDMI 1"), Some(2));
+        // The stable card name the doc gives: an id that holds it.
+        assert_eq!(matching(&list, "plughw:CARD=HID"), Some(5));
+        assert_eq!(matching(&list, "nothing like it"), None);
+        // `pick` (`--output` at a start) follows the same order.
+        assert_eq!(pick(&list, Some("hw:CARD=PCH,DEV=7")), Ok(3));
+        assert_eq!(pick(&list, Some("plughw:CARD=HID")), Ok(5));
+    }
+
+    /// #539: while dlisten plays on an ALSA PCM, the next list read shows
+    /// that PCM busy (its config cannot be read), and the run took it for
+    /// a format change: it reopened every 5 s and failed on its own hold.
+    #[test]
+    fn an_unreadable_config_is_no_config_change() {
+        let list = alsa();
+        let playing = list[3].clone();
+        assert!(playing.config_known());
+        assert!(!list[1].config_known());
+        let mut now = list.clone();
+        now[3].config = "no default config: The requested device is temporarily busy.".into();
+        assert_eq!(
+            refind(&playing, &now),
+            Refind::Same {
+                index: 3,
+                changed: false
+            }
+        );
+        // A readable, other config still reopens.
+        now[3].config = "44100 Hz, 2 ch, i32".into();
+        assert_eq!(
+            refind(&playing, &now),
+            Refind::Same {
+                index: 3,
+                changed: true
+            }
+        );
+        // The text endpoints writes for an unreadable config is the one
+        // `config_known` tells.
+        assert!(
+            !Output {
+                config: unknown_config("x"),
+                ..playing
+            }
+            .config_known()
         );
     }
 

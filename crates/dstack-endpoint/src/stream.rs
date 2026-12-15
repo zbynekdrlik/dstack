@@ -63,4 +63,20 @@ mod tests {
             assert!(!is_discontinuity(kind), "{kind:?}");
         }
     }
+
+    /// #539: ALSA's own default period on an HDMI PCM was 16384 frames
+    /// (0.34 s) against dlisten's 11 ms FIFO: an underrun a second. The
+    /// stream asks for the app buffer's chunk as its period instead.
+    #[test]
+    fn the_period_is_the_chunk_within_the_device_s_range() {
+        assert_eq!(period_frames(10_000_000, 48_000, None), 480);
+        assert_eq!(period_frames(10_000_000, 96_000, None), 960);
+        assert_eq!(period_frames(10_000_000, 44_100, None), 441);
+        // Clamped into what the device takes.
+        assert_eq!(period_frames(10_000_000, 48_000, Some((1024, 8192))), 1024);
+        assert_eq!(period_frames(10_000_000, 48_000, Some((16, 256))), 256);
+        assert_eq!(period_frames(10_000_000, 48_000, Some((64, 4096))), 480);
+        // Never 0.
+        assert_eq!(period_frames(0, 48_000, None), 1);
+    }
 }
