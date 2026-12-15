@@ -211,7 +211,14 @@ fn a_device_s_records_go_through_dmdns_and_come_back_after_its_restart() {
     let back = via_within(&media, "service", Duration::from_secs(5));
     let read_again = read_record(&name, &tx1);
     let stopped = host.stop(Duration::from_secs(5));
-    let log = second.text();
+    // The device's stop closes its link (the process's last holder of it):
+    // dmdns logs the link's end on its own thread, read up to 5 s.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut log = second.text();
+    while !log.contains("its records withdrawn") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+        log = second.text();
+    }
     drop(second);
     assert_eq!(linked, Ok(()), "linked at the start");
     assert_eq!(read, Ok(()), "dmdns answers for the device");
