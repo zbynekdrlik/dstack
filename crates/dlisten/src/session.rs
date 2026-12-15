@@ -450,9 +450,18 @@ impl Session {
         // by what matches it again.
         let label = outputs::labels(&self.outputs)[index].clone();
         if self.named().is_some() {
-            let pin = outputs::pin_of(&self.outputs, index);
-            tracing::info!(output = %label, pin, "dlisten: dtray's choice: this run now waits for this output only");
-            self.want = Want::Named(pin);
+            match outputs::pin_of(&self.outputs, index) {
+                Some(pin) => {
+                    tracing::info!(output = %label, pin, "dlisten: dtray's choice: this run now waits for this output only");
+                    self.want = Want::Named(pin);
+                }
+                // A repeated name with no id: no text matches it alone; the
+                // run keeps its pin and plays the choice until a re-read.
+                None => tracing::warn!(
+                    output = %label,
+                    "dlisten: dtray's choice has no id and shares its name: the run keeps its pin"
+                ),
+            }
         }
         let s = Settings {
             output: Some(label),

@@ -122,12 +122,28 @@ pub fn labels(outputs: &[Output]) -> Vec<String> {
 
 /// The text a run pins output `index` by (dtray's choice in a named run):
 /// its id when another output carries its name, else its name; either
-/// matches it again ([`matching`]).
-pub fn pin_of(outputs: &[Output], index: usize) -> String {
+/// matches it again ([`matching`]). `None` for a repeated name whose id
+/// cannot be read: the name would match another output first.
+pub fn pin_of(outputs: &[Output], index: usize) -> Option<String> {
     match &outputs[index].id {
-        Some(id) if repeated(outputs, index) => id.clone(),
-        _ => outputs[index].name.clone(),
+        Some(id) if repeated(outputs, index) => Some(id.clone()),
+        None if repeated(outputs, index) => None,
+        _ => Some(outputs[index].name.clone()),
     }
+}
+
+/// The output a saved choice names: its label ([`labels`]), else the id
+/// a label carries (`<name> [<id>]`: the name may no longer repeat), else
+/// its exact name (saved before labels, or a name that now repeats).
+fn saved_position(outputs: &[Output], saved: &str) -> Option<usize> {
+    labels(outputs)
+        .iter()
+        .position(|l| l == saved)
+        .or_else(|| {
+            let id = saved.strip_suffix(']')?.rsplit_once(" [")?.1;
+            outputs.iter().position(|o| o.id.as_deref() == Some(id))
+        })
+        .or_else(|| outputs.iter().position(|o| o.name == saved))
 }
 
 /// The output to play on: the one `wanted` names ([`matching`]), else (no
@@ -215,7 +231,8 @@ fn fall_back(outputs: &[Output], fallback: Fallback) -> Result<(usize, Took), St
 }
 
 /// The output to play on at the start: `--output` (`wanted`) first, then
-/// the one the tray's menu saved (`saved`, by its exact label, [`labels`]), then the
+/// the one the tray's menu saved (`saved`: its label, the id in it, or its
+/// exact name), then the
 /// binary's [`Fallback`]. A saved output that is gone falls back to the
 /// same, and a fallback with no default output marked takes the first
 /// listed; both with the note to log (WARN) as the second value.
@@ -239,7 +256,7 @@ pub fn choose(
             (i, note)
         });
     };
-    match labels(outputs).iter().position(|l| l == name) {
+    match saved_position(outputs, name) {
         Some(i) => Ok((i, None)),
         None => fall_back(outputs, fallback).map(|(i, took)| {
             let note = format!(
