@@ -92,5 +92,7 @@ mod tests {
         assert_eq!(period_frames(10_000_000, 48_000, Some((64, 4096))), 480);
         // Never 0.
         assert_eq!(period_frames(0, 48_000, None), 1);
+        // A range that is no range (min over max): ignored, never a panic.
+        assert_eq!(period_frames(10_000_000, 48_000, Some((512, 256))), 480);
     }
 }
