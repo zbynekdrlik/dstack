@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.294
+
+- **A Dante device's port mode, read and set (#607, for dcontroller#268): Dante Controller's Switch Configuration, redundant or switched.** `info::client::port_mode(iface, device, wait)` reads it from the network info (`PortModes { current, configured }`, `reboot_needed()`); `parse_port_mode(body)` reads it from a network-info body already fetched. `set_port_mode(iface, device, mac, PortMode::Switched | Redundant, wait)` reads the device first and refuses, unsent (`InfoError::Invalid`), another device at the address or a mode word with a bit not known; a device already configured as asked gets no write; then sends netaudio's frame once (`07 3a 00 13`, body `00 00 00 00 00 01 00 0v`, the asker's MAC in the header) and confirms the configured mode by reading back (`NotConfirmed` past `wait`). The new mode runs after `reboot` (#580). Read live on a TEAC ML-32D (redundant) and an AIC128-D (switched); no capture of the write exists, so the first real write (dcontroller's) is its proof. The `netconfig` example prints the mode.
+- **API:** new `Ask::SetPortMode`, `PortMode`, `PortModes`, `port_mode`, `parse_port_mode`, `set_port_mode` (a match over `Ask` needs the new arm). No latency change.
+
 ## 0.6.293
 
 - **Fix: no link-synchronized ALSA timestamps (#539, a Linux media box 15.12.2026).** cpal 0.18.2 built every ALSA status with `AudioTstampType::LinkSynchronized` wherever the hardware advertised it; on an Intel HDA the cross-timestamp timed out and the kernel logged `snd_hda_intel ... GTSCC capture Timedout!` 357,587 times in 8 minutes while dlisten played on the HDMI PCM. cpal is now vendored (`vendor/cpal`, one change, `vendor/cpal/DSTACK.md`) through `[patch.crates-io]`: an ALSA stream takes the system clock (the `AudioLink` mode is removed). dlisten never reads the callback timestamps; dsend's Linux capture gap watch reads them, so its logged discontinuity estimate now follows the DMA interrupt's time instead of the link time; nothing else changes.

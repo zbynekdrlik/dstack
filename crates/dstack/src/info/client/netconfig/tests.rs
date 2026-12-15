@@ -897,3 +897,5 @@ fn the_reboot_is_dante_controller_s_frame() {
     );
     assert_eq!(ours, dc);
 }
+
+mod port_mode;
