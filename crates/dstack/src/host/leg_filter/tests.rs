@@ -87,6 +87,10 @@ fn a_device_that_does_not_check_never_probes_and_shows_nothing() {
     shown.set_checked(false);
     assert_eq!(w.watch(4 * EVERY_NS, || none(()), &shown), None);
     assert_eq!(shown.last(), None);
+    // Checked again: armed anew, the first probe a minute later.
+    shown.set_checked(true);
+    assert_eq!(w.watch(5 * EVERY_NS, || none(()), &shown), None);
+    assert_eq!(w.watch(6 * EVERY_NS, went, &shown), Some(Verdict::Open));
 }
 
 #[test]

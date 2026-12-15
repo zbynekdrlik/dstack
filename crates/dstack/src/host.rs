@@ -533,9 +533,10 @@ pub(crate) fn prepare_on(
     };
     let media = Media::new(&device, net.ip, clock, seed(), engine_tx)
         .map_err(|e| run_failed(format!("the flow sockets: {e}")))?;
-    // dstack #609: a two-leg PC's device checks its leg's filter once a
-    // minute; a one-leg PC (the default route on the Dante interface) and a
-    // test run on loopback have no leg filter to check.
+    // dstack #609: a two-leg Linux PC's device checks its leg's filter once
+    // a minute; a one-leg PC (the default route on the Dante interface), a
+    // test run on loopback and Windows (a blocked datagram is dropped
+    // silently there) are not probed (`leg_filter::checks_leg`).
     media.leg_filter.set_checked(leg_filter::checks_leg(
         net.gateway,
         net.ip,

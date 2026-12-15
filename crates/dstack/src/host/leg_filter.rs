@@ -46,7 +46,8 @@ pub enum Verdict {
     Filtered,
     /// The datagram went out: no working filter on the leg.
     Open,
-    /// The send failed otherwise (no route, the address gone): not known.
+    /// The probe could not be made (the socket's setup or the send failed
+    /// otherwise): not known.
     Unknown,
 }
 
@@ -114,8 +115,8 @@ pub struct Shown {
 }
 
 impl Shown {
-    /// Whether this device checks its leg's filter: a two-leg PC's device
-    /// (its Dante interface holds no default route), not on loopback.
+    /// Whether this device checks its leg's filter ([`checks_leg`]: a
+    /// two-leg Linux PC's device, not on loopback).
     pub fn set_checked(&self, checked: bool) {
         self.checked.store(checked, Ordering::Relaxed);
     }
@@ -174,7 +175,7 @@ impl FilterWatch {
     /// Whether a check at `now_ns` is due: [`EVERY_NS`] after the last, the
     /// first one [`EVERY_NS`] after the watch's first look (a filter loaded
     /// after the device at boot is never reported open: the review of #611).
-    pub fn due(&self, now_ns: u64) -> bool {
+    fn due(&self, now_ns: u64) -> bool {
         self.next.is_some_and(|next| now_ns >= next)
     }
 
@@ -190,17 +191,19 @@ impl FilterWatch {
         shown: &Shown,
     ) -> Option<Verdict> {
         if !shown.checked() {
+            // Checked again later, the watch starts over (armed a minute).
+            *self = FilterWatch::new();
             shown.clear();
             return None;
         }
         if self.next.is_none() {
-            self.next = Some(now_ns.saturating_add(EVERY_NS));
+            self.next = Some(now_ns + EVERY_NS);
             return None;
         }
         if !self.due(now_ns) {
             return None;
         }
-        self.next = Some(now_ns.saturating_add(EVERY_NS));
+        self.next = Some(now_ns + EVERY_NS);
         let sent = probe();
         let v = verdict(&sent);
         shown.set(v);
@@ -215,7 +218,7 @@ impl FilterWatch {
                     Ok(Err(e)) | Err(e) => e.to_string(),
                     Ok(Ok(_)) => String::new(),
                 },
-                "the Dante leg's filter could not be checked (the probe's send failed)"
+                "the Dante leg's filter could not be checked (the probe's socket setup or send failed)"
             ),
             Verdict::Filtered if before.is_none() => info!(
                 to = %PROBE_TO,
