@@ -975,6 +975,10 @@ impl Link {
 
     /// Stops the pump, then the device, its goodbyes sent ([`STOP_WAIT`]).
     pub fn stop(self) -> Stopped {
+        // The app's hooks first (dstack #602): one that holds the media
+        // would keep every flow socket bound past the stop, and the next
+        // start on the same ports in this process would fail.
+        self.device.media().clear_app_hooks();
         self.device.stop(STOP_WAIT)
     }
 }

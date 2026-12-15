@@ -278,3 +278,55 @@ fn the_thread_ends_with_its_owner() {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+/// dstack #602: a cleared hook and what it holds go at once, not with the
+/// hook's owner (a hook holding the media kept every socket bound).
+#[test]
+fn a_cleared_hook_drops_what_it_holds_and_answers_nothing() {
+    let hook = AppHook::default();
+    let held = Arc::new(());
+    let inner = Arc::clone(&held);
+    let n = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&n);
+    hook.set(Arc::new(move || {
+        let _ = &inner;
+        calls.fetch_add(1, Ordering::Relaxed);
+        "{}".to_string()
+    }));
+    count_reaches(&n, 1);
+    assert_eq!(read_until(&hook, Option::is_some), Some("{}".to_string()));
+    hook.clear();
+    let end = Instant::now() + WITHIN;
+    while Arc::strong_count(&held) > 1 {
+        assert!(Instant::now() < end, "the cleared hook is still held");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(hook.read(), None, "no hook, no part");
+    // The thread lives on: a hook set again is called.
+    let again = Arc::new(AtomicUsize::new(0));
+    let c = Arc::clone(&again);
+    hook.set(Arc::new(move || {
+        c.fetch_add(1, Ordering::Relaxed);
+        "{\"a\":1}".to_string()
+    }));
+    count_reaches(&again, 1);
+    assert_eq!(
+        read_until(&hook, Option::is_some),
+        Some("{\"a\":1}".to_string())
+    );
+}
+
+#[test]
+fn a_cleared_command_hook_drops_what_it_holds_and_is_no_hook() {
+    let hook = CommandHook::default();
+    let held = Arc::new(());
+    let inner = Arc::clone(&held);
+    hook.set(Arc::new(move |w: &str| {
+        let _ = &inner;
+        Ok(w.to_string())
+    }));
+    assert_eq!(hook.call("x"), Some(Ok("x".to_string())));
+    hook.clear();
+    assert_eq!(Arc::strong_count(&held), 1);
+    assert_eq!(hook.call("x"), None);
+}

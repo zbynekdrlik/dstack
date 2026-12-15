@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.291
+
+- **Fix: a stopped `dlink::Link` left its flow sockets bound when the app's hooks held the device's media (#602, mbc 15.12.2026).** dlisten's status hook holds `Arc<Media>` (for its RX channels) and the hook lives in the media: a cycle, so the stop kept every flow socket bound and dlisten switched off and on through the contract API failed (`RX flow port 29928: Only one usage of each socket address`). `Link::stop` now drops the app's hooks first (`Media::clear_app_hooks`, `AppHook::clear`, `CommandHook::clear`). An app that keeps its own process and starts a device again on the same ports (dlisten's on/off) needs it; one that stops at exit never saw it. `tests/stop_frees.rs` starts and stops a hooked Link three times on one slot.
+- **No API change** beyond the new `Media::clear_app_hooks`. No latency change.
+
 ## 0.6.290
 
 - **The rig-service contract v2 (#602, dcontroller#260, the owner's ruling on airuleset#1484).** `dstack_endpoint::contract` serves dcontroller's contract over HTTP (axum): `GET /api/status` (`app`, `version`, `run_id`, `health`, `problems`, `contract: 2`, `machine: {name, addresses}`, `state`, `switchable`), `GET`/`PUT /api/config` (ETag / If-Match, 412 stale or missing), `GET /api/schema`, `GET /api/sources`, `PUT /api/state` (202 + the status, 400 refused, 409 while another change runs; nothing queues). Every write is logged with its caller. The machine comes from `/etc/mediabox/machine.json` where it is there, else from the app's configured name with the PC's IPv4 addresses (no loopback, no link-local).

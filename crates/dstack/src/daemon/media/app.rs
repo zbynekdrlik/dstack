@@ -197,6 +197,25 @@ impl AppHook {
     }
 }
 
+impl AppHook {
+    /// Drops the hook (dstack #602): its closure and what it holds go now,
+    /// not with the media. A hook that holds the device's media (dlisten's
+    /// holds it for its RX channels) would otherwise keep the media, and
+    /// every flow socket in it, alive past the device's stop. The thread
+    /// waits on with no hook and ends with the owner.
+    pub fn clear(&self) {
+        {
+            let mut s = lock(&self.shared.state);
+            s.hook = None;
+            s.generation += 1;
+            s.part = None;
+            s.called = None;
+        }
+        // The thread drops its copy of the hook when it wakes.
+        self.shared.wake.notify_all();
+    }
+}
+
 impl Drop for AppHook {
     fn drop(&mut self) {
         lock(&self.shared.state).stop = true;
@@ -258,6 +277,11 @@ impl CommandHook {
     /// Sets the hook (a later call replaces it).
     pub fn set(&self, f: AppCommand) {
         *self.hook.lock().unwrap_or_else(PoisonError::into_inner) = Some(f);
+    }
+
+    /// Drops the hook ([`AppHook::clear`]'s reason, dstack #602).
+    pub fn clear(&self) {
+        *self.hook.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// The hook's answer to `words`, `None` without a hook. The hook runs
