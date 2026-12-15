@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.296
+
+- **Every dstack device checks its Dante leg's filter itself, once a minute (#609, the owner: the protection must not be silently disabled).** A device on a two-leg PC (its Dante interface holds no default route; not on loopback) sends one empty datagram from its Dante address to 224.0.0.250:9, no Dante port: the generic filter must refuse it (Linux EPERM, Windows WSAEACCES). The status gets `leg_filter`: `filtered`, `open` (the datagram left: no working filter; dcontroller alarms on it) or `unknown`; the log a WARN `the Dante leg has no working filter ...` when it opens, an INFO when it works again. No privilege needed (OBS runs as a user). One-leg PCs by decision (FOH, mbc) are not checked. New `host::leg_filter` (`probe`, `verdict`, `FilterWatch`, `Shown`), `Media::leg_filter`.
+- **dsync-ptp v1.35.26** (dsync#235): the in-process follower keeps holdover through a short PTP outage until its re-lock (bounded 60 s), and re-sends the PTP group membership every 60 s, so a switch path without an IGMP querier no longer cuts PTP every 260 s (seen on a Linux media box, #539).
+- No API break; no latency change.
+
 ## 0.6.295
 
 - **The Dante-leg filters are an allow list in both directions (#609, owner 15.12.2026: only Dante traffic on the Dante VLAN).** Until now they allowed only Dante's traffic IN; OUT they blocked TCP but passed every UDP, so any program's datagram (an NDI announcement to another port) left on the leg. Now UDP out on the leg goes only to Dante's ports (the same set as in, whatever the address), plus the DHCP client's request on Linux; a reply to a request that came in (an ARC or info answer to Dante Controller's ephemeral port, a unicast mDNS answer) still passes (Linux `established`, Windows stateful). Everything else is dropped and counted.

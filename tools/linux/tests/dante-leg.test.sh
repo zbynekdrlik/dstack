@@ -215,7 +215,7 @@ got="$(python3 "$dir/udpfrom.py" 203.0.113.1 9998 203.0.113.2 67)"
 # A group address is no pass by itself: SSDP, LLMNR and WS-Discovery to
 # their groups are dropped; Dante's ports to its groups leave (#609 review).
 ip route add 224.0.0.0/4 dev tl0 2>/dev/null || true
-for to in 239.255.255.250:1900 224.0.0.252:5355 239.255.255.250:3702 224.0.0.1:631; do
+for to in 239.255.255.250:1900 224.0.0.252:5355 239.255.255.250:3702 224.0.0.1:631 224.0.0.250:9; do
     got="$(python3 "$dir/udp.py" 203.0.113.1 "${to%:*}" "${to#*:}")"
     [ "$got" = "dropped" ] || fail "UDP out to the group $to on the leg: $got, not dropped"
 done

@@ -32,6 +32,12 @@ impl Driver {
         self.leg_read = read;
     }
 
+    /// The leg filter check's probe (dstack #609; tests: a fake one, the
+    /// same on every OS).
+    pub(crate) fn set_filter_probe(&mut self, probe: fn(Ipv4Addr) -> std::io::Result<usize>) {
+        self.filter_probe = probe;
+    }
+
     /// The recorder's CPU read and the dump's process read (tests: fakes,
     /// the same on every OS).
     pub(crate) fn set_recorder_reads(

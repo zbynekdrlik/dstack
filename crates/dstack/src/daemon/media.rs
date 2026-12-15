@@ -128,6 +128,8 @@ pub struct Media {
     pub who: Arc<crate::arc::who::Record>,
     /// The leg's NIC load the status shows (dstack #425).
     pub leg_load: crate::host::leg_load::Shown,
+    /// The leg's filter, checked once a minute (dstack #609).
+    pub leg_filter: crate::host::leg_filter::Shown,
     /// A resend link is on at the start (dstack #524, the state's
     /// `resend_from` on the `normal` profile): the resend endpoint starts
     /// even when the device serves none, to ask from its port.
@@ -231,6 +233,7 @@ impl Media {
             bridge: Arc::default(),
             who: Arc::default(),
             leg_load: crate::host::leg_load::Shown::default(),
+            leg_filter: crate::host::leg_filter::Shown::default(),
             linked_at_start: !resend_from.is_empty(),
             resend_links: Arc::new(Links::new(cfg.timing, crate::stream::wake::unix_ms_now())),
         })
@@ -663,6 +666,10 @@ pub struct Driver {
     leg: crate::host::leg_load::LegWatch,
     /// The leg's read ([`crate::host::leg_load::read`]; tests: their own).
     leg_read: fn(Ipv4Addr) -> Option<crate::host::leg_load::Reading>,
+    /// The leg's filter check (dstack #609) and its probe
+    /// ([`crate::host::leg_filter::probe`]; tests: their own).
+    filter: crate::host::leg_filter::FilterWatch,
+    filter_probe: fn(Ipv4Addr) -> std::io::Result<usize>,
     /// Our other devices on the PC, whose audio is not other traffic
     /// (dstack #203).
     neighbours: crate::traffic::neighbours::Neighbours,
@@ -724,6 +731,8 @@ impl Driver {
                 traffic: crate::traffic::TrafficWatch::new(),
                 leg: crate::host::leg_load::LegWatch::new(),
                 leg_read: crate::host::leg_load::read,
+                filter: crate::host::leg_filter::FilterWatch::new(),
+                filter_probe: crate::host::leg_filter::probe,
                 neighbours: crate::traffic::neighbours::Neighbours::default(),
                 nic: crate::traffic::nic_sent_bytes,
                 recorder: crate::traffic::recorder::Recorder::new(),
@@ -788,6 +797,9 @@ impl Driver {
         self.record(now, window.as_ref(), ours);
         let leg_read = self.leg_read;
         self.leg.watch(now, || leg_read(ip), &self.media.leg_load);
+        let filter_probe = self.filter_probe;
+        self.filter
+            .watch(now, || filter_probe(ip), &self.media.leg_filter);
         self.pins.watch(
             crate::media::repin::pin_resets(),
             crate::media::repin::pin_refusals(),

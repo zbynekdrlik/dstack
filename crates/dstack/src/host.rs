@@ -207,6 +207,7 @@ pub fn interface_info(ifa: &IfAddr) -> Result<NetInfo, HostError> {
     daemon::net_info(ifa, &mac, speed.as_deref(), routes.as_deref()).map_err(setup)
 }
 
+pub mod leg_filter;
 pub mod leg_load;
 mod signals;
 pub use signals::Signals;
@@ -532,6 +533,12 @@ pub(crate) fn prepare_on(
     };
     let media = Media::new(&device, net.ip, clock, seed(), engine_tx)
         .map_err(|e| run_failed(format!("the flow sockets: {e}")))?;
+    // dstack #609: a two-leg PC's device checks its leg's filter once a
+    // minute; a one-leg PC (the default route on the Dante interface) and a
+    // test run on loopback have no leg filter to check.
+    media
+        .leg_filter
+        .set_checked(net.gateway.is_unspecified() && !net.ip.is_loopback());
     #[cfg(unix)]
     let listener = match control {
         Some(path) => {

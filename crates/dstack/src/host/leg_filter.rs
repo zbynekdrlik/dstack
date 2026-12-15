@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) 2026 dstack contributors.
+
+//! The Dante leg's filter, checked by what it does (dstack #609, the owner's
+//! "not silently disabled", 15.12.2026). Once a minute the device sends one
+//! empty datagram from its Dante address, out of its Dante interface, to a
+//! port that is no Dante port on a link-local group nobody uses
+//! ([`PROBE_TO`]). With the generic filter loaded (docs/two-networks.md:
+//! UDP out only to Dante's ports) the OS refuses the send: Linux's output
+//! hook drop fails it with EPERM, Windows Firewall's outbound Block with
+//! WSAEACCES; both read as [`std::io::ErrorKind::PermissionDenied`]. A send
+//! that goes out means the leg has no working filter.
+//!
+//! It needs no privilege (an app such as OBS runs as a user), costs one
+//! socket a minute and tests the behaviour, not a rule's text. Only a
+//! two-leg PC is checked ([`Shown::set_checked`]): a one-leg PC by
+//! decision (its Dante interface holds the default route) has the mDNS cap
+//! only, and a test run on loopback has no leg.
+
+use std::io;
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+use tracing::{info, warn};
+
+/// How often the filter is checked.
+pub const EVERY_NS: u64 = crate::traffic::EVERY_NS;
+
+/// Where the probe goes: a link-local group no Dante device or program of
+/// ours uses, on the discard port (no Dante port: the filter must refuse).
+pub const PROBE_TO: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 250), 9);
+
+/// The warning while the leg has no working filter.
+pub const OPEN: &str = "the Dante leg has no working filter: a datagram to a non-Dante port left it \
+                        (load the generic Dante-leg filter, docs/two-networks.md, dstack #609)";
+
+/// What a probe's send says about the leg's filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// The OS refused the send: the filter drops non-Dante traffic.
+    Filtered,
+    /// The datagram went out: no working filter on the leg.
+    Open,
+    /// The send failed otherwise (no route, the address gone): not known.
+    Unknown,
+}
+
+impl Verdict {
+    /// The status word.
+    pub fn word(self) -> &'static str {
+        match self {
+            Verdict::Filtered => "filtered",
+            Verdict::Open => "open",
+            Verdict::Unknown => "unknown",
+        }
+    }
+}
+
+/// The verdict of a probe's send result.
+pub fn verdict(sent: &io::Result<usize>) -> Verdict {
+    match sent {
+        Ok(_) => Verdict::Open,
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Verdict::Filtered,
+        Err(_) => Verdict::Unknown,
+    }
+}
+
+/// One probe from `ip`: an empty datagram to [`PROBE_TO`], out of the
+/// interface that holds `ip`, one hop.
+pub fn probe(ip: Ipv4Addr) -> io::Result<usize> {
+    let s = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )?;
+    s.bind(&SocketAddrV4::new(ip, 0).into())?;
+    s.set_multicast_if_v4(&ip)?;
+    s.set_multicast_ttl_v4(1)?;
+    s.set_multicast_loop_v4(false)?;
+    s.send_to(&[], &PROBE_TO.into())
+}
+
+const NONE: u8 = 0;
+
+/// The leg filter's state the status shows: whether it is checked here
+/// (set at the start) and the last verdict.
+#[derive(Debug, Default)]
+pub struct Shown {
+    checked: AtomicBool,
+    last: AtomicU8,
+}
+
+impl Shown {
+    /// Whether this device checks its leg's filter: a two-leg PC's device
+    /// (its Dante interface holds no default route), not on loopback.
+    pub fn set_checked(&self, checked: bool) {
+        self.checked.store(checked, Ordering::Relaxed);
+    }
+
+    pub fn checked(&self) -> bool {
+        self.checked.load(Ordering::Relaxed)
+    }
+
+    fn set(&self, v: Verdict) {
+        let code = match v {
+            Verdict::Filtered => 1,
+            Verdict::Open => 2,
+            Verdict::Unknown => 3,
+        };
+        self.last.store(code, Ordering::Relaxed);
+    }
+
+    /// The last verdict, `None` before the first check or when not checked.
+    pub fn last(&self) -> Option<Verdict> {
+        match self.last.load(Ordering::Relaxed) {
+            1 => Some(Verdict::Filtered),
+            2 => Some(Verdict::Open),
+            3 => Some(Verdict::Unknown),
+            _ => None,
+        }
+    }
+
+    fn clear(&self) {
+        self.last.store(NONE, Ordering::Relaxed);
+    }
+}
+
+/// The once-a-minute check of the leg's filter and its log.
+#[derive(Debug, Default)]
+pub struct FilterWatch {
+    at: Option<u64>,
+    told: Option<Verdict>,
+}
+
+impl FilterWatch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether a check at `now_ns` is due: the first, or [`EVERY_NS`] after
+    /// the last.
+    pub fn due(&self, now_ns: u64) -> bool {
+        self.at
+            .is_none_or(|at| now_ns.saturating_sub(at) >= EVERY_NS)
+    }
+
+    /// At `now_ns`, when the device checks its leg ([`Shown::checked`]) and
+    /// a check is due: probes (`probe`), shows the verdict on `shown` and
+    /// logs it when it changes: the first time and on a return an INFO, an
+    /// open leg ([`OPEN`]) or a check that cannot be made a WARN. The
+    /// verdict; `None` when not due or not checked here.
+    pub fn watch(
+        &mut self,
+        now_ns: u64,
+        probe: impl FnOnce() -> io::Result<usize>,
+        shown: &Shown,
+    ) -> Option<Verdict> {
+        if !shown.checked() {
+            shown.clear();
+            return None;
+        }
+        if !self.due(now_ns) {
+            return None;
+        }
+        self.at = Some(now_ns);
+        let sent = probe();
+        let v = verdict(&sent);
+        shown.set(v);
+        let before = self.told.replace(v);
+        if before == Some(v) {
+            return Some(v);
+        }
+        match v {
+            Verdict::Open => warn!(to = %PROBE_TO, "{OPEN}"),
+            Verdict::Unknown => warn!(
+                error = %sent.err().map(|e| e.to_string()).unwrap_or_default(),
+                "the Dante leg's filter could not be checked (the probe's send failed)"
+            ),
+            Verdict::Filtered if before.is_none() => info!(
+                to = %PROBE_TO,
+                "the Dante leg's filter refuses non-Dante traffic (checked once a minute)"
+            ),
+            Verdict::Filtered => info!("the Dante leg's filter works again"),
+        }
+        Some(v)
+    }
+}
+
+#[cfg(test)]
+mod tests;
