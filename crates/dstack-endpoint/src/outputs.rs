@@ -515,6 +515,54 @@ mod tests {
         assert_eq!(pick(&list, Some("plughw:CARD=HID")), Ok(5));
     }
 
+    /// #539: dtray's list, the contract API's outputs and a saved choice
+    /// name an output by its label: its name when no other output carries
+    /// it (every Windows endpoint), else its name and id, so the six "HDA
+    /// Intel PCH, HDMI 1" PCMs are six choices, not one.
+    #[test]
+    fn a_repeated_name_is_told_apart_by_its_id_in_the_labels() {
+        let list = alsa();
+        assert_eq!(
+            labels(&list),
+            vec![
+                "Discard all samples".to_string(),
+                "HDA Intel PCH, BenQ GL2480".into(),
+                "HDA Intel PCH, HDMI 1 [alsa:hdmi:CARD=PCH,DEV=1]".into(),
+                "HDA Intel PCH, HDMI 1 [alsa:hw:CARD=PCH,DEV=7]".into(),
+                "HDA Intel PCH, HDMI 1 [alsa:plughw:CARD=PCH,DEV=7]".into(),
+                "USB Audio and HID, USB Audio".into(),
+            ]
+        );
+        // Unique names (Windows): the labels are the names.
+        let win = outputs();
+        assert_eq!(
+            labels(&win),
+            win.iter().map(|o| o.name.clone()).collect::<Vec<_>>()
+        );
+        // A pin names a repeated name's output by its id, a unique one by
+        // its name; either matches back to it.
+        assert_eq!(pin_of(&list, 4), "alsa:plughw:CARD=PCH,DEV=7");
+        assert_eq!(pin_of(&list, 5), "USB Audio and HID, USB Audio");
+        for i in 0..list.len() {
+            assert_eq!(matching(&list, &pin_of(&list, i)), Some(i), "{i}");
+        }
+        // A repeated name with no id read: the name alone.
+        let mut blind = list.clone();
+        blind[3].id = None;
+        assert_eq!(labels(&blind)[3], "HDA Intel PCH, HDMI 1");
+        assert_eq!(pin_of(&blind, 3), "HDA Intel PCH, HDMI 1");
+        // A saved choice is a label: found again by it.
+        assert_eq!(
+            choose(
+                &list,
+                None,
+                Some("HDA Intel PCH, HDMI 1 [alsa:plughw:CARD=PCH,DEV=7]"),
+                Fallback::Default
+            ),
+            Ok((4, None))
+        );
+    }
+
     /// #539: while dlisten plays on an ALSA PCM, the next list read shows
     /// that PCM busy (its config cannot be read), and the run took it for
     /// a format change: it reopened every 5 s and failed on its own hold.
