@@ -147,7 +147,7 @@ exclude_re = [
   # The settings file's folder sync after the rename (dstack #602): an
   # fsync has no effect a test can see (only a power cut shows it), and
   # its non-Unix twin of the same name is `Ok(())` already.
-  "settings.rs.*replace sync_dir -> Result",
+  "settings.rs.*sync_dir",
   # dlink::Kept's Device impl for Link is glue over Link::ended/stop
   # (dstack #537); its wiring is crates/dlink/tests/kept.rs (a whole
   # device on loopback, not run per mutant). The keeper's decisions are

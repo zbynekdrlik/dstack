@@ -257,6 +257,12 @@ mod tests {
     }
 
     #[test]
+    fn a_named_pc_always_has_a_machine() {
+        // The identity file's or the configured name: a machine either way.
+        assert!(this_machine(Some("test-pc")).unwrap().is_some());
+    }
+
+    #[test]
     fn virtual_interfaces_and_tailscale_s_range_are_no_rig_network() {
         let ifaces: Vec<(String, Ipv4Addr)> = [
             ("enp5s0f1.70", "10.77.7.40"),

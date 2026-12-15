@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use axum::body::Body;
 use axum::http::Request as HttpRequest;
 use http_body_util::BodyExt;
 use tower::ServiceExt;
@@ -411,6 +412,8 @@ fn authorized_compares_the_whole_bearer_token() {
     assert!(!authorized(Some("abc"), Some("Bearer abcd")));
     assert!(!authorized(Some("abc"), Some("bearer abc")));
     assert!(!authorized(Some("abc"), Some("abc")));
+    // Two differences that would cancel in an XOR fold.
+    assert!(!authorized(Some("ab"), Some("Bearer ba")));
 }
 
 #[test]

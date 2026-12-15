@@ -26,7 +26,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::Router;
-use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -429,11 +428,6 @@ pub fn serve(
         })
         .map(|h| (h, addr))
         .map_err(|e| format!("the contract API's thread: {e}"))
-}
-
-/// A body for tests and callers that build requests.
-pub fn json_body(v: &Value) -> Body {
-    Body::from(v.to_string())
 }
 
 #[cfg(test)]
