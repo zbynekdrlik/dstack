@@ -107,6 +107,8 @@ $script:InboundTcpPorts = @('8898')
 # unasked: a device's unicast mDNS answer to a query sent to the group.
 $script:EphemeralPorts = @('49152-65535')
 $script:MdnsSourcePorts = @('5353')
+# DHCP's server port: the leg's own DHCP request out (dstack #609).
+$script:DhcpServerPorts = @('67')
 # Non-Dante programs that announce or answer on every adapter.
 $script:MdnsPrograms = @(
     '%SystemRoot%\System32\svchost.exe',
@@ -207,6 +209,18 @@ function Get-DanteLegRules {
             LocalPort    = $script:EphemeralPorts
             RemotePort   = Get-PortComplement -Ports $script:MdnsSourcePorts
             LocalAddress = Get-AddressComplement -Ranges $script:DanteGroups
+        })
+    # UDP out is an allow list too (dstack #609, owner 15.12.2026: only
+    # Dante traffic on the Dante VLAN): every port but Dante's and DHCP's
+    # (67), to anything but Dante's groups. A reply to a datagram that came
+    # in (an ARC or info answer to Dante Controller's ephemeral port, a
+    # unicast mDNS answer) belongs to the inbound flow and passes (the
+    # firewall is stateful).
+    [void]$rules.Add([ordered]@{
+            DisplayName   = "$($script:Group): UDP out"
+            Direction     = 'Outbound'; Protocol = 'UDP'
+            RemotePort    = Get-PortComplement -Ports (@($script:DanteUdpPorts) + @($script:DhcpServerPorts))
+            RemoteAddress = Get-AddressComplement -Ranges $script:DanteGroups
         })
     foreach ($program in $script:MdnsPrograms) {
         $leaf = Split-Path -Leaf $program

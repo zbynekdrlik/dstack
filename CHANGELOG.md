@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.295
+
+- **The Dante-leg filters are an allow list in both directions (#609, owner 15.12.2026: only Dante traffic on the Dante VLAN).** Until now they allowed only Dante's traffic IN; OUT they blocked TCP but passed every UDP, so any program's datagram (an NDI announcement to another port) left on the leg. Now UDP out on the leg goes only to Dante's ports (the same set as in) and groups, plus DHCP's 67; a reply to a request that came in (an ARC or info answer to Dante Controller's ephemeral port, a unicast mDNS answer) still passes (Linux `established`, Windows stateful). Everything else is dropped and counted.
+  - Linux `tools/linux/dante-leg.nft`: the `out` chain's `ip protocol { icmp, igmp, udp } accept` became ICMP/IGMP plus `udp dport @dante_udp`, `ip daddr @dante_groups`, `udp sport 68 udp dport 67`. Load it again on every PC that runs it (`nft -D dante_leg=<iface> -f /etc/dstack/dante-leg.nft`).
+  - Windows `tools/windows/dante-leg.ps1`: the group has an eleventh rule, `dstack Dante leg: UDP out` (Block, remote ports but Dante's and 67, remote addresses but Dante's groups). An installed PC fails `-Mode check` until it is installed again; songplayer's environment gate counts the group's rules (songplayer#322): 10 becomes 11. The check's rule shape now carries the remote address.
+  - The one way left on the leg is mDNS (5353, shared by Dante's records and NDI's): `docs/two-networks.md` §6 item 7.
+- No API change, no latency change.
+
 ## 0.6.294
 
 - **A Dante device's port mode, read and set (#607, for dcontroller#268): Dante Controller's Switch Configuration, redundant or switched.** `info::client::port_mode(iface, device, wait)` reads it from the network info (`PortModes { current, configured }`, `reboot_needed()`); `parse_port_mode(body)` reads it from a network-info body already fetched. `set_port_mode(iface, device, mac, PortMode::Switched | Redundant, wait)` reads the device first and refuses, unsent (`InfoError::Invalid`), another device at the address or a mode word with a bit not known; a device already configured as asked gets no write; then sends netaudio's frame once (`07 3a 00 13`, body `00 00 00 00 00 01 00 0v`, the asker's MAC in the header) and confirms the configured mode by reading back (`NotConfirmed` past `wait`). The new mode runs after `reboot` (#580). Read live on a TEAC ML-32D (redundant) and an AIC128-D (switched); no capture of the write exists, so the first real write (dcontroller's) is its proof. The `netconfig` example prints the mode.
