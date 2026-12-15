@@ -122,8 +122,21 @@ fn run(o: &Options) -> Result<(), String> {
     host::start_log("dlisten", &log);
     let settings_file = dlisten::settings::path_for(&state);
     let (events, inbox) = mpsc::channel();
-    // The API first: a bind failure ends the start before any device.
+    // Off through the contract API (dstack #602) survives a restart.
+    let loaded = dlisten::settings::load(&settings_file);
+    let (off, mut problem) = dlisten::contract::start_off(&loaded, o.api.is_some());
+    if let Err(e) = &loaded {
+        tracing::warn!("dlisten: {e}");
+    }
+    // The API first (a bind failure ends the start before any device),
+    // with a status from its first answer.
     let view = api::Shared::default();
+    show(&view, None, &settings_file, o, problem.as_deref());
+    if !off {
+        view.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .fields = dlisten::contract::fields_starting();
+    }
     if let Some(addr) = o.api {
         api::start(
             addr,
@@ -132,12 +145,6 @@ fn run(o: &Options) -> Result<(), String> {
             view.clone(),
             events.clone(),
         )?;
-    }
-    // Off through the contract API (dstack #602) survives a restart.
-    let loaded = dlisten::settings::load(&settings_file);
-    let (off, mut problem) = dlisten::contract::start_off(&loaded, o.api.is_some());
-    if let Err(e) = &loaded {
-        tracing::warn!("dlisten: {e}");
     }
     let mut session = if off {
         tracing::info!(
@@ -212,16 +219,20 @@ fn run(o: &Options) -> Result<(), String> {
             Ok(Event::Config {
                 output,
                 caller,
-                deadline,
+                ticket,
                 reply,
             }) => {
-                let done = if Instant::now() > deadline {
-                    Err("asked too long ago: not applied".to_string())
-                } else {
-                    match session.as_mut() {
-                        Some(s) => s.choose_output_named(&output),
-                        None => Err("dlisten is off: switch it on first".into()),
-                    }
+                if !ticket.take() {
+                    tracing::warn!(
+                        caller,
+                        output,
+                        "dlisten: an output choice the API gave up on: not applied"
+                    );
+                    continue;
+                }
+                let done = match session.as_mut() {
+                    Some(s) => s.choose_output_named(&output),
+                    None => Err("dlisten is off: switch it on first".into()),
                 };
                 match &done {
                     Ok(()) => tracing::info!(
@@ -247,22 +258,27 @@ fn run(o: &Options) -> Result<(), String> {
             Ok(Event::State {
                 on,
                 caller,
-                deadline,
+                ticket,
                 reply,
             }) => {
                 let before = if session.is_some() { "on" } else { "off" };
                 let asked = if on { "on" } else { "off" };
-                let done = if Instant::now() > deadline {
-                    Err("asked too long ago: not applied".to_string())
-                } else {
-                    dlisten::contract::switch(
-                        on,
-                        &mut session,
-                        &settings_file,
-                        || Session::start(o, events.clone()),
-                        Session::stop,
-                    )
-                };
+                if !ticket.take() {
+                    tracing::warn!(
+                        caller,
+                        before,
+                        asked,
+                        "dlisten: a switch the API gave up on: not applied"
+                    );
+                    continue;
+                }
+                let done = dlisten::contract::switch(
+                    on,
+                    &mut session,
+                    &settings_file,
+                    || Session::start(o, events.clone()),
+                    Session::stop,
+                );
                 let after = if session.is_some() { "on" } else { "off" };
                 match &done {
                     Ok(()) => {

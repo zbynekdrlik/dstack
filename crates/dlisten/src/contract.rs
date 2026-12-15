@@ -15,6 +15,8 @@
 //! - Sources: `outputs`, the names a config may give.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use serde_json::{Map, Value, json};
 
@@ -75,6 +77,16 @@ pub fn fields_off(output: Option<&str>, problem: Option<&str>) -> Map<String, Va
     m
 }
 
+/// The status while dlisten starts (before its first reading).
+pub fn fields_starting() -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("health".into(), json!("warn"));
+    m.insert("problems".into(), json!(["starting"]));
+    m.insert("state".into(), json!("on"));
+    m.insert("line".into(), json!("starting"));
+    m
+}
+
 /// The config: the output it plays on, or would (`None`: the default).
 pub fn config_of(output: Option<&str>) -> Value {
     json!({ "output": output })
@@ -132,6 +144,34 @@ pub fn output_index(name: &str, outputs: &[String]) -> Result<usize, String> {
         .ok_or_else(|| format!("output: no output named {name:?}"))
 }
 
+/// One asked change's fate, shared by the API (which asks and waits) and
+/// the main loop (which applies): taken up, or abandoned by the API after
+/// its wait, never both. A change the API gave up on is never applied; a
+/// change taken up is waited for to its end, however long the apply.
+#[derive(Debug, Clone, Default)]
+pub struct Ticket(Arc<AtomicU8>);
+
+const PENDING: u8 = 0;
+const TAKEN: u8 = 1;
+const ABANDONED: u8 = 2;
+
+impl Ticket {
+    /// The main loop takes the change up: false when the API gave up.
+    pub fn take(&self) -> bool {
+        self.0
+            .compare_exchange(PENDING, TAKEN, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// The API gives up: false when the main loop already took it up (then
+    /// the API waits for the outcome).
+    pub fn abandon(&self) -> bool {
+        self.0
+            .compare_exchange(PENDING, ABANDONED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+}
+
 /// Whether a start is off, and why it is bad, from the settings file's
 /// read (`loaded`) with or without the contract API (`api`). Unreadable
 /// with the API: off and bad (an owner's off must never fail open into a
@@ -162,10 +202,11 @@ pub fn switch<S>(
     start: impl FnOnce() -> Result<S, String>,
     stop: impl FnOnce(S),
 ) -> Result<(), String> {
+    // Read first, also for no change: an Ok always means a readable file.
+    let mut saved = settings::load(settings_file)?;
     if on == current.is_some() {
         return Ok(());
     }
-    let mut saved = settings::load(settings_file)?;
     saved.off = !on;
     if on {
         let started = start().map_err(|e| format!("the start failed: {e}"))?;
@@ -254,6 +295,15 @@ mod tests {
     }
 
     #[test]
+    fn a_starting_dlisten_is_on_and_warns_starting() {
+        let m = fields_starting();
+        assert_eq!(m["health"], "warn");
+        assert_eq!(m["problems"], json!(["starting"]));
+        assert_eq!(m["state"], "on");
+        assert_eq!(m["line"], "starting");
+    }
+
+    #[test]
     fn config_schema_and_sources_agree_on_the_output() {
         assert_eq!(
             config_of(Some("Headphones")),
@@ -319,6 +369,19 @@ mod tests {
             )
         );
         assert_eq!(start_off(&broken, false), (false, None));
+    }
+
+    #[test]
+    fn a_ticket_is_taken_up_or_abandoned_never_both() {
+        let t = Ticket::default();
+        let api = t.clone();
+        assert!(t.take());
+        assert!(!api.abandon(), "taken: the API waits for the outcome");
+        assert!(!t.take(), "taken once");
+        let t = Ticket::default();
+        assert!(t.clone().abandon());
+        assert!(!t.take(), "abandoned: never applied");
+        assert!(!t.abandon(), "abandoned once");
     }
 
     /// A session stand-in: its number, and the stops it saw.
@@ -427,12 +490,21 @@ mod tests {
         .unwrap_err();
         assert!(e.starts_with("the settings "), "{e}");
         assert_eq!(current, Some(Fake(1)), "never stopped");
-        // Readable but not writable: a read-only file.
+        // No change asked, and still no Ok on an unreadable file.
+        let e = switch(
+            true,
+            &mut current,
+            &file,
+            || panic!("no start"),
+            |_| panic!("no stop"),
+        )
+        .unwrap_err();
+        assert!(e.starts_with("the settings "), "{e}");
+        // Readable but not writable: a folder where the save's temp file
+        // goes (fails for root too).
         let under = dir.path().join("ro-dlisten.settings");
         settings::save(&under, &Settings::default()).unwrap();
-        let mut ro = std::fs::metadata(&under).unwrap().permissions();
-        ro.set_readonly(true);
-        std::fs::set_permissions(&under, ro).unwrap();
+        std::fs::create_dir(settings::temp_for(&under)).unwrap();
         let e = switch(
             false,
             &mut current,

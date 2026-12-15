@@ -9,24 +9,20 @@
 //! status, config and sources say is `dlisten::contract`'s.
 
 use std::net::SocketAddr;
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use dlisten::contract as said;
+use dlisten::contract::{self as said, Ticket};
 use dstack_endpoint::contract::{self, Info, Service};
 use serde_json::{Map, Value};
 
 use crate::session::Event;
 
-/// How long the main loop may take a change up after it was asked: later
-/// it is refused, not applied (the main loop is busy for a start's few
-/// seconds at most).
-const DEADLINE: Duration = Duration::from_secs(10);
-/// The longest a change waits for the main loop's reply: past the deadline
-/// and the slowest apply (a Dante device start), so a change is never
-/// applied after its caller was told it failed.
-const WAIT: Duration = Duration::from_secs(60);
+/// How long the main loop may take a change up after it was asked (it is
+/// busy for a start's few seconds at most): later the API gives the change
+/// up and it is never applied. A change taken up is waited for to its end.
+const TAKE_UP: Duration = Duration::from_secs(10);
 
 /// What the main loop last saw.
 #[derive(Debug, Default)]
@@ -56,16 +52,30 @@ impl Api {
     /// Sends `make(reply)` to the main loop and waits for its outcome.
     fn ask(
         &self,
-        make: impl FnOnce(Instant, Sender<Result<(), String>>) -> Event,
+        make: impl FnOnce(Ticket, Sender<Result<(), String>>) -> Event,
     ) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
+        let ticket = Ticket::default();
         self.events
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .send(make(Instant::now() + DEADLINE, tx))
+            .send(make(ticket.clone(), tx))
             .map_err(|_| "dlisten is stopping".to_string())?;
-        rx.recv_timeout(WAIT)
-            .map_err(|_| format!("dlisten did not answer within {} s", WAIT.as_secs()))?
+        match rx.recv_timeout(TAKE_UP) {
+            Ok(done) => done,
+            Err(RecvTimeoutError::Disconnected) => Err("dlisten is stopping".into()),
+            Err(RecvTimeoutError::Timeout) => {
+                if ticket.abandon() {
+                    return Err(format!(
+                        "dlisten did not take the change up within {} s: not applied",
+                        TAKE_UP.as_secs()
+                    ));
+                }
+                // Taken up: its outcome comes (or the loop ends).
+                rx.recv()
+                    .unwrap_or_else(|_| Err("dlisten is stopping".into()))
+            }
+        }
     }
 }
 
@@ -85,10 +95,10 @@ impl Service for Api {
         let output = said::output_asked(&config)?;
         let caller = caller.to_string();
         let asked = output.clone();
-        self.ask(|deadline, reply| Event::Config {
+        self.ask(|ticket, reply| Event::Config {
             output: asked,
             caller,
-            deadline,
+            ticket,
             reply,
         })?;
         Ok(said::config_of(Some(&output)))
@@ -109,10 +119,10 @@ impl Service for Api {
 
     fn set_state(&self, on: bool, caller: &str) -> Result<(), String> {
         let caller = caller.to_string();
-        self.ask(|deadline, reply| Event::State {
+        self.ask(|ticket, reply| Event::State {
             on,
             caller,
-            deadline,
+            ticket,
             reply,
         })
     }

@@ -141,13 +141,12 @@ pub enum Event {
     /// dtray's Output menu: play on output `n`.
     Output(usize),
     /// The contract API (dstack #602): switch on (`true`) or off, asked
-    /// by `caller`; the outcome goes back on `reply`. Not applied past
-    /// `deadline` (the API has stopped waiting: a late change would apply
-    /// after its caller was told it failed).
+    /// by `caller`; the outcome goes back on `reply`. Applied only when
+    /// `ticket` is taken up (the API gave up otherwise).
     State {
         on: bool,
         caller: String,
-        deadline: Instant,
+        ticket: dlisten::contract::Ticket,
         reply: Sender<Result<(), String>>,
     },
     /// The contract API: play on the output named `output` (a config's),
@@ -155,7 +154,7 @@ pub enum Event {
     Config {
         output: String,
         caller: String,
-        deadline: Instant,
+        ticket: dlisten::contract::Ticket,
         reply: Sender<Result<(), String>>,
     },
 }

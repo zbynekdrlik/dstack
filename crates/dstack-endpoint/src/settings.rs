@@ -70,12 +70,23 @@ pub fn load(file: &Path) -> Result<Settings, String> {
     }
 }
 
-/// Writes `s` into `file`, its folder made first.
+/// The file a save writes before it renames it over `file`.
+pub fn temp_for(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(".tmp");
+    PathBuf::from(name)
+}
+
+/// Writes `s` into `file`, its folder made first: into [`temp_for`] then
+/// renamed over it, so a failed write never leaves a cut file (an empty
+/// file reads as the defaults, which would switch an `off` back on).
 pub fn save(file: &Path, s: &Settings) -> Result<(), String> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    std::fs::write(file, text(s)).map_err(|e| format!("the settings {}: {e}", file.display()))
+    let temp = temp_for(file);
+    std::fs::write(&temp, text(s)).map_err(|e| format!("the settings {}: {e}", temp.display()))?;
+    std::fs::rename(&temp, file).map_err(|e| format!("the settings {}: {e}", file.display()))
 }
 
 #[cfg(test)]
@@ -154,5 +165,26 @@ mod tests {
         let err = load(dir.path()).unwrap_err();
         assert!(err.starts_with("the settings "), "{err}");
         assert!(save(&dir.path().join("sub"), &Settings::default()).is_err());
+    }
+
+    #[test]
+    fn a_save_that_cannot_write_its_temp_file_leaves_the_old_file_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pc-dlisten.settings");
+        let off = Settings {
+            output: Some("HDMI".into()),
+            off: true,
+        };
+        save(&file, &off).unwrap();
+        assert!(!temp_for(&file).exists(), "renamed away");
+        // A folder where the temp file goes: the write fails, even as root.
+        std::fs::create_dir(temp_for(&file)).unwrap();
+        let e = save(&file, &Settings::default()).unwrap_err();
+        assert!(e.starts_with("the settings ") && e.contains(".tmp"), "{e}");
+        assert_eq!(load(&file), Ok(off), "the old file is whole");
+        assert_eq!(
+            temp_for(Path::new("/s/pc-dlisten.settings")),
+            PathBuf::from("/s/pc-dlisten.settings.tmp")
+        );
     }
 }
