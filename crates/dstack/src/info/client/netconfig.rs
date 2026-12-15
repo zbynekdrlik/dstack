@@ -595,13 +595,16 @@ pub fn port_mode(
     wait: Duration,
 ) -> Result<PortModes, InfoError> {
     let sock = on_group(iface, Ask::Network)?;
-    let body = ask(
-        &sock,
-        SocketAddrV4::new(device, REQUEST_PORT),
-        None,
-        Ask::Network,
-        wait,
-    )?;
+    port_mode_on(&sock, SocketAddrV4::new(device, REQUEST_PORT), wait)
+}
+
+/// [`port_mode`] on `sock`, the device at `at`.
+pub(super) fn port_mode_on(
+    sock: &UdpSocket,
+    at: SocketAddrV4,
+    wait: Duration,
+) -> Result<PortModes, InfoError> {
+    let body = ask(sock, at, None, Ask::Network, wait)?;
     parse_port_mode(&body).ok_or(InfoError::Malformed { ask: Ask::Network })
 }
 
@@ -659,7 +662,10 @@ fn modes_of(
 }
 
 /// [`set_port_mode`] on `sock`, the header naming `from` (the asker's
-/// MAC). After the write is sent, only a socket error ends the wait early.
+/// MAC). After the write is sent every failed read counts as "not shown
+/// yet": the call then ends `Ok` or [`InfoError::NotConfirmed`], never an
+/// error a caller could take for "not sent" and send a second write on
+/// (the review of #608).
 pub(super) fn mode_write_and_confirm(
     sock: &UdpSocket,
     at: SocketAddrV4,
@@ -686,7 +692,6 @@ pub(super) fn mode_write_and_confirm(
         }
         match modes_of(sock, at, mac, write, left) {
             Ok(m) if m.configured == mode => return Ok(m),
-            Err(e @ InfoError::Io { .. }) => return Err(e),
             Ok(_) | Err(_) => std::thread::sleep(RESEND.min(left)),
         }
     }
