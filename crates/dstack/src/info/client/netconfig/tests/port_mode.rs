@@ -151,19 +151,37 @@ fn the_port_mode_write_is_netaudio_s() {
     assert_eq!(r[32..], [0, 0, 0, 0, 0, 1, 0, 1]);
 }
 
-/// What a stand-in device got: the port-mode writes, whole.
-struct Writes(Vec<Vec<u8>>);
-
-/// A stand-in device on loopback answering network-info reads with `body`;
-/// a port-mode write sets the configured bit when `takes`.
-fn mode_device(body: Vec<u8>, takes: bool) -> (SocketAddrV4, JoinHandle<Writes>) {
-    mode_device_then(body, takes, false)
+/// What a stand-in device got: the port-mode writes, whole, and how many
+/// board and network reads.
+struct Writes {
+    writes: Vec<Vec<u8>>,
+    boards: usize,
+    networks: usize,
 }
 
-/// [`mode_device`] whose network replies after a write do not read
-/// (cut to 3 bytes), when `garbled`.
+/// A TEAC ML-32D's board info (Brooklyn II), read from dev1 on 15.12.2026
+/// (no address or MAC in it): primary capabilities 0x6e78f6da, the switch
+/// redundancy bit 0x2000 set. Dante Controller offers its port mode.
+const TEAC_BOARD: &str = "040200000400000204020001426b6c796e3200006e78f6da00000000000000000000001c0000000b0103004700000001000003000000000042726f6f6b6c796e2049490000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001b000000410000000700000007";
+
+/// An ESI planet 22's board info (an UltimoX card), read the same way
+/// (a TiGHT AV AU-X2O-DA's differs in two version bytes): 0x0d5050db, the
+/// bit clear. Dante Controller: "This feature cannot be configured".
+const ESI_BOARD: &str = "040200090402000901000000556c74696d6f58000d5050db00000064000000000000000a0000000902010000000000010000030000000000556c74696d6f58320000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001f000000250000000300000003000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+
+/// A stand-in device on loopback answering network-info reads with `body`
+/// and board-info reads with the TEAC's; a port-mode write sets the
+/// configured bit when `takes`.
+fn mode_device(body: Vec<u8>, takes: bool) -> (SocketAddrV4, JoinHandle<Writes>) {
+    mode_device_then(body, hex(TEAC_BOARD), takes, false)
+}
+
+/// [`mode_device`] answering board-info reads with `board`, and whose
+/// network replies after a write do not read (cut to 3 bytes), when
+/// `garbled`.
 fn mode_device_then(
     body: Vec<u8>,
+    board: Vec<u8>,
     takes: bool,
     garbled: bool,
 ) -> (SocketAddrV4, JoinHandle<Writes>) {
@@ -171,38 +189,51 @@ fn mode_device_then(
     let SocketAddr::V4(at) = dev.local_addr().unwrap() else {
         unreachable!()
     };
+    // The mode word: after the descriptor (0x04 + 28 n), + 4.
+    let mode_at = 0x08 + 28 * usize::from(body[1]);
     let t = std::thread::spawn(move || {
         dev.set_read_timeout(Some(Duration::from_millis(1500)))
             .unwrap();
         let mut body = body;
-        let mut writes = vec![];
+        let mut got = Writes {
+            writes: vec![],
+            boards: 0,
+            networks: 0,
+        };
         let mut buf = [0u8; 256];
         while let Ok((n, from)) = dev.recv_from(&mut buf) {
             let d = buf[..n].to_vec();
+            let mut out = vec![0xff, 0xff, 0, 0, 0, 1, 0, 0];
+            out.extend_from_slice(&[2, 0, 0, 0, 0, 0x11, 0, 0]);
+            out.extend_from_slice(b"Audinate");
             match (d[25], d[27]) {
                 (0x31, 0x13) => {
-                    let mut out = vec![0xff, 0xff, 0, 0, 0, 1, 0, 0];
-                    out.extend_from_slice(&[2, 0, 0, 0, 0, 0x11, 0, 0]);
-                    out.extend_from_slice(b"Audinate");
+                    got.networks += 1;
                     out.extend_from_slice(&[0x07, 0x2e, 0x00, 0x11, 0, 0, 0, 0]);
-                    if garbled && !writes.is_empty() {
+                    if garbled && !got.writes.is_empty() {
                         out.extend_from_slice(&body[..3]);
                     } else {
                         out.extend_from_slice(&body);
                     }
                     dev.send_to(&out, from).unwrap();
                 }
+                (0x31, 0x61) => {
+                    got.boards += 1;
+                    out.extend_from_slice(&[0x07, 0x2e, 0x00, 0x60, 0, 0, 0, 0]);
+                    out.extend_from_slice(&board);
+                    dev.send_to(&out, from).unwrap();
+                }
                 (0x3a, 0x13) => {
                     if takes {
                         let configured = if d[39] == 1 { 2 } else { 0 };
-                        body[MODE_AT + 1] = (body[MODE_AT + 1] & 1) | configured;
+                        body[mode_at + 1] = (body[mode_at + 1] & 1) | configured;
                     }
-                    writes.push(d);
+                    got.writes.push(d);
                 }
                 other => panic!("the stand-in got {other:?}"),
             }
         }
-        Writes(writes)
+        got
     });
     (at, t)
 }
@@ -223,7 +254,7 @@ fn a_port_mode_write_is_sent_once_and_confirmed_by_the_configured_bit() {
         }
     );
     assert!(got.reboot_needed());
-    let w = t.join().unwrap().0;
+    let w = t.join().unwrap().writes;
     assert_eq!(w.len(), 1, "one write");
     assert_eq!(w[0][8..14], ASKER_MAC, "the asker's MAC in the header");
     assert_eq!(w[0][32..], [0, 0, 0, 0, 0, 1, 0, 0]);
@@ -251,7 +282,7 @@ fn a_port_mode_write_the_device_ignores_is_not_confirmed() {
         "{got:?}"
     );
     assert!(started.elapsed() >= Duration::from_millis(900));
-    assert_eq!(t.join().unwrap().0.len(), 1, "never sent again");
+    assert_eq!(t.join().unwrap().writes.len(), 1, "never sent again");
 }
 
 #[test]
@@ -269,7 +300,7 @@ fn no_port_mode_write_goes_to_another_device_or_an_unknown_word() {
         ),
         "{got:?}"
     );
-    assert!(t.join().unwrap().0.is_empty());
+    assert!(t.join().unwrap().writes.is_empty());
     // A mode word with a bit nobody knows: refused, nothing sent.
     let (at, t) = mode_device(teac_with(4), true);
     let got = mode_write_and_confirm(&client(), at, ASKER_MAC, TEAC_MAC, PortMode::Switched, WAIT);
@@ -283,7 +314,7 @@ fn no_port_mode_write_goes_to_another_device_or_an_unknown_word() {
         ),
         "{got:?}"
     );
-    assert!(t.join().unwrap().0.is_empty());
+    assert!(t.join().unwrap().writes.is_empty());
     // Already configured as asked: no write, the modes as they are.
     let (at, t) = mode_device(TEAC.to_vec(), true);
     let got = mode_write_and_confirm(
@@ -301,7 +332,7 @@ fn no_port_mode_write_goes_to_another_device_or_an_unknown_word() {
             configured: PortMode::Redundant
         })
     );
-    assert!(t.join().unwrap().0.is_empty());
+    assert!(t.join().unwrap().writes.is_empty());
     // A MAC no device has: refused before any socket.
     assert!(matches!(
         set_port_mode(ASKER, ASKER, [0; 6], PortMode::Switched, WAIT),
@@ -321,29 +352,179 @@ fn no_port_mode_write_goes_out_without_time_to_read_it_back() {
         RESEND / 2,
     );
     assert!(matches!(got, Err(InfoError::Timeout { .. })), "{got:?}");
-    assert!(t.join().unwrap().0.is_empty());
+    assert!(t.join().unwrap().writes.is_empty());
 }
 
 /// The read alone (the review of #608): the port mode of the device at an
-/// address, from its network info; a device whose word does not read is
-/// `Malformed`, never a mode.
+/// address, from its board info then its network info; a device that
+/// offers the choice but whose word does not read is `Malformed`, never a
+/// mode.
 #[test]
 fn the_port_mode_is_read_from_the_device_at_the_address() {
     let (at, t) = mode_device(teac_with(2), false);
     assert_eq!(
         port_mode_on(&client(), at, WAIT),
-        Ok(PortModes {
+        Ok(Some(PortModes {
             current: PortMode::Switched,
             configured: PortMode::Redundant
-        })
+        }))
     );
-    assert!(t.join().unwrap().0.is_empty(), "a read writes nothing");
+    let got = t.join().unwrap();
+    assert!(got.writes.is_empty(), "a read writes nothing");
+    assert_eq!((got.boards, got.networks), (1, 1));
     let (at, t) = mode_device(teac_with(4), false);
     assert!(matches!(
         port_mode_on(&client(), at, WAIT),
         Err(InfoError::Malformed { ask: Ask::Network })
     ));
     t.join().unwrap();
+    // Offered, the mode not reported (the word at 0x02 clear): unreadable.
+    let mut unreported = TEAC_SWITCHED.to_vec();
+    unreported[0x03] = 0;
+    let (at, t) = mode_device(unreported, false);
+    assert!(matches!(
+        port_mode_on(&client(), at, WAIT),
+        Err(InfoError::Malformed { ask: Ask::Network })
+    ));
+    t.join().unwrap();
+}
+
+/// dcontroller#268: the three answers. The switched TEAC offers the choice
+/// (its board's 0x2000) and reads Switched; the ESI planet 22 does not
+/// offer it and reads `None` without its network info being asked; so does
+/// the Sennheiser EW-DX EM 2, whose network info DOES report a mode
+/// (Dante Controller: "Current: Switched", "cannot be configured"), and the
+/// AIC128-D. A board info that does not read is an error, never `None`.
+#[test]
+fn only_a_device_whose_board_offers_the_choice_reads_a_port_mode() {
+    let (at, t) = mode_device(TEAC_SWITCHED.to_vec(), false);
+    assert_eq!(
+        port_mode_on(&client(), at, WAIT),
+        Ok(Some(PortModes {
+            current: PortMode::Switched,
+            configured: PortMode::Switched
+        }))
+    );
+    t.join().unwrap();
+    for (body, board) in [
+        (ONE_PORT.to_vec(), ESI_BOARD),
+        (RECEIVER.to_vec(), EWDX_BOARD),
+        (AIC128.to_vec(), AIC_BOARD),
+    ] {
+        let (at, t) = mode_device_then(body, hex(board), false, false);
+        assert_eq!(port_mode_on(&client(), at, WAIT), Ok(None));
+        let got = t.join().unwrap();
+        assert_eq!((got.boards, got.networks), (1, 0), "the board info only");
+    }
+    // A board info too short for its capabilities: Malformed.
+    let (at, t) = mode_device_then(
+        TEAC_SWITCHED.to_vec(),
+        hex(TEAC_BOARD)[..0x17].to_vec(),
+        false,
+        false,
+    );
+    assert_eq!(
+        port_mode_on(&client(), at, WAIT),
+        Err(InfoError::Malformed { ask: Ask::Board })
+    );
+    assert_eq!(t.join().unwrap().networks, 0);
+    // A device that does not answer: a timeout, never `None`.
+    let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let SocketAddr::V4(at) = silent.local_addr().unwrap() else {
+        unreachable!()
+    };
+    assert!(matches!(
+        port_mode_on(&client(), at, Duration::from_millis(300)),
+        Err(InfoError::Timeout { ask: Ask::Board })
+    ));
+}
+
+/// The board info's switch redundancy bit (0x2000) decides alone; the
+/// static bit beside it (0x4000) does not.
+#[test]
+fn the_board_info_says_whether_the_device_offers_the_port_mode() {
+    let caps = |s: &str| crate::info::client::parse_capabilities(&hex(s)).unwrap();
+    assert_eq!(caps(TEAC_BOARD).primary, 0x6e78_f6da);
+    assert!(caps(TEAC_BOARD).switch_redundancy());
+    assert_eq!(caps(ESI_BOARD).primary, 0x0d50_50db);
+    for clear in [ESI_BOARD, EWDX_BOARD, AIC_BOARD] {
+        assert!(!caps(clear).switch_redundancy(), "{clear}");
+    }
+    let with = |word: u32| {
+        let mut b = hex(EWDX_BOARD);
+        b[0x14..0x18].copy_from_slice(&word.to_be_bytes());
+        crate::info::client::parse_capabilities(&b).unwrap()
+    };
+    assert!(with(0x2000).switch_redundancy());
+    assert!(!with(0x2000).static_ipv4());
+    assert!(!with(0x4000).switch_redundancy());
+    assert!(!with(0xffff_dfff).switch_redundancy());
+}
+
+/// A port-mode write to a device that does not offer the choice is refused
+/// unsent, after the board read alone (the network info is not asked); one
+/// that offers it goes on to the write.
+#[test]
+fn a_port_mode_write_to_a_device_without_the_choice_is_refused_unsent() {
+    for (body, board) in [
+        (ONE_PORT.to_vec(), ESI_BOARD),
+        (RECEIVER.to_vec(), EWDX_BOARD),
+    ] {
+        let (at, t) = mode_device_then(body, hex(board), true, false);
+        let got = checked_mode_write(
+            &client(),
+            at,
+            ASKER_MAC,
+            TEAC_MAC,
+            PortMode::Redundant,
+            WAIT,
+        );
+        let Err(InfoError::Invalid { ask, why }) = got else {
+            panic!("{got:?}")
+        };
+        assert_eq!(ask, Ask::SetPortMode(PortMode::Redundant));
+        assert!(why.contains("does not offer the port mode"), "{why}");
+        let got = t.join().unwrap();
+        assert!(got.writes.is_empty(), "nothing sent");
+        assert_eq!((got.boards, got.networks), (1, 0));
+    }
+    let (at, t) = mode_device(TEAC_SWITCHED.to_vec(), true);
+    let got = checked_mode_write(
+        &client(),
+        at,
+        ASKER_MAC,
+        TEAC_MAC,
+        PortMode::Redundant,
+        WAIT,
+    );
+    assert_eq!(
+        got,
+        Ok(PortModes {
+            current: PortMode::Switched,
+            configured: PortMode::Redundant
+        })
+    );
+    let got = t.join().unwrap();
+    assert_eq!(got.writes.len(), 1, "one write");
+    assert_eq!(got.writes[0][32..], [0, 0, 0, 0, 0, 1, 0, 1]);
+    assert_eq!(got.boards, 1);
+}
+
+/// The board read and the write share the one wait: a write whose board
+/// read took the wait sends nothing.
+#[test]
+fn the_board_read_and_the_write_share_one_wait() {
+    let (at, t) = mode_device(TEAC_SWITCHED.to_vec(), true);
+    let got = checked_mode_write(
+        &client(),
+        at,
+        ASKER_MAC,
+        TEAC_MAC,
+        PortMode::Redundant,
+        RESEND / 2,
+    );
+    assert!(matches!(got, Err(InfoError::Timeout { .. })), "{got:?}");
+    assert!(t.join().unwrap().writes.is_empty());
 }
 
 /// After the write is out, a read-back that fails (here a reply that does
@@ -353,7 +534,7 @@ fn the_port_mode_is_read_from_the_device_at_the_address() {
 /// wait (2 s) leaves a starved runner's first read room before the write.
 #[test]
 fn a_read_back_that_fails_after_the_write_ends_not_confirmed() {
-    let (at, t) = mode_device_then(TEAC.to_vec(), true, true);
+    let (at, t) = mode_device_then(TEAC.to_vec(), hex(TEAC_BOARD), true, true);
     let wait = Duration::from_secs(2);
     let mut got = None;
     crate::test_log::undecided();
@@ -377,7 +558,7 @@ fn a_read_back_that_fails_after_the_write_ends_not_confirmed() {
         ),
         "{got:?}"
     );
-    assert_eq!(t.join().unwrap().0.len(), 1, "one write");
+    assert_eq!(t.join().unwrap().writes.len(), 1, "one write");
     // One line a failed read, a read once a RESEND: 2 s holds 9 at most.
     let lines = warned.matches("the read-back did not confirm it").count();
     let most = usize::try_from(wait.as_millis() / RESEND.as_millis()).unwrap() + 1;
