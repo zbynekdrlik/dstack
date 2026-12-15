@@ -98,6 +98,38 @@ pub fn matching(outputs: &[Output], text: &str) -> Option<usize> {
         })
 }
 
+/// Whether another output in `outputs` carries output `index`'s name.
+fn repeated(outputs: &[Output], index: usize) -> bool {
+    let name = &outputs[index].name;
+    outputs
+        .iter()
+        .enumerate()
+        .any(|(i, o)| i != index && &o.name == name)
+}
+
+/// Each output's label, the name a list shows and a choice is saved and
+/// asked by (dtray's menu, the contract API): its name, or its name and
+/// `[id]` when another output carries the same name (ALSA lists every PCM
+/// of a card under one name, #539; Windows endpoints keep their names).
+pub fn labels(outputs: &[Output]) -> Vec<String> {
+    (0..outputs.len())
+        .map(|i| match &outputs[i].id {
+            Some(id) if repeated(outputs, i) => format!("{} [{id}]", outputs[i].name),
+            _ => outputs[i].name.clone(),
+        })
+        .collect()
+}
+
+/// The text a run pins output `index` by (dtray's choice in a named run):
+/// its id when another output carries its name, else its name; either
+/// matches it again ([`matching`]).
+pub fn pin_of(outputs: &[Output], index: usize) -> String {
+    match &outputs[index].id {
+        Some(id) if repeated(outputs, index) => id.clone(),
+        _ => outputs[index].name.clone(),
+    }
+}
+
 /// The output to play on: the one `wanted` names ([`matching`]), else (no
 /// `wanted`) the default one. An error names what is missing.
 pub fn pick(outputs: &[Output], wanted: Option<&str>) -> Result<usize, String> {
@@ -183,7 +215,7 @@ fn fall_back(outputs: &[Output], fallback: Fallback) -> Result<(usize, Took), St
 }
 
 /// The output to play on at the start: `--output` (`wanted`) first, then
-/// the one the tray's menu saved (`saved`, by its exact name), then the
+/// the one the tray's menu saved (`saved`, by its exact label, [`labels`]), then the
 /// binary's [`Fallback`]. A saved output that is gone falls back to the
 /// same, and a fallback with no default output marked takes the first
 /// listed; both with the note to log (WARN) as the second value.
@@ -207,7 +239,7 @@ pub fn choose(
             (i, note)
         });
     };
-    match outputs.iter().position(|o| o.name == name) {
+    match labels(outputs).iter().position(|l| l == name) {
         Some(i) => Ok((i, None)),
         None => fall_back(outputs, fallback).map(|(i, took)| {
             let note = format!(

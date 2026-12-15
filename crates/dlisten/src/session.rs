@@ -30,7 +30,7 @@ use dlink::{Block, Link, Map, Process};
 use dlisten::cli::{self, Options};
 use dlisten::fifo::Fifo;
 use dlisten::follow::{self, Line, MissingLog, Step, Want};
-use dlisten::outputs::Output;
+use dlisten::outputs::{self, Output};
 use dlisten::player::{Player, Stats, fifo_for};
 use dlisten::settings::{self, Settings};
 use dlisten::status::{self, AppView, Snapshot};
@@ -424,7 +424,7 @@ impl Session {
     /// The outputs, the one playing and the text waited for, for the hooks.
     fn show(&self) {
         let shown = Shown {
-            names: self.outputs.iter().map(|o| o.name.clone()).collect(),
+            names: outputs::labels(&self.outputs),
             current: self.current,
             waiting_for: self
                 .missing
@@ -445,13 +445,17 @@ impl Session {
             self.missing = missing;
             return Err(e);
         }
-        let name = self.outputs[index].name.clone();
+        // The label (a name, with its id when another output carries the
+        // name: ALSA, #539) is what is saved; a named run pins the output
+        // by what matches it again.
+        let label = outputs::labels(&self.outputs)[index].clone();
         if self.named().is_some() {
-            tracing::info!(output = %name, "dlisten: dtray's choice: this run now waits for this output only");
-            self.want = Want::Named(name.clone());
+            let pin = outputs::pin_of(&self.outputs, index);
+            tracing::info!(output = %label, pin, "dlisten: dtray's choice: this run now waits for this output only");
+            self.want = Want::Named(pin);
         }
         let s = Settings {
-            output: Some(name),
+            output: Some(label),
             ..Settings::default()
         };
         settings::save(&self.settings_file, &s)
@@ -529,16 +533,17 @@ impl Session {
         self.choose_output(index)
     }
 
-    /// The outputs' names, in the order an index counts them.
+    /// The outputs' labels (names, with the id where a name repeats:
+    /// [`outputs::labels`]), in the order an index counts them.
     pub fn output_names(&self) -> Vec<String> {
-        self.outputs.iter().map(|o| o.name.clone()).collect()
+        outputs::labels(&self.outputs)
     }
 
-    /// The output playing (`None` while a named run waits for its output).
+    /// The output playing's label (`None` while a named run waits for its
+    /// output).
     pub fn output_name(&self) -> Option<String> {
         self.current
-            .and_then(|i| self.outputs.get(i))
-            .map(|o| o.name.clone())
+            .and_then(|i| outputs::labels(&self.outputs).get(i).cloned())
     }
 
     /// Reads the output devices again (one plugged in or out, a format
