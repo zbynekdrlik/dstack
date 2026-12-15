@@ -199,14 +199,19 @@ for to in 5960 1900 9999 32767; do
     got="$(python3 "$dir/udpfrom.py" 203.0.113.1 8701 203.0.113.2 "$to")"
     [ "$got" = "dropped" ] || fail "UDP out from 8701 to $to on the leg: $got, not dropped"
 done
-got="$(python3 "$dir/udpfrom.py" 203.0.113.1 8701 203.0.113.2 32768)"
-[ "$got" = "sent" ] || fail "UDP out from 8701 to 32768 (the asker range's first port): $got, not sent"
+for to in 32768 65535; do
+    got="$(python3 "$dir/udpfrom.py" 203.0.113.1 8701 203.0.113.2 "$to")"
+    [ "$got" = "sent" ] || fail "UDP out from 8701 to $to (the asker range's edge): $got, not sent"
+done
 # A non-Dante source port is no answer: to an ephemeral port it is dropped.
 got="$(python3 "$dir/udpfrom.py" 203.0.113.1 9999 203.0.113.2 50000)"
 [ "$got" = "dropped" ] || fail "UDP out from 9999 to 50000 on the leg: $got, not dropped"
-# DHCP's server port from any local port (as Windows' rule).
+# DHCP: the client's 68 to a server's 67 only; 67 from another port is
+# no DHCP and is dropped.
+got="$(python3 "$dir/udpfrom.py" 203.0.113.1 68 203.0.113.2 67)"
+[ "$got" = "sent" ] || fail "UDP out from DHCP's 68 to 67 on the leg: $got, not sent"
 got="$(python3 "$dir/udpfrom.py" 203.0.113.1 9998 203.0.113.2 67)"
-[ "$got" = "sent" ] || fail "UDP out to DHCP's 67 on the leg: $got, not sent"
+[ "$got" = "dropped" ] || fail "UDP out from 9998 to 67 on the leg: $got, not dropped"
 # A group address is no pass by itself: SSDP, LLMNR and WS-Discovery to
 # their groups are dropped; Dante's ports to its groups leave (#609 review).
 ip route add 224.0.0.0/4 dev tl0 2>/dev/null || true
