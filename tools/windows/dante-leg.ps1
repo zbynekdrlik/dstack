@@ -251,18 +251,19 @@ function Get-ExpectedQosShape {
 function Format-RuleShape {
     param(
         [string]$Direction, [string]$Protocol, [object]$LocalPort, [object]$RemotePort,
-        [object]$LocalAddress, [string]$Program, [string]$Interface
+        [object]$LocalAddress, [object]$RemoteAddress, [string]$Program, [string]$Interface
     )
     $list = { param($v) if ($null -eq $v -or "$v" -eq '' -or "$v" -eq 'Any') { 'Any' } else { (@($v) | ForEach-Object { "$_" }) -join ',' } }
-    '{0}|{1}|lp={2}|rp={3}|la={4}|prog={5}|if={6}' -f $Direction, $Protocol, (& $list $LocalPort),
-    (& $list $RemotePort), (& $list $LocalAddress), (& $list $Program), $Interface
+    '{0}|{1}|lp={2}|rp={3}|la={4}|ra={5}|prog={6}|if={7}' -f $Direction, $Protocol, (& $list $LocalPort),
+    (& $list $RemotePort), (& $list $LocalAddress), (& $list $RemoteAddress), (& $list $Program), $Interface
 }
 
 function Get-ExpectedShape {
     param([Parameter(Mandatory)]$Rule, [Parameter(Mandatory)][string]$Interface)
     $get = { param($k) if ($Rule.Contains($k)) { $Rule[$k] } else { $null } }
     Format-RuleShape -Direction $Rule.Direction -Protocol $Rule.Protocol -LocalPort (& $get 'LocalPort') `
-        -RemotePort (& $get 'RemotePort') -LocalAddress (& $get 'LocalAddress') -Program (& $get 'Program') `
+        -RemotePort (& $get 'RemotePort') -LocalAddress (& $get 'LocalAddress') `
+        -RemoteAddress (& $get 'RemoteAddress') -Program (& $get 'Program') `
         -Interface $Interface
 }
 
@@ -277,6 +278,7 @@ function Get-InstalledShape {
     $if = $Installed | Get-NetFirewallInterfaceFilter
     Format-RuleShape -Direction "$($Installed.Direction)" -Protocol "$($port.Protocol)" `
         -LocalPort $port.LocalPort -RemotePort $port.RemotePort -LocalAddress $addr.LocalAddress `
+        -RemoteAddress $addr.RemoteAddress `
         -Program $app.Program -Interface ((@($if.InterfaceAlias) | ForEach-Object { "$_" }) -join ',')
 }
 
