@@ -439,6 +439,19 @@ impl Session {
     /// run is named after it from now on (its exact name: the user's
     /// newest choice, still never left for another output).
     pub fn choose_output(&mut self, index: usize) -> Result<(), String> {
+        // A named run pins the choice by what matches it again; an output
+        // with no id whose name another carries has no such text, so the
+        // run refuses it rather than keep a pin to another output (#539).
+        let label = outputs::labels(&self.outputs)
+            .get(index)
+            .cloned()
+            .ok_or_else(|| format!("no output {index}"))?;
+        let pin = match self.named() {
+            Some(_) => Some(outputs::pin_of(&self.outputs, index).ok_or_else(|| {
+                format!("{label:?} shares its name and has no id: a named run cannot pin it")
+            })?),
+            None => None,
+        };
         // A choice ends a wait by itself: no "is there again" line for it.
         let missing = self.missing.take();
         if let Err(e) = self.play(index) {
@@ -446,22 +459,10 @@ impl Session {
             return Err(e);
         }
         // The label (a name, with its id when another output carries the
-        // name: ALSA, #539) is what is saved; a named run pins the output
-        // by what matches it again.
-        let label = outputs::labels(&self.outputs)[index].clone();
-        if self.named().is_some() {
-            match outputs::pin_of(&self.outputs, index) {
-                Some(pin) => {
-                    tracing::info!(output = %label, pin, "dlisten: dtray's choice: this run now waits for this output only");
-                    self.want = Want::Named(pin);
-                }
-                // A repeated name with no id: no text matches it alone; the
-                // run keeps its pin and plays the choice until a re-read.
-                None => tracing::warn!(
-                    output = %label,
-                    "dlisten: dtray's choice has no id and shares its name: the run keeps its pin"
-                ),
-            }
+        // name: ALSA, #539) is what is saved.
+        if let Some(pin) = pin {
+            tracing::info!(output = %label, pin, "dlisten: dtray's choice: this run now waits for this output only");
+            self.want = Want::Named(pin);
         }
         let s = Settings {
             output: Some(label),

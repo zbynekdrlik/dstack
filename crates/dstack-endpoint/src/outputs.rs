@@ -98,13 +98,14 @@ pub fn matching(outputs: &[Output], text: &str) -> Option<usize> {
         })
 }
 
-/// Whether another output in `outputs` carries output `index`'s name.
+/// Whether another output in `outputs` carries output `index`'s name, in
+/// any case (as [`matching`] compares names).
 fn repeated(outputs: &[Output], index: usize) -> bool {
-    let name = &outputs[index].name;
+    let name = outputs[index].name.to_lowercase();
     outputs
         .iter()
         .enumerate()
-        .any(|(i, o)| i != index && &o.name == name)
+        .any(|(i, o)| i != index && o.name.to_lowercase() == name)
 }
 
 /// Each output's label, the name a list shows and a choice is saved and
@@ -136,14 +137,28 @@ pub fn pin_of(outputs: &[Output], index: usize) -> Option<String> {
 /// a label carries (`<name> [<id>]`: the name may no longer repeat), else
 /// its exact name (saved before labels, or a name that now repeats).
 fn saved_position(outputs: &[Output], saved: &str) -> Option<usize> {
-    labels(outputs)
-        .iter()
-        .position(|l| l == saved)
-        .or_else(|| {
-            let id = saved.strip_suffix(']')?.rsplit_once(" [")?.1;
-            outputs.iter().position(|o| o.id.as_deref() == Some(id))
-        })
-        .or_else(|| outputs.iter().position(|o| o.name == saved))
+    let labels = labels(outputs);
+    let by_label = |i: &usize| labels[*i] == saved;
+    let by_id = |i: &usize| {
+        outputs[*i]
+            .id
+            .as_deref()
+            .is_some_and(|id| saved.ends_with(&format!(" [{id}]")))
+    };
+    let by_name = |i: &usize| outputs[*i].name == saved;
+    only(outputs.len(), by_label)
+        .or_else(|| only(outputs.len(), by_id))
+        .or_else(|| only(outputs.len(), by_name))
+}
+
+/// The one index below `n` that `hit` holds for; `None` for none or
+/// several. A saved text must name one output alone: two outputs of one
+/// name with no id share a label, and a plain name that now repeats
+/// names neither.
+fn only(n: usize, hit: impl Fn(&usize) -> bool) -> Option<usize> {
+    let mut hits = (0..n).filter(hit);
+    let first = hits.next()?;
+    hits.next().is_none().then_some(first)
 }
 
 /// The output to play on: the one `wanted` names ([`matching`]), else (no
