@@ -23,6 +23,9 @@ use crate::session::Event;
 /// busy for a start's few seconds at most): later the API gives the change
 /// up and it is never applied. A change taken up is waited for to its end.
 const TAKE_UP: Duration = Duration::from_secs(10);
+/// The longest a taken change is waited for (a start that hangs): then its
+/// outcome is unknown, and the status tells what happened.
+const OUTCOME: Duration = Duration::from_secs(120);
 
 /// What the main loop last saw.
 #[derive(Debug, Default)]
@@ -71,9 +74,14 @@ impl Api {
                         TAKE_UP.as_secs()
                     ));
                 }
-                // Taken up: its outcome comes (or the loop ends).
-                rx.recv()
-                    .unwrap_or_else(|_| Err("dlisten is stopping".into()))
+                // Taken up: its outcome comes, or the loop ends.
+                rx.recv_timeout(OUTCOME).unwrap_or_else(|e| match e {
+                    RecvTimeoutError::Disconnected => Err("dlisten is stopping".into()),
+                    RecvTimeoutError::Timeout => Err(format!(
+                        "taken up, but no outcome within {} s: read the status",
+                        OUTCOME.as_secs()
+                    )),
+                })
             }
         }
     }

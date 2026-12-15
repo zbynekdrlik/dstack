@@ -85,7 +85,15 @@ pub fn save(file: &Path, s: &Settings) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let temp = temp_for(file);
-    std::fs::write(&temp, text(s)).map_err(|e| format!("the settings {}: {e}", temp.display()))?;
+    let written = (|| {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&temp)?;
+        f.write_all(text(s).as_bytes())?;
+        // On disk before the rename: a power cut never leaves the renamed
+        // file empty (an empty file reads as on).
+        f.sync_all()
+    })();
+    written.map_err(|e| format!("the settings {}: {e}", temp.display()))?;
     std::fs::rename(&temp, file).map_err(|e| format!("the settings {}: {e}", file.display()))
 }
 

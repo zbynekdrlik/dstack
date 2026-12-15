@@ -69,9 +69,14 @@ pub fn fields_off(output: Option<&str>, problem: Option<&str>) -> Map<String, Va
         }
     }
     m.insert("state".into(), json!("off"));
+    let why = if problem.is_some() {
+        "off (its settings could not be read)"
+    } else {
+        "off (switched off through the contract API)"
+    };
     m.insert(
         "line".into(),
-        json!("off (switched off through the contract API): no output, no Dante device"),
+        json!(format!("{why}: no output, no Dante device")),
     );
     m.insert("output".into(), json!(output));
     m
@@ -292,6 +297,20 @@ mod tests {
         assert_eq!(bad["health"], "bad");
         assert_eq!(bad["problems"], json!(["the settings x: denied"]));
         assert_eq!(bad["state"], "off");
+        assert!(
+            bad["line"]
+                .as_str()
+                .unwrap()
+                .starts_with("off (its settings could not be read)"),
+            "{bad:?}"
+        );
+        assert!(
+            m["line"]
+                .as_str()
+                .unwrap()
+                .starts_with("off (switched off through the contract API)"),
+            "{m:?}"
+        );
     }
 
     #[test]

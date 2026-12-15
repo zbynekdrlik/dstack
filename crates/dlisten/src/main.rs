@@ -128,14 +128,20 @@ fn run(o: &Options) -> Result<(), String> {
     if let Err(e) = &loaded {
         tracing::warn!("dlisten: {e}");
     }
+    // The output an off dlisten would play: read here and after each
+    // switch, never each second (a reader holding the file would refuse
+    // the save's rename on Windows).
+    let mut off_output = off_output_of(&loaded, o);
     // The API first (a bind failure ends the start before any device),
     // with a status from its first answer.
     let view = api::Shared::default();
-    show(&view, None, &settings_file, o, problem.as_deref());
+    show(&view, None, off_output.as_deref(), problem.as_deref());
     if !off {
-        view.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .fields = dlisten::contract::fields_starting();
+        let mut v = view
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        v.fields = dlisten::contract::fields_starting();
+        v.on = true;
     }
     if let Some(addr) = o.api {
         api::start(
@@ -164,8 +170,7 @@ fn run(o: &Options) -> Result<(), String> {
     show(
         &view,
         session.as_mut(),
-        &settings_file,
-        o,
+        off_output.as_deref(),
         problem.as_deref(),
     );
 
@@ -197,8 +202,7 @@ fn run(o: &Options) -> Result<(), String> {
                 show(
                     &view,
                     session.as_mut(),
-                    &settings_file,
-                    o,
+                    off_output.as_deref(),
                     problem.as_deref(),
                 );
             }
@@ -249,8 +253,7 @@ fn run(o: &Options) -> Result<(), String> {
                 show(
                     &view,
                     session.as_mut(),
-                    &settings_file,
-                    o,
+                    off_output.as_deref(),
                     problem.as_deref(),
                 );
                 let _ = reply.send(done);
@@ -280,6 +283,7 @@ fn run(o: &Options) -> Result<(), String> {
                     Session::stop,
                 );
                 let after = if session.is_some() { "on" } else { "off" };
+                off_output = off_output_of(&dlisten::settings::load(&settings_file), o);
                 match &done {
                     Ok(()) => {
                         // A switch that saved the file reads it again.
@@ -303,8 +307,7 @@ fn run(o: &Options) -> Result<(), String> {
                 show(
                     &view,
                     session.as_mut(),
-                    &settings_file,
-                    o,
+                    off_output.as_deref(),
                     problem.as_deref(),
                 );
                 let _ = reply.send(done);
@@ -321,14 +324,26 @@ fn run(o: &Options) -> Result<(), String> {
     result
 }
 
-/// Refreshes the contract API's view from the session (or the off state:
-/// the output it would play is the settings' choice, else `--output`;
-/// `problem` makes an off dlisten bad).
+/// The output an off dlisten would play: the settings' choice, else
+/// `--output`.
+fn off_output_of(
+    loaded: &Result<dlisten::settings::Settings, String>,
+    o: &Options,
+) -> Option<String> {
+    loaded
+        .as_ref()
+        .ok()
+        .and_then(|s| s.output.clone())
+        .or_else(|| o.output.clone())
+}
+
+/// Refreshes the contract API's view from the session (or the off state
+/// with the output it would play, `off_output`; `problem` makes an off
+/// dlisten bad).
 fn show(
     view: &api::Shared,
     session: Option<&mut Session>,
-    settings_file: &std::path::Path,
-    o: &Options,
+    off_output: Option<&str>,
     problem: Option<&str>,
 ) {
     let next = match session {
@@ -338,18 +353,12 @@ fn show(
             outputs: s.output_names(),
             on: true,
         },
-        None => {
-            let output = dlisten::settings::load(settings_file)
-                .ok()
-                .and_then(|s| s.output)
-                .or_else(|| o.output.clone());
-            api::View {
-                fields: dlisten::contract::fields_off(output.as_deref(), problem),
-                output,
-                outputs: Vec::new(),
-                on: false,
-            }
-        }
+        None => api::View {
+            fields: dlisten::contract::fields_off(off_output, problem),
+            output: off_output.map(str::to_string),
+            outputs: Vec::new(),
+            on: false,
+        },
     };
     *view
         .lock()
