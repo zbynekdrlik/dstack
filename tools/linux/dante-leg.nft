@@ -98,14 +98,16 @@ table inet dstack_dante_leg {
 		meta nfproto ipv6 counter drop
 		ip protocol { icmp, igmp } accept
 		# UDP out is an allow list too (dstack #609, owner 15.12.2026: only
-		# Dante traffic on the Dante VLAN): to Dante's ports and groups,
-		# the same sets as in; DHCP's request. A reply to a request that
-		# came in (an ARC or info answer to Dante Controller's ephemeral
-		# port, a unicast mDNS answer) is established above. Any other
-		# UDP out on the leg (an NDI announcement to another port, any
-		# program's datagram) is dropped and counted.
+		# Dante traffic on the Dante VLAN): to Dante's ports (the same set
+		# as in; every Dante group flow uses one: PTP 319/320, multicast
+		# audio 4321, the info groups 8702/8708, mDNS 5353), whatever the
+		# address: a group is no pass by itself (SSDP 1900, LLMNR 5355,
+		# WS-Discovery 3702 to their groups are dropped). From Dante's
+		# ports too: our devices' answers to an asker's ephemeral port
+		# leave even when conntrack forgot the request. DHCP's request.
+		# Any other UDP out on the leg is dropped and counted.
 		udp dport @dante_udp accept
-		ip daddr @dante_groups meta l4proto udp accept
+		udp sport @dante_udp accept
 		udp sport 68 udp dport 67 accept
 		# An admin host reaching another PC on its Dante address.
 		tcp dport @remote_tcp accept

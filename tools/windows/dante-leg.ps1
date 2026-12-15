@@ -211,16 +211,16 @@ function Get-DanteLegRules {
             LocalAddress = Get-AddressComplement -Ranges $script:DanteGroups
         })
     # UDP out is an allow list too (dstack #609, owner 15.12.2026: only
-    # Dante traffic on the Dante VLAN): every port but Dante's and DHCP's
-    # (67), to anything but Dante's groups. A reply to a datagram that came
-    # in (an ARC or info answer to Dante Controller's ephemeral port, a
-    # unicast mDNS answer) belongs to the inbound flow and passes (the
-    # firewall is stateful).
+    # Dante traffic on the Dante VLAN): every remote port but Dante's and
+    # DHCP's (67), whatever the address (a group is no pass by itself:
+    # SSDP, LLMNR, WS-Discovery to their groups are blocked; every Dante
+    # group flow uses a Dante port). A reply to a datagram that came in (an
+    # ARC or info answer to Dante Controller's ephemeral port, a unicast
+    # mDNS answer) belongs to the inbound flow and passes (stateful).
     [void]$rules.Add([ordered]@{
-            DisplayName   = "$($script:Group): UDP out"
-            Direction     = 'Outbound'; Protocol = 'UDP'
-            RemotePort    = Get-PortComplement -Ports (@($script:DanteUdpPorts) + @($script:DhcpServerPorts))
-            RemoteAddress = Get-AddressComplement -Ranges $script:DanteGroups
+            DisplayName = "$($script:Group): UDP out"
+            Direction   = 'Outbound'; Protocol = 'UDP'
+            RemotePort  = Get-PortComplement -Ports (@($script:DanteUdpPorts) + @($script:DhcpServerPorts))
         })
     foreach ($program in $script:MdnsPrograms) {
         $leaf = Split-Path -Leaf $program
