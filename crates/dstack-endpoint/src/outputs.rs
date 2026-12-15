@@ -655,6 +655,40 @@ mod tests {
         );
     }
 
+    /// The third review of #605: a pin always matches its own output back,
+    /// a saved label never picks an output by a tail of its id alone, and
+    /// a saved plain name is found in any case.
+    #[test]
+    fn pins_and_saved_choices_never_land_on_another_output() {
+        let o = |name: &str, id: &str| Output {
+            name: name.into(),
+            id: Some(id.into()),
+            default: false,
+            config: "48000 Hz, 2 ch, f32".into(),
+        };
+        // A unique name equal to another output's id: the id step of
+        // `matching` would take the other one, so the pin is the id.
+        let list = vec![o("Out", "alsa:default"), o("default", "alsa:hw:1")];
+        for i in 0..list.len() {
+            let pin = pin_of(&list, i).unwrap();
+            assert_eq!(matching(&list, &pin), Some(i), "{pin}");
+        }
+        // A saved label whose output is gone, another output's id its tail.
+        let left = vec![o("Card", "x")];
+        assert!(
+            choose(&left, None, Some("Card [a [x]"), Fallback::Default)
+                .unwrap()
+                .1
+                .is_some()
+        );
+        // A saved plain name in another case: found.
+        let dac = vec![o("Speakers", "s"), o("USB DAC", "d")];
+        assert_eq!(
+            choose(&dac, None, Some("usb dac"), Fallback::Default),
+            Ok((1, None))
+        );
+    }
+
     /// A saved choice survives a list that changed shape: an older run's
     /// plain name (saved before labels) and a label whose name no longer
     /// repeats are still found, before any fallback (#539 review).
