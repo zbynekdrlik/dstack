@@ -100,6 +100,24 @@ impl Owners {
         true
     }
 
+    /// Whether `link` holds `name`.
+    pub fn holds(&self, name: &str, link: u64) -> bool {
+        self.names.get(&name.to_lowercase()).map(|h| h.0) == Some(link)
+    }
+
+    /// Every name `link` holds, sorted (a name another link took over is
+    /// not among them).
+    pub fn held_by(&self, link: u64) -> Vec<String> {
+        let mut held: Vec<String> = self
+            .names
+            .iter()
+            .filter(|(_, h)| h.0 == link)
+            .map(|(n, _)| n.clone())
+            .collect();
+        held.sort();
+        held
+    }
+
     /// Every name `link` held, now free, sorted (a name another link took
     /// over is not among them).
     pub fn release_all(&mut self, link: u64) -> Vec<String> {
@@ -222,10 +240,12 @@ struct State {
     /// Held only for a claim or a release, never across a daemon call.
     owners: Mutex<Owners>,
     /// One lock an address (its daemon's): a link's claim and registration,
-    /// and its release and withdrawal, each run under its address's lock,
-    /// so a newer link's claim comes before or after an older link's
-    /// release and withdrawal, never between; a slow daemon on one address
-    /// never holds another address's links.
+    /// and its withdrawal and release, each run under its address's lock
+    /// (never a write to a device), so a newer link's claim comes before or
+    /// after an older link's withdrawal, never between; a slow daemon on
+    /// one address never holds another address's links. A name is released
+    /// only after its withdrawal, so no link announces it before its
+    /// goodbye went.
     serial: Mutex<HashMap<Ipv4Addr, Arc<Mutex<()>>>>,
     /// Each live link's stream (a clone), so the hub's drop can close it.
     links: Mutex<HashMap<u64, TcpStream>>,
@@ -530,27 +550,34 @@ impl Link<'_> {
             return self.refused(format!("a link announces at most {MAX_RECORDS} records"));
         }
         // Claimed and registered under the address's lock: an older link's
-        // end releases and withdraws its names before or after, never
-        // between.
-        let serial = self.serial();
-        let _serial = lock(&serial);
-        let claim = lock(&self.state.owners).claim(&name, self.id, &self.device.who());
-        if claim == Claim::Refused {
-            return self.refused("a record another link announces".into());
-        }
-        let daemon = self.mdns.daemon();
-        let registered = retried(AGAIN_TRIES, || daemon.register(info.clone())).0;
-        // Held either way: a name the daemon refused stays the link's
-        // (counted, withdrawn by its end or its withdrawal, a no-op for a
-        // name the daemon never took).
-        self.owned.insert(name);
-        match (registered, claim) {
-            (Err(e), _) => self.refused(format!("the daemon refused a record: {e}")),
-            (Ok(()), Claim::TakenOver) => info!(
+        // withdrawal of the name comes before or after, never between. The
+        // answer to the device is written after the lock (a device that
+        // reads nothing holds no other link).
+        let done = {
+            let serial = self.serial();
+            let _serial = lock(&serial);
+            let claim = lock(&self.state.owners).claim(&name, self.id, &self.device.who());
+            if claim == Claim::Refused {
+                Err("a record another link announces".to_string())
+            } else {
+                let daemon = self.mdns.daemon();
+                let registered = retried(AGAIN_TRIES, || daemon.register(info.clone())).0;
+                // Held either way: a name the daemon refused stays the
+                // link's (counted, withdrawn by its end or its withdrawal,
+                // a no-op for a name the daemon never took).
+                self.owned.insert(name);
+                registered
+                    .map(|()| claim)
+                    .map_err(|e| format!("the daemon refused a record: {e}"))
+            }
+        };
+        match done {
+            Err(why) => self.refused(why),
+            Ok(Claim::TakenOver) => info!(
                 app = self.device.app,
                 "mDNS hub: a record taken over from an older link of the same app"
             ),
-            (Ok(()), _) => {}
+            Ok(_) => {}
         }
     }
 
@@ -564,15 +591,24 @@ impl Link<'_> {
         if !self.owned.remove(&name) {
             return self.refused("a withdrawal of a record this link does not hold".into());
         }
-        // Released and withdrawn under the address's lock; a name a newer
-        // link of the app took over is its own now (nothing withdrawn).
-        let serial = self.serial();
-        let _serial = lock(&serial);
-        if !lock(&self.state.owners).release(&name, self.id) {
-            return;
-        }
-        let daemon = self.mdns.daemon();
-        if let Err(e) = retried(AGAIN_TRIES, || daemon.unregister(&name)).0 {
+        // Withdrawn, then released, under the address's lock: the name is
+        // nobody else's until its goodbye went (another address's link
+        // cannot announce it first); a name a newer link of the app took
+        // over is its own now (nothing withdrawn). The refusal is written
+        // after the lock.
+        let failed = {
+            let serial = self.serial();
+            let _serial = lock(&serial);
+            if lock(&self.state.owners).holds(&name, self.id) {
+                let daemon = self.mdns.daemon();
+                let withdrawn = retried(AGAIN_TRIES, || daemon.unregister(&name)).0;
+                lock(&self.state.owners).release(&name, self.id);
+                withdrawn.err()
+            } else {
+                None
+            }
+        };
+        if let Some(e) = failed {
             self.refused(format!("the daemon refused a withdrawal: {e}"));
         }
     }
@@ -624,11 +660,13 @@ impl Link<'_> {
         let (names, failed) = {
             let serial = self.serial();
             let _serial = lock(&serial);
-            let names = lock(&self.state.owners).release_all(self.id);
+            // Withdrawn, then released (see `unregister`).
+            let names = lock(&self.state.owners).held_by(self.id);
             let failed = names
                 .iter()
                 .filter(|n| retried(AGAIN_TRIES, || daemon.unregister(n)).0.is_err())
                 .count();
+            lock(&self.state.owners).release_all(self.id);
             (names, failed)
         };
         let _closed = lock(&self.writer).shutdown(Shutdown::Both);

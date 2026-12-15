@@ -67,6 +67,21 @@ fn a_newer_link_of_the_same_app_takes_its_names_over() {
 }
 
 #[test]
+fn a_link_s_names_are_read_without_being_released() {
+    let mut o = Owners::default();
+    assert_eq!(o.claim("B", 1, "obs"), Claim::Taken);
+    assert_eq!(o.claim("a", 1, "obs"), Claim::Taken);
+    assert_eq!(o.claim("c", 2, "sp"), Claim::Taken);
+    assert!(o.holds("A", 1), "names compare without case");
+    assert!(!o.holds("a", 2));
+    assert!(!o.holds("x", 1));
+    assert_eq!(o.held_by(1), ["a", "b"]);
+    assert_eq!(o.held_by(1), ["a", "b"], "still held: read only");
+    assert_eq!(o.claim("a", 3, "sp"), Claim::Refused, "held until released");
+    assert_eq!(o.held_by(9), Vec::<String>::new());
+}
+
+#[test]
 fn a_link_s_owner_key_is_its_app_and_address() {
     let a = Admitted {
         ip: LO,
