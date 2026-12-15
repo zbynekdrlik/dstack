@@ -2,10 +2,10 @@
 resolver = "3"
 members = ["crates/*"]
 # Third-party code with a dstack patch: not linted as ours.
-exclude = ["vendor/mdns-sd"]
+exclude = ["vendor/mdns-sd", "vendor/cpal"]
 
 [workspace.package]
-version = "0.6.292"
+version = "0.6.293"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/zbynekdrlik/dstack"
@@ -25,3 +25,7 @@ opt-level = 3
 
 [profile.dev.package.rubato]
 opt-level = 3
+
+# cpal with one dstack change (no link-synchronized ALSA timestamps): vendor/cpal/DSTACK.md.
+[patch.crates-io]
+cpal = { path = "vendor/cpal" }

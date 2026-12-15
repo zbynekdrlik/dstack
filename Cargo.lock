@@ -300,8 +300,6 @@ dependencies = [
 [[package]]
 name = "cpal"
 version = "0.18.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f02e8d0327b42d3e2e4ab2119af397344eb9fc54a34bf0ddeaa1277af8681f1"
 dependencies = [
  "alsa",
  "block2",
@@ -390,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "dlink"
-version = "0.6.292"
+version = "0.6.293"
 dependencies = [
  "assert_no_alloc",
  "dstack",
@@ -404,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "dlisten"
-version = "0.6.292"
+version = "0.6.293"
 dependencies = [
  "cpal",
  "dlink",
@@ -425,7 +423,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "dsend"
-version = "0.6.292"
+version = "0.6.293"
 dependencies = [
  "cpal",
  "dlink",
@@ -440,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "dstack"
-version = "0.6.292"
+version = "0.6.293"
 dependencies = [
  "assert_no_alloc",
  "dstack-audio-io",
@@ -464,7 +462,7 @@ dependencies = [
 
 [[package]]
 name = "dstack-asio"
-version = "0.6.292"
+version = "0.6.293"
 dependencies = [
  "assert_no_alloc",
  "azo",
@@ -480,11 +478,11 @@ dependencies = [
 
 [[package]]
 name = "dstack-audio-io"
-version = "0.6.292"
+version = "0.6.293"
 
 [[package]]
 name = "dstack-endpoint"
-version = "0.6.292"
+version = "0.6.293"
 dependencies = [
  "axum",
  "cpal",
@@ -504,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "dstack-far"
-version = "0.6.292"
+version = "0.6.293"
 dependencies = [
  "dlink",
  "dstack",
@@ -516,7 +514,7 @@ dependencies = [
 
 [[package]]
 name = "dstack-resample"
-version = "0.6.292"
+version = "0.6.293"
 dependencies = [
  "rubato",
 ]
@@ -539,7 +537,7 @@ dependencies = [
 
 [[package]]
 name = "dtray"
-version = "0.6.292"
+version = "0.6.293"
 dependencies = [
  "dlink",
  "dstack",
