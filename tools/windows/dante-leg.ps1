@@ -20,6 +20,9 @@
 #     dstack flow range) and to Dante's multicast groups; on the OS's
 #     ephemeral ports (49152-65535) only from remote port 5353 (the unicast
 #     mDNS answers to a query sent to the group).
+#   - UDP out, except to Dante's ports; from a Dante port also to an
+#     asker's ephemeral port 32768-65535 (our devices' answers). Two rules
+#     (dstack #609: only Dante traffic on the Dante VLAN, both directions).
 #   - UDP in and out of Windows' own services' host and Bonjour's mDNS host
 #     (svchost.exe: mDNS, LLMNR, SSDP, WS-Discovery, the DHCP client;
 #     mDNSResponder.exe), so no non-Dante service announces or answers on the
@@ -107,6 +110,9 @@ $script:InboundTcpPorts = @('8898')
 # unasked: a device's unicast mDNS answer to a query sent to the group.
 $script:EphemeralPorts = @('49152-65535')
 $script:MdnsSourcePorts = @('5353')
+# An asker's ephemeral port (Linux 32768-60999, Windows 49152-65535): our
+# devices' answers from a Dante port go there (dstack #609).
+$script:AskerPorts = @('32768-65535')
 # Non-Dante programs that announce or answer on every adapter.
 $script:MdnsPrograms = @(
     '%SystemRoot%\System32\svchost.exe',
@@ -208,6 +214,31 @@ function Get-DanteLegRules {
             RemotePort   = Get-PortComplement -Ports $script:MdnsSourcePorts
             LocalAddress = Get-AddressComplement -Ranges $script:DanteGroups
         })
+    # UDP out is an allow list too (dstack #609, owner 15.12.2026: only
+    # Dante traffic on the Dante VLAN): every remote port but Dante's,
+    # whatever the address (a group is no pass by itself: SSDP, LLMNR,
+    # WS-Discovery to their groups are blocked; every Dante group flow uses
+    # a Dante port). No DHCP exception: a Windows leg is static, and the
+    # DHCP client (svchost.exe, from local port 68) is blocked on the leg by
+    # both the svchost program rule (Block, UDP in and out) and this rule. A reply to a datagram that came in (an
+    # ARC or info answer to Dante Controller's ephemeral port, a unicast
+    # mDNS answer) belongs to the inbound flow and passes (stateful).
+    # Two rules, as Linux's `dport @dante_udp` or `sport @dante_udp dport
+    # 32768-65535`: from a non-Dante local port, every remote port but
+    # Dante's; from a Dante port, also an asker's ephemeral port
+    # (32768-65535, both OSes' ranges: our devices' answers) passes.
+    [void]$rules.Add([ordered]@{
+            DisplayName = "$($script:Group): UDP out"
+            Direction   = 'Outbound'; Protocol = 'UDP'
+            LocalPort   = Get-PortComplement -Ports $script:DanteUdpPorts
+            RemotePort  = Get-PortComplement -Ports $script:DanteUdpPorts
+        })
+    [void]$rules.Add([ordered]@{
+            DisplayName = "$($script:Group): UDP out, from Dante's ports"
+            Direction   = 'Outbound'; Protocol = 'UDP'
+            LocalPort   = $script:DanteUdpPorts
+            RemotePort  = Get-PortComplement -Ports (@($script:DanteUdpPorts) + @($script:AskerPorts))
+        })
     foreach ($program in $script:MdnsPrograms) {
         $leaf = Split-Path -Leaf $program
         $where = if ($program -like '*(x86)*') { ' (x86)' } else { '' }
@@ -251,18 +282,19 @@ function Get-ExpectedQosShape {
 function Format-RuleShape {
     param(
         [string]$Direction, [string]$Protocol, [object]$LocalPort, [object]$RemotePort,
-        [object]$LocalAddress, [string]$Program, [string]$Interface
+        [object]$LocalAddress, [object]$RemoteAddress, [string]$Program, [string]$Interface
     )
     $list = { param($v) if ($null -eq $v -or "$v" -eq '' -or "$v" -eq 'Any') { 'Any' } else { (@($v) | ForEach-Object { "$_" }) -join ',' } }
-    '{0}|{1}|lp={2}|rp={3}|la={4}|prog={5}|if={6}' -f $Direction, $Protocol, (& $list $LocalPort),
-    (& $list $RemotePort), (& $list $LocalAddress), (& $list $Program), $Interface
+    '{0}|{1}|lp={2}|rp={3}|la={4}|ra={5}|prog={6}|if={7}' -f $Direction, $Protocol, (& $list $LocalPort),
+    (& $list $RemotePort), (& $list $LocalAddress), (& $list $RemoteAddress), (& $list $Program), $Interface
 }
 
 function Get-ExpectedShape {
     param([Parameter(Mandatory)]$Rule, [Parameter(Mandatory)][string]$Interface)
     $get = { param($k) if ($Rule.Contains($k)) { $Rule[$k] } else { $null } }
     Format-RuleShape -Direction $Rule.Direction -Protocol $Rule.Protocol -LocalPort (& $get 'LocalPort') `
-        -RemotePort (& $get 'RemotePort') -LocalAddress (& $get 'LocalAddress') -Program (& $get 'Program') `
+        -RemotePort (& $get 'RemotePort') -LocalAddress (& $get 'LocalAddress') `
+        -RemoteAddress (& $get 'RemoteAddress') -Program (& $get 'Program') `
         -Interface $Interface
 }
 
@@ -277,6 +309,7 @@ function Get-InstalledShape {
     $if = $Installed | Get-NetFirewallInterfaceFilter
     Format-RuleShape -Direction "$($Installed.Direction)" -Protocol "$($port.Protocol)" `
         -LocalPort $port.LocalPort -RemotePort $port.RemotePort -LocalAddress $addr.LocalAddress `
+        -RemoteAddress $addr.RemoteAddress `
         -Program $app.Program -Interface ((@($if.InterfaceAlias) | ForEach-Object { "$_" }) -join ',')
 }
 

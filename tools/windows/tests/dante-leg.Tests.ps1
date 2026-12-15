@@ -56,6 +56,20 @@ Check 'TCP in leaves ssh, the MCP and dsync''s status port 8898 open; TCP out on
     (Same $in.LocalPort @('1-21', '23-8091', '8093-8897', '8899-65535')) -and
     (Same $out.RemotePort @('1-21', '23-8091', '8093-65535'))
 }
+Check 'UDP out: every port but Dante''s (no DHCP: the leg is static, svchost blocked), whatever the address (a group is no pass: SSDP, LLMNR) (#609)' {
+    $r = @(Get-DanteLegRules | Where-Object { $_.DisplayName -eq "$($script:Group): UDP out" })[0]
+    $r.Direction -eq 'Outbound' -and $r.Protocol -eq 'UDP' -and
+    (Same $r.RemotePort @('1-318', '321-4320', '4322-4439', '4487-5352', '5354-8699', '8709-8799',
+            '8832-14335', '14592-29799', '31880-65535')) -and
+    (Same $r.LocalPort (Get-PortComplement -Ports $script:DanteUdpPorts)) -and -not $r.Contains('RemoteAddress')
+}
+Check 'UDP out from a Dante port: only to an asker''s ephemeral port 32768-65535 or a Dante port (#610 review)' {
+    $r = @(Get-DanteLegRules | Where-Object { $_.DisplayName -eq "$($script:Group): UDP out, from Dante's ports" })[0]
+    $r.Direction -eq 'Outbound' -and $r.Protocol -eq 'UDP' -and
+    (Same $r.LocalPort $script:DanteUdpPorts) -and
+    (Same $r.RemotePort @('1-318', '321-4320', '4322-4439', '4487-5352', '5354-8699', '8709-8799',
+            '8832-14335', '14592-29799', '31880-32767')) -and -not $r.Contains('RemoteAddress')
+}
 Check 'the Dante UDP ports complement covers every other port' {
     Same (Get-PortComplement -Ports $script:DanteUdpPorts) @(
         '1-318', '321-4320', '4322-4439', '4487-5352', '5354-8699', '8709-8799', '8832-14335',
@@ -84,10 +98,10 @@ Check 'IPv4 numbers convert both ways at the ends' {
     ((ConvertFrom-IPv4Number 4294967295) -eq '255.255.255.255') -and
     ((ConvertFrom-IPv4Number (ConvertTo-IPv4Number '224.0.1.129')) -eq '224.0.1.129')
 }
-Check 'the group is ten Block rules: TCP in and out, UDP in twice, the mDNS hosts both ways' {
+Check 'the group is twelve Block rules: TCP in and out, UDP in twice, UDP out twice, the mDNS hosts both ways' {
     $rules = Get-DanteLegRules
     $names = @($rules | ForEach-Object { $_.DisplayName })
-    $rules.Count -eq 10 -and @($names | Select-Object -Unique).Count -eq 10 -and
+    $rules.Count -eq 12 -and @($names | Select-Object -Unique).Count -eq 12 -and
     @($rules | Where-Object { $_.Contains('Program') }).Count -eq 6 -and
     @($rules | Where-Object { $_.Protocol -eq 'UDP' -and $_.Direction -eq 'Inbound' -and $_.Contains('LocalAddress') }).Count -eq 2
 }
@@ -161,7 +175,7 @@ function Get-NetFirewallProfile {
     }
 }
 function New-NetFirewallRule {
-    param($DisplayName, $Direction, $Protocol, $LocalPort, $RemotePort, $LocalAddress, $Program,
+    param($DisplayName, $Direction, $Protocol, $LocalPort, $RemotePort, $LocalAddress, $RemoteAddress, $Program,
         $Group, $Action, $Enabled, $Profile, $InterfaceAlias)
     Assert-FirewallAllowed
     if ($script:FailAt -gt 0 -and $script:Made + 1 -eq $script:FailAt) { throw 'refused by the fake' }
@@ -171,7 +185,8 @@ function New-NetFirewallRule {
         Name = [guid]::NewGuid().ToString(); DisplayName = $DisplayName; Group = $Group
         Direction = $Direction; Action = $Action; Enabled = "$Enabled"; Protocol = $Protocol
         LocalPort = (& $or $LocalPort); RemotePort = (& $or $RemotePort)
-        LocalAddress = (& $or $LocalAddress); Program = (& $or $Program); InterfaceAlias = @($InterfaceAlias)
+        LocalAddress = (& $or $LocalAddress); RemoteAddress = (& $or $RemoteAddress)
+        Program = (& $or $Program); InterfaceAlias = @($InterfaceAlias)
     }
     [void]$script:Store.Add($rule)
     $rule
@@ -191,7 +206,7 @@ function Get-NetFirewallPortFilter {
 }
 function Get-NetFirewallAddressFilter {
     param([Parameter(ValueFromPipeline)]$InputObject)
-    process { Assert-FirewallAllowed; [pscustomobject]@{ LocalAddress = $InputObject.LocalAddress } }
+    process { Assert-FirewallAllowed; [pscustomobject]@{ LocalAddress = $InputObject.LocalAddress; RemoteAddress = $InputObject.RemoteAddress } }
 }
 function Get-NetFirewallApplicationFilter {
     param([Parameter(ValueFromPipeline)]$InputObject)
@@ -205,21 +220,21 @@ function Old-Rule {
     param([string]$Group, [string]$Name)
     [void]$script:Store.Add([pscustomobject]@{
             Name = [guid]::NewGuid().ToString(); DisplayName = $Name; Group = $Group; Direction = 'Inbound'; Action = 'Block'; Enabled = 'True'
-            Protocol = 'TCP'; LocalPort = 'Any'; RemotePort = 'Any'; LocalAddress = 'Any'; Program = 'Any'
+            Protocol = 'TCP'; LocalPort = 'Any'; RemotePort = 'Any'; LocalAddress = 'Any'; RemoteAddress = 'Any'; Program = 'Any'
             InterfaceAlias = @('Dante70')
         })
 }
 function Last { param([object[]]$Out) [int](@($Out) | Select-Object -Last 1) }
 
 Reset-Fake
-Check 'install creates the ten rules on the Dante adapter and reads them back' {
+Check 'install creates the twelve rules on the Dante adapter and reads them back' {
     $out = Install-DanteLeg -Interface 'Dante70'
-    (Last $out) -eq 0 -and $script:Store.Count -eq 10 -and
+    (Last $out) -eq 0 -and $script:Store.Count -eq 12 -and
     @($script:Store | Where-Object { (@($_.InterfaceAlias) -join ',') -ne 'Dante70' -or $_.Action -ne 'Block' }).Count -eq 0
 }
-Check 'a second install replaces the group: still ten rules, check passes' {
+Check 'a second install replaces the group: still twelve rules, check passes' {
     $out = Install-DanteLeg -Interface 'Dante70'
-    (Last $out) -eq 0 -and $script:Store.Count -eq 10 -and (Last (Test-DanteLeg -Interface 'Dante70')) -eq 0
+    (Last $out) -eq 0 -and $script:Store.Count -eq 12 -and (Last (Test-DanteLeg -Interface 'Dante70')) -eq 0
 }
 Check '-RemoveGroup removes the per-box group and leaves other groups' {
     Old-Rule -Group 'dstack155' -Name 'old tcp in'
@@ -300,7 +315,7 @@ Check 'a firewall profile that is off fails the install and the check, the rules
     $out = Install-DanteLeg -Interface 'Dante70'
     $check = Test-DanteLeg -Interface 'Dante70'
     $script:ProfilesOff = @()
-    (Last $out) -eq 1 -and (Last $check) -eq 1 -and @(Get-NetFirewallRule -Group $script:Group).Count -eq 10 -and
+    (Last $out) -eq 1 -and (Last $check) -eq 1 -and @(Get-NetFirewallRule -Group $script:Group).Count -eq 12 -and
     (@($out) -join "`n") -match "profile 'Public' is off"
 }
 Check 'no adapter, one not there, or a wildcard name is refused before anything changes' {
@@ -378,7 +393,7 @@ Check 'mdns-cap-remove removes the cap only, twice is fine, no firewall cmdlet c
     $out = Uninstall-MdnsCapOnly
     $again = Uninstall-MdnsCapOnly
     $script:NoFirewall = $false
-    (Last $out) -eq 0 -and (Last $again) -eq 0 -and $rules -eq 10 -and $script:Store.Count -eq 10 -and
+    (Last $out) -eq 0 -and (Last $again) -eq 0 -and $rules -eq 12 -and $script:Store.Count -eq 12 -and
     ((@($script:Qos | ForEach-Object { $_.Name }) -join ',') -eq 'someone else''s policy') -and
     (@($out) -join "`n") -match "removed the mDNS cap.*\(1 policies\)" -and
     (@($again) -join "`n") -match '\(0 policies\)'
@@ -428,7 +443,7 @@ try {
         $out = Install-DanteLeg -Interface $alias -Enabled 'False'
         $problems = @(Get-GroupProblems -Interface $alias -Enabled 'False') + @(Get-MdnsCapProblems)
         foreach ($line in @($out) + $problems) { Write-Host "     $line" }
-        $problems.Count -eq 0 -and @(Get-NetFirewallRule -Group $script:Group).Count -eq 10 -and
+        $problems.Count -eq 0 -and @(Get-NetFirewallRule -Group $script:Group).Count -eq 12 -and
         @(Get-NetQosPolicy -Name $script:MdnsCap).Count -eq 1 -and
         @(Get-NetFirewallRule -Group $script:Group | Where-Object { "$($_.Enabled)" -ne 'False' }).Count -eq 0
     }

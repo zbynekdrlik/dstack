@@ -126,6 +126,109 @@ for port in 22 8092; do
 done
 got="$(python3 "$dir/connect.py" 203.0.113.1 203.0.113.2 8898)"
 [ "$got" = "dropped" ] || fail "TCP out to 8898 on the leg: $got, not dropped"
+# UDP out is an allow list too (dstack #609): a datagram to a Dante port
+# leaves, one to any other port (NDI's 5960, 5354) is dropped in the output
+# hook (the send fails with EPERM); a reply from 8700 to an asker's
+# ephemeral port leaves (established), as an ARC/info answer to Dante
+# Controller does.
+cat >"$dir/udp.py" <<'PY'
+import socket, sys
+src, dst, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((src, 0))
+try:
+    s.sendto(b"x", (dst, port))
+    print("sent")
+except PermissionError:
+    print("dropped")
+PY
+cat >"$dir/answer.py" <<'PY'
+import socket, sys
+ready, addr = sys.argv[1], sys.argv[2]
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((addr, 8700))
+s.settimeout(10)
+open(ready, "w").close()
+data, peer = s.recvfrom(64)
+try:
+    s.sendto(b"answer", peer)
+    print("answered")
+except PermissionError:
+    print("dropped")
+PY
+cat >"$dir/ask.py" <<'PY'
+import socket, sys
+src, dst = sys.argv[1], sys.argv[2]
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((src, 0))
+s.settimeout(2)
+s.sendto(b"ask", (dst, 8700))
+try:
+    print(s.recvfrom(64)[0].decode())
+except TimeoutError:
+    print("no answer")
+PY
+for port in 4440 8700 319 29800 14336; do
+    got="$(python3 "$dir/udp.py" 203.0.113.1 203.0.113.2 "$port")"
+    [ "$got" = "sent" ] || fail "UDP out to Dante's port $port on the leg: $got, not sent"
+done
+for port in 5960 5354 9999 1900; do
+    got="$(python3 "$dir/udp.py" 203.0.113.1 203.0.113.2 "$port")"
+    [ "$got" = "dropped" ] || fail "UDP out to $port on the leg: $got, not dropped"
+done
+# From a Dante port only to an asker's ephemeral port (32768-65535, both
+# OSes' ranges): an answer leaves, any other datagram from a Dante port
+# (5960, 1900) is dropped (#610's second review).
+cat >"$dir/udpfrom.py" <<'PY'
+import socket, sys
+src, sport, dst, port = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind((src, sport))
+try:
+    s.sendto(b"x", (dst, port))
+    print("sent")
+except PermissionError:
+    print("dropped")
+PY
+for to in 50000 64000 33000; do
+    got="$(python3 "$dir/udpfrom.py" 203.0.113.1 8701 203.0.113.2 "$to")"
+    [ "$got" = "sent" ] || fail "UDP out from 8701 to the ephemeral $to on the leg: $got, not sent"
+done
+for to in 5960 1900 9999 32767; do
+    got="$(python3 "$dir/udpfrom.py" 203.0.113.1 8701 203.0.113.2 "$to")"
+    [ "$got" = "dropped" ] || fail "UDP out from 8701 to $to on the leg: $got, not dropped"
+done
+for to in 32768 65535; do
+    got="$(python3 "$dir/udpfrom.py" 203.0.113.1 8701 203.0.113.2 "$to")"
+    [ "$got" = "sent" ] || fail "UDP out from 8701 to $to (the asker range's edge): $got, not sent"
+done
+# A non-Dante source port is no answer: to an ephemeral port it is dropped.
+got="$(python3 "$dir/udpfrom.py" 203.0.113.1 9999 203.0.113.2 50000)"
+[ "$got" = "dropped" ] || fail "UDP out from 9999 to 50000 on the leg: $got, not dropped"
+# DHCP: the client's 68 to a server's 67 only; 67 from another port is
+# no DHCP and is dropped.
+got="$(python3 "$dir/udpfrom.py" 203.0.113.1 68 203.0.113.2 67)"
+[ "$got" = "sent" ] || fail "UDP out from DHCP's 68 to 67 on the leg: $got, not sent"
+got="$(python3 "$dir/udpfrom.py" 203.0.113.1 9998 203.0.113.2 67)"
+[ "$got" = "dropped" ] || fail "UDP out from 9998 to 67 on the leg: $got, not dropped"
+# A group address is no pass by itself: SSDP, LLMNR and WS-Discovery to
+# their groups are dropped; Dante's ports to its groups leave (#609 review).
+ip route add 224.0.0.0/4 dev tl0 2>/dev/null || true
+for to in 239.255.255.250:1900 224.0.0.252:5355 239.255.255.250:3702 224.0.0.1:631; do
+    got="$(python3 "$dir/udp.py" 203.0.113.1 "${to%:*}" "${to#*:}")"
+    [ "$got" = "dropped" ] || fail "UDP out to the group $to on the leg: $got, not dropped"
+done
+for to in 224.0.1.129:319 224.0.0.231:8702 224.0.0.233:8708 239.69.1.2:4321 224.0.0.251:5353; do
+    got="$(python3 "$dir/udp.py" 203.0.113.1 "${to%:*}" "${to#*:}")"
+    [ "$got" = "sent" ] || fail "UDP out to Dante's group $to on the leg: $got, not sent"
+done
+python3 "$dir/answer.py" "$dir/answer.ready" 203.0.113.1 >"$dir/answer.out" &
+answer=$!
+for _ in $(seq 100); do [ -e "$dir/answer.ready" ] && break; sleep 0.05; done
+got="$(nsenter -t "$peer" -n python3 "$dir/ask.py" 203.0.113.2 203.0.113.1)"
+wait "$answer" || true
+[ "$got" = "answer" ] || fail "an answer from 8700 to the asker's ephemeral port: $got ($(cat "$dir/answer.out"))"
 # The veth goes first: once the peer namespace's last process ends, the
 # kernel removes its end, and tl0 with it, in the background.
 trap - EXIT
@@ -136,7 +239,7 @@ wait "$listen_peer" 2>/dev/null || true
 wait "$peer" 2>/dev/null || true
 rm -r "$dir"
 
-echo "dante-leg.nft: TCP in to 22, 8092 and 8898 only, out to 22 and 8092 only"
+echo "dante-leg.nft: TCP in to 22, 8092 and 8898 only, out to 22 and 8092 only; UDP out to Dante's ports only, answers to an asker pass"
 
 # The notrack table, with a dummy interface as the leg (192.0.2.0/24 is
 # TEST-NET-1) and lo as the other NIC.
@@ -260,7 +363,11 @@ flood="$(send 192.0.2.1 5353 3000 answer)"
 [ "$flood" -le 1000 ] || fail "the flood passed $flood of 3000 mDNS datagrams: not capped"
 [ "$(capped)" = "$((3000 - flood))" ] || fail "the cap's counter $(capped) is not the $((3000 - flood)) dropped"
 [ "$(queries_capped)" = "0" ] || fail "the query cap counted answers"
-[ "$(send 192.0.2.1 5354 3000 query)" = "3000" ] || fail "UDP to the group on another port was capped"
+# UDP to the group on another port is not the caps' (their counters stay)
+# but no Dante port either: the leg's allow list drops it (#609).
+before_caps="$(capped)"
+[ "$(send 192.0.2.1 5354 3000 query)" = "0" ] || fail "UDP to the group on a non-Dante port left the leg"
+[ "$(capped)" = "$before_caps" ] || fail "the mDNS cap counted UDP to another port"
 # Another NIC (TEST-NET-2); the sender's IP_MULTICAST_IF picks it.
 ip link add dl1 type dummy
 ip addr add 198.51.100.1/24 dev dl1
