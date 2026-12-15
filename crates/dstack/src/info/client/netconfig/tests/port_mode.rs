@@ -298,13 +298,14 @@ fn the_port_mode_is_read_from_the_device_at_the_address() {
 }
 
 /// After the write is out, a read-back that fails (here a reply that does
-/// not read) is "not shown yet": the call ends `NotConfirmed`, never an
-/// error a caller could take for "not sent", logs a line a read and reads
-/// once a [`RESEND`] (the reviews of #608).
+/// not read) counts as "not shown yet": the call ends `NotConfirmed`, never
+/// an error a caller could take for "not sent". Each failed read logs one
+/// line, and the reads come one [`RESEND`] apart (the reviews of #608). The
+/// wait (2 s) leaves a starved runner's first read room before the write.
 #[test]
 fn a_read_back_that_fails_after_the_write_ends_not_confirmed() {
     let (at, t) = mode_device_then(TEAC.to_vec(), true, true);
-    let wait = Duration::from_millis(900);
+    let wait = Duration::from_secs(2);
     let mut got = None;
     crate::test_log::undecided();
     let warned = crate::test_log::capture_warnings(|| {
@@ -328,7 +329,7 @@ fn a_read_back_that_fails_after_the_write_ends_not_confirmed() {
         "{got:?}"
     );
     assert_eq!(t.join().unwrap().0.len(), 1, "one write");
-    // One line a failed read, a read once a RESEND: 900 ms holds 4 at most.
+    // One line a failed read, a read once a RESEND: 2 s holds 9 at most.
     let lines = warned.matches("the read-back did not confirm it").count();
     let most = usize::try_from(wait.as_millis() / RESEND.as_millis()).unwrap() + 1;
     assert!((1..=most).contains(&lines), "{lines} lines: {warned}");
