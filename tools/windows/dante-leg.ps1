@@ -107,8 +107,6 @@ $script:InboundTcpPorts = @('8898')
 # unasked: a device's unicast mDNS answer to a query sent to the group.
 $script:EphemeralPorts = @('49152-65535')
 $script:MdnsSourcePorts = @('5353')
-# DHCP's server port: the leg's own DHCP request out (dstack #609).
-$script:DhcpServerPorts = @('67')
 # An asker's ephemeral port (Linux 32768-60999, Windows 49152-65535): our
 # devices' answers from a Dante port go there (dstack #609).
 $script:AskerPorts = @('32768-65535')
@@ -214,27 +212,28 @@ function Get-DanteLegRules {
             LocalAddress = Get-AddressComplement -Ranges $script:DanteGroups
         })
     # UDP out is an allow list too (dstack #609, owner 15.12.2026: only
-    # Dante traffic on the Dante VLAN): every remote port but Dante's and
-    # DHCP's (67), whatever the address (a group is no pass by itself:
+    # Dante traffic on the Dante VLAN): every remote port but Dante's,
+    # whatever the address (no DHCP: a Windows leg is static, and the
+    # DHCP client's svchost is blocked on it anyway) (a group is no pass by itself:
     # SSDP, LLMNR, WS-Discovery to their groups are blocked; every Dante
     # group flow uses a Dante port). A reply to a datagram that came in (an
     # ARC or info answer to Dante Controller's ephemeral port, a unicast
     # mDNS answer) belongs to the inbound flow and passes (stateful).
     # Two rules, as Linux's `dport @dante_udp` or `sport @dante_udp dport
     # 32768-65535`: from a non-Dante local port, every remote port but
-    # Dante's and 67; from a Dante port, also an asker's ephemeral port
+    # Dante's; from a Dante port, also an asker's ephemeral port
     # (32768-65535, both OSes' ranges: our devices' answers) passes.
     [void]$rules.Add([ordered]@{
             DisplayName = "$($script:Group): UDP out"
             Direction   = 'Outbound'; Protocol = 'UDP'
             LocalPort   = Get-PortComplement -Ports $script:DanteUdpPorts
-            RemotePort  = Get-PortComplement -Ports (@($script:DanteUdpPorts) + @($script:DhcpServerPorts))
+            RemotePort  = Get-PortComplement -Ports $script:DanteUdpPorts
         })
     [void]$rules.Add([ordered]@{
             DisplayName = "$($script:Group): UDP out, from Dante's ports"
             Direction   = 'Outbound'; Protocol = 'UDP'
             LocalPort   = $script:DanteUdpPorts
-            RemotePort  = Get-PortComplement -Ports (@($script:DanteUdpPorts) + @($script:DhcpServerPorts) + @($script:AskerPorts))
+            RemotePort  = Get-PortComplement -Ports (@($script:DanteUdpPorts) + @($script:AskerPorts))
         })
     foreach ($program in $script:MdnsPrograms) {
         $leaf = Split-Path -Leaf $program

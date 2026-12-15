@@ -109,7 +109,7 @@ table inet dstack_dante_leg {
 		# DHCP's request. Any other UDP out on the leg is dropped, counted.
 		udp dport @dante_udp accept
 		udp sport @dante_udp udp dport 32768-65535 accept
-		udp dport 67 accept
+		udp sport 68 udp dport 67 accept
 		# An admin host reaching another PC on its Dante address.
 		tcp dport @remote_tcp accept
 		counter drop
