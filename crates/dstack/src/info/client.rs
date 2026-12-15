@@ -579,6 +579,9 @@ pub struct Capabilities {
 
 /// The static IPv4 configuration bit of [`Capabilities::primary`].
 const STATIC_IPV4: u32 = 0x0000_4000;
+/// The switch redundancy bit of [`Capabilities::primary`] (netaudio-core's
+/// `DANTE_MODEL_SWITCH_REDUNDANCY_CAPABILITY_MASK`).
+const SWITCH_REDUNDANCY: u32 = 0x0000_2000;
 
 impl Capabilities {
     /// Whether the device takes a static address (Dante Controller's
@@ -586,6 +589,15 @@ impl Capabilities {
     /// not, a Yamaha AIC128-D does).
     pub fn static_ipv4(self) -> bool {
         self.primary & STATIC_IPV4 != 0
+    }
+
+    /// Whether the device offers the port mode, redundant or switched
+    /// (Dante Controller's "Dante Redundancy" choice, dstack #607): set on
+    /// a TEAC ML-32D; clear on a Sennheiser EW-DX EM 2, a Yamaha AIC128-D,
+    /// an ESI planet 22 and a TiGHT AV AU-X2O-DA, each of which Dante
+    /// Controller says "cannot be configured" (15.12.2026).
+    pub fn switch_redundancy(self) -> bool {
+        self.primary & SWITCH_REDUNDANCY != 0
     }
 }
 
