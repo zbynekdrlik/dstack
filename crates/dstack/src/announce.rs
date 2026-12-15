@@ -255,14 +255,18 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Where records go: the mDNS daemon, or a test's log of the calls.
+/// Where records go: the mDNS daemon, the PC's mDNS hub through a link
+/// ([`link::Records`], dstack #612), or a test's log of the calls. A record
+/// comes as ours (`rec`) and as mdns-sd's (`info`, built from it and
+/// checked once by the [`Announcer`]): the daemon takes the latter, the
+/// link sends the former.
 pub trait Registry {
-    fn register(&self, info: ServiceInfo) -> Result<(), mdns_sd::Error>;
+    fn register(&self, rec: &ServiceRecord, info: ServiceInfo) -> Result<(), mdns_sd::Error>;
     fn unregister(&self, fullname: &str) -> Result<(), mdns_sd::Error>;
 }
 
 impl Registry for ServiceDaemon {
-    fn register(&self, info: ServiceInfo) -> Result<(), mdns_sd::Error> {
+    fn register(&self, _rec: &ServiceRecord, info: ServiceInfo) -> Result<(), mdns_sd::Error> {
         ServiceDaemon::register(self, info)
     }
 
@@ -411,7 +415,8 @@ impl<R: Registry> Announcer<R> {
                 continue;
             }
             let registry = &self.registry;
-            let (result, waits) = retried(self.again_tries, || registry.register(info.clone()));
+            let (result, waits) =
+                retried(self.again_tries, || registry.register(rec, info.clone()));
             self.waited += waits;
             result.map_err(|source| AnnounceError::Record {
                 index,
@@ -428,6 +433,7 @@ impl<R: Registry> Announcer<R> {
     }
 }
 
+pub mod link;
 pub mod mdns;
 /// Test builds only: our records as an mDNS answer, and a loopback
 /// responder serving them (dstack #444: no production responder).

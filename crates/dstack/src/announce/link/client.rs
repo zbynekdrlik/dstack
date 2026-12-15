@@ -1,0 +1,498 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) 2026 dstack contributors.
+
+//! A device process's link to the PC's mDNS hub (dstack #612): one per
+//! process and address ([`Link::shared`], as [`super::super::mdns::Mdns::shared`]),
+//! shared by the devices there, each withdrawing only its own records
+//! through its own [`super::super::Announcer`] over [`super::Records`].
+//!
+//! - [`Link::shared`] connects and is welcomed on the caller's thread
+//!   (at most [`super::CONNECT_WAIT`] + [`super::WELCOME_WAIT`]): no hub, a
+//!   refused Hello, or another protocol is its error, and the device then
+//!   runs its own daemon (`host`).
+//! - The link keeps the records its devices registered: a record goes to
+//!   the hub at once while connected, and the whole set again after a
+//!   reconnect.
+//! - Its thread (`dstack-mdns-link`) reads the hub's frames (the heard
+//!   datagrams fed to the link's own [`Taps`], so the address's mDNS meter
+//!   and `traffic::neighbours` read them as from a daemon; a Sync's
+//!   answer; a refusal, counted and warned), pings every
+//!   [`super::PING_EVERY`] (the hub's lease), and, once the hub is gone,
+//!   connects again every [`super::RECONNECT_EVERY`] (a WARN at the loss,
+//!   an INFO when back). It never opens a daemon of its own.
+//! - Its drop stops the thread and closes the link (the hub withdraws
+//!   whatever is still registered).
+
+use std::collections::BTreeMap;
+use std::io;
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use tracing::{info, warn};
+
+use super::super::mdns::{Heard, Listener, Taps, warn_at};
+use super::super::{Announcer, Registry, ServiceRecord};
+use super::wire::{Frames, PROTO, ToDevice, ToHub, read_into, write_frame};
+use super::{CONNECT_WAIT, PING_EVERY, READ_WAIT, RECONNECT_EVERY, WELCOME_WAIT, WRITE_WAIT};
+use crate::discover::senders::{MINUTE_NS, Meter, browsers::Browsers};
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What the device side keeps of a link.
+#[derive(Default)]
+struct Inner {
+    /// The records registered through the link, by lower-case full name.
+    records: BTreeMap<String, ServiceRecord>,
+    /// The stream's writing side while connected.
+    writer: Option<TcpStream>,
+    /// The last Sync id sent.
+    sent_sync: u32,
+}
+
+impl Inner {
+    /// `msg` to the hub when connected; a failed write drops the writer
+    /// (the read side sees the same end and reconnects).
+    fn send(&mut self, msg: &ToHub) -> bool {
+        let Some(w) = self.writer.as_mut() else {
+            return false;
+        };
+        let sent = msg
+            .encode()
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
+            .and_then(|f| write_frame(w, &f));
+        if sent.is_err() {
+            self.writer = None;
+        }
+        sent.is_ok()
+    }
+}
+
+/// The state the link's thread and its devices share.
+struct Shared {
+    inner: Mutex<Inner>,
+    /// The last Sync id the hub answered, and its waiters.
+    synced: Mutex<u32>,
+    synced_cv: Condvar,
+    /// Connected to the hub now (the status's `mdns_via`).
+    up: Arc<AtomicBool>,
+    taps: Arc<Taps>,
+    refusals: AtomicU64,
+    reconnects: AtomicU64,
+}
+
+impl Shared {
+    /// One frame from the hub.
+    fn on_frame(&self, msg: ToDevice) {
+        match msg {
+            ToDevice::Heard(d) => self.taps.feed(&d.bytes, SocketAddr::V4(d.from)),
+            ToDevice::Synced { id } => {
+                let mut synced = lock(&self.synced);
+                *synced = (*synced).max(id);
+                self.synced_cv.notify_all();
+            }
+            ToDevice::Refused { why } => {
+                let n = self.refusals.fetch_add(1, Ordering::Relaxed) + 1;
+                if warn_at(n) {
+                    warn!(
+                        refusals = n,
+                        why, "the mDNS hub refused a frame of this process"
+                    );
+                }
+            }
+            ToDevice::Welcome { .. } => {}
+        }
+    }
+
+    /// The link is back on `writer`: the heard datagrams asked again and
+    /// every record registered again.
+    fn restore(&self, writer: TcpStream) -> usize {
+        let mut inner = lock(&self.inner);
+        inner.writer = Some(writer);
+        inner.send(&ToHub::Listen);
+        let recs: Vec<ServiceRecord> = inner.records.values().cloned().collect();
+        for rec in &recs {
+            inner.send(&ToHub::Register(rec.clone()));
+        }
+        self.up.store(true, Ordering::Relaxed);
+        recs.len()
+    }
+
+    fn lost(&self) {
+        self.up.store(false, Ordering::Relaxed);
+        lock(&self.inner).writer = None;
+    }
+}
+
+/// The Hello of a device on `ip` in `app`.
+fn hello(ip: Ipv4Addr, app: &str) -> ToHub {
+    ToHub::Hello {
+        proto: PROTO,
+        version: env!("CARGO_PKG_VERSION").into(),
+        app: app.into(),
+        ip,
+    }
+}
+
+/// The hub's answer to a Hello: welcomed with our protocol, or why not.
+pub fn welcomed(answer: &ToDevice) -> Result<(), String> {
+    match answer {
+        ToDevice::Welcome { proto, .. } if *proto == PROTO => Ok(()),
+        ToDevice::Welcome { proto, version } => Err(format!(
+            "the mDNS hub (dmdns {version}) speaks protocol {proto}, this dstack {PROTO}"
+        )),
+        ToDevice::Refused { why } => Err(format!("the mDNS hub refused the link: {why}")),
+        other => Err(format!("the mDNS hub answered the Hello with {other:?}")),
+    }
+}
+
+/// Connects to the hub at `to` and sends `hello`; the stream once
+/// welcomed (its read wait [`READ_WAIT`]), with any frame after the
+/// Welcome kept in the returned [`Frames`].
+fn handshake(to: SocketAddr, hello: &ToHub) -> Result<(TcpStream, Frames), String> {
+    let mut stream = TcpStream::connect_timeout(&to, CONNECT_WAIT)
+        .map_err(|e| format!("no mDNS hub at {to}: {e}"))?;
+    let setup = |s: &TcpStream| -> io::Result<()> {
+        s.set_nodelay(true)?;
+        s.set_write_timeout(Some(WRITE_WAIT))?;
+        s.set_read_timeout(Some(READ_WAIT))
+    };
+    setup(&stream).map_err(|e| format!("the mDNS hub link's socket: {e}"))?;
+    let frame = hello.encode().map_err(|e| e.to_string())?;
+    write_frame(&mut stream, &frame).map_err(|e| format!("the Hello not sent: {e}"))?;
+    let deadline = Instant::now() + WELCOME_WAIT;
+    let mut frames = Frames::default();
+    loop {
+        if let Some(f) = frames.take().map_err(|e| e.to_string())? {
+            let answer = ToDevice::decode(&f).map_err(|e| e.to_string())?;
+            welcomed(&answer)?;
+            return Ok((stream, frames));
+        }
+        if deadline.saturating_duration_since(Instant::now()).is_zero() {
+            return Err(format!(
+                "the mDNS hub did not answer the Hello within {} ms",
+                WELCOME_WAIT.as_millis()
+            ));
+        }
+        match read_into(&mut stream, &mut frames) {
+            Ok(0) => return Err("the mDNS hub closed the link at the Hello".into()),
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
+            Err(e) => return Err(format!("the mDNS hub link: {e}")),
+        }
+    }
+}
+
+/// A link running in this process.
+struct Entry {
+    ip: Ipv4Addr,
+    to: SocketAddr,
+    link: Weak<Link>,
+    taps: Weak<Taps>,
+}
+
+/// The links running in this process.
+static LINKS: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+
+/// The live entry of `ip` (and `to`, when given) in `all` (dead ones
+/// dropped).
+fn live(all: &mut Vec<Entry>, ip: Ipv4Addr, to: Option<SocketAddr>) -> Option<&Entry> {
+    all.retain(|e| e.link.strong_count() > 0);
+    all.iter()
+        .find(|e| e.ip == ip && to.is_none_or(|to| e.to == to))
+}
+
+/// A device process's link to the hub (see the module).
+pub struct Link {
+    ip: Ipv4Addr,
+    shared: Arc<Shared>,
+    meter: Option<Arc<Meter>>,
+    /// Never sent on: its drop stops the thread.
+    stop: Option<Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Link {
+    /// The link of address `ip` to the hub at `to`: the one already running
+    /// in this process, or a new one, connected and welcomed now (`app`
+    /// names the process in the hub's log). Its error says why there is no
+    /// hub to use.
+    pub fn shared(ip: Ipv4Addr, to: SocketAddr, app: &str) -> Result<Arc<Link>, String> {
+        if let Some(l) = live(&mut lock(&LINKS), ip, Some(to)).and_then(|e| e.link.upgrade()) {
+            return Ok(l);
+        }
+        let hello = hello(ip, app);
+        let (stream, frames) = handshake(to, &hello)?;
+        let link = Arc::new(Link::start(ip, to, hello, stream, frames)?);
+        let mut all = lock(&LINKS);
+        if let Some(first) = live(&mut all, ip, Some(to)).and_then(|e| e.link.upgrade()) {
+            return Ok(first);
+        }
+        all.push(Entry {
+            ip,
+            to,
+            link: Arc::downgrade(&link),
+            taps: Arc::downgrade(&link.shared.taps),
+        });
+        Ok(link)
+    }
+
+    /// The link on its welcomed `stream`: the heard datagrams asked, its
+    /// meter, its thread.
+    fn start(
+        ip: Ipv4Addr,
+        to: SocketAddr,
+        hello: ToHub,
+        stream: TcpStream,
+        frames: Frames,
+    ) -> Result<Link, String> {
+        let writer = stream
+            .try_clone()
+            .map_err(|e| format!("the mDNS hub link's socket: {e}"))?;
+        let taps = Arc::new(Taps::default());
+        let shared = Arc::new(Shared {
+            inner: Mutex::default(),
+            synced: Mutex::new(0),
+            synced_cv: Condvar::new(),
+            up: Arc::new(AtomicBool::new(false)),
+            taps: Arc::clone(&taps),
+            refusals: AtomicU64::new(0),
+            reconnects: AtomicU64::new(0),
+        });
+        shared.restore(writer);
+        let meter = match Meter::start(taps.listen(Heard::All), MINUTE_NS, Browsers::default()) {
+            Ok(m) => Some(Arc::new(m)),
+            Err(e) => {
+                warn!(%e, "the mDNS meter is not started: no mDNS senders in the status");
+                None
+            }
+        };
+        let (stop, stopped) = channel::<()>();
+        let theirs = Arc::clone(&shared);
+        let thread = std::thread::Builder::new()
+            .name("dstack-mdns-link".into())
+            .spawn(move || run(&theirs, Some((stream, frames)), &stopped, to, &hello))
+            .map_err(|e| format!("the mDNS hub link's thread: {e}"))?;
+        info!(
+            meter = meter.is_some(),
+            "mDNS: the device's records and group reads go through the PC's mDNS hub (dmdns)"
+        );
+        Ok(Link {
+            ip,
+            shared,
+            meter,
+            stop: Some(stop),
+            thread: Some(thread),
+        })
+    }
+
+    /// The address it serves.
+    pub fn ip(&self) -> Ipv4Addr {
+        self.ip
+    }
+
+    /// Connected to the hub now.
+    pub fn up(&self) -> bool {
+        self.shared.up.load(Ordering::Relaxed)
+    }
+
+    /// The flag [`Link::up`] reads (the status reads it, holding no link).
+    pub fn up_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.shared.up)
+    }
+
+    /// The hub's refusals of this link's frames so far.
+    pub fn refusals(&self) -> u64 {
+        self.shared.refusals.load(Ordering::Relaxed)
+    }
+
+    /// How often the link connected again after a loss.
+    pub fn reconnects(&self) -> u64 {
+        self.shared.reconnects.load(Ordering::Relaxed)
+    }
+
+    /// The address's mDNS meter (fed by the hub's heard datagrams), when it
+    /// started.
+    pub fn meter(&self) -> Option<Arc<Meter>> {
+        self.meter.clone()
+    }
+
+    /// A new listener on the datagrams the hub hands on.
+    pub fn listen(&self, heard: Heard) -> Listener {
+        self.shared.taps.listen(heard)
+    }
+
+    /// A new listener on this process's running link on `ip`, if one runs
+    /// there; none is opened, none kept.
+    pub fn listen_on(ip: Ipv4Addr, heard: Heard) -> Option<Listener> {
+        let taps = live(&mut lock(&LINKS), ip, None)?.taps.upgrade()?;
+        Some(taps.listen(heard))
+    }
+
+    /// `rec` (full name `fullname`) registered: kept for a reconnect and
+    /// sent now when connected. Never an error: a record not sent now is
+    /// sent at the reconnect.
+    pub fn register(&self, rec: &ServiceRecord, fullname: &str) {
+        let mut inner = lock(&self.shared.inner);
+        inner.records.insert(fullname.to_lowercase(), rec.clone());
+        inner.send(&ToHub::Register(rec.clone()));
+    }
+
+    /// The record `fullname` withdrawn: forgotten and, when connected, its
+    /// withdrawal sent (the hub sends the goodbye).
+    pub fn unregister(&self, fullname: &str) {
+        let mut inner = lock(&self.shared.inner);
+        inner.records.remove(&fullname.to_lowercase());
+        inner.send(&ToHub::Unregister {
+            fullname: fullname.into(),
+        });
+    }
+
+    /// The records the link holds now.
+    pub fn records(&self) -> usize {
+        lock(&self.shared.inner).records.len()
+    }
+
+    /// Waits until the hub ran every frame sent before this call (a
+    /// withdrawal's goodbyes sent), at most `wait`.
+    pub fn settle(&self, wait: Duration) -> Result<(), String> {
+        let id = {
+            let mut inner = lock(&self.shared.inner);
+            let id = inner.sent_sync.wrapping_add(1);
+            inner.sent_sync = id;
+            if !inner.send(&ToHub::Sync { id }) {
+                return Err("the mDNS hub is not linked".into());
+            }
+            id
+        };
+        let synced = lock(&self.shared.synced);
+        let (synced, _timeout) = self
+            .shared
+            .synced_cv
+            .wait_timeout_while(synced, wait, |s| *s < id)
+            .unwrap_or_else(PoisonError::into_inner);
+        if *synced < id {
+            return Err(format!(
+                "the mDNS hub did not confirm within {} ms",
+                wait.as_millis()
+            ));
+        }
+        Ok(())
+    }
+
+    /// A device's goodbye: the records `announcer` registered withdrawn
+    /// (every other device's on the link kept), waited for until the hub
+    /// sent them, at most `wait`.
+    pub fn withdraw<R: Registry>(
+        &self,
+        announcer: &mut Announcer<R>,
+        wait: Duration,
+    ) -> Result<(), String> {
+        announcer
+            .announce(&[])
+            .map_err(|e| format!("the mDNS withdrawal: {e}"))?;
+        self.settle(wait)
+            .map_err(|e| format!("the mDNS goodbyes were not confirmed: {e}"))
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(t) = self.thread.take() {
+            let _ended = t.join();
+        }
+        if let Some(w) = lock(&self.shared.inner).writer.take() {
+            let _closed = w.shutdown(Shutdown::Both);
+        }
+        self.shared.up.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Whether the link's thread is asked to stop (its sender dropped).
+fn stopping(stopped: &Receiver<()>) -> bool {
+    stopped.try_recv() != Err(TryRecvError::Empty)
+}
+
+/// The link's thread: reads and pings while connected, connects again every
+/// [`RECONNECT_EVERY`] while not, until `stopped`.
+fn run(
+    shared: &Shared,
+    mut conn: Option<(TcpStream, Frames)>,
+    stopped: &Receiver<()>,
+    to: SocketAddr,
+    hello: &ToHub,
+) {
+    let mut pinged = Instant::now();
+    loop {
+        if stopping(stopped) {
+            return;
+        }
+        let Some((stream, frames)) = conn.as_mut() else {
+            match stopped.recv_timeout(RECONNECT_EVERY) {
+                Err(RecvTimeoutError::Timeout) => {}
+                _ => return,
+            }
+            if let Ok((stream, frames)) = handshake(to, hello) {
+                let Ok(writer) = stream.try_clone() else {
+                    continue;
+                };
+                let n = shared.restore(writer);
+                shared.reconnects.fetch_add(1, Ordering::Relaxed);
+                info!(
+                    records = n,
+                    "the mDNS hub's link is back: the records registered again"
+                );
+                conn = Some((stream, frames));
+                pinged = Instant::now();
+            }
+            continue;
+        };
+        if pinged.elapsed() >= PING_EVERY {
+            lock(&shared.inner).send(&ToHub::Ping);
+            pinged = Instant::now();
+        }
+        let why = loop {
+            match frames.take() {
+                Ok(Some(f)) => match ToDevice::decode(&f) {
+                    Ok(msg) => shared.on_frame(msg),
+                    Err(e) => break Some(format!("a frame not read: {e}")),
+                },
+                Ok(None) => break None,
+                Err(e) => break Some(format!("a frame not read: {e}")),
+            }
+        };
+        let why = why.or_else(|| match read_into(stream, frames) {
+            Ok(0) => Some("the hub closed it".to_string()),
+            Ok(_) => None,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                None
+            }
+            Err(e) => Some(e.to_string()),
+        });
+        if let Some(why) = why {
+            shared.lost();
+            let _closed = stream.shutdown(Shutdown::Both);
+            conn = None;
+            warn!(
+                why,
+                "the mDNS hub's link ended: this process's Dante records are off the network \
+                 until it is back (connecting again every second)"
+            );
+        }
+    }
+}

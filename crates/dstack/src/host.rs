@@ -51,7 +51,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use mdns_sd::ServiceDaemon;
 use tokio::net::UdpSocket;
 #[cfg(unix)]
 use tokio::net::UnixListener;
@@ -60,6 +59,7 @@ use tokio::sync::Notify;
 use tracing::{info, warn};
 
 use crate::announce::Announcer;
+use crate::announce::link::{self, Records};
 pub use crate::announce::mdns::GOODBYE_WAIT;
 use crate::announce::mdns::Mdns;
 use crate::clock::linked::Linked;
@@ -306,6 +306,8 @@ pub struct Prepared {
     media: Arc<Media>,
     #[cfg(unix)]
     listener: Option<UnixListener>,
+    /// The mDNS hub a test names ([`Prepared::link_to`], dstack #612).
+    hub: Option<SocketAddr>,
 }
 
 /// [`prepare_with`] on the default clock ([`ClockSource::Linked`]): the
@@ -568,6 +570,7 @@ pub(crate) fn prepare_on(
         media: Arc::new(media),
         #[cfg(unix)]
         listener,
+        hub: None,
     })
 }
 
@@ -623,9 +626,19 @@ impl Prepared {
         &self.device.cfg
     }
 
-    /// Starts serving: the signals as `signals` says, the mDNS daemon on
-    /// the address's interface only, and the `dstack-device` thread (see
-    /// the module). Glue: the mDNS daemon, the signals and the thread.
+    /// The device's records go to the mDNS hub at `to` (dstack #612)
+    /// instead of the PC's ([`link::HUB`]); in a test run, where no hub is
+    /// tried by default, a test names its own this way.
+    pub fn link_to(mut self, to: SocketAddr) -> Self {
+        self.hub = Some(to);
+        self
+    }
+
+    /// Starts serving: the signals as `signals` says, the device's mDNS
+    /// (the PC's hub when one welcomes it, else the process's daemon on the
+    /// address's interface only, dstack #612), and the `dstack-device`
+    /// thread (see the module). Glue: the mDNS side, the signals and the
+    /// thread.
     pub fn start(self, signals: Signals) -> Result<Host, HostError> {
         let Prepared {
             device,
@@ -638,21 +651,15 @@ impl Prepared {
             media,
             #[cfg(unix)]
             listener,
+            hub,
         } = self;
         let mut device = device;
         let (watch, local) = {
             let _in_rt = rt.enter();
             (Watch::new(signals)?, open_local(&mut device))
         };
-        // dstack #442: the process's one mDNS socket on the address (the
-        // daemon, its interface only), shared by every device there, with
-        // the address's meter (dstack #289; the device runs on without it).
-        // On Windows it is bound to the address and answers from it itself,
-        // with no responder beside it (dstack #444, #451).
-        let mdns = Mdns::shared(net.ip).map_err(run_failed)?;
-        if let Some(meter) = mdns.meter() {
-            media.set_mdns_meter(meter);
-        }
+        let to = link::hub_for(hub, test_run::TestRun::from_env().loopback);
+        let mdns = mdns_side(net.ip, to, &media)?;
         let control = Arc::new(Control::default());
         let served = Served {
             device,
@@ -667,7 +674,7 @@ impl Prepared {
             listener,
         };
         let theirs = Arc::clone(&control);
-        let announcer = Announcer::new(mdns.daemon().clone());
+        let announcer = Announcer::new(mdns.records());
         let thread = std::thread::Builder::new()
             .name("dstack-device".to_string())
             .spawn(move || device_thread(rt, served, announcer, mdns, &theirs, watch));
@@ -677,6 +684,65 @@ impl Prepared {
             Err(e) => Err(run_failed(format!("the device thread: {e}"))),
         }
     }
+}
+
+/// Where a device's mDNS runs (dstack #612): the process's daemon on the
+/// address, or the PC's hub through the process's link.
+enum MdnsSide {
+    Process(Arc<Mdns>),
+    Hub(Arc<link::Link>),
+}
+
+impl MdnsSide {
+    /// Where a device's announcer sends its records.
+    fn records(&self) -> Records {
+        match self {
+            MdnsSide::Process(m) => Records::Daemon(m.daemon().clone()),
+            MdnsSide::Hub(l) => Records::Hub(Arc::clone(l)),
+        }
+    }
+}
+
+/// The app's name for the hub's log: its binary's file name without the
+/// extension (`obs64`, `dstack-dev`), `dstack` when not known.
+fn app_name() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "dstack".into())
+}
+
+/// The device's mDNS on `ip` (dstack #612): the hub at `to` when it
+/// welcomes the process's link, else the process's own daemon (dstack
+/// #442: one socket on the address, its interface only, shared by every
+/// device there; on Windows bound to the address, dstack #444, #451),
+/// logged and shown (`mdns_via`) either way, with the address's meter
+/// (dstack #289; the device runs on without it). Glue: the decisions are
+/// [`link::hub_for`]'s and [`link::Link::shared`]'s.
+fn mdns_side(ip: Ipv4Addr, to: Option<SocketAddr>, media: &Media) -> Result<MdnsSide, HostError> {
+    let linked = match to {
+        Some(to) => link::Link::shared(ip, to, &app_name()),
+        None => Err("no mDNS hub named".to_string()),
+    };
+    let side = match linked {
+        Ok(l) => {
+            media.mdns_via.set_hub(l.up_flag());
+            MdnsSide::Hub(l)
+        }
+        Err(why) => {
+            link::log_process(to, &why);
+            media.mdns_via.set_process();
+            MdnsSide::Process(Mdns::shared(ip).map_err(run_failed)?)
+        }
+    };
+    let meter = match &side {
+        MdnsSide::Process(m) => m.meter(),
+        MdnsSide::Hub(l) => l.meter(),
+    };
+    if let Some(meter) = meter {
+        media.set_mdns_meter(meter);
+    }
+    Ok(side)
 }
 
 /// What serving takes from [`Prepared`].
@@ -720,8 +786,8 @@ fn open_local(device: &mut Device) -> Option<tokio::net::TcpListener> {
 fn device_thread(
     rt: Runtime,
     served: Served,
-    mut announcer: Announcer<ServiceDaemon>,
-    mdns: Arc<Mdns>,
+    mut announcer: Announcer<Records>,
+    mdns: MdnsSide,
     control: &Control,
     watch: Watch,
 ) -> Result<(), HostError> {
@@ -746,7 +812,7 @@ async fn select_source(linked: Arc<Linked>, stats: Arc<crate::clock::ClockStats>
 /// The media clock's poller, then [`daemon::serve`] until `watch`'s stop.
 async fn serve_device(
     s: Served,
-    announcer: &mut Announcer<ServiceDaemon>,
+    announcer: &mut Announcer<Records>,
     control: &Control,
     watch: Watch,
 ) -> Result<(), ServeError> {
@@ -797,8 +863,12 @@ async fn serve_device(
 /// Withdraws the device's own records (goodbyes; another device on the
 /// shared daemon keeps its own, dstack #442) and waits at most
 /// [`GOODBYE_WAIT`] until the daemon has sent them.
-fn goodbye(announcer: &mut Announcer<ServiceDaemon>, mdns: &Mdns) -> Result<(), HostError> {
-    mdns.withdraw(announcer, GOODBYE_WAIT).map_err(run_failed)?;
+fn goodbye(announcer: &mut Announcer<Records>, mdns: &MdnsSide) -> Result<(), HostError> {
+    match mdns {
+        MdnsSide::Process(m) => m.withdraw(announcer, GOODBYE_WAIT),
+        MdnsSide::Hub(l) => l.withdraw(announcer, GOODBYE_WAIT),
+    }
+    .map_err(run_failed)?;
     info!("mDNS records withdrawn (goodbyes sent)");
     Ok(())
 }

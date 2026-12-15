@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) 2026 dstack contributors.
+
+//! One mDNS process per PC (dstack #612; owner 15.12.2026, #609: only the
+//! Dante mDNS moves to one shared dstack process per PC, audio, ARC, CMC,
+//! flows and info stay in each app's process).
+//!
+//! Why: Windows Firewall tells traffic apart by program, port and address,
+//! never by socket. An app that embeds both NDI and a dstack device
+//! (OBS, SongPlayer) sends NDI's mDNS and the device's from one exe on
+//! 5353 and the Dante-leg address, so no rule of the Dante-leg group can
+//! let the device's out and keep NDI's off the leg. With the records in a
+//! process of their own (`dmdns`, as Audinate's `DanteDiscovery`), the
+//! group can allow 5353 on the leg to that program alone.
+//!
+//! The topology is a hub and its spokes:
+//!
+//! - the hub ([`hub::Hub`], the `dmdns` binary): the only dstack 5353
+//!   socket on the PC per Dante address (today's in-process daemon,
+//!   [`super::mdns::Mdns`], moved whole: its bound socket on Windows and
+//!   reopen watch, the legacy and QU answers), serving device links on
+//!   loopback TCP [`PORT`];
+//! - each device process's link ([`client::Link`], one per process and
+//!   address): its devices' records registered and withdrawn through it
+//!   ([`Records`]), the datagrams the hub hears handed back (the mDNS
+//!   meter and `traffic::neighbours` read them as before), a lease ping
+//!   every [`PING_EVERY`] (the hub withdraws a link silent for [`LEASE`]
+//!   or closed: a crashed app's records get their goodbyes at once);
+//! - the frames ([`wire`]): a versioned protocol ([`wire::PROTO`]) that
+//!   carries our four `_netaudio-*` record types only.
+//!
+//! The device chooses at its start (`host`): the hub when one welcomes it
+//! within [`CONNECT_WAIT`] + [`WELCOME_WAIT`], else its own daemon as
+//! before, never silently: the status's `mdns_via` ([`Via`]) says which,
+//! and a WARN says so at the start and once a minute ([`ViaWatch`]) while
+//! it is not the hub. A linked device whose hub goes away connects again
+//! every [`RECONNECT_EVERY`] and registers its records again; it never
+//! opens a daemon of its own mid-run.
+//!
+//! Not yet through the hub (dstack #612's next steps): the devices'
+//! lookups (`subscribe::instance`'s direct queries and discovery's sweeps,
+//! sent from an ephemeral port of the app's own), so the Dante-leg group
+//! keeps 5353 open until they are.
+
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use mdns_sd::{ServiceDaemon, ServiceInfo};
+use tracing::{info, warn};
+
+use super::{Registry, ServiceRecord};
+
+pub mod cli;
+pub mod client;
+pub mod hub;
+pub mod wire;
+
+pub use client::Link;
+
+/// The hub's loopback TCP port: just below `info::share`'s loopback ports
+/// (18700 and up, one an address).
+pub const PORT: u16 = 18699;
+/// The hub's address on the PC.
+pub const HUB: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, PORT);
+/// A link with no frame for this long is withdrawn (the `info::share`
+/// lease's 3 s).
+pub const LEASE: Duration = Duration::from_secs(3);
+/// A link pings this often.
+pub const PING_EVERY: Duration = Duration::from_secs(1);
+/// A link whose hub went away connects again this often.
+pub const RECONNECT_EVERY: Duration = Duration::from_secs(1);
+/// How long a device's start waits for the hub's connection.
+pub const CONNECT_WAIT: Duration = Duration::from_millis(200);
+/// How long a device's start waits for the hub's Welcome.
+pub const WELCOME_WAIT: Duration = Duration::from_secs(1);
+/// A device link's read wait (its thread looks at its ping and stop this
+/// often).
+pub const READ_WAIT: Duration = Duration::from_millis(250);
+/// A frame's write is given this long; past it the link ends (a frame may
+/// be cut, so the stream cannot go on).
+pub const WRITE_WAIT: Duration = Duration::from_secs(1);
+/// The hub serves at most this many links.
+pub const MAX_LINKS: usize = 32;
+
+/// Where a device's records go: its process's own daemon, or the PC's hub
+/// through its link.
+pub enum Records {
+    Daemon(ServiceDaemon),
+    Hub(Arc<Link>),
+}
+
+impl Registry for Records {
+    fn register(&self, rec: &ServiceRecord, info: ServiceInfo) -> Result<(), mdns_sd::Error> {
+        match self {
+            Records::Daemon(d) => Registry::register(d, rec, info),
+            Records::Hub(link) => {
+                link.register(rec, info.get_fullname());
+                Ok(())
+            }
+        }
+    }
+
+    fn unregister(&self, fullname: &str) -> Result<(), mdns_sd::Error> {
+        match self {
+            Records::Daemon(d) => Registry::unregister(d, fullname),
+            Records::Hub(link) => {
+                link.unregister(fullname);
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Which hub a device on this run tries: none in a test run
+/// (`DSTACK_TEST_LOOPBACK=1`: a `dmdns` on a dev box never takes a test's
+/// records) unless the test names one (`asked`), else `asked` or the PC's
+/// [`HUB`].
+pub fn hub_for(asked: Option<SocketAddr>, test_run: bool) -> Option<SocketAddr> {
+    match (asked, test_run) {
+        (Some(to), _) => Some(to),
+        (None, true) => None,
+        (None, false) => Some(SocketAddr::V4(HUB)),
+    }
+}
+
+/// Where a device's mDNS runs (the status's `mdns_via`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via {
+    /// The PC's hub, linked now.
+    Service,
+    /// The PC's hub, whose link is down now: the device's records are off
+    /// the network until it is back.
+    ServiceDown,
+    /// The process's own daemon (no hub at the start).
+    Process,
+}
+
+impl Via {
+    /// The status word.
+    pub fn word(self) -> &'static str {
+        match self {
+            Via::Service => "service",
+            Via::ServiceDown => "service_down",
+            Via::Process => "process",
+        }
+    }
+
+    /// The warning while it is not the hub, `None` on the hub.
+    pub fn warning(self) -> Option<&'static str> {
+        match self {
+            Via::Service => None,
+            Via::ServiceDown => Some(DOWN),
+            Via::Process => Some(PROCESS),
+        }
+    }
+}
+
+/// The warning while a device runs its own mDNS daemon.
+pub const PROCESS: &str = "mDNS runs in this app's own process, not in the PC's mDNS service \
+     (dmdns): restart the app once dmdns runs (dstack #612)";
+/// The warning while a linked device's hub is gone.
+pub const DOWN: &str = "the PC's mDNS service (dmdns) is not linked: this device's Dante records \
+     are off the network until it is back (dstack #612)";
+
+/// Where a device's mDNS runs, as the status shows it (set at the start).
+#[derive(Debug, Default)]
+pub struct Shown {
+    source: Mutex<Option<Source>>,
+}
+
+#[derive(Debug, Clone)]
+enum Source {
+    Process,
+    Hub(Arc<AtomicBool>),
+}
+
+impl Shown {
+    /// The device runs its own daemon.
+    pub fn set_process(&self) {
+        *self.source.lock().unwrap_or_else(PoisonError::into_inner) = Some(Source::Process);
+    }
+
+    /// The device's records go to the hub through a link whose connection
+    /// `up` tells ([`Link::up_flag`]).
+    pub fn set_hub(&self, up: Arc<AtomicBool>) {
+        *self.source.lock().unwrap_or_else(PoisonError::into_inner) = Some(Source::Hub(up));
+    }
+
+    /// Where it runs now; `None` before the device's start.
+    pub fn now(&self) -> Option<Via> {
+        let source = self.source.lock().unwrap_or_else(PoisonError::into_inner);
+        source.as_ref().map(|s| match s {
+            Source::Process => Via::Process,
+            Source::Hub(up) if up.load(Ordering::Relaxed) => Via::Service,
+            Source::Hub(_) => Via::ServiceDown,
+        })
+    }
+}
+
+/// How often the warning repeats while the device's mDNS is not the hub.
+pub const WARN_EVERY_NS: u64 = crate::traffic::EVERY_NS;
+
+/// The once-a-minute warning while a device's mDNS is not the hub (the
+/// start's own line is the host's; this repeats it).
+#[derive(Debug, Default)]
+pub struct ViaWatch {
+    next: Option<u64>,
+}
+
+impl ViaWatch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A watch whose warning is due at once (tests: the next look warns).
+    #[cfg(test)]
+    pub(crate) fn armed() -> Self {
+        ViaWatch { next: Some(0) }
+    }
+
+    /// At `now_ns` with the device's mDNS `via`: the warning when it is
+    /// not the hub and a minute passed since the last (or since the first
+    /// look); logged as a WARN. On the hub the minute starts over.
+    pub fn watch(&mut self, now_ns: u64, via: Option<Via>) -> Option<&'static str> {
+        let via = via?;
+        let Some(next) = self.next else {
+            self.next = Some(now_ns + WARN_EVERY_NS);
+            return None;
+        };
+        let Some(text) = via.warning() else {
+            self.next = Some(now_ns + WARN_EVERY_NS);
+            return None;
+        };
+        if now_ns < next {
+            return None;
+        }
+        self.next = Some(now_ns + WARN_EVERY_NS);
+        warn!(mdns_via = via.word(), "{text}");
+        Some(text)
+    }
+}
+
+/// The start's line for a device whose hub `tried` refused or was not
+/// there (`why`); `None` tried means a test run that names none.
+pub fn log_process(tried: Option<SocketAddr>, why: &str) {
+    match tried {
+        Some(_) => warn!(why, "{PROCESS}"),
+        None => info!("TEST RUN: mDNS in the process (no mDNS hub named)"),
+    }
+}
+
+#[cfg(test)]
+mod tests;

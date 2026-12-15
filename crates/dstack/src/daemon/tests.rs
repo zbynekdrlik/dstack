@@ -820,7 +820,11 @@ impl Log {
 }
 
 impl Registry for Log {
-    fn register(&self, info: ServiceInfo) -> Result<(), mdns_sd::Error> {
+    fn register(
+        &self,
+        _rec: &crate::announce::ServiceRecord,
+        info: ServiceInfo,
+    ) -> Result<(), mdns_sd::Error> {
         if self.allow.get() == 0 {
             return Err(mdns_sd::Error::Msg("refused by the test".into()));
         }

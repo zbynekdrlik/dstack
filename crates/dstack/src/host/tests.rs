@@ -558,4 +558,14 @@ fn a_device_with_no_slot_and_a_base_unset_is_a_setup_error() {
     assert_eq!(cfg.tx_port_base, None, "nothing set");
 }
 
+/// dstack #612: the hub's log names the app by its binary (this test
+/// binary here), never by a Dante name.
+#[test]
+fn the_app_s_name_for_the_mdns_hub_is_its_binary_s() {
+    let exe = std::env::current_exe().unwrap();
+    let stem = exe.file_stem().unwrap().to_string_lossy().into_owned();
+    assert!(stem.starts_with("dstack-"), "{stem}");
+    assert_eq!(app_name(), stem);
+}
+
 mod test_run;

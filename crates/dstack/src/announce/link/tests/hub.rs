@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) 2026 dstack contributors.
+
+//! The hub: its decisions on fake input, and a hub on loopback driven by a
+//! raw link (the frames by hand), its daemon the process's one on
+//! 127.0.0.1 (`announce::mdns::tests::ONE_DAEMON`: one test at a time).
+
+use std::io::{self, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::{MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use super::super::hub::*;
+use super::super::wire::{Frames, PROTO, ToDevice, ToHub, read_into, write_frame};
+use super::super::{LEASE, MAX_LINKS};
+use crate::announce::mdns::{GOODBYE_WAIT, Mdns};
+use crate::announce::{CHAN_SERVICE, ServiceRecord};
+
+const LO: Ipv4Addr = Ipv4Addr::LOCALHOST;
+
+#[test]
+fn a_name_is_its_link_s_until_that_link_gives_it_up() {
+    let mut o = Owners::default();
+    assert!(o.claim("A._x", 1));
+    assert!(
+        o.claim("a._X", 1),
+        "its own again (names compare without case)"
+    );
+    assert!(!o.claim("a._x", 2), "another link's");
+    assert!(!o.release("a._x", 2), "not link 2's");
+    assert!(o.claim("b", 1));
+    assert!(o.claim("c", 2));
+    assert_eq!(o.release_all(1), ["a._x", "b"]);
+    assert!(o.claim("a._x", 2), "free once given up");
+    assert!(o.release("A._X", 2));
+    assert!(!o.release("a._x", 2), "already free");
+    assert!(o.claim("a._x", 3));
+    assert_eq!(o.release_all(2), ["c"]);
+    assert_eq!(o.release_all(2), Vec::<String>::new());
+}
+
+fn hello(proto: u16, ip: Ipv4Addr) -> ToHub {
+    ToHub::Hello {
+        proto,
+        version: "0.6.297".into(),
+        app: "obs".into(),
+        ip,
+    }
+}
+
+#[test]
+fn a_hello_of_our_protocol_and_a_local_address_is_taken() {
+    let ours = |ip: Ipv4Addr| ip == LO;
+    assert_eq!(
+        admit(&hello(PROTO, LO), ours),
+        Ok(Admitted {
+            ip: LO,
+            app: "obs".into(),
+            version: "0.6.297".into()
+        })
+    );
+    let other = admit(&hello(PROTO + 1, LO), ours).unwrap_err();
+    assert!(
+        other.contains("protocol 2") && other.contains("hub's 1"),
+        "{other}"
+    );
+    let foreign = admit(&hello(PROTO, Ipv4Addr::new(192, 0, 2, 1)), ours).unwrap_err();
+    assert!(foreign.contains("no interface"), "{foreign}");
+    let not_hello = admit(&ToHub::Ping, ours).unwrap_err();
+    assert!(not_hello.contains("no Hello"), "{not_hello}");
+}
+
+#[test]
+fn the_pc_s_own_addresses_are_held_and_others_not() {
+    assert!(held_locally(LO));
+    assert!(!held_locally(Ipv4Addr::new(192, 0, 2, 1)));
+}
+
+fn record(device: &str, ip: Ipv4Addr) -> ServiceRecord {
+    ServiceRecord {
+        service: CHAN_SERVICE,
+        instance: format!("TX 1@{device}"),
+        host: format!("{device}.local."),
+        ip,
+        port: 4455,
+        txt: vec!["id=1".to_string()],
+    }
+}
+
+#[test]
+fn a_record_must_be_the_link_s_address_and_under_local() {
+    assert_eq!(check_record(&record("a", LO), LO), Ok(()));
+    let mut upper = record("a", LO);
+    upper.host = "A.LOCAL.".into();
+    assert_eq!(check_record(&upper, LO), Ok(()));
+    let other = check_record(&record("a", Ipv4Addr::new(127, 0, 0, 2)), LO).unwrap_err();
+    assert!(other.contains("address"), "{other}");
+    let mut host = record("a", LO);
+    host.host = "a.example.".into();
+    assert!(check_record(&host, LO).unwrap_err().contains(".local."));
+}
+
+#[test]
+fn a_link_s_end_names_its_cause() {
+    assert_eq!(ended(&Ok(0)), "the device closed the link");
+    for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut] {
+        assert_eq!(
+            ended(&Err(io::Error::from(kind))),
+            format!("no frame within the lease ({} s)", LEASE.as_secs())
+        );
+    }
+    let reset = ended(&Err(io::Error::from(io::ErrorKind::ConnectionReset)));
+    assert!(reset.starts_with("the link failed: "), "{reset}");
+}
+
+/// The daemons on 127.0.0.1, one test at a time.
+pub(super) fn one_daemon() -> MutexGuard<'static, ()> {
+    crate::announce::mdns::tests::ONE_DAEMON
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A hub on 127.0.0.1, an OS-chosen port.
+pub(super) fn hub() -> Hub {
+    Hub::start(TcpListener::bind((LO, 0)).unwrap()).unwrap()
+}
+
+/// The daemon's counts of registered and withdrawn records (the test holds
+/// it, so it is the hub's whatever links come and go).
+pub(super) fn counts(mdns: &Mdns) -> (i64, i64) {
+    let m = mdns.settle(GOODBYE_WAIT).unwrap();
+    let n = |k: &str| m.get(k).copied().unwrap_or(0);
+    (n("register"), n("unregister"))
+}
+
+/// Waits up to `bound` for `done`; whether it came.
+pub(super) fn within(bound: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + bound;
+    while !done() {
+        if deadline.saturating_duration_since(Instant::now()).is_zero() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
+/// A link driven by hand.
+pub(super) struct Raw {
+    s: TcpStream,
+    frames: Frames,
+}
+
+impl Raw {
+    pub(super) fn to(hub: SocketAddr) -> Raw {
+        let s = TcpStream::connect(hub).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        Raw {
+            s,
+            frames: Frames::default(),
+        }
+    }
+
+    pub(super) fn send(&mut self, m: &ToHub) {
+        write_frame(&mut self.s, &m.encode().unwrap()).unwrap();
+    }
+
+    pub(super) fn send_bytes(&mut self, frame: &[u8]) {
+        write_frame(&mut self.s, frame).unwrap();
+    }
+
+    /// The next frame, `None` once the hub closed the link.
+    pub(super) fn next(&mut self) -> Option<ToDevice> {
+        loop {
+            if let Some(f) = self.frames.take().unwrap() {
+                return Some(ToDevice::decode(&f).unwrap());
+            }
+            match read_into(&mut self.s, &mut self.frames) {
+                Ok(0) => return None,
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::ConnectionReset => return None,
+                Err(e) => panic!("no frame from the hub: {e}"),
+            }
+        }
+    }
+
+    /// The next frame that is no heard datagram.
+    pub(super) fn answer(&mut self) -> Option<ToDevice> {
+        loop {
+            match self.next() {
+                Some(ToDevice::Heard(_)) => {}
+                other => return other,
+            }
+        }
+    }
+
+    /// Hello, welcomed.
+    pub(super) fn linked(hub: SocketAddr) -> Raw {
+        let mut r = Raw::to(hub);
+        r.send(&hello(PROTO, LO));
+        assert!(matches!(
+            r.answer(),
+            Some(ToDevice::Welcome { proto: PROTO, .. })
+        ));
+        r
+    }
+
+    /// A Sync answered: every frame before it ran.
+    pub(super) fn sync(&mut self, id: u32) -> Vec<ToDevice> {
+        self.send(&ToHub::Sync { id });
+        let mut before = Vec::new();
+        loop {
+            match self.answer() {
+                Some(ToDevice::Synced { id: got }) if got == id => return before,
+                Some(other) => before.push(other),
+                None => panic!("the hub closed the link before the Sync"),
+            }
+        }
+    }
+
+    pub(super) fn close(self) {
+        let _ = self.s.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+#[test]
+fn a_link_s_record_is_registered_and_withdrawn_by_its_own_frames() {
+    let _one = one_daemon();
+    let mdns = Mdns::shared(LO).unwrap();
+    let hub = hub();
+    let mut r = Raw::linked(hub.addr());
+    let (reg, unreg) = counts(&mdns);
+    r.send(&ToHub::Register(record("hub-test-own", LO)));
+    assert_eq!(r.sync(1), []);
+    assert_eq!(counts(&mdns).0 - reg, 1);
+    r.send(&ToHub::Unregister {
+        fullname: "TX 1@hub-test-own._netaudio-chan._udp.local.".into(),
+    });
+    assert_eq!(r.sync(2), []);
+    assert_eq!(counts(&mdns).1 - unreg, 1, "withdrawn (names without case)");
+    // A withdrawal of what it does not hold is refused; nothing goes.
+    r.send(&ToHub::Unregister {
+        fullname: "x._netaudio-chan._udp.local.".into(),
+    });
+    assert!(matches!(r.sync(3)[..], [ToDevice::Refused { .. }]));
+    assert_eq!(counts(&mdns).1 - unreg, 1);
+    r.close();
+    assert!(within(Duration::from_secs(2), || hub.links() == 0));
+    assert_eq!(counts(&mdns).1 - unreg, 1, "nothing left to withdraw");
+}
+
+#[test]
+fn a_closed_link_s_records_are_withdrawn_at_once() {
+    let _one = one_daemon();
+    let mdns = Mdns::shared(LO).unwrap();
+    let hub = hub();
+    let mut r = Raw::linked(hub.addr());
+    r.send(&ToHub::Register(record("hub-test-closed-a", LO)));
+    r.send(&ToHub::Register(record("hub-test-closed-b", LO)));
+    r.sync(1);
+    let (_, unreg) = counts(&mdns);
+    r.close();
+    assert!(
+        within(Duration::from_secs(2), || counts(&mdns).1 - unreg == 2),
+        "the goodbyes of a crashed app's records"
+    );
+    assert!(within(Duration::from_secs(2), || hub.links() == 0));
+}
+
+#[test]
+fn a_silent_link_is_withdrawn_after_the_lease_and_not_before() {
+    let _one = one_daemon();
+    let mdns = Mdns::shared(LO).unwrap();
+    let hub = hub();
+    let mut r = Raw::linked(hub.addr());
+    r.send(&ToHub::Register(record("hub-test-silent", LO)));
+    r.sync(1);
+    let (_, unreg) = counts(&mdns);
+    let since = Instant::now();
+    assert!(within(LEASE + Duration::from_secs(2), || counts(&mdns).1 > unreg));
+    let after = since.elapsed();
+    assert!(
+        after >= LEASE - Duration::from_millis(200),
+        "withdrawn after {after:?}"
+    );
+    assert_eq!(r.next(), None, "the hub closed the link");
+}
+
+#[test]
+fn a_ping_keeps_a_link_past_the_lease() {
+    let _one = one_daemon();
+    let mdns = Mdns::shared(LO).unwrap();
+    let hub = hub();
+    let mut r = Raw::linked(hub.addr());
+    r.send(&ToHub::Register(record("hub-test-pinged", LO)));
+    r.sync(1);
+    let (_, unreg) = counts(&mdns);
+    let until = Instant::now() + LEASE + Duration::from_secs(1);
+    while Instant::now() < until {
+        r.send(&ToHub::Ping);
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert_eq!(counts(&mdns).1, unreg, "kept while it pings");
+    assert_eq!(r.sync(2), []);
+    r.close();
+}
+
+#[test]
+fn a_name_another_link_holds_is_refused_and_its_record_kept() {
+    let _one = one_daemon();
+    let mdns = Mdns::shared(LO).unwrap();
+    let hub = hub();
+    let mut a = Raw::linked(hub.addr());
+    let mut b = Raw::linked(hub.addr());
+    a.send(&ToHub::Register(record("hub-test-twice", LO)));
+    a.sync(1);
+    let (reg, unreg) = counts(&mdns);
+    b.send(&ToHub::Register(record("hub-test-twice", LO)));
+    match &b.sync(1)[..] {
+        [ToDevice::Refused { why }] => assert!(why.contains("another link"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(counts(&mdns).0, reg, "not registered again");
+    b.close();
+    assert!(within(Duration::from_secs(2), || hub.links() == 1));
+    assert_eq!(counts(&mdns).1, unreg, "B's end takes none of A's");
+    a.close();
+    assert!(within(Duration::from_secs(2), || counts(&mdns).1 - unreg == 1));
+}
+
+#[test]
+fn a_record_of_another_address_or_a_second_hello_is_refused() {
+    let _one = one_daemon();
+    let mdns = Mdns::shared(LO).unwrap();
+    let hub = hub();
+    let mut r = Raw::linked(hub.addr());
+    let (reg, _) = counts(&mdns);
+    r.send(&ToHub::Register(record(
+        "hub-test-other",
+        Ipv4Addr::new(127, 0, 0, 2),
+    )));
+    r.send(&hello(PROTO, LO));
+    let mut bad = record("hub-test-bad", LO);
+    // mdns-sd refuses a TXT key that is not ASCII.
+    bad.txt = vec!["\u{fc}=1".into()];
+    r.send(&ToHub::Register(bad));
+    let refused = r.sync(1);
+    assert_eq!(refused.len(), 3, "{refused:?}");
+    for (msg, text) in refused.iter().zip(["address", "second Hello", "mdns-sd"]) {
+        assert!(
+            matches!(msg, ToDevice::Refused { why } if why.contains(text)),
+            "{msg:?} for {text}"
+        );
+    }
+    assert_eq!(counts(&mdns).0, reg);
+    r.close();
+}
+
+#[test]
+fn a_hello_of_another_protocol_or_address_and_a_frame_not_read_end_the_link() {
+    let _one = one_daemon();
+    let hub = hub();
+    for first in [
+        hello(PROTO + 1, LO),
+        hello(PROTO, Ipv4Addr::new(192, 0, 2, 1)),
+        ToHub::Ping,
+    ] {
+        let mut r = Raw::to(hub.addr());
+        r.send(&first);
+        assert!(
+            matches!(r.next(), Some(ToDevice::Refused { .. })),
+            "{first:?}"
+        );
+        assert_eq!(r.next(), None, "closed after {first:?}");
+    }
+    // A record of a type that is not ours ends a linked link.
+    let mut r = Raw::linked(hub.addr());
+    let mut frame = ToHub::Register(record("hub-test-type", LO))
+        .encode()
+        .unwrap();
+    let at = frame.windows(5).position(|w| w == b"-chan").unwrap();
+    frame[at + 1] = b'x';
+    r.send_bytes(&frame);
+    assert_eq!(r.answer(), None);
+    assert!(within(Duration::from_secs(2), || hub.links() == 0));
+}
+
+#[test]
+fn the_hub_refuses_a_link_past_its_most() {
+    let _one = one_daemon();
+    let hub = hub();
+    let held: Vec<Raw> = (0..MAX_LINKS).map(|_| Raw::to(hub.addr())).collect();
+    assert!(within(Duration::from_secs(2), || hub.links() == MAX_LINKS));
+    let mut over = Raw::to(hub.addr());
+    match over.next() {
+        Some(ToDevice::Refused { why }) => assert!(why.contains("at most 32"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    drop(held);
+}
+
+#[test]
+fn the_hub_hands_what_its_socket_hears_to_a_listening_link() {
+    use std::net::UdpSocket;
+    let _one = one_daemon();
+    let hub = hub();
+    let mut r = Raw::linked(hub.addr());
+    r.send(&ToHub::Listen);
+    r.send(&ToHub::Listen);
+    r.sync(1);
+    let sender = UdpSocket::bind((LO, 0)).unwrap();
+    socket2::SockRef::from(&sender)
+        .set_multicast_if_v4(&LO)
+        .unwrap();
+    let me = sender.local_addr().unwrap();
+    let mut tag = [0u8; 12];
+    tag[..2].copy_from_slice(&0x4612u16.to_be_bytes());
+    tag[2] = 0x84;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut heard = 0;
+    while heard == 0 {
+        assert!(Instant::now() < deadline, "nothing handed on");
+        sender.send_to(&tag, ("224.0.0.251", 5353)).unwrap();
+        // A second Listen started no second copy: each datagram comes once.
+        r.s.set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        loop {
+            let got = match r.frames.take().unwrap() {
+                Some(f) => ToDevice::decode(&f).unwrap(),
+                None => match read_into(&mut r.s, &mut r.frames) {
+                    Ok(_) => continue,
+                    Err(_) => break,
+                },
+            };
+            if let ToDevice::Heard(d) = got
+                && d.bytes == tag
+            {
+                assert_eq!(SocketAddr::V4(d.from), me);
+                heard += 1;
+            }
+        }
+    }
+    assert_eq!(heard, 1, "one copy a datagram");
+    r.close();
+}
+
+#[test]
+fn a_dropped_hub_closes_its_links_and_withdraws() {
+    let _one = one_daemon();
+    let mdns = Mdns::shared(LO).unwrap();
+    let hub = hub();
+    let addr = hub.addr();
+    let mut r = Raw::linked(addr);
+    r.send(&ToHub::Register(record("hub-test-drop", LO)));
+    r.sync(1);
+    let (_, unreg) = counts(&mdns);
+    drop(hub);
+    assert_eq!(counts(&mdns).1 - unreg, 1);
+    assert_eq!(r.next(), None);
+    assert!(TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err());
+    let _ = r.s.write_all(&[0]);
+}

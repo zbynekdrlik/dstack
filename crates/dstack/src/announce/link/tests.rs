@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) 2026 dstack contributors.
+
+//! dstack #612: the link's decisions (which hub, the status word, the
+//! warning's minute, the command line); the frames, the hub and a device's
+//! link in their own modules.
+
+use super::*;
+
+mod hub;
+mod link;
+mod wire;
+
+const S: u64 = 1_000_000_000;
+
+#[test]
+fn a_test_run_tries_only_the_hub_a_test_names_and_production_the_pc_s() {
+    let named: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+    assert_eq!(hub_for(Some(named), true), Some(named));
+    assert_eq!(hub_for(Some(named), false), Some(named));
+    assert_eq!(hub_for(None, true), None);
+    assert_eq!(hub_for(None, false), Some(SocketAddr::V4(HUB)));
+    assert_eq!(HUB, "127.0.0.1:18699".parse().unwrap());
+}
+
+#[test]
+fn each_via_has_its_word_and_only_the_hub_has_no_warning() {
+    assert_eq!(Via::Service.word(), "service");
+    assert_eq!(Via::ServiceDown.word(), "service_down");
+    assert_eq!(Via::Process.word(), "process");
+    assert_eq!(Via::Service.warning(), None);
+    assert_eq!(Via::ServiceDown.warning(), Some(DOWN));
+    assert_eq!(Via::Process.warning(), Some(PROCESS));
+}
+
+#[test]
+fn shown_follows_the_link_s_connection() {
+    let shown = Shown::default();
+    assert_eq!(shown.now(), None);
+    shown.set_process();
+    assert_eq!(shown.now(), Some(Via::Process));
+    let up = Arc::new(AtomicBool::new(true));
+    shown.set_hub(Arc::clone(&up));
+    assert_eq!(shown.now(), Some(Via::Service));
+    up.store(false, Ordering::Relaxed);
+    assert_eq!(shown.now(), Some(Via::ServiceDown));
+}
+
+#[test]
+fn the_warning_comes_a_minute_after_the_first_look_and_every_minute_after() {
+    let mut w = ViaWatch::new();
+    assert_eq!(w.watch(0, None), None, "no device yet");
+    assert_eq!(w.watch(S, Some(Via::Process)), None, "the first look arms");
+    assert_eq!(w.watch(S + WARN_EVERY_NS - 1, Some(Via::Process)), None);
+    assert_eq!(
+        w.watch(S + WARN_EVERY_NS, Some(Via::Process)),
+        Some(PROCESS)
+    );
+    assert_eq!(w.watch(S + WARN_EVERY_NS + 1, Some(Via::Process)), None);
+    assert_eq!(
+        w.watch(S + 2 * WARN_EVERY_NS, Some(Via::ServiceDown)),
+        Some(DOWN)
+    );
+    // On the hub the minute starts over: a loss a second later waits it.
+    let t = S + 3 * WARN_EVERY_NS;
+    assert_eq!(w.watch(t, Some(Via::Service)), None);
+    assert_eq!(w.watch(t + S, Some(Via::ServiceDown)), None);
+    assert_eq!(
+        w.watch(t + WARN_EVERY_NS, Some(Via::ServiceDown)),
+        Some(DOWN)
+    );
+}
+
+#[test]
+fn an_armed_watch_warns_at_its_first_look() {
+    assert_eq!(
+        ViaWatch::armed().watch(5, Some(Via::Process)),
+        Some(PROCESS)
+    );
+}
+
+#[test]
+fn a_device_without_a_hub_logs_why_and_a_test_run_says_it_named_none() {
+    use crate::test_log::{capture_at, undecided};
+    undecided();
+    let log = capture_at(tracing::Level::INFO, || {
+        log_process(Some(SocketAddr::V4(HUB)), "no mDNS hub at x")
+    });
+    assert!(
+        log.contains(PROCESS) && log.contains("no mDNS hub at x"),
+        "{log}"
+    );
+    assert!(log.contains("WARN"), "{log}");
+    let log = capture_at(tracing::Level::INFO, || log_process(None, "no hub named"));
+    assert!(log.contains("TEST RUN") && !log.contains("WARN"), "{log}");
+}
+
+fn args(a: &[&str]) -> Vec<String> {
+    a.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn the_command_line_serves_the_default_port_or_the_one_named() {
+    use cli::{Mode, parse};
+    assert_eq!(parse(&[]), Ok(Mode::Serve { port: PORT }));
+    assert_eq!(
+        parse(&args(&["--port", "4000"])),
+        Ok(Mode::Serve { port: 4000 })
+    );
+    assert_eq!(parse(&args(&["--version"])), Ok(Mode::Version));
+    assert_eq!(parse(&args(&["--help"])), Ok(Mode::Help));
+    assert_eq!(parse(&args(&["-h"])), Ok(Mode::Help));
+    assert!(parse(&args(&["--port"])).is_err());
+    assert!(parse(&args(&["--port", "0"])).is_err());
+    assert!(parse(&args(&["--port", "70000"])).is_err());
+    assert!(parse(&args(&["--bind", "x"])).is_err());
+}
+
+#[test]
+fn the_command_line_s_errors_and_answers_end_the_process_at_once() {
+    use std::process::ExitCode;
+    assert_eq!(cli::main(&args(&["--nope"])), ExitCode::from(2));
+    assert_eq!(cli::main(&args(&["--version"])), ExitCode::SUCCESS);
+    assert_eq!(cli::main(&args(&["--help"])), ExitCode::SUCCESS);
+}

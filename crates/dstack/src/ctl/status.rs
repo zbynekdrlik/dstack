@@ -345,6 +345,11 @@ impl Json {
 ///   check ran: `filtered` (the OS refused a datagram to a non-Dante port
 ///   on the leg: the filter works), `open` (it went out: no working filter;
 ///   dcontroller alarms) or `unknown` (the probe's send failed otherwise).
+/// - `mdns_via` (dstack #612), once the device started: where its mDNS
+///   runs, `service` (the PC's mDNS hub, `dmdns`, linked now),
+///   `service_down` (linked to the hub, whose link is down now: the
+///   device's records are off the network until it is back) or `process`
+///   (the app's own daemon: no hub at the start; a WARN once a minute).
 /// - `app` (dstack #104), only once the app set a hook
 ///   ([`Media::set_app_status`]), its thread's first call returned, and
 ///   while it returns a JSON object: that object, compact (the cached part:
@@ -366,9 +371,18 @@ pub fn status(media: &Media) -> String {
     mdns_part(&mut j, media);
     network_part(&mut j, media);
     leg_filter_part(&mut j, media);
+    mdns_via_part(&mut j, media);
     app_part(&mut j, media);
     j.close('}');
     j.out
+}
+
+/// Where the device's mDNS runs (dstack #612, see [`status`]): absent
+/// before the device's start.
+fn mdns_via_part(j: &mut Json, media: &Media) {
+    if let Some(v) = media.mdns_via.now() {
+        j.word("mdns_via", v.word());
+    }
 }
 
 /// The leg filter's verdict (dstack #609, see [`status`]): absent while

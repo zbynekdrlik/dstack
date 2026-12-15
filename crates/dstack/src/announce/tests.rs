@@ -273,7 +273,7 @@ impl FakeRegistry {
 }
 
 impl Registry for FakeRegistry {
-    fn register(&self, info: ServiceInfo) -> Result<(), mdns_sd::Error> {
+    fn register(&self, _rec: &ServiceRecord, info: ServiceInfo) -> Result<(), mdns_sd::Error> {
         let name = info.get_fullname().to_string();
         self.again()?;
         if self.refuse.borrow().as_deref() == Some(name.as_str()) {

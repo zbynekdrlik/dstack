@@ -46,6 +46,13 @@ impl Driver {
         }
     }
 
+    /// The mDNS-via warning's watch due at the next tick (dstack #612; its
+    /// first look only arms it).
+    #[cfg(test)]
+    pub(crate) fn arm_via(&mut self) {
+        self.via = crate::announce::link::ViaWatch::armed();
+    }
+
     /// The recorder's CPU read and the dump's process read (tests: fakes,
     /// the same on every OS).
     pub(crate) fn set_recorder_reads(
