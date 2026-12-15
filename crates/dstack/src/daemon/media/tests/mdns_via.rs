@@ -2,7 +2,7 @@
 // Copyright (C) 2026 dstack contributors.
 
 //! dstack #612: the status says where the device's mDNS runs, and the
-//! daemon's tick warns once a minute while it is not the PC's hub.
+//! daemon's tick warns once on each change off the PC's hub.
 
 use std::sync::atomic::AtomicBool;
 
@@ -34,7 +34,7 @@ async fn the_status_shows_the_mdns_via_and_the_tick_warns_while_not_the_hub() {
     driver.arm_via();
     let log = capture_warnings(|| driver.tick(&records));
     assert!(log.contains(PROCESS), "{log}");
-    // Not due again within the minute.
+    // Never repeated while it stays.
     let log = capture_warnings(|| driver.tick(&records));
     assert!(!log.contains(PROCESS), "{log}");
     // The hub, linked: no warning; its link down: the other one.

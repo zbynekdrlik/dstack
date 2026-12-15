@@ -808,7 +808,7 @@ impl Driver {
         let filter_probe = self.filter_probe;
         self.filter
             .watch(now, || filter_probe(ip), &self.media.leg_filter);
-        self.via.watch(now, self.media.mdns_via.now());
+        self.via.watch(self.media.mdns_via.now());
         self.pins.watch(
             crate::media::repin::pin_resets(),
             crate::media::repin::pin_refusals(),

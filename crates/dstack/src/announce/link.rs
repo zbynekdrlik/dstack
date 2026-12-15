@@ -32,7 +32,7 @@
 //! The device chooses at its start (`host`): the hub when one welcomes it
 //! within [`CONNECT_WAIT`] + [`WELCOME_WAIT`], else its own daemon as
 //! before, never silently: the status's `mdns_via` ([`Via`]) says which,
-//! and a WARN says so at the start and once a minute ([`ViaWatch`]) while
+//! and a WARN says so at the start and on each change ([`ViaWatch`]) while
 //! it is not the hub. A linked device whose hub goes away connects again
 //! every [`RECONNECT_EVERY`] and registers its records again; it never
 //! opens a daemon of its own mid-run.
@@ -233,14 +233,14 @@ impl Shown {
     }
 }
 
-/// How often the warning repeats while the device's mDNS is not the hub.
-pub const WARN_EVERY_NS: u64 = crate::traffic::EVERY_NS;
-
-/// The once-a-minute warning while a device's mDNS is not the hub (the
-/// start's own line is the host's; this repeats it).
+/// The warning when a device's mDNS leaves the hub (the start's own line
+/// is the host's, [`log_process`]): logged once on each change, never
+/// repeated; the status's `mdns_via` carries the lasting state (dcontroller
+/// alarms on it). A warning every minute on every device would fill every
+/// app's log for as long as no PC runs the hub.
 #[derive(Debug, Default)]
 pub struct ViaWatch {
-    next: Option<u64>,
+    told: Option<Via>,
 }
 
 impl ViaWatch {
@@ -248,31 +248,33 @@ impl ViaWatch {
         Self::default()
     }
 
-    /// A watch whose warning is due at once (tests: the next look warns).
+    /// A watch that last saw the hub (tests: a look off the hub warns).
     #[cfg(test)]
     pub(crate) fn armed() -> Self {
-        ViaWatch { next: Some(0) }
+        ViaWatch {
+            told: Some(Via::Service),
+        }
     }
 
-    /// At `now_ns` with the device's mDNS `via`: the warning when it is
-    /// not the hub and a minute passed since the last (or since the first
-    /// look); logged as a WARN. On the hub the minute starts over.
-    pub fn watch(&mut self, now_ns: u64, via: Option<Via>) -> Option<&'static str> {
+    /// With the device's mDNS `via`: the first look only notes it (the
+    /// host logged the start); a change off the hub warns (returned), a
+    /// change back to it is an INFO.
+    pub fn watch(&mut self, via: Option<Via>) -> Option<&'static str> {
         let via = via?;
-        let Some(next) = self.next else {
-            self.next = Some(now_ns + WARN_EVERY_NS);
-            return None;
-        };
-        let Some(text) = via.warning() else {
-            self.next = Some(now_ns + WARN_EVERY_NS);
-            return None;
-        };
-        if now_ns < next {
+        let before = self.told.replace(via);
+        if before.is_none() || before == Some(via) {
             return None;
         }
-        self.next = Some(now_ns + WARN_EVERY_NS);
-        warn!(mdns_via = via.word(), "{text}");
-        Some(text)
+        match via.warning() {
+            Some(text) => {
+                warn!(mdns_via = via.word(), "{text}");
+                Some(text)
+            }
+            None => {
+                info!("mDNS runs in the PC's mDNS service (dmdns) again");
+                None
+            }
+        }
     }
 }
 

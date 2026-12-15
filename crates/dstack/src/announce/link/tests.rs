@@ -11,8 +11,6 @@ mod hub;
 mod link;
 mod wire;
 
-const S: u64 = 1_000_000_000;
-
 #[test]
 fn a_test_run_tries_only_the_hub_a_test_names_and_production_the_pc_s() {
     let named: SocketAddr = "127.0.0.1:4000".parse().unwrap();
@@ -47,36 +45,30 @@ fn shown_follows_the_link_s_connection() {
 }
 
 #[test]
-fn the_warning_comes_a_minute_after_the_first_look_and_every_minute_after() {
+fn the_warning_comes_once_on_each_change_off_the_hub() {
+    use crate::test_log::{capture_at, undecided};
+    undecided();
     let mut w = ViaWatch::new();
-    assert_eq!(w.watch(0, None), None, "no device yet");
-    assert_eq!(w.watch(S, Some(Via::Process)), None, "the first look arms");
-    assert_eq!(w.watch(S + WARN_EVERY_NS - 1, Some(Via::Process)), None);
-    assert_eq!(
-        w.watch(S + WARN_EVERY_NS, Some(Via::Process)),
-        Some(PROCESS)
-    );
-    assert_eq!(w.watch(S + WARN_EVERY_NS + 1, Some(Via::Process)), None);
-    assert_eq!(
-        w.watch(S + 2 * WARN_EVERY_NS, Some(Via::ServiceDown)),
-        Some(DOWN)
-    );
-    // On the hub the minute starts over: a loss a second later waits it.
-    let t = S + 3 * WARN_EVERY_NS;
-    assert_eq!(w.watch(t, Some(Via::Service)), None);
-    assert_eq!(w.watch(t + S, Some(Via::ServiceDown)), None);
-    assert_eq!(
-        w.watch(t + WARN_EVERY_NS, Some(Via::ServiceDown)),
-        Some(DOWN)
-    );
+    assert_eq!(w.watch(None), None, "no device yet");
+    assert_eq!(w.watch(Some(Via::Process)), None, "the first look notes it");
+    assert_eq!(w.watch(Some(Via::Process)), None, "never repeated");
+    let mut w = ViaWatch::new();
+    assert_eq!(w.watch(Some(Via::Service)), None);
+    assert_eq!(w.watch(Some(Via::ServiceDown)), Some(DOWN));
+    assert_eq!(w.watch(Some(Via::ServiceDown)), None, "once");
+    let back = capture_at(tracing::Level::INFO, || {
+        assert_eq!(w.watch(Some(Via::Service)), None);
+    });
+    assert!(back.contains("again") && !back.contains("WARN"), "{back}");
+    assert_eq!(w.watch(Some(Via::Service)), None);
+    assert_eq!(w.watch(Some(Via::ServiceDown)), Some(DOWN), "each change");
+    assert_eq!(w.watch(Some(Via::Process)), Some(PROCESS));
 }
 
 #[test]
-fn an_armed_watch_warns_at_its_first_look() {
-    assert_eq!(
-        ViaWatch::armed().watch(5, Some(Via::Process)),
-        Some(PROCESS)
-    );
+fn an_armed_watch_warns_at_its_first_look_off_the_hub() {
+    assert_eq!(ViaWatch::armed().watch(Some(Via::Process)), Some(PROCESS));
+    assert_eq!(ViaWatch::armed().watch(Some(Via::Service)), None);
 }
 
 #[test]
