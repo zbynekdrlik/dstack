@@ -694,11 +694,10 @@ pub(super) fn mode_write_and_confirm(
             Ok(m) if m.configured == mode => return Ok(m),
             Ok(_) => std::thread::sleep(RESEND.min(left)),
             Err(e) => {
-                // The write is out: a local error is logged, never returned
-                // as one a caller could take for "not sent".
-                if matches!(e, InfoError::Io { .. }) {
-                    tracing::warn!(device = %at, error = %e, "the port-mode write is sent; reading it back failed here, still trying");
-                }
+                // The write is out: an error reading it back (a local one
+                // too) is logged, never returned as one a caller could take
+                // for "not sent".
+                tracing::warn!(device = %at, error = %e, "the port-mode write is sent; reading it back failed, still trying");
                 std::thread::sleep(RESEND.min(left));
             }
         }
