@@ -669,7 +669,7 @@ pub struct Driver {
     /// The leg's filter check (dstack #609) and its probe
     /// ([`crate::host::leg_filter::probe`]; tests: their own).
     filter: crate::host::leg_filter::FilterWatch,
-    filter_probe: fn(Ipv4Addr) -> std::io::Result<usize>,
+    filter_probe: fn(Ipv4Addr) -> crate::host::leg_filter::Probed,
     /// Our other devices on the PC, whose audio is not other traffic
     /// (dstack #203).
     neighbours: crate::traffic::neighbours::Neighbours,

@@ -11,6 +11,11 @@
 //! WSAEACCES; both read as [`std::io::ErrorKind::PermissionDenied`]. A send
 //! that goes out means the leg has no working filter.
 //!
+//! Linux only: Windows Firewall drops a blocked outbound datagram silently
+//! (measured 15.12.2026: `sendto` returns success with a Block rule on the
+//! destination), so a Windows device does not probe ([`checks_leg`]); its
+//! check reads the group's rules instead (dstack #609, a line of its own).
+//!
 //! It needs no privilege (an app such as OBS runs as a user), costs one
 //! socket a minute and tests the behaviour, not a rule's text. Only a
 //! two-leg PC is checked ([`Shown::set_checked`]): a one-leg PC by
@@ -56,18 +61,36 @@ impl Verdict {
     }
 }
 
-/// The verdict of a probe's send result.
-pub fn verdict(sent: &io::Result<usize>) -> Verdict {
-    match sent {
-        Ok(_) => Verdict::Open,
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Verdict::Filtered,
-        Err(_) => Verdict::Unknown,
+/// What a probe gave: the socket's setup (outer) and, once set up, the
+/// send's result (inner).
+pub type Probed = io::Result<io::Result<usize>>;
+
+/// The verdict of a probe: only the send's refusal is a working filter; a
+/// failed setup (a sandbox refusing the socket, the address gone) is not
+/// known, never "filtered" (the review of #611).
+pub fn verdict(probed: &Probed) -> Verdict {
+    match probed {
+        Ok(Ok(_)) => Verdict::Open,
+        Ok(Err(e)) if e.kind() == io::ErrorKind::PermissionDenied => Verdict::Filtered,
+        Ok(Err(_)) | Err(_) => Verdict::Unknown,
     }
+}
+
+/// Whether a device on `ip` whose Dante interface's default gateway is
+/// `gateway` checks its leg's filter: a two-leg PC (no default route on
+/// the Dante interface), not loopback, and on Linux only (see the module).
+pub fn checks_leg(gateway: Ipv4Addr, ip: Ipv4Addr, linux: bool) -> bool {
+    linux && gateway.is_unspecified() && !ip.is_loopback()
 }
 
 /// One probe from `ip`: an empty datagram to [`PROBE_TO`], out of the
 /// interface that holds `ip`, one hop.
-pub fn probe(ip: Ipv4Addr) -> io::Result<usize> {
+pub fn probe(ip: Ipv4Addr) -> Probed {
+    probe_to(ip, PROBE_TO)
+}
+
+/// [`probe`] to `to` (tests: a receiver of their own).
+pub fn probe_to(ip: Ipv4Addr, to: SocketAddrV4) -> Probed {
     let s = socket2::Socket::new(
         socket2::Domain::IPV4,
         socket2::Type::DGRAM,
@@ -77,7 +100,7 @@ pub fn probe(ip: Ipv4Addr) -> io::Result<usize> {
     s.set_multicast_if_v4(&ip)?;
     s.set_multicast_ttl_v4(1)?;
     s.set_multicast_loop_v4(false)?;
-    s.send_to(&[], &PROBE_TO.into())
+    Ok(s.send_to(&[], &to.into()))
 }
 
 const NONE: u8 = 0;
@@ -128,7 +151,8 @@ impl Shown {
 /// The once-a-minute check of the leg's filter and its log.
 #[derive(Debug, Default)]
 pub struct FilterWatch {
-    at: Option<u64>,
+    /// When the next check is due; `None` before the first look.
+    next: Option<u64>,
     told: Option<Verdict>,
 }
 
@@ -137,11 +161,21 @@ impl FilterWatch {
         Self::default()
     }
 
-    /// Whether a check at `now_ns` is due: the first, or [`EVERY_NS`] after
-    /// the last.
+    /// A watch whose next check is due at once (tests: the next look
+    /// probes).
+    #[cfg(test)]
+    pub(crate) fn armed() -> Self {
+        FilterWatch {
+            next: Some(0),
+            told: None,
+        }
+    }
+
+    /// Whether a check at `now_ns` is due: [`EVERY_NS`] after the last, the
+    /// first one [`EVERY_NS`] after the watch's first look (a filter loaded
+    /// after the device at boot is never reported open: the review of #611).
     pub fn due(&self, now_ns: u64) -> bool {
-        self.at
-            .is_none_or(|at| now_ns.saturating_sub(at) >= EVERY_NS)
+        self.next.is_some_and(|next| now_ns >= next)
     }
 
     /// At `now_ns`, when the device checks its leg ([`Shown::checked`]) and
@@ -152,17 +186,21 @@ impl FilterWatch {
     pub fn watch(
         &mut self,
         now_ns: u64,
-        probe: impl FnOnce() -> io::Result<usize>,
+        probe: impl FnOnce() -> Probed,
         shown: &Shown,
     ) -> Option<Verdict> {
         if !shown.checked() {
             shown.clear();
             return None;
         }
+        if self.next.is_none() {
+            self.next = Some(now_ns.saturating_add(EVERY_NS));
+            return None;
+        }
         if !self.due(now_ns) {
             return None;
         }
-        self.at = Some(now_ns);
+        self.next = Some(now_ns.saturating_add(EVERY_NS));
         let sent = probe();
         let v = verdict(&sent);
         shown.set(v);
@@ -173,7 +211,10 @@ impl FilterWatch {
         match v {
             Verdict::Open => warn!(to = %PROBE_TO, "{OPEN}"),
             Verdict::Unknown => warn!(
-                error = %sent.err().map(|e| e.to_string()).unwrap_or_default(),
+                error = %match &sent {
+                    Ok(Err(e)) | Err(e) => e.to_string(),
+                    Ok(Ok(_)) => String::new(),
+                },
                 "the Dante leg's filter could not be checked (the probe's send failed)"
             ),
             Verdict::Filtered if before.is_none() => info!(

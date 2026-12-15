@@ -10,13 +10,15 @@ use crate::host::leg_filter::Verdict;
 /// The address the fake probe was asked for (only this test sets it).
 static PROBED: Mutex<Option<Ipv4Addr>> = Mutex::new(None);
 
-fn refused(ip: Ipv4Addr) -> std::io::Result<usize> {
+fn refused(ip: Ipv4Addr) -> crate::host::leg_filter::Probed {
     *PROBED.lock().unwrap() = Some(ip);
-    Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    Ok(Err(std::io::Error::from(
+        std::io::ErrorKind::PermissionDenied,
+    )))
 }
 
-fn went(_ip: Ipv4Addr) -> std::io::Result<usize> {
-    Ok(0)
+fn went(_ip: Ipv4Addr) -> crate::host::leg_filter::Probed {
+    Ok(Ok(0))
 }
 
 #[tokio::test(flavor = "current_thread")]
