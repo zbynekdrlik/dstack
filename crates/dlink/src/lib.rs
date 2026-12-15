@@ -975,11 +975,15 @@ impl Link {
 
     /// Stops the pump, then the device, its goodbyes sent ([`STOP_WAIT`]).
     pub fn stop(self) -> Stopped {
-        // The app's hooks first (dstack #602): one that holds the media
-        // would keep every flow socket bound past the stop, and the next
-        // start on the same ports in this process would fail.
-        self.device.media().clear_app_hooks();
-        self.device.stop(STOP_WAIT)
+        // The app's hooks go once the device stopped (dstack #602): a hook
+        // that holds the media would keep every flow socket bound past the
+        // stop, and the next start on the same ports in this process would
+        // fail. Another holder of the media or its RX side (an `RxPull`, a
+        // clone the app keeps) frees them when it is dropped.
+        let media = Arc::clone(self.device.media());
+        let stopped = self.device.stop(STOP_WAIT);
+        media.clear_app_hooks();
+        stopped
     }
 }
 

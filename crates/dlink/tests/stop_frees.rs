@@ -21,18 +21,33 @@ impl Process for Quiet {
     fn process(&mut self, _block: &mut Block<'_>) {}
 }
 
-/// Slot 22's ports: not Dante's defaults, not another whole-device test's.
+/// Slots 22 and 23 (one a test: the two run in parallel): not Dante's
+/// defaults, not another whole-device test's.
 const PORTS: Ports = Ports {
     arc: 4462,
     cmc: 8822,
     flows: 4477,
 };
+const CALL_PORTS: Ports = Ports {
+    arc: 4463,
+    cmc: 8823,
+    flows: 4478,
+};
 
 fn start(state: &std::path::Path) -> Link {
-    let cfg = Config::new("stop-frees", state)
+    start_on(state, PORTS, 10)
+}
+
+/// A device name per test (two devices on loopback at once).
+fn name_of(process_id: u16) -> String {
+    format!("stop-frees-{process_id}")
+}
+
+fn start_on(state: &std::path::Path, ports: Ports, process_id: u16) -> Link {
+    let cfg = Config::new(name_of(process_id), state)
         .rx(["In 1", "In 2"])
-        .ports(PORTS)
-        .process_id(10);
+        .ports(ports)
+        .process_id(process_id);
     let map = Map {
         rx: vec![0],
         tx: vec![],
@@ -62,4 +77,25 @@ fn a_stopped_link_frees_its_ports_whatever_its_hooks_hold() {
         assert!(link.status().starts_with('{'), "round {round}");
         assert_eq!(link.stop(), Stopped::Done, "round {round}");
     }
+}
+
+/// A status call in flight at the stop (a hook that takes 400 ms): the
+/// stop waits for it, and the next start on the same ports works.
+#[test]
+fn a_stop_during_a_status_call_still_frees_the_ports() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("stop-frees-call.toml");
+    for round in 0..2 {
+        let link = start_on(&state, CALL_PORTS, 11);
+        let media = Arc::clone(link.media());
+        link.set_app_status(move || {
+            let _ = media.rx_channels();
+            std::thread::sleep(Duration::from_millis(400));
+            "{}".to_string()
+        });
+        std::thread::sleep(Duration::from_millis(1300));
+        assert_eq!(link.stop(), Stopped::Done, "round {round}");
+    }
+    // The ports are free for another start.
+    assert_eq!(start_on(&state, CALL_PORTS, 11).stop(), Stopped::Done);
 }

@@ -330,3 +330,59 @@ fn a_cleared_command_hook_drops_what_it_holds_and_is_no_hook() {
     assert_eq!(Arc::strong_count(&held), 1);
     assert_eq!(hook.call("x"), None);
 }
+
+/// A clear while the hook's call runs waits for it: once `clear` returns,
+/// nothing of the hook is held any more.
+#[test]
+fn a_clear_waits_for_a_call_in_flight_and_then_nothing_is_held() {
+    let hook = AppHook::default();
+    let held = Arc::new(());
+    let inner = Arc::clone(&held);
+    let (entered_tx, entered) = mpsc::channel();
+    let entered_tx = Mutex::new(entered_tx);
+    hook.set(Arc::new(move || {
+        let _ = &inner;
+        let _ = entered_tx.lock().unwrap().send(());
+        std::thread::sleep(Duration::from_millis(300));
+        "{}".to_string()
+    }));
+    entered.recv_timeout(WITHIN).unwrap();
+    let t0 = Instant::now();
+    hook.clear();
+    assert!(
+        t0.elapsed() >= Duration::from_millis(100),
+        "waited for the call"
+    );
+    assert_eq!(Arc::strong_count(&held), 1, "nothing of the hook held");
+    assert_eq!(hook.read(), None);
+}
+
+/// A call stalled past [`CLEAR_WAIT`]: the clear gives up waiting (bounded),
+/// and the captures go when the call returns.
+#[test]
+fn a_clear_gives_up_on_a_call_stalled_past_its_wait() {
+    let hook = AppHook::default();
+    let held = Arc::new(());
+    let inner = Arc::clone(&held);
+    let (entered_tx, entered) = mpsc::channel();
+    let entered_tx = Mutex::new(entered_tx);
+    let stall = CLEAR_WAIT + Duration::from_millis(700);
+    hook.set(Arc::new(move || {
+        let _ = &inner;
+        let _ = entered_tx.lock().unwrap().send(());
+        std::thread::sleep(stall);
+        "{}".to_string()
+    }));
+    entered.recv_timeout(WITHIN).unwrap();
+    let t0 = Instant::now();
+    hook.clear();
+    let waited = t0.elapsed();
+    assert!(waited >= CLEAR_WAIT, "waited {waited:?}");
+    assert!(waited < stall, "gave up before the call's end: {waited:?}");
+    assert_eq!(Arc::strong_count(&held), 2, "the call still holds it");
+    let end = Instant::now() + WITHIN;
+    while Arc::strong_count(&held) > 1 {
+        assert!(Instant::now() < end, "never dropped");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
