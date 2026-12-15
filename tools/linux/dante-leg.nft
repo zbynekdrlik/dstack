@@ -16,7 +16,8 @@
 # TCP in on the leg: ssh 22 and the remoteos MCP 8092 (owner, 13.11.2026,
 # dstack #239), and dsync's status port 8898, which dsync's node watch on
 # dev1 reads on every node (dsync#179, dstack #264; in only: the reply is
-# the inbound connection's, established). TCP out: 22 and 8092 only.
+# the inbound connection's, established). TCP out: 22 and 8092 only. UDP out:
+# Dante's ports and groups only (dstack #609), plus replies and DHCP.
 #
 # The port sets are read by crates/dstack/tests/dante_leg.rs, which checks
 # them against the ports the code binds: change both together.
@@ -95,7 +96,17 @@ table inet dstack_dante_leg {
 		udp dport 5353 ip daddr 224.0.0.251 limit rate over 50/second burst 200 packets counter drop
 		ct state established,related accept
 		meta nfproto ipv6 counter drop
-		ip protocol { icmp, igmp, udp } accept
+		ip protocol { icmp, igmp } accept
+		# UDP out is an allow list too (dstack #609, owner 15.12.2026: only
+		# Dante traffic on the Dante VLAN): to Dante's ports and groups,
+		# the same sets as in; DHCP's request. A reply to a request that
+		# came in (an ARC or info answer to Dante Controller's ephemeral
+		# port, a unicast mDNS answer) is established above. Any other
+		# UDP out on the leg (an NDI announcement to another port, any
+		# program's datagram) is dropped and counted.
+		udp dport @dante_udp accept
+		ip daddr @dante_groups meta l4proto udp accept
+		udp sport 68 udp dport 67 accept
 		# An admin host reaching another PC on its Dante address.
 		tcp dport @remote_tcp accept
 		counter drop
