@@ -10,25 +10,6 @@ fn lost(holes: u64, frames: u64) -> Lost {
 }
 
 #[test]
-fn a_copy_is_wholly_behind_the_furthest_end_and_in_no_hole() {
-    // dstack #464: at a slot's switch between its socket and the kernel
-    // ring, what the other source placed already.
-    let mut h = Holes::default();
-    assert!(!copy_of(None, &h, 0, 32), "the flow's first packet");
-    assert!(copy_of(Some(64), &h, 0, 32));
-    assert!(copy_of(Some(64), &h, 32, 64), "ending at the end");
-    assert!(!copy_of(Some(64), &h, 40, 72), "past the end");
-    assert!(!copy_of(Some(64), &h, 64, 96));
-    let _ = h.open(32, 48);
-    assert!(!copy_of(Some(64), &h, 32, 64), "it fills the hole");
-    assert!(!copy_of(Some(64), &h, 40, 44), "inside the hole");
-    assert!(!copy_of(Some(64), &h, 47, 64), "touching its last frame");
-    assert!(!copy_of(Some(64), &h, 0, 33), "touching its first frame");
-    assert!(copy_of(Some(64), &h, 48, 64), "right after the hole");
-    assert!(copy_of(Some(64), &h, 0, 32), "right before the hole");
-}
-
-#[test]
 fn a_hole_opens_and_an_empty_one_is_none() {
     let mut h = Holes::default();
     assert_eq!(h.open(10, 10), Lost::default());

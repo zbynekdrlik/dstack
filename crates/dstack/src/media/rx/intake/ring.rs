@@ -23,8 +23,15 @@
 //! 4. Each slot reads its ring packets; a slot leaving the ring (the table
 //!    narrowed, its flow evicted, the ring detached: the mapping lives
 //!    until the handle closes) reads them once more, then its socket.
-//!    After a switch either way the slot drops what the other source
-//!    placed already (`Lane::switch`, [`super::super::holes::copy_of`]).
+//!    After a switch either way the slot drops, at that drain and the
+//!    next, what the other source placed already: frames in a run it
+//!    recorded while it touched the ring (`Lane::switch`, `Lane::placed`;
+//!    a hole given up is in no run, so its filler is placed as before),
+//!    until a packet past the furthest end, or the clock on another time
+//!    base (`switch_ends`).
+//!
+//! A slot that reads only its socket keeps the order it has without a
+//! ring: its new flow's emptying just before its read, slot by slot.
 //! 5. [`RingSide::finish`]: the tail given back, the writer idle.
 
 use std::io::{self, ErrorKind};

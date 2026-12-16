@@ -51,10 +51,71 @@ pub(super) struct Lane {
     /// The frames of the flow's last placed packet (0: none yet): a NACK
     /// counts its holes' packets by it.
     pub(super) fpp: u16,
-    /// The slot switched between its socket and the kernel RX ring (dstack
-    /// #464): a packet the other source placed already ([`super::holes::copy_of`])
-    /// is dropped as a copy, until one past the furthest end comes.
-    pub(super) switch: bool,
+    /// The drains left in which the slot's switch between its socket and
+    /// the kernel RX ring looks for copies (dstack #464, [`SWITCH_DRAINS`]
+    /// when it switches, one less at each drain's end; 0: none): a packet
+    /// the other source placed already ([`Placed::covers`]) is dropped as
+    /// a copy, until one past the furthest end comes, or the clock moved to
+    /// another time base.
+    pub(super) switch: u8,
+    /// Whether this drain records what the slot places ([`Lane::placed`]):
+    /// while it touches the ring (dstack #464).
+    pub(super) tracks: bool,
+    /// The runs of frames the slot placed while it touched the ring.
+    pub(super) placed: Placed,
+}
+
+/// The drains a switch between a slot's socket and the kernel RX ring
+/// looks for copies in: the switch's own and the next (dstack #464).
+pub(super) const SWITCH_DRAINS: u8 = 2;
+
+/// The runs of frames a slot placed, newest last (dstack #464): what a
+/// switch between its socket and the kernel RX ring may see again from the
+/// other source. Only frames actually placed: a hole given up (lost from a
+/// full hole set, or expired) is in no run, so a packet that fills it is
+/// never a copy. Bounded: past [`PLACED_RUNS`] runs the oldest is
+/// forgotten (a copy of it is then placed again, counted `out_of_order`:
+/// never a loss).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Placed {
+    runs: [(u64, u64); PLACED_RUNS],
+    len: usize,
+}
+
+/// The runs [`Placed`] keeps.
+pub(super) const PLACED_RUNS: usize = 32;
+
+impl Placed {
+    /// Frames `start..end` were placed: they extend the run they touch
+    /// (the newest first), else start a new one.
+    pub(super) fn add(&mut self, start: u64, end: u64) {
+        if let Some(r) = self.runs[..self.len]
+            .iter_mut()
+            .rev()
+            .find(|r| start <= r.1 && end >= r.0)
+        {
+            r.0 = r.0.min(start);
+            r.1 = r.1.max(end);
+            return;
+        }
+        if self.len == PLACED_RUNS {
+            self.runs.copy_within(1.., 0);
+            self.len -= 1;
+        }
+        self.runs[self.len] = (start, end);
+        self.len += 1;
+    }
+
+    /// Whether frames `start..end` lie wholly in one placed run.
+    pub(super) fn covers(&self, start: u64, end: u64) -> bool {
+        self.runs[..self.len]
+            .iter()
+            .any(|&(s, e)| s <= start && end <= e)
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.len = 0;
+    }
 }
 
 impl Lane {
@@ -71,7 +132,9 @@ impl Lane {
             read_at: None,
             asks: crate::resend::asks::Asks::default(),
             fpp: 0,
-            switch: false,
+            switch: 0,
+            tracks: false,
+            placed: Placed::default(),
         }
     }
 }
@@ -114,3 +177,6 @@ pub(super) fn count_lost(stats: &RxStats, lost: Lost) {
 pub(super) fn newer_loss(kept: Option<u64>, start: u64) -> bool {
     kept.is_none_or(|k| start > k || super::holes::apart(start, k))
 }
+
+#[cfg(test)]
+mod tests;
