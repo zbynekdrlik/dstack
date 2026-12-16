@@ -355,6 +355,11 @@ pub struct Player {
     late: Lateness,
     /// The output's gap left open ([`output_gap`]).
     gap: GapState,
+    /// The current call's lateness over its floor, input frames
+    /// ([`Lateness::over_floor`]; [`Player::fill_pulled`] outside a gap,
+    /// else 0): what its pull read past the engine's tick, which the next
+    /// call's pull lacks. Never an excess ([`Player::steer`], dstack #600).
+    call_late: usize,
     /// The producer's schedule ([`writer`]), followed when its chunk is
     /// wider than the output's callback.
     writer: Writer,
@@ -467,6 +472,7 @@ impl Player {
             buffer_call_in: 0,
             late: Lateness::default(),
             gap: GapState::default(),
+            call_late: 0,
             writer: Writer::new(chunk_in, net_rate),
             arrived,
             skipped: 0,
@@ -583,9 +589,15 @@ impl Player {
                 self.late.over_floor(),
             );
             // A call outside a gap is the floor's; a gap's calls carry its
-            // silence, so the floor starts afresh after one.
+            // silence, so the floor starts afresh after one. Its lateness
+            // over the floor is what its pull read past the engine's tick:
+            // the next pull lacks it, so it is no excess (dstack #600).
+            self.call_late = 0;
             match (self.gap.left, gap.state.left) {
-                (0, 0) => self.late.add(pulled, call),
+                (0, 0) => {
+                    self.late.add(pulled, call);
+                    self.call_late = usize::try_from(self.late.over_floor()).unwrap_or(0);
+                }
                 (_, 0) => self.late.forget(),
                 _ => {}
             }
@@ -617,6 +629,7 @@ impl Player {
             }
         }
         self.fill_at(None, out, outputs, to);
+        self.call_late = 0;
     }
 
     /// [`Player::fill_with`] for a block that starts at `start` on the
@@ -859,6 +872,15 @@ impl Player {
     /// Up to v0.6.297 it skipped to the bare target, half a callback under
     /// the mean a prime gives on the sampled depth, which the controller's
     /// 5 ppm/s took minutes to lift.
+    ///
+    /// A pulled output's call late past its engine's tick (`call_late`,
+    /// [`Player::fill_pulled`]) holds that lateness in the FIFO until the
+    /// next call's short pull: the depth is observed without it, and a
+    /// re-centre lands that much higher (dstack #600: a callback held one
+    /// tick, 15-20 ms, re-centred and the next call ran dry). A real excess
+    /// left after such a call (the engine lost the time too) is seen once
+    /// the lateness floor ([`Lateness`]) takes the new level in, a few calls
+    /// later.
     fn steer(&mut self, need: usize) {
         if self.gap.left > 0 {
             return;
@@ -868,7 +890,7 @@ impl Player {
         let Some((depth, produced)) = self.observed() else {
             return;
         };
-        let depth_s = depth / net;
+        let depth_s = (depth - self.call_late as f64).max(0.0) / net;
         let produced_s = produced / net;
         let ppm = match self.ctl.observe(now_s, depth_s, 2.0 * now_s - produced_s) {
             Step::Hold(ppm) => ppm,
@@ -887,7 +909,8 @@ impl Player {
                 };
                 let level = self.start_level(target, need, usual);
                 let land =
-                    recentre_level(level, self.callback_in, usual, need, target, self.excess_in);
+                    recentre_level(level, self.callback_in, usual, need, target, self.excess_in)
+                        + self.call_late;
                 self.fifo.skip(self.fifo.len().saturating_sub(land));
                 // The audio jumps: the filter's history is no longer its
                 // past.
