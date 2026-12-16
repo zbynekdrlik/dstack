@@ -60,6 +60,18 @@ impl Verdict {
             Verdict::Unknown => "unknown",
         }
     }
+
+    /// The verdict a status word names ([`Verdict::word`]); `None` for any
+    /// other text (a reader of another device's record,
+    /// [`crate::discover::Device::leg_filter`]).
+    pub fn from_word(word: &str) -> Option<Verdict> {
+        match word {
+            "filtered" => Some(Verdict::Filtered),
+            "open" => Some(Verdict::Open),
+            "unknown" => Some(Verdict::Unknown),
+            _ => None,
+        }
+    }
 }
 
 /// What a probe gave: the socket's setup (outer) and, once set up, the
@@ -125,7 +137,9 @@ impl Shown {
         self.checked.load(Ordering::Relaxed)
     }
 
-    fn set(&self, v: Verdict) {
+    /// Shows `v` as the last verdict (the watch; a test of a reader, such
+    /// as the daemon's announcement, sets it directly).
+    pub(crate) fn set(&self, v: Verdict) {
         let code = match v {
             Verdict::Filtered => 1,
             Verdict::Open => 2,

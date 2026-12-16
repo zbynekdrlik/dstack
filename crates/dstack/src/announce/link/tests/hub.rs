@@ -338,6 +338,34 @@ fn a_link_s_record_is_registered_and_withdrawn_by_its_own_frames() {
     assert_eq!(counts(&mdns).1 - unreg, 1, "nothing left to withdraw");
 }
 
+/// dstack #609: a device announces its record again with a changed TXT
+/// (its leg filter or mDNS state, `daemon::serve`) on the same link; the
+/// hub takes it as the link's own record (no refusal) and registers it
+/// again, withdrawing nothing.
+#[test]
+fn a_link_s_record_announced_again_with_a_new_txt_is_registered_again() {
+    let _one = one_daemon();
+    let mdns = Mdns::shared(LO).unwrap();
+    let hub = hub();
+    let mut r = Raw::linked(hub.addr());
+    let (reg, unreg) = counts(&mdns);
+    let first = record("hub-test-txt", LO);
+    r.send(&ToHub::Register(first.clone()));
+    assert_eq!(r.sync(1), []);
+    let mut again = first;
+    again.txt.push("dstack_leg_filter=open".to_string());
+    r.send(&ToHub::Register(again));
+    assert_eq!(r.sync(2), [], "the link's own name is taken again");
+    assert_eq!(counts(&mdns), (reg + 2, unreg));
+    r.close();
+    assert!(within(Duration::from_secs(2), || hub.links() == 0));
+    assert_eq!(
+        counts(&mdns).1 - unreg,
+        1,
+        "one record withdrawn at the end"
+    );
+}
+
 #[test]
 fn a_closed_link_s_records_are_withdrawn_at_once() {
     let _one = one_daemon();

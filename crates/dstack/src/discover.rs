@@ -160,6 +160,31 @@ impl Device {
             .and_then(|v| v.parse::<u16>().ok())
             .filter(|&p| p != 0)
     }
+
+    /// The Dante-leg filter verdict its ARC TXT names
+    /// ([`crate::announce::LEG_FILTER_KEY`], `dstack_leg_filter=open`,
+    /// dstack #609): `Open` (the leg has no working filter) or `Unknown`
+    /// (the device could not check it); a controller alarms on either.
+    /// `None` without the key (the leg is filtered, the device does not
+    /// check it, or it is no dstack device of v0.6.298 or later) or with a
+    /// value that names no verdict.
+    pub fn leg_filter(&self) -> Option<crate::host::leg_filter::Verdict> {
+        self.txt
+            .get(crate::announce::LEG_FILTER_KEY)
+            .and_then(|v| crate::host::leg_filter::Verdict::from_word(v))
+    }
+
+    /// Where its mDNS runs, as its ARC TXT names it
+    /// ([`crate::announce::MDNS_KEY`], `dstack_mdns=process`, dstack #612):
+    /// `Process` (the app's own daemon, not the PC's hub) or `ServiceDown`
+    /// (linked to the hub, whose link is down now); a controller alarms on
+    /// either. `None` without the key (in the hub, or no dstack device of
+    /// v0.6.298 or later) or with a value that names no place.
+    pub fn mdns_via(&self) -> Option<crate::announce::link::Via> {
+        self.txt
+            .get(crate::announce::MDNS_KEY)
+            .and_then(|v| crate::announce::link::Via::from_word(v))
+    }
 }
 
 /// What changed for the list.

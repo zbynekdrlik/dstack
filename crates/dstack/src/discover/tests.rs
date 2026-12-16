@@ -735,6 +735,46 @@ fn the_status_port_is_a_port_other_than_0() {
     assert_eq!(port(None), None);
 }
 
+/// dstack #609, #612: a device's leg filter and mDNS states read from its
+/// ARC TXT keys; no key, or a value that names no state, is none.
+#[test]
+fn the_leg_filter_and_mdns_states_read_from_the_arc_txt() {
+    use crate::announce::link::Via;
+    use crate::host::leg_filter::Verdict;
+    let dev = |txt: &[(&str, &str)]| {
+        let mut d = Devices::default();
+        let Some(Change::Added(dev)) =
+            d.set(Service::Arc, "x", Some(&srv([10, 0, 0, 5], 4440, txt)))
+        else {
+            panic!("listed");
+        };
+        dev
+    };
+    let both = dev(&[
+        ("dstack_vers", "0.6.298"),
+        ("dstack_leg_filter", "open"),
+        ("dstack_mdns", "process"),
+    ]);
+    assert_eq!(both.leg_filter(), Some(Verdict::Open));
+    assert_eq!(both.mdns_via(), Some(Via::Process));
+    let other = dev(&[
+        ("dstack_leg_filter", "unknown"),
+        ("dstack_mdns", "service_down"),
+    ]);
+    assert_eq!(other.leg_filter(), Some(Verdict::Unknown));
+    assert_eq!(other.mdns_via(), Some(Via::ServiceDown));
+    let healthy = dev(&[("dstack_vers", "0.6.298")]);
+    assert_eq!(healthy.leg_filter(), None);
+    assert_eq!(healthy.mdns_via(), None);
+    let junk = dev(&[("dstack_leg_filter", "x"), ("dstack_mdns", "")]);
+    assert_eq!(junk.leg_filter(), None);
+    assert_eq!(junk.mdns_via(), None);
+    // Each key is read under its own name only.
+    let swapped = dev(&[("dstack_leg_filter", "process"), ("dstack_mdns", "open")]);
+    assert_eq!(swapped.leg_filter(), None);
+    assert_eq!(swapped.mdns_via(), None);
+}
+
 /// dstack #321: a listed device of ours below the network floor is named
 /// by `below_floor`; a current one and a device that is not ours are not.
 #[test]
@@ -783,6 +823,42 @@ fn discovery_names_a_device_s_announced_old_local_client() {
     assert_eq!(below[0].name, "Beside");
     assert_eq!(below[0].address, Some(LOOPBACK));
     assert_eq!(below[0].version.to_string(), "0.6.20");
+    discovery.stop().unwrap();
+}
+
+/// dstack #609, #612: a controller reads a device's announced leg filter
+/// and mDNS states through the listed device, and a healthy device beside
+/// it carries neither.
+#[test]
+fn discovery_reads_a_device_s_announced_leg_filter_and_mdns_states() {
+    use crate::announce::link::Via;
+    use crate::host::leg_filter::Verdict;
+    let device = |name: &str, txt: &[&str]| {
+        vec![
+            rec(ARC_SERVICE, name, 4440, txt),
+            rec(DBC_SERVICE, name, 4455, &[]),
+            rec(CMC_SERVICE, name, 8800, &["id=00000a4d070b0000"]),
+        ]
+    };
+    let (mdns, _) = responder(vec![
+        device(
+            "Open",
+            &[
+                "dstack_vers=0.6.298",
+                "dstack_leg_filter=open",
+                "dstack_mdns=process",
+            ],
+        ),
+        device("Fine", &["dstack_vers=0.6.298"]),
+    ]);
+    let (discovery, _changes) = Discovery::start_to(LOOPBACK, mdns, None).unwrap();
+    eventually("both listed", || discovery.devices().len() == 2);
+    let devices = discovery.devices();
+    let named = |n: &str| devices.iter().find(|d| d.name == n).unwrap();
+    assert_eq!(named("Open").leg_filter(), Some(Verdict::Open));
+    assert_eq!(named("Open").mdns_via(), Some(Via::Process));
+    assert_eq!(named("Fine").leg_filter(), None);
+    assert_eq!(named("Fine").mdns_via(), None);
     discovery.stop().unwrap();
 }
 

@@ -3,6 +3,7 @@ use super::*;
 use std::cell::RefCell;
 
 use crate::device::DeviceConfig;
+use crate::network_floor::Version;
 use crate::subscribe::directory::DBC_SERVICE;
 
 const TEST_DEVICE: &str = include_str!("../../../../config/test-device.toml");

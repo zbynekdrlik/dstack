@@ -181,6 +181,18 @@ impl Via {
         }
     }
 
+    /// Where a status word ([`Via::word`]) says the mDNS runs; `None` for
+    /// any other text (a reader of another device's record,
+    /// [`crate::discover::Device::mdns_via`]).
+    pub fn from_word(word: &str) -> Option<Via> {
+        match word {
+            "service" => Some(Via::Service),
+            "service_down" => Some(Via::ServiceDown),
+            "process" => Some(Via::Process),
+            _ => None,
+        }
+    }
+
     /// The warning while it is not the hub, `None` on the hub.
     pub fn warning(self) -> Option<&'static str> {
         match self {

@@ -1482,5 +1482,6 @@ fn a_server_that_ends_is_an_error_whatever_it_returned() {
     );
 }
 
+mod net_states;
 mod old_client;
 mod place;
