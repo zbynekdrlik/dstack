@@ -162,7 +162,12 @@ fn the_hub_s_heard_datagrams_reach_the_link_s_listeners_and_meter() {
     let link = Link::shared(LO, hub.addr(), "link-test").unwrap();
     let meter = link.meter().expect("the meter");
     heard(&link.listen(Heard::All), 0x4613);
-    assert!(meter.heard() >= 1, "the meter reads the same datagrams");
+    // The meter is a listener of its own with its own thread: it counts the
+    // datagram beside the test's listener, not before it (ubuntu CI, PR #614).
+    assert!(
+        within(Duration::from_secs(2), || meter.heard() >= 1),
+        "the meter reads the same datagrams"
+    );
     // A listener on the address from the running link (`Mdns::listen_on`
     // asks it when the process has no daemon there).
     let found = Link::listen_on(LO, Heard::All).expect("the running link's");
