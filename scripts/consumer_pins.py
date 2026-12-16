@@ -30,8 +30,16 @@ TITLE = "Weekly consumer version sync"
 MARKER = "<!-- consumer-pins: the generated block ends here; lines below it are kept by every run -->"
 
 WORK_IT = ("Work it: send each consumer behind its upgrade notes from its own pin "
-           "(the CHANGELOG's API and port lines, checked against its code), then "
-           "close this issue once every consumer runs the week's release.")
+           "(the CHANGELOG's API and port lines, checked against its code); read what "
+           "RUNS with `scripts/rig_versions.py` on a box on each site's Dante network "
+           "and name each device behind to its project (dstack's own apps: install "
+           "them the same day); close this issue only on a live read with none behind "
+           "(#616), never on a pin or a consumer's word alone.")
+
+# The paragraph before #616: a body written then still reads it as generated.
+OLD_WORK_IT = ("Work it: send each consumer behind its upgrade notes from its own pin "
+               "(the CHANGELOG's API and port lines, checked against its code), then "
+               "close this issue once every consumer runs the week's release.")
 
 # A dstack git source in a Cargo.lock: `git+https://github.com/<owner>/dstack?tag=v0.6.178#<sha>`
 # (`dstack.git` too).
@@ -152,7 +160,7 @@ def generated(line: str, names: list[str]) -> bool:
     known consumer's checklist line); every other line is a hand line."""
     if re.match(r"Wednesday read \d{4}-\d{2}-\d{2}: ", line):
         return True
-    if line in ("| Consumer | Pin | |", "|---|---|---|", WORK_IT):
+    if line in ("| Consumer | Pin | |", "|---|---|---|", WORK_IT, OLD_WORK_IT):
         return True
     for name in names:
         if line.startswith(f"| {name} | ") and line.endswith(" |"):
