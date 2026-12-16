@@ -22,6 +22,11 @@ test_tool = "nextest"
 exclude_globs = [
   "crates/dstack/src/clock/sys_windows.rs",
   "crates/dstack/src/daemon/cli/windows.rs",
+  # dmdns's Windows service (dstack #612): the SCM glue on the
+  # windows-service crate; its decisions are announce::link::service's
+  # (parse, config, report, answer, serve, exit_of, explain, status_exit:
+  # each tested on every OS).
+  "crates/dstack/src/announce/link/service/windows.rs",
   "crates/dstack/src/host/windows.rs",
   # The leg-load watch's interface table (dstack #425): GetIfTable2 glue;
   # the parent pick and the reading are leg_load::parent_row and
@@ -32,6 +37,10 @@ exclude_globs = [
   "crates/dstack/src/media/dscp/windows.rs",
   # The RX receive path off Linux (dstack #234): recv_from with no stamp.
   "crates/dstack/src/media/rx/socket/other.rs",
+  # The kernel RX ring's Windows glue (dstack #464): CreateFileW and the
+  # filter's IOCTLs; its decisions are kring::ioctl's and kring::layout's
+  # (each tested on every OS).
+  "crates/dstack/src/media/rx/kring/windows.rs",
   # The UDP read's wait on Windows (dstack #454): WSAPoll glue; its
   # decisions are recv::read_when_ready and recv::poll_ms (each tested).
   "crates/dstack/src/recv/windows.rs",

@@ -51,3 +51,4 @@ Start from `docs/HANDOVER.md`, then `docs/design/2026-10-30-shared-dstack.md`.
 - resend on request (the TX resend server, the receiver's asks and leases, its port, the kept packets, the links) → `.claude/rules/resend.md` (auto-loads on its `paths:`)
 - the far sender (dstack-far: the far buffer, NACK, the release line, the lossy stand-in; dsend --bridge, dtray's far lines) → `.claude/rules/far.md` (auto-loads on its `paths:`)
 - the PC's mDNS hub (dmdns, the device links, `mdns_via`) → `.claude/rules/mdns-hub.md` (auto-loads on its `paths:`)
+- the kernel RX ring of dasio's filter (layout, match table, copy-mode duplicates, arrival stamp, losses) → `.claude/rules/kernel-ring.md` (auto-loads on its `paths:`)

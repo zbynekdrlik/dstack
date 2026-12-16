@@ -2,8 +2,9 @@
 // Copyright (C) 2026 dstack contributors.
 
 //! `dmdns`'s command line (dstack #612): the PC's mDNS hub in the
-//! foreground (Linux and a Windows console; the Windows service and the
-//! systemd unit are #612's next steps). It serves device links on
+//! foreground (Linux, under systemd's `tools/linux/dmdns.service`, and a
+//! Windows console), or `dmdns service ...` for the Windows service
+//! ([`super::service`]). The foreground hub serves device links on
 //! 127.0.0.1 and [`super::PORT`] (`--port` another), logs on stderr
 //! (`RUST_LOG`, info by default), and ends on SIGINT, SIGTERM or Ctrl+C
 //! without goodbyes: the records stay in the peers' caches for their TTL
@@ -17,6 +18,11 @@ use tracing_subscriber::EnvFilter;
 
 use super::PORT;
 use super::hub::Hub;
+use super::service;
+#[cfg(not(windows))]
+use super::service::refuse as service_command;
+#[cfg(windows)]
+use super::service::windows::command as service_command;
 
 /// What the command line asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,16 +31,30 @@ pub enum Mode {
     Serve {
         port: u16,
     },
+    /// `dmdns service ...` (the Windows service).
+    Service(service::Command),
     Version,
     Help,
 }
 
 /// The usage text.
 pub const USAGE: &str = "dmdns [--port <loopback TCP port>]: the PC's mDNS hub for dstack \
-     devices (default port 18699); --version, --help";
+     devices (default port 18699); --version, --help; dmdns service install [--port <port>] | \
+     uninstall | status: the Windows service";
+
+/// A `--port` value: 1-65535.
+pub fn port_of(v: &str) -> Result<u16, String> {
+    v.parse()
+        .ok()
+        .filter(|p| *p != 0)
+        .ok_or_else(|| format!("--port {v:?} is no port (1-65535)"))
+}
 
 /// The command line `args` (without the program's name) read.
 pub fn parse(args: &[String]) -> Result<Mode, String> {
+    if let Some(("service", rest)) = args.split_first().map(|(w, r)| (w.as_str(), r)) {
+        return service::parse(rest).map(Mode::Service);
+    }
     let mut port = PORT;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -43,11 +63,7 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
             "--help" | "-h" => return Ok(Mode::Help),
             "--port" => {
                 let v = it.next().ok_or("--port needs a port")?;
-                port = v
-                    .parse()
-                    .ok()
-                    .filter(|p| *p != 0)
-                    .ok_or_else(|| format!("--port {v:?} is no port (1-65535)"))?;
+                port = port_of(v)?;
             }
             other => return Err(format!("unknown argument {other:?}")),
         }
@@ -60,6 +76,7 @@ pub fn parse(args: &[String]) -> Result<Mode, String> {
 pub fn main(args: &[String]) -> ExitCode {
     let port = match parse(args) {
         Ok(Mode::Serve { port }) => port,
+        Ok(Mode::Service(cmd)) => return ExitCode::from(service_command(cmd)),
         Ok(Mode::Version) => {
             println!("dmdns {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
@@ -81,9 +98,7 @@ pub fn main(args: &[String]) -> ExitCode {
         )
         .init();
     info!(version = env!("CARGO_PKG_VERSION"), port, "dmdns starting");
-    let served = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
-        .and_then(Hub::start)
-        .map_err(|e| e.to_string());
+    let served = bind(port).map_err(|e| e.to_string());
     let hub = match served {
         Ok(h) => h,
         Err(e) => {
@@ -98,6 +113,11 @@ pub fn main(args: &[String]) -> ExitCode {
     info!(links = hub.links(), "dmdns stopping (no goodbyes)");
     // No drop of the hub: its drop would withdraw every record.
     std::process::exit(0)
+}
+
+/// The hub serving links on 127.0.0.1 and `port`.
+pub fn bind(port: u16) -> std::io::Result<Hub> {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).and_then(Hub::start)
 }
 
 /// Waits for SIGINT or SIGTERM (Ctrl+C on Windows).

@@ -54,6 +54,17 @@ impl RxDestinations {
     }
 }
 
+/// Where one flow slot's flow arrives (its `plan`, its socket's `port`, 0
+/// for a slot with no socket) on a device at `ip`: a multicast flow's
+/// group, a unicast flow's (`ip`, port); `None` without a flow or socket.
+pub(super) fn destination(ip: Ipv4Addr, plan: RxPlan, port: u16) -> Option<SocketAddrV4> {
+    plan.src?;
+    match plan.group {
+        Some(group) => Some(group),
+        None => (port != 0).then(|| SocketAddrV4::new(ip, port)),
+    }
+}
+
 /// At most [`MAX_FLOWS`] pairs, worked out without allocating
 /// ([`destinations`]).
 #[derive(Debug, Clone, Copy)]
@@ -78,11 +89,7 @@ pub fn destinations(ip: Ipv4Addr, slots: impl IntoIterator<Item = (RxPlan, u16)>
     let mut at = [SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0); MAX_FLOWS];
     let found = slots
         .into_iter()
-        .filter(|(plan, _)| plan.src.is_some())
-        .filter_map(|(plan, port)| match plan.group {
-            Some(group) => Some(group),
-            None => (port != 0).then(|| SocketAddrV4::new(ip, port)),
-        });
+        .filter_map(|(plan, port)| destination(ip, plan, port));
     let mut n = 0;
     for (cell, pair) in at.iter_mut().zip(found) {
         *cell = pair;

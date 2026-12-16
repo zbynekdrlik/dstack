@@ -13,6 +13,8 @@
 use tracing::{info, warn};
 
 use super::ring::Counters;
+
+mod kring;
 use super::rx::runs::{LostRuns, RunsSeen};
 use super::rx::{MAX_FLOWS as RX_FLOWS, RxShared};
 use super::tx::split::Us;
@@ -602,6 +604,8 @@ pub struct RxMinute {
     rx_late: [u64; RX_FLOWS],
     rebootstraps: u64,
     next_ns: Option<u64>,
+    /// The kernel RX ring source's counts at the last look (dstack #464).
+    ring: kring::RingMinute,
 }
 
 /// One RX flow's hole counts of a minute (dstack #234): its holes line.
@@ -629,6 +633,7 @@ impl RxMinute {
             rx_late: [0; RX_FLOWS],
             rebootstraps: 0,
             next_ns: None,
+            ring: kring::RingMinute::new(),
         }
     }
 
@@ -709,6 +714,12 @@ impl RxMinute {
             return;
         };
         let rebootstraps = self.rebootstraps_rose(rebootstraps.unwrap_or(0));
+        // dstack #464: the kernel ring's minute (its detach at once).
+        if let Some(r) = self.ring.rose(rx.kernel_ring())
+            && (!first || r.detached)
+        {
+            kring::log(&r);
+        }
         let rings: Vec<_> = rx
             .routes_settled()
             .into_iter()

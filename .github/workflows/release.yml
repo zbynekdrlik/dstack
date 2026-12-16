@@ -8,7 +8,9 @@ name: Release
 # `dsend` for
 # Windows (its capture is WASAPI loopback, dstack #164), dsend's audio
 # output driver as a zip (drivers/dsend-audio, #184), and their sha256
-# files, and the one-step far-notebook setup script with its sha256 (#543).
+# files, and the one-step far-notebook setup script with its sha256 (#543);
+# `dmdns`, the PC's mDNS hub (#612), for Linux and Windows, with its systemd
+# unit `dmdns.service` (Linux; on Windows `dmdns service install`).
 # dsync's stability gate pins
 # an exact tag and checks the sha256 (dsync#98), so a dstack change never
 # moves the gate by itself. The soak job (dstack #304) runs first: a tag
@@ -54,7 +56,7 @@ jobs:
         run: |
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag \
-                 --title "$TAG" --notes "dstack $TAG. CHANGELOG.md has the changes. Prebuilt dstack-dev, dtray, dtray-cli, dlisten and dstack-far-trial (Linux and Windows) and dsend (Windows) binaries, the dsend audio driver zip (Windows) and dsend-far-setup.ps1 (the one-step far-notebook setup) with their sha256 below."
+                 --title "$TAG" --notes "dstack $TAG. CHANGELOG.md has the changes. Prebuilt dstack-dev, dmdns (the PC's mDNS hub), dtray, dtray-cli, dlisten and dstack-far-trial (Linux and Windows) and dsend (Windows) binaries, dmdns.service (dmdns's systemd unit), the dsend audio driver zip (Windows) and dsend-far-setup.ps1 (the one-step far-notebook setup) with their sha256 below."
 
   binaries:
     needs: release
@@ -65,11 +67,11 @@ jobs:
           - os: ubuntu-24.04
             suffix: linux-x86_64
             exe: ""
-            bins: dstack-dev dtray dtray-cli dlisten dstack-far-trial
+            bins: dstack-dev dmdns dtray dtray-cli dlisten dstack-far-trial
           - os: windows-2025
             suffix: windows-x86_64
             exe: ".exe"
-            bins: dstack-dev dtray dtray-cli dlisten dsend asio-probe dstack-far-trial
+            bins: dstack-dev dmdns dtray dtray-cli dlisten dsend asio-probe dstack-far-trial
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -90,7 +92,7 @@ jobs:
       - name: GTK, AppIndicator and ALSA headers (dtray's Linux tray, dlisten's output)
         if: runner.os == 'Linux'
         run: scripts/ci-apt-deps.sh
-      - run: cargo build --release --locked -p dstack --bin dstack-dev -p dtray --bin dtray --bin dtray-cli -p dlisten --bin dlisten -p dsend --bin dsend -p dstack-asio --bin asio-probe -p dstack-far --bin dstack-far-trial
+      - run: cargo build --release --locked -p dstack --bin dstack-dev --bin dmdns -p dtray --bin dtray --bin dtray-cli -p dlisten --bin dlisten -p dsend --bin dsend -p dstack-asio --bin asio-probe -p dstack-far --bin dstack-far-trial
       - name: Name, hash and upload the binaries
         shell: bash
         env:
@@ -105,6 +107,20 @@ jobs:
             cat "$name.sha256"
             gh release upload "$TAG" "$name" "$name.sha256" -R "$GITHUB_REPOSITORY" --clobber
           done
+      - name: Hash and upload dmdns's systemd unit (its name has no tag, as systemd wants it)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          name=dmdns.service
+          cp "tools/linux/$name" "$name"
+          grep -qx 'ExecStart=/usr/local/bin/dmdns' "$name"
+          sha256sum "$name" > "$name.sha256"
+          cat "$name.sha256"
+          gh release upload "$TAG" "$name" "$name.sha256" -R "$GITHUB_REPOSITORY" --clobber
 
   far-setup:
     # The one-step far-notebook setup (tools/windows/dsend-far-setup.ps1,
