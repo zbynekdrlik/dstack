@@ -43,9 +43,12 @@
 //!   is read from the ring. A slot coming to the ring reads its socket
 //!   first (what came before the filter took its pair is only there); a
 //!   slot leaving it (the table narrowed, the ring detached) reads the
-//!   ring once more, then its socket; after either switch the slot drops
-//!   what the other source placed already (behind its furthest end, in no
-//!   hole), until a packet past the end comes. In steal mode the socket
+//!   ring once more, then its socket; after either switch, at that drain
+//!   and the next, the slot drops what the other source placed already
+//!   (frames in a run it recorded while it touched the ring; a hole given
+//!   up is in no run, so its filler plays as before), until a packet past
+//!   its furthest end comes or the clock is on another time base. A slot
+//!   that reads only its socket keeps today's order. In steal mode the socket
 //!   simply gets nothing. dstack opens copy mode (steal mode is dasio's
 //!   next step on mbc).
 //! - **The arrival stamp** (item 4): the ring's receive time is 100 ns

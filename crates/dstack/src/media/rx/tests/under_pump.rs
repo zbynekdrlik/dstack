@@ -587,3 +587,55 @@ fn a_drain_s_shape_counts_its_slots_the_largest_and_its_cap() {
         "{new:?}"
     );
 }
+
+#[test]
+fn a_new_flow_s_slot_is_emptied_just_before_its_own_read() {
+    // Second review of #464: without a ring each slot's emptying and read
+    // stay together, slot by slot, as before the ring source: a datagram
+    // that reaches slot 2 while slot 1 is read came before slot 2's flow
+    // was read, and is `stray`.
+    let s = shared(2);
+    let mut intake = s.pump_intake().unwrap();
+    publish(
+        &s,
+        &[
+            (0, plan(LOOPBACK, 1, false, 1)),
+            (1, plan(LOOPBACK, 1, false, 1)),
+        ],
+        &[
+            (0, RxRoute { flow: 0, slot: 0 }),
+            (1, RxRoute { flow: 1, slot: 0 }),
+        ],
+    );
+    let to = slot_addr(&s, 1);
+    crate::media::rx::intake::AFTER_SLOT.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |slot| {
+            if slot == 0 {
+                transmitter(LOOPBACK)
+                    .send_to(&packet_at(P0, 1, 32), to)
+                    .unwrap();
+                settle();
+            }
+        }));
+    });
+    intake.drain_into_rings(Some(ns_of(P0 + 100, RATE)));
+    crate::media::rx::intake::AFTER_SLOT.with(|h| h.borrow_mut().take());
+    let c = s.lane(1);
+    assert_eq!((c.stray, c.packets), (1, 0), "{c:?}");
+}
+
+#[test]
+fn a_switch_s_copies_end_where_the_clock_left_the_flow_s_base() {
+    use crate::media::rx::intake::switch_ends;
+    let ring = crate::media::ring::SLOTS as u64;
+    let now = 10 * ring;
+    assert!(!switch_ends(None, now, now));
+    assert!(!switch_ends(Some(now + ring - 1), now, now));
+    assert!(
+        switch_ends(Some(now + ring), now, now),
+        "the clock went back"
+    );
+    assert!(switch_ends(None, now + ring, now), "a packet a ring ahead");
+    assert!(switch_ends(None, now - ring, now), "a packet a ring behind");
+    assert!(!switch_ends(None, now - ring + 1, now));
+}

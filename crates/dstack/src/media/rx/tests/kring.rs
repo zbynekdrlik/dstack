@@ -40,14 +40,20 @@ fn multicast(src: Ipv4Addr, nslots: u8, generation: u32) -> RxPlan {
 /// routed to RX 0 and 1), slot 1 the multicast group (1 slot, RX 2), the
 /// pump's intake claimed.
 fn rig(ring: &TestRing, device: &TestDevice) -> (Arc<RxShared>, Intake) {
+    rig_at(ring, device, plan(LOOPBACK, 2, false, 1).latency)
+}
+
+/// [`rig`] with slot 0's flow at `latency` samples.
+fn rig_at(ring: &TestRing, device: &TestDevice, latency: u32) -> (Arc<RxShared>, Intake) {
     let s = shared(3);
     s.attach_kernel_ring(attached(ring, device));
+    let unicast = RxPlan {
+        latency,
+        ..plan(LOOPBACK, 2, false, 1)
+    };
     publish(
         &s,
-        &[
-            (0, plan(LOOPBACK, 2, false, 1)),
-            (1, multicast(LOOPBACK, 1, 1)),
-        ],
+        &[(0, unicast), (1, multicast(LOOPBACK, 1, 1))],
         &[
             (0, RxRoute { flow: 0, slot: 0 }),
             (1, RxRoute { flow: 0, slot: 1 }),
@@ -433,6 +439,133 @@ fn a_slot_leaving_the_table_reads_the_ring_once_more_then_its_socket() {
     intake.drain_into_rings(Some(ns_of(P0 + 200, RATE)));
     assert_eq!(s.lane(0).packets, 3);
     assert_eq!(s.kernel_ring().unwrap().unrouted, 1);
+}
+
+/// The filter's table narrowed to the multicast flow alone: slot 0 leaves
+/// the ring at the next drain.
+fn narrow_to_the_group(s: &RxShared) {
+    s.kring.program(&RxDestinations {
+        generation: 99,
+        pairs: vec![group()],
+    });
+}
+
+#[test]
+fn a_switch_ends_on_another_time_base_and_the_flow_is_never_muted() {
+    // Second review of #464: a detach while the flow was silent, then the
+    // transmitter and our clock on a base 10 s back (dstack #379): every
+    // packet ends before the old furthest end, and must still play.
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let (s, mut intake) = rig(&ring, &device);
+    ring.put_datagram(sender(), own(&s), NOW_100NS, &packet_at(P0, 2, 32));
+    intake.drain_into_rings(Some(ns_of(P0 + 100, RATE)));
+    ring.detach();
+    intake.drain_into_rings(Some(ns_of(P0 + 100, RATE)));
+    assert!(s.kernel_ring().unwrap().detached);
+    let back = P0 - 10 * u64::from(RATE);
+    let t = transmitter(LOOPBACK);
+    for k in 0..3 {
+        t.send_to(&packet_at(back + 32 * k, 2, 32), slot_addr(&s, 0))
+            .unwrap();
+    }
+    settle();
+    intake.drain_into_rings(Some(ns_of(back + 100, RATE)));
+    let c = s.lane(0);
+    assert_eq!(c.packets, 4, "{c:?}");
+    assert_eq!(s.kernel_ring().unwrap().copies, 0);
+    let mut got = [0i32; 96];
+    assert_eq!(s.rings()[0].read_at(back, &mut got).holes, 0);
+    assert_eq!(got[64], value(back + 64, 0));
+}
+
+#[test]
+fn a_switch_looks_for_copies_at_its_drain_and_the_next_only() {
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let (s, mut intake) = rig(&ring, &device);
+    for k in 0..2 {
+        ring.put_datagram(sender(), own(&s), NOW_100NS, &packet_at(P0 + 32 * k, 2, 32));
+    }
+    intake.drain_into_rings(Some(ns_of(P0 + 100, RATE)));
+    narrow_to_the_group(&s);
+    let t = transmitter(LOOPBACK);
+    // The switch's drain and the next: the socket's copy of a packet the
+    // ring placed is dropped.
+    t.send_to(&packet_at(P0, 2, 32), slot_addr(&s, 0)).unwrap();
+    settle();
+    intake.drain_into_rings(Some(ns_of(P0 + 100, RATE)));
+    t.send_to(&packet_at(P0, 2, 32), slot_addr(&s, 0)).unwrap();
+    settle();
+    intake.drain_into_rings(Some(ns_of(P0 + 100, RATE)));
+    assert_eq!(s.kernel_ring().unwrap().copies, 2);
+    assert_eq!(s.lane(0).out_of_order, 0);
+    // From the drain after, the socket is read as without a ring: a
+    // repeat is out of order again, never a copy.
+    t.send_to(&packet_at(P0, 2, 32), slot_addr(&s, 0)).unwrap();
+    settle();
+    intake.drain_into_rings(Some(ns_of(P0 + 100, RATE)));
+    assert_eq!(s.kernel_ring().unwrap().copies, 2);
+    let c = s.lane(0);
+    assert_eq!((c.packets, c.out_of_order), (3, 1), "{c:?}");
+}
+
+#[test]
+fn a_filler_of_a_hole_lost_from_a_full_hole_set_is_no_copy() {
+    // Second review of #464: 17 holes, the oldest given up to make room;
+    // its packet then comes from the socket at the switch: it plays.
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let (s, mut intake) = rig_at(&ring, &device, 4000);
+    for k in 0..18 {
+        ring.put_datagram(sender(), own(&s), NOW_100NS, &packet_at(P0 + 64 * k, 2, 32));
+    }
+    let now = ns_of(P0 + 64 * 18, RATE);
+    intake.drain_into_rings(Some(now));
+    let c = s.lane(0);
+    assert_eq!(
+        (c.packets, c.gaps),
+        (18, 1),
+        "the oldest hole given up: {c:?}"
+    );
+    narrow_to_the_group(&s);
+    transmitter(LOOPBACK)
+        .send_to(&packet_at(P0 + 32, 2, 32), slot_addr(&s, 0))
+        .unwrap();
+    settle();
+    intake.drain_into_rings(Some(now));
+    assert_eq!(s.kernel_ring().unwrap().copies, 0);
+    let c = s.lane(0);
+    assert_eq!((c.packets, c.out_of_order), (19, 1), "{c:?}");
+    let mut got = [0i32; 32];
+    s.rings()[0].read_at(P0 + 32, &mut got);
+    assert_eq!(got[0], value(P0 + 32, 0), "its samples written");
+}
+
+#[test]
+fn a_late_filler_of_an_expired_hole_counts_late_as_without_a_ring() {
+    // Second review of #464: a hole given up by the expiry, its packet
+    // late from the socket at the switch: `late`, never `copies`.
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let (s, mut intake) = rig(&ring, &device);
+    ring.put_datagram(sender(), own(&s), NOW_100NS, &packet_at(P0, 2, 32));
+    ring.put_datagram(sender(), own(&s), NOW_100NS, &packet_at(P0 + 64, 2, 32));
+    let now = ns_of(P0 + 1_000, RATE);
+    intake.drain_into_rings(Some(now));
+    let c = s.lane(0);
+    assert_eq!((c.packets, c.gaps), (2, 1), "the hole expired: {c:?}");
+    narrow_to_the_group(&s);
+    transmitter(LOOPBACK)
+        .send_to(&packet_at(P0 + 32, 2, 32), slot_addr(&s, 0))
+        .unwrap();
+    settle();
+    let late_before = s.lane(0).late;
+    intake.drain_into_rings(Some(now));
+    assert_eq!(s.kernel_ring().unwrap().copies, 0);
+    let c = s.lane(0);
+    assert_eq!(c.packets, 3, "{c:?}");
+    assert_eq!(c.late, late_before + 1);
 }
 
 #[test]

@@ -90,7 +90,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::age::arrival_age_ns;
 use super::counts::{RxStats, source_word};
 use super::destinations::destination;
-use super::lane::{Lane, count_lost};
+use super::lane::{Lane, SWITCH_DRAINS, count_lost};
 use super::plan::{RxPlan, RxRoute, new_flow};
 use super::socket::{
     Received, handle_of, recv_handle, recv_stamped, wake_delay_ns, wall_now_ns, wire_late,
@@ -114,6 +114,27 @@ pub use shape::{DrainShape, SLOW_READ_NS};
 /// followed by another pass at once; the pump's is not).
 pub const PUMP_DRAIN: usize = 8 * DRAIN;
 const _: () = assert!(PUMP_DRAIN as u64 >= 2 * crate::stream::BLOCKS[4]);
+
+/// A test's hook run after each slot's reads of a drain, with the slot.
+#[cfg(test)]
+pub(super) type SlotHook = Box<dyn FnMut(usize)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Run after each slot's reads of a drain (tests: what arrives between
+    /// two slots' reads).
+    pub(super) static AFTER_SLOT: std::cell::RefCell<Option<SlotHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn after_slot(slot: usize) {
+    AFTER_SLOT.with(|h| {
+        if let Some(f) = h.borrow_mut().as_mut() {
+            f(slot);
+        }
+    });
+}
 
 /// The RX rings' writer (see the module): everything it needs, allocated
 /// before its first read.
@@ -273,6 +294,10 @@ impl Intake {
                 .filter(|_| prepared)
                 .map_or(ring::Mode::Socket, |r| r.mode(slot))
         });
+        // dstack #464: a slot touching the ring records what it places.
+        for (lane, mode) in self.lanes.iter_mut().zip(modes) {
+            lane.tracks = mode != ring::Mode::Socket;
+        }
         let handles: [Option<u64>; MAX_FLOWS] = std::array::from_fn(|slot| {
             let lane = self.lanes.get(slot).filter(|l| l.plan.src.is_some())?;
             let own = self.shared.sockets.get(slot).map(handle_of);
@@ -284,13 +309,18 @@ impl Intake {
         let mut got = [0usize; MAX_FLOWS];
         let mut capped = [false; MAX_FLOWS];
         let mut left = [false; MAX_FLOWS];
-        // Before the ring's head is read (dstack #464): the emptying of a
-        // new flow's slot, a ring slot's socket copies dropped, a slot
-        // coming to the ring read from its socket. The filter puts a frame
-        // into the ring before it hands it up, so each of them is in the
-        // ring at or below the head read after.
-        for (slot, fresh) in fresh.into_iter().enumerate() {
+        // Before the ring's head is read (dstack #464), for the slots that
+        // touch the ring only: the emptying of a new flow's slot, a ring
+        // slot's socket copies dropped, a slot coming to the ring read from
+        // its socket. The filter puts a frame into the ring before it hands
+        // it up, so each of them is in the ring at or below the head read
+        // after. A socket slot keeps the order it has without a ring (its
+        // new flow's emptying just before its read, in the loop below).
+        for (slot, &fresh) in fresh.iter().enumerate() {
             let start = self.datagrams;
+            if modes[slot] == ring::Mode::Socket {
+                continue;
+            }
             let Some(handle) = handles[slot] else {
                 continue;
             };
@@ -318,7 +348,7 @@ impl Intake {
                     let read = |buf: &mut [u8]| shape.time(|| recv_handle(handle, buf));
                     left[slot] |=
                         !self.receive(slot, (now_ns, mono, wall), handle, PUMP_DRAIN, read);
-                    self.lanes[slot].switch = true;
+                    self.lanes[slot].switch = SWITCH_DRAINS;
                 }
                 ring::Mode::Socket | ring::Mode::FromRing => {}
             }
@@ -349,7 +379,7 @@ impl Intake {
                     // Leaving the ring: what it holds read once more, then
                     // the socket's packets not placed already.
                     left[slot] |= from_ring(self);
-                    self.lanes[slot].switch = true;
+                    self.lanes[slot].switch = SWITCH_DRAINS;
                     if let Some(handle) = handle {
                         let read = |buf: &mut [u8]| shape.time(|| recv_handle(handle, buf));
                         left[slot] |=
@@ -357,9 +387,17 @@ impl Intake {
                     }
                 }
                 ring::Mode::Socket => {
-                    let Some(handle) = handle else {
+                    let (Some(handle), Some(stats)) = (handle, self.shared.lanes.get(slot)) else {
                         continue;
                     };
+                    // A new flow's slot emptied just before its read, slot
+                    // by slot, as without a ring.
+                    if fresh[slot] {
+                        let read = |buf: &mut [u8]| shape.time(|| recv_handle(handle, buf));
+                        let dropped = discard(stats, &mut self.buf[..], PUMP_DRAIN, read);
+                        capped[slot] = dropped == PUMP_DRAIN;
+                        self.datagrams += dropped;
+                    }
                     let read = |buf: &mut [u8]| shape.time(|| recv_handle(handle, buf));
                     left[slot] |=
                         !self.receive(slot, (now_ns, mono, wall), handle, PUMP_DRAIN, read);
@@ -368,6 +406,13 @@ impl Intake {
             got[slot] += self.datagrams - start;
             let read = u64::try_from(got[slot]).unwrap_or(u64::MAX);
             shape.slot(read, capped[slot] || left[slot]);
+            #[cfg(test)]
+            after_slot(slot);
+        }
+        // dstack #464: a switch's copies are looked for at this drain and
+        // the next only.
+        for lane in &mut self.lanes {
+            lane.switch = lane.switch.saturating_sub(1);
         }
         if prepared && let Some(r) = ring.as_deref_mut() {
             r.finish(&self.shared.kring, batch);
@@ -478,7 +523,8 @@ impl Intake {
                     lane.read_at = None;
                     lane.asks.clear();
                     lane.fpp = 0;
-                    lane.switch = false;
+                    lane.switch = 0;
+                    lane.placed.clear();
                     if let Some(stats) = shared.lanes.get(slot) {
                         stats.source.store(0, Ordering::Relaxed);
                         stats.heard.store(0, Ordering::Release);
@@ -625,18 +671,23 @@ impl Intake {
                 continue;
             };
             // dstack #464: at a switch between the socket and the kernel
-            // ring, what the other source placed already is a copy.
-            if lane.switch
+            // ring, what the other source placed already is a copy. The
+            // clock on another time base (dstack #379, #489) ends the switch:
+            // the old positions mean nothing there, and `place` starts the
+            // flow over.
+            if lane.switch > 0
                 && let Some((_, now)) = now
             {
                 let pos = clock::from_stamp(secs, sub, rate, now);
                 let end = pos.saturating_add(nframes as u64);
-                if holes::copy_of(lane.end, &lane.holes, pos, end) {
+                if switch_ends(lane.end, pos, now) {
+                    lane.switch = 0;
+                    lane.placed.clear();
+                } else if lane.placed.covers(pos, end) {
                     count(&shared.kring.counts.copies);
                     continue;
-                }
-                if lane.end.is_none_or(|e| pos >= e) {
-                    lane.switch = false;
+                } else if lane.end.is_none_or(|e| pos >= e) {
+                    lane.switch = 0;
                 }
             }
             count(&stats.packets);
@@ -679,6 +730,13 @@ impl Intake {
                 step,
                 mono,
             });
+            // dstack #464: what a slot touching the ring placed, for a
+            // switch's copies.
+            if lane.tracks
+                && let Some(pos) = pos
+            {
+                lane.placed.add(pos, pos.saturating_add(nframes as u64));
+            }
             if let Some(pos) = pos
                 && let Some(s) = seen.get_mut(placed)
             {
@@ -703,6 +761,15 @@ impl Intake {
 /// time since its last drain. `gap` is the drain's (`None`: the block).
 pub(super) fn reads_apart(block: u16, gap: Option<u64>) -> u64 {
     gap.unwrap_or(u64::from(block))
+}
+
+/// Whether a slot's switch between its socket and the kernel RX ring stops
+/// looking for copies at a packet at `pos` (dstack #464): the clock at
+/// `now` moved to another time base (the flow's furthest `end` a ring or
+/// more past it, dstack #379), or the packet is a ring or more from it
+/// either way (#489). The old positions mean nothing then.
+pub(super) fn switch_ends(end: Option<u64>, pos: u64, now: u64) -> bool {
+    end.is_some_and(|e| crate::media::ring::went_back(e, now)) || holes::apart(pos, now)
 }
 
 /// Samples from `last` to `now` (`None` when either is unknown or the
