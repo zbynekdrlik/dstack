@@ -364,4 +364,25 @@ mod held_call {
         }
         assert!(faults.is_empty(), "{faults:#?}");
     }
+
+    /// A real excess that comes with a held call (a 30 ms burst in the
+    /// pull of a call held 19 ms) re-centres once, and lands the held
+    /// call's lateness higher than a usual call's landing: the next call's
+    /// short pull lacks it, so landing for a usual call ran that call dry.
+    #[test]
+    fn an_excess_in_a_held_call_lands_its_lateness_higher() {
+        let mut w = Wasapi::new();
+        w.run(1500);
+        let stats = w.player.stats();
+        let at = (stats.recentres(), stats.underruns());
+        w.fifo.push_with(30 * 96, |_, _| 0.25);
+        let room = w.call(19 * u64::from(OUT) / 1000);
+        assert_eq!(room, 2 * PERIOD);
+        w.run(200);
+        assert_eq!(
+            (stats.recentres() - at.0, stats.underruns() - at.1),
+            (1, 0),
+            "one re-centre, no dropout after it"
+        );
+    }
 }
