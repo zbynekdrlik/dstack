@@ -77,7 +77,7 @@ use std::time::{Duration, Instant};
 use mdns_sd::{DaemonStatus, IfKind, IfPredicate, Metrics, Reopened, ServiceDaemon};
 use tracing::{debug, info, warn};
 
-use super::{AGAIN_TRIES, Announcer, retried};
+use super::{AGAIN_TRIES, Announcer, Registry, retried};
 use crate::discover::senders::{MINUTE_NS, Meter, browsers::Browsers};
 use crate::membership::{Link, Lister, Membership};
 
@@ -510,9 +510,15 @@ impl Mdns {
     /// the daemon, so its last device's drop always shuts it down (never
     /// the caller's thread); once it ended, the listener hears nothing
     /// more.
+    /// A process whose devices' mDNS runs in the PC's hub (dstack #612)
+    /// has no daemon: the listener is then on its link's heard datagrams
+    /// ([`super::link::Link::listen_on`]).
     pub fn listen_on(ip: Ipv4Addr, heard: Heard) -> Option<Listener> {
-        let taps = live(&mut lock(&SHARED), ip)?.taps.upgrade()?;
-        Some(taps.listen(heard))
+        let taps = live(&mut lock(&SHARED), ip).and_then(|e| e.taps.upgrade());
+        match taps {
+            Some(taps) => Some(taps.listen(heard)),
+            None => super::link::Link::listen_on(ip, heard),
+        }
     }
 
     /// The daemon: a device's records go to it through its own
@@ -555,9 +561,9 @@ impl Mdns {
     /// 120 ms on a daemon another device keeps running may see the
     /// withdrawal's repeated goodbye after its announcement; the daemon's
     /// own repeat a second later announces it again.
-    pub fn withdraw(
+    pub fn withdraw<R: Registry>(
         &self,
-        announcer: &mut Announcer<ServiceDaemon>,
+        announcer: &mut Announcer<R>,
         wait: Duration,
     ) -> Result<(), String> {
         announcer
@@ -592,4 +598,4 @@ impl Drop for Mdns {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

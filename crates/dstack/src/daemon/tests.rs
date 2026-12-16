@@ -820,7 +820,11 @@ impl Log {
 }
 
 impl Registry for Log {
-    fn register(&self, info: ServiceInfo) -> Result<(), mdns_sd::Error> {
+    fn register(
+        &self,
+        _rec: &crate::announce::ServiceRecord,
+        info: ServiceInfo,
+    ) -> Result<(), mdns_sd::Error> {
         if self.allow.get() == 0 {
             return Err(mdns_sd::Error::Msg("refused by the test".into()));
         }
@@ -881,11 +885,20 @@ struct Loopback {
 
 async fn loopback() -> Loopback {
     let bind = || UdpSocket::bind("127.0.0.1:0");
+    // The device's own sockets as the host opens them (`host.rs`): with
+    // Windows' UDP connection-reset report off, or one datagram of the
+    // daemon to a closed test port (a receiver the test dropped) ends
+    // `serve` with WSAECONNRESET on the next receive (windows-2025, PR #614).
+    let own = || async {
+        let s = bind().await.unwrap();
+        crate::winsock::no_connreset(&s).unwrap();
+        s
+    };
     let sockets = Sockets {
-        arc: bind().await.unwrap(),
-        cmc: bind().await.unwrap(),
-        info: Some(bind().await.unwrap()),
-        flows: bind().await.unwrap(),
+        arc: own().await,
+        cmc: own().await,
+        info: Some(own().await),
+        flows: own().await,
     };
     let (info_rx, beat_rx) = (bind().await.unwrap(), bind().await.unwrap());
     let multicast = Multicast {
@@ -1478,5 +1491,6 @@ fn a_server_that_ends_is_an_error_whatever_it_returned() {
     );
 }
 
+mod net_states;
 mod old_client;
 mod place;

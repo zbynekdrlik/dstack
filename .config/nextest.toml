@@ -57,3 +57,9 @@ mdns-bound = { max-threads = 1 }
 [[profile.mutants.overrides]]
 filter = 'test(/^announce::mdns::tests::a_(daemon_bound_to_its_address|bound_daemon_(answers|opens))/)'
 test-group = 'mdns-bound'
+
+# The mDNS hub's tests (dstack #612) run the process's daemon on
+# 127.0.0.1 (`announce::link::tests::{hub,link}`): the same group.
+[[profile.mutants.overrides]]
+filter = 'test(/^announce::link::tests::(hub|link)::/)'
+test-group = 'mdns-bound'

@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) 2026 dstack contributors.
+
+//! The device's states its ARC record carries beside its names, for a
+//! controller on another PC (dcontroller alarms on them): a local client
+//! below the network floor (dstack #323), a Dante leg without a working
+//! filter (dstack #609) and mDNS outside the PC's hub (dstack #612). Each
+//! key is present only while its state is worth an alarm, so a healthy
+//! device's records are byte for byte as before; [`States`] is that set,
+//! and the daemon announces again only when it changes (`daemon::serve`,
+//! at its tick).
+
+use crate::announce::link::Via;
+use crate::host::leg_filter::Verdict;
+use crate::network_floor::Version;
+
+use super::{ARC_SERVICE, ServiceRecord};
+
+/// The ARC record's TXT key naming a local client of the device's status
+/// endpoint below the network floor (`dstack_old_client=0.6.20`, dstack
+/// #323): the lowest such version among the clients that asked within the
+/// hour ([`crate::network_floor::Clients::lowest_below_floor`]). Absent
+/// while there is none, so the records are then as before. A controller
+/// reads it through [`crate::discover::Discovery::below_floor`].
+pub const OLD_CLIENT_KEY: &str = "dstack_old_client";
+
+/// The ARC record's TXT key with the device's Dante-leg filter verdict
+/// (`dstack_leg_filter=open`, dstack #609): `open` (a datagram to a
+/// non-Dante port left the leg) or `unknown` (the check could not be
+/// made). Absent while the leg is `filtered`, and on a device that does
+/// not check its leg (a one-leg PC, Windows, loopback) or before its first
+/// check. A controller reads it through
+/// [`crate::discover::Device::leg_filter`].
+pub const LEG_FILTER_KEY: &str = "dstack_leg_filter";
+
+/// The ARC record's TXT key with where the device's mDNS runs
+/// (`dstack_mdns=process`, dstack #612): `process`, the app's own daemon
+/// (no hub at its start). Absent while it runs in the hub, and before the
+/// device's start. Never `service_down` (linked to the hub, whose link is
+/// down): while the link is down the hub has withdrawn the device's
+/// records, so nothing announced then reaches the network, and the link
+/// would register that record again only at its reconnect, when it is no
+/// longer true (a false alarm each time the hub restarts). A controller
+/// sees that state as the device's records going away. A controller reads
+/// the key through [`crate::discover::Device::mdns_via`].
+pub const MDNS_KEY: &str = "dstack_mdns";
+
+/// The states the ARC record carries, each kept only while it is worth an
+/// alarm: two values are equal exactly when the record's TXT is the same,
+/// so a change that leaves the TXT as it was (a `filtered` leg checked for
+/// the first time, a hub linked at the start) announces nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct States {
+    old_client: Option<Version>,
+    leg_filter: Option<&'static str>,
+    mdns: Option<&'static str>,
+}
+
+impl States {
+    /// The states from what the device knows now: its lowest local client
+    /// below the floor, its last leg filter verdict (`None`: not checked)
+    /// and where its mDNS runs (`None`: not started).
+    pub fn new(
+        old_client: Option<Version>,
+        leg_filter: Option<Verdict>,
+        mdns: Option<Via>,
+    ) -> Self {
+        States {
+            old_client,
+            leg_filter: leg_filter_word(leg_filter),
+            mdns: mdns_word(mdns),
+        }
+    }
+
+    /// The ARC record's TXT entries, in this order: [`OLD_CLIENT_KEY`],
+    /// [`LEG_FILTER_KEY`], [`MDNS_KEY`]; none for a healthy device.
+    pub fn txt(&self) -> Vec<String> {
+        let mut txt = Vec::new();
+        if let Some(version) = self.old_client {
+            txt.push(format!("{OLD_CLIENT_KEY}={version}"));
+        }
+        if let Some(word) = self.leg_filter {
+            txt.push(format!("{LEG_FILTER_KEY}={word}"));
+        }
+        if let Some(word) = self.mdns {
+            txt.push(format!("{MDNS_KEY}={word}"));
+        }
+        txt
+    }
+
+    /// The TXT entries as one line for a log (`none` when there are none).
+    pub fn describe(&self) -> String {
+        let txt = self.txt();
+        if txt.is_empty() {
+            "none".to_string()
+        } else {
+            txt.join(" ")
+        }
+    }
+}
+
+/// The leg filter's TXT value: the verdict's word unless it is `filtered`;
+/// `None` (no key) also when the leg is not checked.
+pub fn leg_filter_word(v: Option<Verdict>) -> Option<&'static str> {
+    match v? {
+        Verdict::Filtered => None,
+        v @ (Verdict::Open | Verdict::Unknown) => Some(v.word()),
+    }
+}
+
+/// The mDNS state's TXT value: `process` only. `None` (no key) in the hub,
+/// before the device's start, and while the hub's link is down (see
+/// [`MDNS_KEY`]: such a record would reach the network only once it is no
+/// longer true).
+pub fn mdns_word(v: Option<Via>) -> Option<&'static str> {
+    match v? {
+        Via::Service | Via::ServiceDown => None,
+        v @ Via::Process => Some(v.word()),
+    }
+}
+
+/// Adds `states`' entries ([`States::txt`]) to the ARC record of `recs`;
+/// a healthy device's states add nothing.
+pub fn with_states(recs: &mut [ServiceRecord], states: &States) {
+    let txt = states.txt();
+    if txt.is_empty() {
+        return;
+    }
+    for r in recs.iter_mut().filter(|r| r.service == ARC_SERVICE) {
+        r.txt.extend(txt.iter().cloned());
+    }
+}
+
+/// Adds `old_client` ([`OLD_CLIENT_KEY`]) to the ARC record of `recs`;
+/// `None` adds nothing. The one-state case of [`with_states`].
+pub fn with_old_client(recs: &mut [ServiceRecord], old_client: Option<Version>) {
+    with_states(recs, &States::new(old_client, None, None));
+}
+
+#[cfg(test)]
+mod tests;

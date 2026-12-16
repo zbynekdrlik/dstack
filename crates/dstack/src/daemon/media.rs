@@ -130,6 +130,9 @@ pub struct Media {
     pub leg_load: crate::host::leg_load::Shown,
     /// The leg's filter, checked once a minute (dstack #609).
     pub leg_filter: crate::host::leg_filter::Shown,
+    /// Where the device's mDNS runs (dstack #612): the PC's hub or its own
+    /// process; set at the start.
+    pub mdns_via: crate::announce::link::Shown,
     /// A resend link is on at the start (dstack #524, the state's
     /// `resend_from` on the `normal` profile): the resend endpoint starts
     /// even when the device serves none, to ask from its port.
@@ -234,6 +237,7 @@ impl Media {
             who: Arc::default(),
             leg_load: crate::host::leg_load::Shown::default(),
             leg_filter: crate::host::leg_filter::Shown::default(),
+            mdns_via: crate::announce::link::Shown::default(),
             linked_at_start: !resend_from.is_empty(),
             resend_links: Arc::new(Links::new(cfg.timing, crate::stream::wake::unix_ms_now())),
         })
@@ -670,6 +674,9 @@ pub struct Driver {
     /// ([`crate::host::leg_filter::probe`]; tests: their own).
     filter: crate::host::leg_filter::FilterWatch,
     filter_probe: fn(Ipv4Addr) -> crate::host::leg_filter::Probed,
+    /// The once-a-minute warning while the device's mDNS is not the PC's
+    /// hub (dstack #612).
+    via: crate::announce::link::ViaWatch,
     /// Our other devices on the PC, whose audio is not other traffic
     /// (dstack #203).
     neighbours: crate::traffic::neighbours::Neighbours,
@@ -733,6 +740,7 @@ impl Driver {
                 leg_read: crate::host::leg_load::read,
                 filter: crate::host::leg_filter::FilterWatch::new(),
                 filter_probe: crate::host::leg_filter::probe,
+                via: crate::announce::link::ViaWatch::new(),
                 neighbours: crate::traffic::neighbours::Neighbours::default(),
                 nic: crate::traffic::nic_sent_bytes,
                 recorder: crate::traffic::recorder::Recorder::new(),
@@ -800,6 +808,7 @@ impl Driver {
         let filter_probe = self.filter_probe;
         self.filter
             .watch(now, || filter_probe(ip), &self.media.leg_filter);
+        self.via.watch(self.media.mdns_via.now());
         self.pins.watch(
             crate::media::repin::pin_resets(),
             crate::media::repin::pin_refusals(),

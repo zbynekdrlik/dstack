@@ -23,6 +23,7 @@ mod destinations;
 mod grant_read;
 mod leg_filter;
 mod leg_load;
+mod mdns_via;
 mod names;
 mod resend;
 mod send_if;

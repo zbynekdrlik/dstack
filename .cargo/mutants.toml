@@ -162,9 +162,19 @@ exclude_re = [
   # `Mdns::withdraw` (unit tested); tests/mdns_one_socket.rs fails when a
   # stopped device's records stay on the shared daemon.
   "host.rs.*replace (device_thread|goodbye) -> Result",
+  # The device's mDNS side at its start (dstack #612): glue over
+  # `link::hub_for`, `Link::shared` and `Mdns::shared` (each unit tested);
+  # tests/mdns_service.rs runs it whole, linked and not.
+  "host.rs.*replace mdns_side -> Result",
+  "host.rs.*<impl MdnsSide>::records",
   # A binary's main only calls the library (`daemon::cli::main`), and a
   # unit test cannot run it.
   "src/bin/dstack-dev.rs.*replace main",
+  # dmdns's binary and its wait for a stop signal (dstack #612): the
+  # command line's decisions are `link::cli::parse` and `main`'s exits
+  # (tested); tests/mdns_service.rs runs the binary (not per mutant).
+  "src/bin/dmdns.rs.*replace main",
+  "link/cli.rs.*replace wait_for_stop",
   # dtray's binaries and their command-line modes (dstack #218: one
   # implementation in dtray::cli for dtray and dtray-cli): the entry points,
   # the discovery passes and the log setup only call the library (mode_of,

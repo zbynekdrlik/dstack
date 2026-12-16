@@ -16,7 +16,7 @@ use std::time::Instant;
 /// The daemons of these tests serve loopback, one test at a time: the
 /// registry is the process's, and a test that drops its daemon expects the
 /// next to be new.
-static ONE_DAEMON: Mutex<()> = Mutex::new(());
+pub(crate) static ONE_DAEMON: Mutex<()> = Mutex::new(());
 
 fn from(last: u8, port: u16) -> SocketAddr {
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, last), port))

@@ -63,9 +63,17 @@
 //!   +40 ms is gone): the latency stays the stated term, and a PC that
 //!   needs more sets a larger [`AppBuffer`].
 //! - **Re-centre:** a depth more than [`hard_excess_s`] over the target
-//!   (a burst the controller cannot steer back) skips the excess back to
-//!   the target. A deficit has no floor (dstack #303): it is a dropout only
-//!   when the FIFO cannot serve the converter's next call (an underrun).
+//!   (a burst the controller cannot steer back, a held output's catch-up)
+//!   skips the excess down to the level a priming ending at that block
+//!   leaves (`player::level`, dstack #615), so the sawtooth's mean is on
+//!   the target again. Up to v0.6.297 it skipped to the bare target: a
+//!   player on the sampled depth ([`Player::fill_with`],
+//!   [`Player::fill_pulled`]) then ran half a callback under that mean
+//!   (176 frames, 3.7 ms, at a 10 ms callback and 48 kHz) for minutes; on
+//!   the producer's line, which takes half the mean write off, it landed
+//!   near the prime's level already. A deficit has no floor (dstack
+//!   #303): it is a dropout only when the FIFO cannot serve the
+//!   converter's next call (an underrun).
 //!   A writer late inside its app's pass (OBS's NDI output ahead of
 //!   dlink's TX tap, ~10 ms) took the depth under the old floor
 //!   (min(5 ms, target/4)) while the FIFO still held audio and the write
@@ -84,7 +92,8 @@
 //! [`Player::fill_with`] allocates nothing, takes no lock and makes no
 //! system call: it runs on the audio driver's thread. [`Player::fill_at`]
 //! with a start reads the FIFO's clock once a converter call (the app's
-//! clock: vDSO `clock_gettime` on Linux, QPC on Windows), nothing more.
+//! clock: vDSO `clock_gettime` on Linux, QPC on Windows), twice at the
+//! block that ends a priming or re-centres, nothing more.
 //!
 //! The text above is dlisten's direction. The player only knows the FIFO's
 //! producer (named "the network" here) and its own caller (named "the
@@ -103,10 +112,12 @@ use super::fifo::{Fifo, Stamp};
 use super::map;
 
 mod gap;
+mod level;
 mod writer;
 
 pub use gap::{Gap, GapState, Lateness, RECENT_CALLS, SETTLE_CALLS, output_gap, snap};
 
+use level::recentre_level;
 use writer::Writer;
 
 /// The FIFO's size, s of the network's rate: the largest target and its
@@ -317,6 +328,8 @@ pub struct Player {
     state: State,
     /// The FIFO's target, s ([`AppBuffer::target_s`]).
     target_s: f64,
+    /// The controller's excess bound ([`hard_excess_s`]), input frames.
+    excess_in: usize,
     /// Output frames made (blocks, silence too): the output's clock.
     made: u64,
     /// Input frames converted.
@@ -329,8 +342,9 @@ pub struct Player {
     convert_errors: u64,
     output_gaps: u64,
     output_lost_frames: u64,
-    /// The output's usual call, input frames ([`output_gap`]; 0: none
-    /// yet).
+    /// The output's usual call, input frames ([`usual_call`], kept in
+    /// [`Player::fill_at`] for every caller: [`output_gap`] and a
+    /// re-centre read it; 0: none yet).
     usual_call_in: usize,
     /// The output's last call, input frames ([`usual_call`]).
     last_call_in: usize,
@@ -438,6 +452,7 @@ impl Player {
             chunk_in,
             state: State::Priming(frames_of(target_s, net_rate)),
             target_s,
+            excess_in: frames_of(hard_excess_s(target_s, buffer.chunk_s()), net_rate),
             made: 0,
             consumed: 0,
             underruns: stats.underruns(),
@@ -574,8 +589,6 @@ impl Player {
                 (_, 0) => self.late.forget(),
                 _ => {}
             }
-            self.usual_call_in = usual_call(usual, self.last_call_in, call);
-            self.last_call_in = call;
             if self.state == State::Running {
                 self.gap = gap.state;
                 // The converter keeps its history: the audio jumps as the
@@ -640,7 +653,10 @@ impl Player {
             Some(s) => Some(Next::At(s.saturating_add(frames as u64))),
             None => self.next_start.map(|_| Next::Interrupted),
         };
-        self.callback_in = frames_of(frames as f64 / f64::from(self.out_rate), self.net_rate);
+        let call = frames_of(frames as f64 / f64::from(self.out_rate), self.net_rate);
+        self.usual_call_in = usual_call(self.usual_call_in, self.last_call_in, call);
+        self.last_call_in = call;
+        self.callback_in = call;
         self.look(self.played);
         let inputs = self.fifo.channels();
         for (f, frame) in out.chunks_exact_mut(outputs).enumerate() {
@@ -742,86 +758,15 @@ impl Player {
         self.state = State::Priming(frames_of(self.target_s, self.net_rate));
     }
 
-    /// The depth to start from, input frames, when the priming ends now
-    /// with the producer writing `chunk` frames a cycle and its next write
-    /// `until_next` from now, frames, the target `target` and the
-    /// converter's call `need`: the controller's reads (one after each
-    /// call) then average the target over the writer's cycle, as when the
-    /// priming ends right after a write (`until_next` = `chunk`: the
-    /// target and half of both). A perfectly regular writer whose chunk is
-    /// whole calls keeps the reads at one phase against its writes, which
-    /// can leave their mean up to a call off; a real writer's jitter (OBS:
-    /// ±2 ms) spreads the phase, and rounding the distance to whole calls
-    /// measured worse in the soak (dstack #303), so it is taken as it is.
-    fn phased_level(target: usize, chunk: usize, until_next: usize, need: usize) -> usize {
-        (target + until_next + need / 2).saturating_sub(chunk / 2)
-    }
-
-    /// [`Player::phased_level`], never under one output call's take: the
-    /// output's call `call` and the converter's `need`, input frames
-    /// (dstack #317). A producer modelled wider than it writes (dasio's
-    /// to-ASIO player took the ASIO buffer for the pump's block), or a
-    /// schedule it no longer keeps, re-primed under one call's take, so
-    /// every call ran dry and re-primed there again, for minutes. The
-    /// floor is the call, not the target: a sawtooth's bottom is under the
-    /// target by design (half a chunk), and a floor at the target would put
-    /// the mean up to half a chunk over it again (dstack #303).
-    fn phased_start(
-        target: usize,
-        chunk: usize,
-        until_next: usize,
-        need: usize,
-        call: usize,
-    ) -> usize {
-        Self::phased_level(target, chunk, until_next, need).max(call + need)
-    }
-
     /// The next [`BLOCK`] output frames into `block`.
     fn next_block(&mut self) {
         self.pos = 0;
         self.made += BLOCK as u64;
-        if let State::Priming(level) = self.state {
-            // The controller reads the depth after each block, so over a
-            // callback it reads half a callback (and a block) under the
-            // depth at the callback's start: start that much over the
-            // level, so its reads begin at the level, not a callback under.
-            // A chunked producer (dsend's 10 ms packets, OBS's 1024-frame
-            // ticks) makes the same sawtooth from the other side: the
-            // priming ends just after a chunk landed, and the depth falls a
-            // whole chunk before the next one (dstack #247: at a target of
-            // a chunk and a block, that start alone took the depth down to
-            // a dropout). The wider of the two swings is the one to centre.
-            let swing = self.callback_in.max(self.chunk_in);
+        if let State::Priming(target) = self.state {
             let need = self.conv.input_frames_next();
-            // A chunked producer on its own schedule: the depth whose mean
-            // is the target at this moment of its cycle (module doc).
-            // The depth first, then the schedule: a write since the call's
-            // start (the producer's own thread) is in both, and one landing
-            // between the two reads is in the schedule only, so the start
-            // errs a chunk high (drained by the bounded level loop), never a
-            // chunk low (a dropout).
+            // The depth first, then the schedule ([`Player::start_level`]).
             let held = self.fifo.len();
-            self.look(self.at);
-            let now_s = self.schedule_s(self.at);
-            let level = match self.writer.until_next(now_s, self.arrived) {
-                Some(until_next) if self.chunk_in > self.callback_in => Self::phased_start(
-                    level,
-                    self.chunk_in,
-                    frames_of(until_next, self.net_rate),
-                    need,
-                    self.callback_in,
-                ),
-                _ => level + (swing + need) / 2,
-            } + if self.writer_on_line {
-                // On the producer's line the first observation comes
-                // after this call's take and the line holds through the
-                // call: half a call more, a whole call over the level in
-                // all, where the sampled reads average half a call
-                // (dstack #303).
-                need / 2
-            } else {
-                0
-            };
+            let level = self.start_level(target, need, self.callback_in);
             if held < level {
                 self.block.fill(0.0);
                 return;
@@ -852,7 +797,7 @@ impl Player {
             self.convert_errors += 1;
         }
         self.consumed += need as u64;
-        self.steer();
+        self.steer(need);
     }
 
     /// The block's input was not there, the one dropout (dstack #303: no
@@ -906,7 +851,15 @@ impl Player {
     /// the FIFO may hold that period. It is the gap's, not an excess of the
     /// producer's: taken for one, it re-centred mid-call and ran the rest
     /// of the big call dry.
-    fn steer(&mut self) {
+    ///
+    /// A re-centre (`need` the input frames the call just took) lands
+    /// where a priming at the start of a usual call would leave the FIFO
+    /// by this call's end ([`Player::start_level`] for the usual call,
+    /// [`recentre_level`]), so the sawtooth's mean is back on the target.
+    /// Up to v0.6.297 it skipped to the bare target, half a callback under
+    /// the mean a prime gives on the sampled depth, which the controller's
+    /// 5 ppm/s took minutes to lift.
+    fn steer(&mut self, need: usize) {
         if self.gap.left > 0 {
             return;
         }
@@ -919,13 +872,23 @@ impl Player {
         let produced_s = produced / net;
         let ppm = match self.ctl.observe(now_s, depth_s, 2.0 * now_s - produced_s) {
             Step::Hold(ppm) => ppm,
-            Step::Recentre { by_s, ppm } | Step::Prime { by_s, ppm } => {
+            Step::Recentre { ppm, .. } | Step::Prime { ppm, .. } => {
                 // Only an excess re-centres (a floor of 0: no depth is under
                 // it, and a deficit is at most the target, under the
-                // excess bound), so `by_s` is the excess to skip, negative.
-                // `Prime` never comes: the controller is made without
-                // `with_priming` (the player primes itself, `State::Priming`).
-                self.fifo.skip(frames_of(-by_s, self.net_rate));
+                // excess bound). `Prime` never comes: the controller is made
+                // without `with_priming` (the player primes itself,
+                // `State::Priming`). The FIFO's own depth, as a priming
+                // reads it (never the producer's line: a priming measures
+                // the FIFO).
+                let target = frames_of(self.target_s, self.net_rate);
+                let usual = match self.usual_call_in {
+                    0 => self.callback_in,
+                    usual => usual,
+                };
+                let level = self.start_level(target, need, usual);
+                let land =
+                    recentre_level(level, self.callback_in, usual, need, target, self.excess_in);
+                self.fifo.skip(self.fifo.len().saturating_sub(land));
                 // The audio jumps: the filter's history is no longer its
                 // past.
                 self.conv.reset();
@@ -978,3 +941,6 @@ mod line_tests;
 
 #[cfg(test)]
 mod gap_tests;
+
+#[cfg(test)]
+mod recentre_tests;

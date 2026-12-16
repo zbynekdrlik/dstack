@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) 2026 dstack contributors.
+
+//! A device process's link to a hub on loopback: records through an
+//! announcer, the goodbyes confirmed, the heard datagrams, a hub that went
+//! away and came back.
+
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use super::super::client::{Link, Told, ping_due, read_ended, welcomed};
+use super::super::hub::Hub;
+use super::super::wire::{PROTO, ToDevice};
+use super::super::{PING_EVERY, Records, WELCOME_WAIT};
+use super::hub::{counts, hub, one_daemon, within};
+use crate::announce::mdns::{GOODBYE_WAIT, Heard, Mdns};
+use crate::announce::{Announcer, CHAN_SERVICE, ServiceRecord};
+
+const LO: Ipv4Addr = Ipv4Addr::LOCALHOST;
+
+fn record(device: &str, ip: Ipv4Addr) -> ServiceRecord {
+    ServiceRecord {
+        service: CHAN_SERVICE,
+        instance: format!("TX 1@{device}"),
+        host: format!("{device}.local."),
+        ip,
+        port: 4455,
+        txt: vec!["id=1".to_string()],
+    }
+}
+
+#[test]
+fn a_welcome_of_our_protocol_is_taken_and_anything_else_says_why_not() {
+    let welcome = |proto| ToDevice::Welcome {
+        proto,
+        version: "9.9.9".into(),
+    };
+    assert_eq!(welcomed(&welcome(PROTO)), Ok(()));
+    let other = welcomed(&welcome(PROTO + 1)).unwrap_err();
+    assert!(
+        other.contains("dmdns 9.9.9") && other.contains("protocol 2"),
+        "{other}"
+    );
+    let refused = welcomed(&ToDevice::Refused { why: "full".into() }).unwrap_err();
+    assert!(refused.contains("refused the link: full"), "{refused}");
+    assert!(welcomed(&ToDevice::Synced { id: 1 }).is_err());
+}
+
+#[test]
+fn no_hub_is_an_error_at_once() {
+    // A port just freed: nothing listens there.
+    let port = TcpListener::bind((LO, 0)).unwrap().local_addr().unwrap();
+    let since = Instant::now();
+    let e = Link::shared(LO, port, "link-test").err().unwrap();
+    assert!(e.contains("no mDNS hub at"), "{e}");
+    assert!(since.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn a_hub_that_never_answers_the_hello_is_an_error_within_the_wait() {
+    // A listener that accepts (the kernel's backlog) and says nothing.
+    let silent = TcpListener::bind((LO, 0)).unwrap();
+    let since = Instant::now();
+    let e = Link::shared(LO, silent.local_addr().unwrap(), "link-test")
+        .err()
+        .unwrap();
+    assert!(e.contains("did not answer"), "{e}");
+    assert!(since.elapsed() >= WELCOME_WAIT);
+}
+
+#[test]
+fn a_refused_hello_is_the_link_s_error() {
+    let _one = one_daemon();
+    let hub = hub();
+    let e = Link::shared(Ipv4Addr::new(192, 0, 2, 1), hub.addr(), "link-test")
+        .err()
+        .unwrap();
+    assert!(
+        e.contains("refused the link") && e.contains("no interface"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_device_s_records_go_through_the_link_and_its_goodbye_is_confirmed() {
+    let _one = one_daemon();
+    let mdns = Mdns::shared(LO).unwrap();
+    let hub = hub();
+    let link = Link::shared(LO, hub.addr(), "link-test").unwrap();
+    assert!(link.up());
+    assert_eq!(link.ip(), LO);
+    let again = Link::shared(LO, hub.addr(), "link-test").unwrap();
+    assert!(
+        Arc::ptr_eq(&link, &again),
+        "one per process, address and hub"
+    );
+    let (reg, unreg) = counts(&mdns);
+    let mut a = Announcer::new(Records::Hub(Arc::clone(&link)));
+    let mut b = Announcer::new(Records::Hub(Arc::clone(&link)));
+    a.announce(&[record("link-test-a", LO)]).unwrap();
+    b.announce(&[record("link-test-b", LO), record("link-test-c", LO)])
+        .unwrap();
+    // The hub's answer ends the wait at once, not the wait's bound.
+    let since = Instant::now();
+    link.settle(GOODBYE_WAIT).unwrap();
+    assert!(since.elapsed() < GOODBYE_WAIT / 2, "{:?}", since.elapsed());
+    assert_eq!(counts(&mdns).0 - reg, 3);
+    assert_eq!(link.records(), 3);
+    link.withdraw(&mut a, GOODBYE_WAIT).unwrap();
+    assert_eq!(counts(&mdns).1 - unreg, 1, "A's own record only");
+    assert_eq!(link.records(), 2);
+    assert_eq!(hub.links(), 1);
+    drop((a, again));
+    drop(b);
+    // The last holder's drop closes the link: the hub withdraws B's.
+    drop(link);
+    assert!(within(Duration::from_secs(2), || counts(&mdns).1 - unreg == 3));
+    assert!(within(Duration::from_secs(2), || hub.links() == 0));
+}
+
+#[test]
+fn a_refused_record_is_counted() {
+    let _one = one_daemon();
+    let hub = hub();
+    let link = Link::shared(LO, hub.addr(), "link-test").unwrap();
+    let mut a = Announcer::new(Records::Hub(Arc::clone(&link)));
+    let far: Vec<ServiceRecord> = (0..3)
+        .map(|n| record(&format!("link-test-far-{n}"), Ipv4Addr::new(127, 0, 0, 2)))
+        .collect();
+    a.announce(&far).unwrap();
+    link.settle(GOODBYE_WAIT).unwrap();
+    assert_eq!(link.refusals(), 3, "each record of another address");
+}
+
+/// A datagram to the group from 127.0.0.1, until `l` hands it on.
+fn heard(l: &crate::announce::mdns::Listener, tag: u16) -> SocketAddr {
+    let sender = UdpSocket::bind((LO, 0)).unwrap();
+    socket2::SockRef::from(&sender)
+        .set_multicast_if_v4(&LO)
+        .unwrap();
+    let mut bytes = [0u8; 12];
+    bytes[..2].copy_from_slice(&tag.to_be_bytes());
+    bytes[2] = 0x84;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline, "nothing handed on");
+        sender.send_to(&bytes, ("224.0.0.251", 5353)).unwrap();
+        while let Ok(d) = l.recv_timeout(Duration::from_millis(100)) {
+            if d.bytes == bytes {
+                assert_eq!(SocketAddr::V4(d.from), sender.local_addr().unwrap());
+                return sender.local_addr().unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn the_hub_s_heard_datagrams_reach_the_link_s_listeners_and_meter() {
+    let _one = one_daemon();
+    let hub = hub();
+    let link = Link::shared(LO, hub.addr(), "link-test").unwrap();
+    let meter = link.meter().expect("the meter");
+    heard(&link.listen(Heard::All), 0x4613);
+    // The meter is a listener of its own with its own thread: it counts the
+    // datagram beside the test's listener, not before it (ubuntu CI, PR #614).
+    assert!(
+        within(Duration::from_secs(2), || meter.heard() >= 1),
+        "the meter reads the same datagrams"
+    );
+    // A listener on the address from the running link (`Mdns::listen_on`
+    // asks it when the process has no daemon there).
+    let found = Link::listen_on(LO, Heard::All).expect("the running link's");
+    heard(&found, 0x4614);
+    assert!(Link::listen_on(Ipv4Addr::new(127, 0, 0, 2), Heard::All).is_none());
+    drop(link);
+    assert!(Link::listen_on(LO, Heard::All).is_none(), "it ended");
+}
+
+#[test]
+fn a_link_registers_its_records_again_once_its_hub_is_back() {
+    let _one = one_daemon();
+    let mdns = Mdns::shared(LO).unwrap();
+    let first = hub();
+    let addr = first.addr();
+    let link = Link::shared(LO, addr, "link-test").unwrap();
+    let mut a = Announcer::new(Records::Hub(Arc::clone(&link)));
+    a.announce(&[record("link-test-back", LO)]).unwrap();
+    link.settle(GOODBYE_WAIT).unwrap();
+    // The status reads the link's own flag (`mdns_via`), holding no link.
+    let up = link.up_flag();
+    assert!(up.load(std::sync::atomic::Ordering::Relaxed));
+    drop(first);
+    assert!(within(Duration::from_secs(2), || !link.up()));
+    assert!(
+        !up.load(std::sync::atomic::Ordering::Relaxed),
+        "the same flag"
+    );
+    let e = link.settle(GOODBYE_WAIT).unwrap_err();
+    assert_eq!(e, super::super::client::Settle::NotLinked);
+    // A record registered meanwhile is kept for the hub's return.
+    a.announce(&[
+        record("link-test-back", LO),
+        record("link-test-meanwhile", LO),
+    ])
+    .unwrap();
+    let (reg, _) = counts(&mdns);
+    let second = Hub::start(TcpListener::bind(addr).unwrap()).unwrap();
+    assert!(
+        within(Duration::from_secs(5), || link.up()),
+        "back within 5 s"
+    );
+    assert_eq!(link.reconnects(), 1);
+    link.settle(GOODBYE_WAIT).unwrap();
+    assert_eq!(counts(&mdns).0 - reg, 2, "both registered again");
+    assert_eq!(second.links(), 1);
+    // And once more: each return counted.
+    drop(second);
+    assert!(within(Duration::from_secs(2), || !link.up()));
+    let third = Hub::start(TcpListener::bind(addr).unwrap()).unwrap();
+    assert!(within(Duration::from_secs(5), || link.up()));
+    assert_eq!(link.reconnects(), 2);
+    let (_, unreg) = counts(&mdns);
+    link.withdraw(&mut a, GOODBYE_WAIT).unwrap();
+    assert_eq!(counts(&mdns).1 - unreg, 2);
+    drop(link);
+    drop(third);
+}
+
+/// A device stopped while its hub is gone: nothing of it is on a hub, so
+/// its goodbye is no error (a warning says why none was sent).
+#[test]
+fn a_goodbye_while_the_hub_is_gone_is_no_error() {
+    let _one = one_daemon();
+    let first = hub();
+    let link = Link::shared(LO, first.addr(), "link-test").unwrap();
+    let mut a = Announcer::new(Records::Hub(Arc::clone(&link)));
+    a.announce(&[record("link-test-gone", LO)]).unwrap();
+    link.settle(GOODBYE_WAIT).unwrap();
+    drop(first);
+    assert!(within(Duration::from_secs(2), || !link.up()));
+    assert_eq!(link.withdraw(&mut a, GOODBYE_WAIT), Ok(()));
+    assert_eq!(link.records(), 0, "forgotten for the hub's return");
+}
+
+#[test]
+fn a_read_goes_on_with_bytes_or_an_empty_wait_and_ends_otherwise() {
+    use std::io::{Error, ErrorKind};
+    assert_eq!(read_ended(&Ok(5)), None);
+    assert_eq!(read_ended(&Err(Error::from(ErrorKind::WouldBlock))), None);
+    assert_eq!(read_ended(&Err(Error::from(ErrorKind::TimedOut))), None);
+    assert_eq!(read_ended(&Ok(0)).as_deref(), Some("the hub closed it"));
+    let reset = read_ended(&Err(Error::from(ErrorKind::ConnectionReset)));
+    assert!(reset.is_some_and(|w| !w.is_empty()));
+}
+
+/// A hub that welcomes and then answers nothing: a Sync is not confirmed
+/// within its wait.
+#[test]
+fn a_sync_the_hub_never_answers_is_an_error_after_its_wait() {
+    use super::super::wire::{ToDevice, write_frame};
+    let listener = TcpListener::bind((LO, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mute = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let welcome = ToDevice::Welcome {
+            proto: PROTO,
+            version: "mute".into(),
+        };
+        write_frame(&mut s, &welcome.encode().unwrap()).unwrap();
+        // Hold the link, reading what comes, until the device closes it.
+        let mut buf = [0u8; 256];
+        while matches!(std::io::Read::read(&mut s, &mut buf), Ok(n) if n > 0) {}
+    });
+    let link = Link::shared(Ipv4Addr::new(127, 0, 0, 3), addr, "link-test").unwrap();
+    let wait = Duration::from_millis(200);
+    let since = Instant::now();
+    let e = link.settle(wait).unwrap_err();
+    assert_eq!(e, super::super::client::Settle::Late(200));
+    assert!(since.elapsed() >= wait);
+    drop(link);
+    mute.join().unwrap();
+}
+
+#[test]
+fn each_refusal_is_counted_and_warned_at_each_power_of_two() {
+    let c = std::sync::atomic::AtomicU64::new(0);
+    let warned: Vec<Option<u64>> = (0..5).map(|_| super::super::client::counted(&c)).collect();
+    assert_eq!(warned, [Some(1), Some(2), None, Some(4), None]);
+    assert_eq!(c.load(std::sync::atomic::Ordering::Relaxed), 5);
+}
+
+#[test]
+fn a_ping_is_due_a_second_after_the_last() {
+    assert!(!ping_due(PING_EVERY - Duration::from_millis(1)));
+    assert!(ping_due(PING_EVERY));
+    assert!(ping_due(PING_EVERY * 2));
+}
+
+#[test]
+fn a_reconnect_s_failure_is_told_once_until_it_changes_or_the_link_is_back() {
+    let mut t = Told::default();
+    assert!(t.new_reason("no hub"));
+    assert!(!t.new_reason("no hub"));
+    assert!(t.new_reason("protocol 2"));
+    assert!(!t.new_reason("protocol 2"));
+    t.clear();
+    assert!(t.new_reason("protocol 2"));
+}
