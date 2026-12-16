@@ -146,7 +146,10 @@ fn a_flow_whose_source_moves_here_leaves_the_ring_and_is_placed() {
     assert_eq!((c.packets, c.stray, c.gaps), (3, 0, 0), "{c:?}");
     whole(&s, 3);
     assert_eq!(tables(&dev).last(), Some(&vec![own(&s, 1)]));
-    // And back to the other PC: on the ring again.
+    // And back to the other PC: on the ring again (the pair the filter
+    // holds keeps its place first).
     flows(&s, THERE, 3);
-    assert_eq!(tables(&dev).last(), Some(&pairs));
+    let mut last = tables(&dev).last().cloned().unwrap();
+    last.sort();
+    assert_eq!(last, pairs);
 }

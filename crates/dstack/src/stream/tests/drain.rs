@@ -169,6 +169,9 @@ fn a_low_latency_pump_drains_the_kernel_ring_before_each_block_when_one_is_open(
     let ring = TestRing::new(64);
     let device = TestDevice::default();
     let mut r = flow_rig_on(TimingProfile::LowLatency, TIMING, P, |rx| {
+        // The flow's transmitter is loopback, this device's own address: it
+        // stands for another PC here (local traffic never reaches a ring).
+        rx.set_local_addrs(&[]);
         rx.attach_kernel_ring(attached(&ring, &device));
     });
     assert!(r.pump.drains(), "the pump drains the ring's slots");

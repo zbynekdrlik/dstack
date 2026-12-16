@@ -48,6 +48,10 @@ struct Rig {
 
 fn rig(ring: &TestRing, device: &TestDevice) -> Rig {
     let s = shared(4);
+    // The test's transmitter is loopback, this device's own address: it
+    // stands for another PC here (local traffic never reaches a ring,
+    // `tests/local.rs`).
+    s.set_local_addrs(&[]);
     s.attach_kernel_ring(attached(ring, device));
     publish(
         &s,
