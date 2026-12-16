@@ -186,6 +186,13 @@ Two PCs on 10.11.2026 show what goes wrong: on resolume-snv (USB RTL8156, Cx dri
 7. **Only then write "keep"**; a failure at any step lets the scheduled rollback run.
 8. **On a one-NIC PC, install the LAN self-heal task** (section 3) once both legs work, and check its log reads "gateway ok".
 
+**A one-NIC PC (its only NIC carries both legs and the only remote path) — songs-snv, 16.12.2026 (#619): adding the VLAN unbound TCP/IP from the base RTL8168 (Cx driver `rt68cx21x64`), the PC fell off the network, and the rollback's removal of the Realtek Virtual Adapter was followed within 20 s by a bugcheck 0x3B; after the reboot the VLAN adapter was back and the LAN dead until someone at the PC re-ticked IPv4.** On such a PC, in this order:
+1. **The protection first, proven, and surviving a crash or a reboot:** install the LAN self-heal task (`lanVlanId 0`, `thresholdMinutes 1`) BEFORE the VLAN step and read its `gateway ok` lines; it starts at every boot as SYSTEM and re-binds ms_tcpip on the LAN adapter (its BindIPv4 step). A one-time task at a fixed time is no protection: it does not run after a crash.
+2. **No removal of a Realtek Virtual Adapter on a live PC as the rollback.** The rollback is re-binding and restoring the LAN adapter's address (the self-heal does both); an unwanted VLAN adapter is removed only in a window with someone at the PC.
+3. **A second way in before the step:** a person at the PC (or a console/KVM) for the whole step, never the remote shell alone.
+4. **A desktop nobody is using** (`GetLastInputInfo`), and the vendor utility closed right after the VLAN is made: one left open re-applied its VLAN state.
+5. Then the reboot test with the person still there: after the boot the LAN must answer again by itself (within the self-heal's threshold).
+
 ## 6. Checking a PC (the rig/E2E gates assert this)
 
 Only on a PC with a Dante leg; a PC without one skips every item (scope above).

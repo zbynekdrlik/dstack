@@ -10,7 +10,10 @@
 //!
 //! - the RX thread, inside its pass ([`super::Receiver::pass`]), for the
 //!   slots its poll found readable: the low-latency profile, and any
-//!   device without an engine pump (a daemon);
+//!   device without an engine pump (a daemon); in the low-latency profile
+//!   with a kernel RX ring open, every slot but the ring's, which the pump
+//!   drains from the ring (dstack #464, `rx/split.rs`: one writer a slot,
+//!   handed over at a switch);
 //! - the engine's pump in the normal profile, just before it reads each
 //!   block ([`Intake::drain_before_block`], [`crate::stream::Pump::media`];
 //!   [`Intake::drain_into_rings`] while the clock is not ready):
@@ -96,6 +99,7 @@ use super::socket::{
     Received, handle_of, recv_handle, recv_stamped, wake_delay_ns, wall_now_ns, wire_late,
     wire_lateness,
 };
+use super::split::{self, Dropped, Split, Step};
 use super::{BUFFER, DRAIN, FRAMES_MAX, MAX_FLOWS, RxShared, holes, netlat};
 use crate::clock;
 use crate::media::packet;
@@ -175,6 +179,30 @@ pub struct Intake {
     /// The device's kernel RX ring, while one is open (dstack #464,
     /// [`super::kring`]): the drain reads it beside the sockets.
     ring: Option<Box<ring::RingSide>>,
+    /// Under the low-latency profile's split (dstack #464, `rx/split.rs`):
+    /// which writer this is and the slots whose lanes it holds; `None`:
+    /// the one writer of every slot.
+    split: Option<Side>,
+}
+
+/// One side of the low-latency split (`rx/split.rs`).
+#[derive(Debug, Clone, Copy)]
+struct Side {
+    /// The engine's pump (from the ring), else the RX thread (sockets).
+    pump: bool,
+    /// The slots whose lanes this side holds, one bit each.
+    held: u32,
+}
+
+const _: () = assert!(MAX_FLOWS <= 32, "a slot a bit of a u32");
+
+/// Whether the writer of `split` holds slot `slot`'s lane (always without
+/// a split).
+fn owns(split: Option<Side>, slot: usize) -> bool {
+    split.is_none_or(|s| {
+        1u32.checked_shl(slot as u32)
+            .is_some_and(|b| s.held & b != 0)
+    })
 }
 
 /// A packet placed by a read: its first frame and its wake delay (the
@@ -188,9 +216,23 @@ struct Seen {
 const _: () = assert!(DRAIN <= PUMP_DRAIN);
 
 impl Intake {
+    /// The writer of a drain (the pump's or the app's): the kernel ring's
+    /// side too, while one is open.
     pub(super) fn new(shared: Arc<RxShared>) -> Self {
+        Intake::build(shared, true)
+    }
+
+    /// The RX thread's writer: it reads no kernel ring (dstack #464: only
+    /// a drain does), so it holds no reader of one.
+    pub(super) fn for_rx_thread(shared: Arc<RxShared>) -> Self {
+        Intake::build(shared, false)
+    }
+
+    fn build(shared: Arc<RxShared>, reads_ring: bool) -> Self {
         let channels = shared.rings.len();
-        let ring = ring::RingSide::new(&shared).map(Box::new);
+        let ring = reads_ring
+            .then(|| ring::RingSide::new(&shared).map(Box::new))
+            .flatten();
         Intake {
             lanes: (0..MAX_FLOWS).map(|_| Lane::new(channels)).collect(),
             routes_seen: None,
@@ -206,7 +248,142 @@ impl Intake {
             shape: DrainShape::default(),
             nack: Vec::with_capacity(MAX_DATAGRAM),
             ring,
+            split: None,
         }
+    }
+
+    /// The pump's writer under the low-latency split (dstack #464,
+    /// `rx/split.rs`): the ring's slots, none held at first.
+    pub(super) fn for_ring(shared: Arc<RxShared>) -> Self {
+        Intake {
+            split: Some(Side {
+                pump: true,
+                held: 0,
+            }),
+            ..Intake::new(shared)
+        }
+    }
+
+    /// The RX thread's writer under the low-latency split: every slot's
+    /// lane held at first, the ring's given to the pump as it asks.
+    pub(super) fn for_thread(shared: Arc<RxShared>) -> Self {
+        Intake {
+            split: Some(Side {
+                pump: false,
+                held: u32::MAX,
+            }),
+            ..Intake::for_rx_thread(shared)
+        }
+    }
+
+    /// Whether this writer holds a reader of the kernel ring.
+    #[cfg(test)]
+    pub(super) fn reads_ring(&self) -> bool {
+        self.ring.is_some()
+    }
+
+    /// Whether this is one side of the low-latency split.
+    pub(super) fn splits(&self) -> bool {
+        self.split.is_some()
+    }
+
+    /// Whether this is the pump's side of the low-latency split.
+    fn pump_splits(&self) -> bool {
+        self.split.is_some_and(|s| s.pump)
+    }
+
+    /// Whether this writer holds slot `slot`'s lane (always without a
+    /// split).
+    #[cfg(test)]
+    pub(super) fn holds(&self, slot: usize) -> bool {
+        owns(self.split, slot)
+    }
+
+    /// The pump under the split: takes the lanes the RX thread gave
+    /// ([`split::GIVEN`] and not held); their routes are read again.
+    fn take_given(&mut self, sp: &Split) {
+        let Some(side) = self.split.as_mut() else {
+            return;
+        };
+        let mut took = false;
+        for (slot, lane) in self.lanes.iter_mut().enumerate() {
+            let bit = 1u32 << slot;
+            if side.held & bit == 0 && sp.state(slot) == split::GIVEN {
+                sp.swap(slot, lane);
+                side.held |= bit;
+                took = true;
+            }
+        }
+        if took {
+            self.routes_seen = None;
+        }
+    }
+
+    /// The pump under the split: gives the lanes of `slots` (one bit each)
+    /// back to the RX thread, the lane into the mail before the state, and
+    /// wakes it, so their sockets are read at once.
+    fn give_back(&mut self, sp: &Split, slots: u32) {
+        let Some(side) = self.split.as_mut() else {
+            return;
+        };
+        let mut gave = false;
+        for (slot, lane) in self.lanes.iter_mut().enumerate() {
+            let bit = 1u32 << slot;
+            if slots & side.held & bit != 0 {
+                sp.swap(slot, lane);
+                side.held &= !bit;
+                sp.set(slot, split::THREAD);
+                gave = true;
+            }
+        }
+        if gave {
+            sp.wake();
+        }
+    }
+
+    /// The RX thread under the split, at its pass's start: takes the lanes
+    /// the pump gave back, gives the ones it asks for, and says what it
+    /// does with each slot ([`split::step`]); a held lane records what it
+    /// places, for the pump's copies when it takes the slot. Without a
+    /// split every slot is written.
+    fn follow_split(&mut self) -> [Step; MAX_FLOWS] {
+        let write = [Step::Write { take: false }; MAX_FLOWS];
+        let Some(side) = self.split.as_mut().filter(|s| !s.pump) else {
+            return write;
+        };
+        let Some(sp) = self.shared.split.get() else {
+            return write;
+        };
+        let mut steps = write;
+        let mut took = false;
+        for (slot, lane) in self.lanes.iter_mut().enumerate() {
+            let bit = 1u32 << slot;
+            let step = split::step(sp.state(slot), side.held & bit != 0);
+            match step {
+                Step::Write { take: true } => {
+                    sp.swap(slot, lane);
+                    side.held |= bit;
+                    took = true;
+                }
+                Step::Give { held } => {
+                    if held {
+                        sp.swap(slot, lane);
+                        side.held &= !bit;
+                    }
+                    sp.set(slot, split::GIVEN);
+                }
+                Step::Write { take: false } | Step::Copies | Step::Wait => {}
+            }
+            if side.held & bit != 0 {
+                lane.tracks = true;
+            }
+            steps[slot] = step;
+        }
+        if took {
+            self.routes_seen = None;
+            self.refresh();
+        }
+        steps
     }
 
     /// The writer of an app that drains on its own consumer's thread
@@ -271,6 +448,12 @@ impl Intake {
             .flatten();
         let ring_now = self.ring.as_deref().map(ring::RingSide::clock_now);
         let mono = self.shared.now_ns();
+        // dstack #464, the low-latency split: the lanes the RX thread gave.
+        let split_shared = self.pump_splits().then(|| Arc::clone(&self.shared));
+        let sp = split_shared.as_deref().and_then(|s| s.split.get());
+        if let Some(sp) = sp {
+            self.take_given(sp);
+        }
         // A new flow's slot is emptied at this drain only, from the socket
         // it reads now: a group socket the RX thread joins later is new
         // and holds nothing of an older flow.
@@ -279,24 +462,57 @@ impl Intake {
         // dstack #464: each slot's mode at this drain (the ring taken out
         // while the slots read it).
         let mut ring = self.ring.take();
+        let held = self.split.map_or(0, |s| s.held);
         let prepared = ring.as_deref_mut().is_some_and(|r| {
             let shared = &*self.shared;
+            let split = self.split;
             let wanted: [Option<SocketAddrV4>; MAX_FLOWS] = std::array::from_fn(|s| {
                 let port = shared.slot_ports.get(s).copied().unwrap_or(0);
-                self.lanes
-                    .get(s)
-                    .and_then(|l| destination(shared.ip, l.plan, port))
+                // Under the split a slot the RX thread holds is wanted by
+                // its published plan.
+                let plan = if owns(split, s) {
+                    self.lanes.get(s).map(|l| l.plan)
+                } else {
+                    shared
+                        .plans
+                        .get(s)
+                        .and_then(|c| c.read())
+                        .map(|(_, w)| RxPlan::from_words(w))
+                };
+                plan.and_then(|p| destination(shared.ip, p, port))
             });
-            r.prepare(&shared.kring, &wanted)
+            r.prepare(&shared.kring, &wanted, sp.map(|sp| (sp, held)))
         });
+        if let Some(sp) = sp {
+            // A lane taken while its pair left the table goes straight
+            // back; once the ring is read no more, every lane does (none
+            // was read) and no slot is asked for.
+            let back = match ring.as_deref().filter(|_| prepared) {
+                Some(r) => r.back(),
+                None => {
+                    for slot in (0..MAX_FLOWS).filter(|&s| !owns(self.split, s)) {
+                        sp.cancel(slot);
+                    }
+                    held
+                }
+            };
+            self.give_back(sp, back);
+        }
+        let idle = if sp.is_some() {
+            ring::Mode::Away
+        } else {
+            ring::Mode::Socket
+        };
         let modes: [ring::Mode; MAX_FLOWS] = std::array::from_fn(|slot| {
             ring.as_deref()
                 .filter(|_| prepared)
-                .map_or(ring::Mode::Socket, |r| r.mode(slot))
+                .map_or(idle, |r| r.mode(slot))
         });
         // dstack #464: a slot touching the ring records what it places.
         for (lane, mode) in self.lanes.iter_mut().zip(modes) {
-            lane.tracks = mode != ring::Mode::Socket;
+            if mode != ring::Mode::Away {
+                lane.tracks = mode != ring::Mode::Socket;
+            }
         }
         let handles: [Option<u64>; MAX_FLOWS] = std::array::from_fn(|slot| {
             let lane = self.lanes.get(slot).filter(|l| l.plan.src.is_some())?;
@@ -318,7 +534,15 @@ impl Intake {
         // new flow's emptying just before its read, in the loop below).
         for (slot, &fresh) in fresh.iter().enumerate() {
             let start = self.datagrams;
-            if modes[slot] == ring::Mode::Socket {
+            // The split: the RX thread drops a ring slot's copies and reads
+            // a leaving slot's socket; the pump reads a socket only to take
+            // a slot to the ring.
+            let socket_free = match modes[slot] {
+                ring::Mode::Socket | ring::Mode::Away => false,
+                ring::Mode::ToRing => true,
+                ring::Mode::Ring | ring::Mode::FromRing => sp.is_none(),
+            };
+            if !socket_free {
                 continue;
             }
             let Some(handle) = handles[slot] else {
@@ -350,7 +574,7 @@ impl Intake {
                         !self.receive(slot, (now_ns, mono, wall), handle, PUMP_DRAIN, read);
                     self.lanes[slot].switch = SWITCH_DRAINS;
                 }
-                ring::Mode::Socket | ring::Mode::FromRing => {}
+                ring::Mode::Socket | ring::Mode::FromRing | ring::Mode::Away => {}
             }
             got[slot] = self.datagrams - start;
         }
@@ -359,7 +583,9 @@ impl Intake {
             .filter(|_| prepared)
             .map(|r| r.window(&self.shared.kring, ring_now.unwrap_or(0), wall));
         for slot in 0..MAX_FLOWS {
-            if self.lanes.get(slot).is_none_or(|l| l.plan.src.is_none()) {
+            if modes[slot] == ring::Mode::Away
+                || self.lanes.get(slot).is_none_or(|l| l.plan.src.is_none())
+            {
                 continue;
             }
             let handle = handles[slot];
@@ -377,15 +603,17 @@ impl Intake {
                 ring::Mode::Ring | ring::Mode::ToRing => left[slot] |= from_ring(self),
                 ring::Mode::FromRing => {
                     // Leaving the ring: what it holds read once more, then
-                    // the socket's packets not placed already.
+                    // the socket's packets not placed already (under the
+                    // split the RX thread's, once the lane is back).
                     left[slot] |= from_ring(self);
                     self.lanes[slot].switch = SWITCH_DRAINS;
-                    if let Some(handle) = handle {
+                    if let Some(handle) = handle.filter(|_| sp.is_none()) {
                         let read = |buf: &mut [u8]| shape.time(|| recv_handle(handle, buf));
                         left[slot] |=
                             !self.receive(slot, (now_ns, mono, wall), handle, PUMP_DRAIN, read);
                     }
                 }
+                ring::Mode::Away => {}
                 ring::Mode::Socket => {
                     let (Some(handle), Some(stats)) = (handle, self.shared.lanes.get(slot)) else {
                         continue;
@@ -411,13 +639,50 @@ impl Intake {
         }
         // dstack #464: a switch's copies are looked for at this drain and
         // the next only.
-        for lane in &mut self.lanes {
-            lane.switch = lane.switch.saturating_sub(1);
+        for (slot, lane) in self.lanes.iter_mut().enumerate() {
+            if owns(self.split, slot) {
+                lane.switch = lane.switch.saturating_sub(1);
+            }
         }
+        // The split: a leaving slot whose packets this drain did not read
+        // whole (a slot stopped at `PUMP_DRAIN`) stays leaving; its lane goes
+        // back only after a drain read every packet up to a head it read
+        // after the slot left.
+        let leaving = (0..MAX_FLOWS)
+            .filter(|&s| sp.is_some() && modes[s] == ring::Mode::FromRing)
+            .fold(0u32, |m, s| m | 1 << s);
+        let keep = if batch.is_some_and(|b| b.whole) {
+            0
+        } else {
+            leaving
+        };
         if prepared && let Some(r) = ring.as_deref_mut() {
-            r.finish(&self.shared.kring, batch);
+            r.finish(&self.shared.kring, batch, keep);
         }
         self.ring = ring;
+        if let Some(sp) = sp {
+            // A slot taken to the ring is the pump's now (the RX thread
+            // drops its socket's copies from here on); a slot that left goes
+            // back with its switch on, the RX thread dropping what this side
+            // placed.
+            let mut taken = false;
+            for slot in (0..MAX_FLOWS).filter(|&s| modes[s] == ring::Mode::ToRing) {
+                sp.set(slot, split::RING);
+                taken = true;
+            }
+            // The RX thread drops the copies from now on: at once, not
+            // after its poll's longest wait (the socket's readiness it saw
+            // while the slot was given waits for its next pass).
+            if taken {
+                sp.wake();
+            }
+            for (slot, lane) in self.lanes.iter_mut().enumerate() {
+                if leaving & !keep & (1 << slot) != 0 {
+                    lane.switch = SWITCH_DRAINS;
+                }
+            }
+            self.give_back(sp, leaving & !keep);
+        }
         let emptied = !left.iter().any(|&l| l);
         shape.datagrams = u64::try_from(self.datagrams).unwrap_or(u64::MAX);
         self.shape = shape;
@@ -450,43 +715,105 @@ impl Intake {
     /// each), each read from its group's socket in `joined` while it has
     /// one, else its own in `sockets` (the ones its poll registered): read
     /// as [`Intake::drain_into_rings`] reads; returns the slots that still
-    /// have datagrams.
+    /// have datagrams, and of them the ones this thread may not read now
+    /// (the low-latency split, `rx/split.rs`: a slot handed between the
+    /// writers; its datagrams wait for its writer, the thread's wait is not
+    /// cut short for them). Under the split a slot the pump reads from the
+    /// ring has its socket's copies dropped here.
     pub(super) fn pass(
         &mut self,
         ready: u32,
         at: (Option<u64>, u64, Option<u64>),
         sockets: &[mio::net::UdpSocket],
         joined: &[Option<(SocketAddrV4, mio::net::UdpSocket)>],
-    ) -> u32 {
+    ) -> (u32, u32) {
         let now_ns = at.0;
         self.datagrams = 0;
         let moves = self.shared.handles.moves();
+        // Under the split a lane given to the pump goes with its plan read
+        // (a new flow's is this thread's to take on, as without a ring).
         self.refresh();
+        let steps = self.follow_split();
         self.expire(now_ns);
         let mut left = ready;
+        let mut blocked = 0;
         let mut todo = ready;
         while todo != 0 {
             let slot = todo.trailing_zeros() as usize;
             todo &= todo - 1;
+            let bit = 1u32 << slot;
             let socket = match joined.get(slot) {
                 Some(Some((_, s))) => Some(s),
                 _ => sockets.get(slot),
             };
-            let emptied = socket.is_none_or(|s| {
-                self.receive(slot, at, handle_of(s), DRAIN, |buf| recv_stamped(s, buf))
-            });
-            if emptied {
-                left &= !(1 << slot);
+            match steps[slot] {
+                Step::Write { .. } => {
+                    let emptied = socket.is_none_or(|s| {
+                        self.receive(slot, at, handle_of(s), DRAIN, |buf| recv_stamped(s, buf))
+                    });
+                    if emptied {
+                        left &= !bit;
+                        // dstack #464: a switch from the ring looks for
+                        // copies until the socket was emptied twice.
+                        if let Some(lane) = self.lanes.get_mut(slot) {
+                            lane.switch = lane.switch.saturating_sub(1);
+                        }
+                    }
+                }
+                Step::Copies => {
+                    let shared = &*self.shared;
+                    // The slot's destination by its published plan: a copy
+                    // is dropped only while the filter still puts it into
+                    // the ring (not detached, the pair in the active set,
+                    // `kring::Shared::copies`), so a datagram that came
+                    // after a detach or a narrowing's IOCTL waits for the
+                    // pump's next drain to give the slot back.
+                    let port = shared.slot_ports.get(slot).copied().unwrap_or(0);
+                    let pair = shared
+                        .plans
+                        .get(slot)
+                        .and_then(|c| c.read())
+                        .and_then(|(_, w)| destination(shared.ip, RxPlan::from_words(w), port));
+                    let ended = match (socket, shared.split.get(), shared.lanes.get(slot), pair) {
+                        (Some(s), Some(sp), Some(stats), Some(pair)) => {
+                            let (ended, n) = split::drop_copies(
+                                stats,
+                                &self.shared.kring.counts.copies,
+                                &mut self.buf[..],
+                                DRAIN,
+                                |buf| s.peek_from(buf).map(|_| ()),
+                                |buf| recv_stamped(s, buf).map(|_| ()),
+                                || sp.state(slot) == split::RING && shared.kring.copies(pair),
+                            );
+                            self.datagrams += n;
+                            ended
+                        }
+                        (_, _, _, None) => Dropped::Left,
+                        _ => Dropped::Emptied,
+                    };
+                    match ended {
+                        Dropped::Emptied => left &= !bit,
+                        Dropped::Left => blocked |= bit,
+                        Dropped::More => {}
+                    }
+                }
+                Step::Give { .. } | Step::Wait => blocked |= bit,
             }
         }
         // Holes behind the playout are lost before and after the reads: a
         // packet for a hole the pump already read is late, no reorder.
-        // dstack #524: the resends first, the asks after.
+        // dstack #524: the resends first, the asks after (under the split
+        // the pump's: one taker of the resends' queue; a low-latency device
+        // never asks).
+        if self.splits() {
+            self.expire(now_ns);
+            return (left, blocked);
+        }
         self.take_resends(now_ns);
         self.expire(now_ns);
         self.ask(now_ns, at.1);
         self.shared.handles.ack(moves);
-        left
+        (left, blocked)
     }
 
     /// At PTP time `now_ns` (`None`: our clock is not ready, nothing to
@@ -496,7 +823,16 @@ impl Intake {
     fn expire(&mut self, now_ns: Option<u64>) {
         let Some(ns) = now_ns else { return };
         let now = clock::to_samples(ns, self.shared.rate);
-        for (lane, stats) in self.lanes.iter_mut().zip(self.shared.lanes.iter()) {
+        let split = self.split;
+        for (slot, (lane, stats)) in self
+            .lanes
+            .iter_mut()
+            .zip(self.shared.lanes.iter())
+            .enumerate()
+        {
+            if !owns(split, slot) {
+                continue;
+            }
             let limit = u64::from(lane.plan.latency) + reads_apart(lane.plan.block, self.gap);
             count_lost(stats, lane.holes.expire(now.saturating_sub(limit)));
         }
@@ -509,7 +845,12 @@ impl Intake {
         let shared = &*self.shared;
         // dstack #234: the slots whose flow is new; their rings restart.
         let mut fresh = [false; MAX_FLOWS];
+        let split = self.split;
         for (slot, (lane, cell)) in self.lanes.iter_mut().zip(&shared.plans).enumerate() {
+            // Under the split, the other writer's slots are its to read.
+            if !owns(split, slot) {
+                continue;
+            }
             if lane.seen != Some(cell.version())
                 && let Some((version, w)) = cell.read()
             {
@@ -566,7 +907,8 @@ impl Intake {
                 && let Some(lane) = self.lanes.get_mut(r.flow)
             {
                 lane.targets.push((r.slot, rx));
-                if *had != word {
+                // Under the split only the slot's writer restarts its rings.
+                if *had != word && owns(self.split, r.flow) {
                     shared.rings[rx].restart();
                 }
             }

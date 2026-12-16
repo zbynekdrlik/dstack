@@ -71,7 +71,11 @@
 //!   in its socket and the block that reads it. The drain is outside
 //!   [`Pump::block`] (a socket read is a system call); its per-packet part
 //!   carries the same rtsan attribute. The low-latency profile leaves the
-//!   writes to the RX thread, as before.
+//!   writes to the RX thread, as before, unless the device's kernel RX
+//!   ring opens (dstack #464, [`crate::media::rx::RxShared::ring_intake`]):
+//!   then the pump drains the slots the filter's table holds from the ring
+//!   before each block (a memory read, no system call) and the RX thread
+//!   keeps the rest.
 //! - [`spawn`]: the `dstack-engine` thread (`SCHED_FIFO` [`ENGINE_PRIORITY`]
 //!   when allowed): on the media clock while it is ready, paced on its own
 //!   ([`free_deadline`], NullRt's rule) while it is not.
@@ -477,7 +481,8 @@ pub struct Pump<P: Process> {
     /// ([`play_at`], dstack #305).
     played: play_at::Track,
     /// The RX rings' writer while the pump is it (the normal profile,
-    /// dstack #326): drained just before each block reads the rings.
+    /// dstack #326; the low-latency profile's kernel ring slots, dstack
+    /// #464): drained just before each block reads the rings.
     intake: Option<Intake>,
     /// Media now in ns as the last [`Pump::read_clocks`] read it, for the
     /// drain's packet judge (finer than a sample); taken by the next
@@ -513,10 +518,13 @@ impl<P: Process> Pump<P> {
         let frames = usize::try_from(timing.block).unwrap_or(usize::MAX);
         // dstack #326: in the normal profile the pump writes the RX rings
         // itself, so no helper thread's scheduling stands between a packet
-        // in its socket and the block that reads it.
-        let intake = (tx.cfg.timing == crate::device::TimingProfile::Normal)
-            .then(|| rx.pump_intake())
-            .flatten();
+        // in its socket and the block that reads it. dstack #464: in the
+        // low-latency profile only the kernel ring's slots, when a ring
+        // opens; without one the RX thread writes them all, as before.
+        let intake = match tx.cfg.timing {
+            crate::device::TimingProfile::Normal => rx.pump_intake(),
+            crate::device::TimingProfile::LowLatency => rx.ring_intake(),
+        };
         Pump {
             input: vec![0.0; map.rx.len() * frames],
             output: vec![0.0; map.tx.len() * frames],
@@ -547,7 +555,8 @@ impl<P: Process> Pump<P> {
     }
 
     /// Whether the pump writes the RX rings (dstack #326: the normal
-    /// profile, unless the RX thread claimed them first).
+    /// profile, unless the RX thread claimed them first; dstack #464: the
+    /// low-latency profile's kernel ring slots while a ring is open).
     pub fn drains(&self) -> bool {
         self.intake.is_some()
     }
