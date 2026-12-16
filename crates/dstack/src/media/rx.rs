@@ -120,6 +120,9 @@ mod intake;
 // dstack #464: our flows' packets from dasio's kernel ring (its own docs).
 pub mod kring;
 mod lane;
+// dstack #464: this PC's own addresses (local traffic never reaches the
+// kernel ring).
+mod local;
 mod minute;
 mod netlat;
 mod plan;
@@ -269,9 +272,15 @@ pub struct RxShared {
     /// is open (dstack #464, `rx/split.rs`): set at the pump's claim
     /// ([`RxShared::ring_intake`]), never without a ring.
     split: OnceLock<split::Split>,
-    /// Tests: the addresses named this PC's own ([`RxShared::set_local_addrs`]).
-    #[cfg(test)]
-    test_local: Mutex<Vec<Ipv4Addr>>,
+    /// The (address, port) pairs the kernel ring's match table is set
+    /// from (dstack #464): [`RxShared::rx_destinations`]' less the flows
+    /// whose transmitter is on this PC ([`local`]), with a generation of
+    /// its own.
+    ring_destinations: Mutex<RxDestinations>,
+    /// This PC's own addresses, read at the start (dstack #464, `rx/local.rs`):
+    /// a flow from one of them is local traffic, which never passes a
+    /// filter below the stack.
+    local: local::Local,
 }
 
 /// The last of the [`MAX_FLOWS`] ports from `base`, `None` past 65535.
@@ -357,8 +366,8 @@ impl RxShared {
             resend: resend::Side::default(),
             kring: kring::Shared::default(),
             split: OnceLock::new(),
-            #[cfg(test)]
-            test_local: Mutex::new(Vec::new()),
+            ring_destinations: Mutex::new(RxDestinations::default()),
+            local: local::Local::new(&local::this_pc(ip, local::interface_addrs())),
         })
     }
 
@@ -605,7 +614,7 @@ impl RxShared {
                 }
             }
         }
-        self.kring.program(&self.rx_destinations());
+        self.kring.program(&self.ring_destinations());
     }
 
     /// Takes `ring` as the device's kernel ring, as an open at the claim
@@ -613,17 +622,14 @@ impl RxShared {
     #[cfg(test)]
     pub(crate) fn attach_kernel_ring(&self, ring: kring::Attached) {
         assert!(self.kring.attach(ring), "one ring");
-        self.kring.program(&self.rx_destinations());
+        self.kring.program(&self.ring_destinations());
     }
 
     /// Tests: `addrs` are this PC's own addresses (a transmitter there
     /// sends local traffic, which never passes a filter below the stack).
     #[cfg(test)]
     pub(crate) fn set_local_addrs(&self, addrs: &[Ipv4Addr]) {
-        *self
-            .test_local
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = addrs.to_vec();
+        self.local.set(addrs);
     }
 
     /// Turns the measuring off as on a box without receive stamps: the
