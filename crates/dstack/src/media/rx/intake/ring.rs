@@ -42,6 +42,7 @@ use super::super::kring::ioctl::MAX_MATCHES;
 use super::super::kring::layout::{Reader, Window};
 use super::super::kring::{self, active_pairs};
 use super::super::socket::Received;
+use super::super::split::{self, Act, Split};
 use super::super::{MAX_FLOWS, RxShared};
 use super::PUMP_DRAIN;
 
@@ -55,7 +56,7 @@ const _: () = assert!(MAX_FLOWS < NO_SLOT as usize);
 
 /// How a flow slot reads at one drain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum Mode {
+pub(in crate::media::rx) enum Mode {
     /// Its socket, as without a ring.
     #[default]
     Socket,
@@ -68,6 +69,10 @@ pub(super) enum Mode {
     /// Its socket from now on: the ring's packets read once more, then the
     /// socket's not placed already.
     FromRing,
+    /// Not this drain's (the low-latency split, `rx/split.rs`): the RX
+    /// thread writes it from its socket; the ring's packets of its
+    /// destination are copies of what its socket gets.
+    Away,
 }
 
 /// A slot's mode from whether it read the ring at the drain before
@@ -91,6 +96,9 @@ pub(super) struct Batch {
     now_100ns: u64,
     /// The wall clock, ns since 1970 (`None` before 1970).
     pub(super) wall_ns: Option<u64>,
+    /// Every packet up to the head was routed (no slot stopped at
+    /// [`PUMP_DRAIN`]).
+    pub(super) whole: bool,
 }
 
 /// The writer's side of the device's ring.
@@ -109,6 +117,13 @@ pub(super) struct RingSide {
     was: [Option<SocketAddrV4>; MAX_FLOWS],
     /// Each slot's mode at this drain.
     modes: [Mode; MAX_FLOWS],
+    /// The destinations the filter's table holds of slots the RX thread
+    /// writes at this drain (the low-latency split, [`Mode::Away`]): their
+    /// ring packets are copies of what the sockets get.
+    skip: [Option<SocketAddrV4>; MAX_FLOWS],
+    /// The slots the pump took and gives straight back at this drain (the
+    /// split's [`Act::Back`]), one bit each.
+    back: u32,
     /// The filter detached the ring at this drain: read once more.
     detaching: bool,
     /// The ring is read no more.
@@ -176,6 +191,8 @@ impl RingSide {
             now: [None; MAX_FLOWS],
             was: [None; MAX_FLOWS],
             modes: [Mode::Socket; MAX_FLOWS],
+            skip: [None; MAX_FLOWS],
+            back: 0,
             detaching: false,
             detached: false,
         })
@@ -200,22 +217,37 @@ impl RingSide {
     /// control side), whether the filter detached the ring, and each slot's
     /// [`Mode`]. `false` once the ring is read no more (every slot then
     /// reads its socket).
+    ///
+    /// Under the low-latency split (`split`: its state and the slots whose
+    /// lanes the pump holds, one bit each) the modes are
+    /// [`split::decide`]'s: a slot the RX thread writes is [`Mode::Away`],
+    /// and the asks and leaves are stored here, the leaves BEFORE the
+    /// active set's version is said, so a narrowing's IOCTL waits for them
+    /// (`rx/split.rs`).
     pub(super) fn prepare(
         &mut self,
         shared: &kring::Shared,
         wanted: &[Option<SocketAddrV4>; MAX_FLOWS],
+        split: Option<(&Split, u32)>,
     ) -> bool {
+        self.skip = [None; MAX_FLOWS];
+        self.back = 0;
         if self.detached {
-            self.modes = [Mode::Socket; MAX_FLOWS];
+            let idle = if split.is_some() {
+                Mode::Away
+            } else {
+                Mode::Socket
+            };
+            self.modes = [idle; MAX_FLOWS];
             return false;
         }
-        if let Some((version, words)) = shared.enter()
+        let entered = shared.enter();
+        if let Some((version, words)) = entered
             && self.active_seen != Some(version)
         {
             self.active = active_pairs(&words);
             self.active_seen = Some(version);
         }
-        shared.applying(self.active_seen);
         self.detaching = self.reader.detached();
         self.now = if self.detaching {
             [None; MAX_FLOWS]
@@ -224,13 +256,48 @@ impl RingSide {
         };
         let mut mask = 0u32;
         for s in 0..MAX_FLOWS {
-            self.modes[s] = mode_of(self.was[s].is_some(), self.now[s].is_some());
-            if self.modes[s] != Mode::Socket {
+            self.modes[s] = match split {
+                None => mode_of(self.was[s].is_some(), self.now[s].is_some()),
+                Some((sp, held)) => self.split_mode(sp, held, s),
+            };
+            if !matches!(self.modes[s], Mode::Socket | Mode::Away) {
                 mask |= 1 << s;
             }
         }
+        shared.applying(self.active_seen);
         shared.set_ring_slots(mask);
         true
+    }
+
+    /// Slot `s`'s mode under the split ([`split::decide`]), its act done
+    /// (an ask, a cancel or a leave stored; a give-back noted for the
+    /// intake, which holds the lane), and its routes set: a slot the RX
+    /// thread writes routes nothing (its destination's packets are
+    /// copies), one leaving routes by its destination at the drain before.
+    fn split_mode(&mut self, sp: &Split, held: u32, s: usize) -> Mode {
+        let (mode, act) = split::decide(sp.state(s), held & (1 << s) != 0, self.now[s].is_some());
+        match act {
+            Act::Ask => sp.ask(s),
+            Act::Cancel => sp.cancel(s),
+            Act::Leave => sp.leave(s),
+            Act::Back => self.back |= 1 << s,
+            Act::None => {}
+        }
+        match mode {
+            Mode::Away => {
+                self.skip[s] = self.now[s].take();
+                self.was[s] = None;
+            }
+            Mode::FromRing => self.now[s] = None,
+            Mode::Socket | Mode::Ring | Mode::ToRing => {}
+        }
+        mode
+    }
+
+    /// The slots the pump gives straight back at this drain (the split's
+    /// [`Act::Back`]), one bit each.
+    pub(super) fn back(&self) -> u32 {
+        self.back
     }
 
     /// After the socket reads before the head (step 2): the head read and
@@ -263,6 +330,7 @@ impl RingSide {
             upto,
             now_100ns,
             wall_ns,
+            whole: upto == w.head,
         }
     }
 
@@ -282,7 +350,16 @@ impl RingSide {
                 }
             };
             let Some(s) = slot else {
-                counts.unrouted.fetch_add(1, Ordering::Relaxed);
+                // The split: a destination the RX thread writes from its
+                // socket; else no slot's.
+                let p = self.reader.packet(n).ok();
+                let copy = p.is_some_and(|p| self.skip.contains(&Some(p.dst)));
+                let count = if copy {
+                    &counts.copies
+                } else {
+                    &counts.unrouted
+                };
+                count.fetch_add(1, Ordering::Relaxed);
                 self.routes[i] = NO_SLOT;
                 continue;
             };
@@ -324,9 +401,12 @@ impl RingSide {
 
     /// After the slots' reads: the packets of `b` are read, the tail goes
     /// back to the filter (`b` `None`: no window this drain); the slots'
-    /// ring destinations are kept for the next drain's modes; the writer is
-    /// idle. A ring the filter detached is read no more.
-    pub(super) fn finish(&mut self, shared: &kring::Shared, b: Option<Batch>) {
+    /// ring destinations are kept for the next drain's modes, a slot in
+    /// `keep` (one bit each: the split's leaving slots whose packets this
+    /// drain did not read whole) keeps the one it had, and the ring stays
+    /// read while one does; the writer is idle. A ring the filter detached
+    /// is read no more.
+    pub(super) fn finish(&mut self, shared: &kring::Shared, b: Option<Batch>, keep: u32) {
         if let Some(b) = b {
             self.reader.release(b.upto);
             shared
@@ -334,8 +414,12 @@ impl RingSide {
                 .packets
                 .fetch_add(b.upto.saturating_sub(b.from), Ordering::Relaxed);
         }
-        self.was = self.now;
-        if self.detaching {
+        for s in 0..MAX_FLOWS {
+            if keep & (1 << s) == 0 {
+                self.was[s] = self.now[s];
+            }
+        }
+        if self.detaching && keep == 0 {
             self.detached = true;
             shared.counts.detached.store(true, Ordering::Relaxed);
             shared.set_ring_slots(0);

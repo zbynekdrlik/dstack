@@ -97,7 +97,7 @@
 use std::io::{self, ErrorKind};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -127,6 +127,9 @@ mod publish;
 mod rejoin;
 mod resend;
 pub mod runs;
+// dstack #464: the low-latency profile's two writers while a kernel ring
+// is open (its own docs).
+mod split;
 mod wake;
 pub use counts::RxCounts;
 use counts::{NO_LATENESS, RxStats, source_of, source_word};
@@ -262,6 +265,10 @@ pub struct RxShared {
     /// The kernel RX ring source (dstack #464, `rx/kring.rs`): opened at
     /// the pump's or the app's claim, or why not.
     kring: kring::Shared,
+    /// The low-latency profile's split of the writes while a kernel ring
+    /// is open (dstack #464, `rx/split.rs`): set at the pump's claim
+    /// ([`RxShared::ring_intake`]), never without a ring.
+    split: OnceLock<split::Split>,
 }
 
 /// The last of the [`MAX_FLOWS`] ports from `base`, `None` past 65535.
@@ -346,6 +353,7 @@ impl RxShared {
             parked: Mutex::new(Vec::new()),
             resend: resend::Side::default(),
             kring: kring::Shared::default(),
+            split: OnceLock::new(),
         })
     }
 
@@ -730,8 +738,13 @@ pub struct Receiver {
     rejoins_seen: u32,
     /// Slots with datagrams waiting, one bit each.
     ready: u32,
-    /// The ring writer, while this thread is it.
+    /// The ring writer, while this thread is it (under the low-latency
+    /// split, of the slots the pump does not read from the kernel ring).
     intake: Option<Intake>,
+    /// Of the slots in `ready`, the ones handed between the two writers of
+    /// the low-latency split (dstack #464): they wait for their writer and
+    /// do not cut the thread's wait short.
+    blocked: u32,
     /// A datagram read and dropped under the pump ([`Receiver::pass`]).
     buf: Box<[u8; BUFFER]>,
 }
@@ -743,9 +756,16 @@ impl Receiver {
     /// the writer.
     pub fn new(shared: Arc<RxShared>) -> io::Result<Self> {
         let poll = Poll::new()?;
-        let intake = shared
-            .thread_writes()
-            .then(|| Intake::new(Arc::clone(&shared)));
+        let intake = shared.thread_intake();
+        // dstack #464: under the low-latency split the pump wakes this
+        // thread when it gives a slot back.
+        if let Some(split) = shared
+            .split
+            .get()
+            .filter(|_| intake.as_ref().is_some_and(Intake::splits))
+        {
+            split.set_waker(mio::Waker::new(poll.registry(), Token(split::WAKE_TOKEN))?);
+        }
         let mut sockets = Vec::with_capacity(MAX_FLOWS);
         for (slot, s) in shared.sockets.iter().enumerate() {
             let mut s = mio::net::UdpSocket::from_std(s.try_clone()?);
@@ -764,6 +784,7 @@ impl Receiver {
             keeps: (0..MAX_FLOWS).map(|_| Keep::default()).collect(),
             rejoins_seen: shared.rejoins.load(Ordering::Acquire),
             ready: 0,
+            blocked: 0,
             intake,
             buf: Box::new([0; BUFFER]),
             shared,
@@ -797,7 +818,7 @@ impl Receiver {
     /// `mono`: none while datagrams wait, else until the next keepalive is
     /// due, at most [`WAKE_NS`].
     pub fn timeout(&self, mono: u64) -> Duration {
-        if self.ready != 0 {
+        if self.ready & !self.blocked != 0 {
             return Duration::ZERO;
         }
         let due = self
@@ -820,7 +841,7 @@ impl Receiver {
         match &mut self.intake {
             Some(intake) => {
                 let wall = self.shared.stamps().then(wall_now_ns).flatten();
-                self.ready = intake.pass(
+                (self.ready, self.blocked) = intake.pass(
                     self.ready,
                     (now_ns, mono, wall),
                     &self.sockets,
@@ -978,9 +999,9 @@ impl Drop for Receiver {
     /// While the engine's pump writes the rings it may still read a group
     /// socket by its handle: every group socket this thread holds then goes
     /// to the shared state and closes with it, after the pump's last read
-    /// (dstack #326).
+    /// (dstack #326; under the low-latency split too, dstack #464).
     fn drop(&mut self) {
-        if self.intake.is_some() {
+        if self.intake.as_ref().is_some_and(|i| !i.splits()) {
             return;
         }
         let mut parked = self
@@ -1042,6 +1063,9 @@ fn run(
         pump_writes = shared.pump_writes(),
         // dstack #307: or the app's consumer (an RX bridge it pulls).
         app_writes = shared.app_writes(),
+        // dstack #464: or the pump the kernel ring's slots, this thread
+        // the rest (the low-latency profile with a ring).
+        ring_split = shared.ring_splits(),
         "RX flow sockets' receive buffer"
     );
     let mut pin = super::repin::RePin::new(cpu);

@@ -5,12 +5,16 @@
 //! app's consumer or the RX thread, claimed once at the device's start
 //! ([`RxShared`]'s `ring_writer`); the first claim holds for good. The
 //! pump's and the app's claim open the device's kernel RX ring (dstack
-//! #464, `kring.rs`), the RX thread's says why it has none.
+//! #464, `kring.rs`), the RX thread's says why it has none. In the
+//! low-latency profile the pump claims only when a ring opens
+//! ([`RxShared::ring_intake`]): then the two split the slots (the pump the
+//! ring's, the RX thread the rest, `split.rs`); without one nothing is
+//! claimed and the RX thread writes every slot as before.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use super::{Intake, RxShared};
+use super::{Intake, RxShared, split};
 
 /// [`RxShared`]'s ring writer: not chosen yet.
 pub(super) const WRITER_UNSET: u8 = 0;
@@ -21,6 +25,9 @@ const WRITER_THREAD: u8 = 1;
 const WRITER_PUMP: u8 = 2;
 /// The app's consumer writes them ([`RxShared::app_intake`], dstack #307).
 const WRITER_APP: u8 = 3;
+/// The low-latency split (dstack #464, `split.rs`): the pump writes the
+/// kernel ring's slots, the RX thread the rest ([`RxShared::ring_intake`]).
+const WRITER_SPLIT: u8 = 4;
 
 impl RxShared {
     /// The engine's pump claims the rings' writes (dstack #326, the normal
@@ -41,6 +48,39 @@ impl RxShared {
                 self.open_kernel_ring();
                 Intake::new(Arc::clone(self))
             })
+    }
+
+    /// The engine's pump in the low-latency profile (dstack #464,
+    /// [`crate::stream::Pump::new`]): when the device's kernel RX ring
+    /// opens (or one is open), it claims the slots the filter's table holds
+    /// and drains them from the ring before each block, with no system
+    /// call, while the RX thread keeps every other slot (`split.rs`);
+    /// without a ring it claims nothing (the RX thread writes every slot,
+    /// as before; the reason is logged once), and `None` then, or when
+    /// another writer claimed first.
+    pub fn ring_intake(self: &Arc<Self>) -> Option<Intake> {
+        if self.ring_writer.load(Ordering::Acquire) != WRITER_UNSET {
+            return None;
+        }
+        self.open_kernel_ring();
+        self.kring.attached()?;
+        // Set before the claim, so the RX thread's claim finds it.
+        let _ = self.split.set(split::Split::new(self.rings.len()));
+        self.ring_writer
+            .compare_exchange(
+                WRITER_UNSET,
+                WRITER_SPLIT,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .ok()
+            .map(|_| Intake::for_ring(Arc::clone(self)))
+    }
+
+    /// Whether the rings' writes are split between the pump (the kernel
+    /// ring's slots) and the RX thread ([`RxShared::ring_intake`]).
+    pub fn ring_splits(&self) -> bool {
+        self.ring_writer.load(Ordering::Acquire) == WRITER_SPLIT
     }
 
     /// Whether the engine's pump writes the rings ([`RxShared::pump_intake`]);
@@ -74,6 +114,19 @@ impl RxShared {
     /// Whether the app writes the rings ([`RxShared::app_intake`]).
     pub fn app_writes(&self) -> bool {
         self.ring_writer.load(Ordering::Acquire) == WRITER_APP
+    }
+
+    /// The RX thread's writer ([`RxShared::thread_writes`]), or its part of
+    /// the low-latency split once (dstack #464, [`RxShared::ring_intake`]);
+    /// `None` when another writer has the rings.
+    pub(super) fn thread_intake(self: &Arc<Self>) -> Option<Intake> {
+        if self.thread_writes() {
+            return Some(Intake::new(Arc::clone(self)));
+        }
+        let split = self.split.get().filter(|_| self.ring_splits())?;
+        split
+            .claim_thread()
+            .then(|| Intake::for_thread(Arc::clone(self)))
     }
 
     /// The RX thread claims the rings' writes: `true` when it is the first

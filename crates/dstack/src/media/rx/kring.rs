@@ -22,9 +22,11 @@
 //!   keeps its place: a new flow never evicts a running one.
 //! - **Who reads it:** the rings' writer when it drains per block (the
 //!   engine's pump, or an app's consumer: [`super::RxShared::pump_intake`],
-//!   [`super::RxShared::app_intake`]); it needs no wake. It is opened at
-//!   that claim, never for the RX thread (its poll would need the ring's
-//!   wake event). Each drain reads every packet published
+//!   [`super::RxShared::app_intake`]; in the low-latency profile the pump
+//!   for the slots the filter's table holds, [`super::RxShared::ring_intake`],
+//!   while the RX thread writes the rest and drops the ring slots' socket
+//!   copies, `split.rs`); it needs no wake. It is opened at that claim,
+//!   never for the RX thread (its poll would need the ring's wake event). Each drain reads every packet published
 //!   ([`layout::Reader`]), routes it by its (destination, port) to the flow
 //!   slot whose plan receives there, and places it exactly as a socket's
 //!   datagram (`intake::receive`); then gives the tail back.
@@ -103,8 +105,8 @@ pub const SLOTS: u32 = layout::MAX_SLOTS;
 pub enum Fallback {
     /// Not Windows: no such filter (never logged).
     NotWindows,
-    /// The RX thread writes the rings (the low-latency profile, or a device
-    /// without a pump): a ring is read only per block, by a drain.
+    /// The RX thread writes the rings (a device without a pump, or a pump
+    /// that claimed none): a ring is read only per block, by a drain.
     RxThreadWrites,
     /// No `\\.\dasiopacer`: the filter is not installed.
     NoDevice,
@@ -149,7 +151,7 @@ impl fmt::Display for Fallback {
             Fallback::NotWindows => write!(f, "not Windows: the dasiopacer filter is Windows only"),
             Fallback::RxThreadWrites => write!(
                 f,
-                "the RX thread writes the rings (low-latency profile or no engine pump): a ring is read only by a drain per block"
+                "the RX thread writes the rings (no engine pump): a ring is read only by a drain per block"
             ),
             Fallback::NoDevice => {
                 write!(f, "no dasiopacer filter on this PC (no \\\\.\\dasiopacer)")
