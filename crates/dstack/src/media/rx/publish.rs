@@ -7,12 +7,13 @@
 //! plans receive on, for a reader of our flows' packets before the host's
 //! stack (dstack #464, [`RxShared::rx_destinations`]).
 
+use std::net::SocketAddrV4;
 use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 
 use tracing::info;
 
-use super::destinations::destinations;
+use super::destinations::{destination, destinations};
 use super::plan::new_flow;
 use super::{MAX_FLOWS, RxDestinations, RxPlan, RxRoute, RxShared};
 
@@ -85,6 +86,25 @@ impl RxShared {
                 .unwrap_or_else(PoisonError::into_inner);
             held.update(pairs.as_slice()).then(|| held.clone())
         };
+        // dstack #464: the kernel ring's match table follows them, less the
+        // flows from this PC (local traffic never passes the filter: its
+        // pair in the table would read nothing while its socket's copies
+        // are dropped, mbc 16.12.2026).
+        let remote = plans.map(|p| {
+            if self.is_local(p) {
+                RxPlan::default()
+            } else {
+                p
+            }
+        });
+        let ring_pairs = destinations(self.ip, remote.into_iter().zip(self.slot_ports));
+        let ring_moved = {
+            let mut held = self
+                .ring_destinations
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            held.update(ring_pairs.as_slice()).then(|| held.clone())
+        };
         // Logged after the lock: a reader's poll never waits on the format.
         if let Some(now) = moved {
             info!(
@@ -93,9 +113,36 @@ impl RxShared {
                 pairs = ?now.pairs,
                 "RX flow destinations changed"
             );
-            // dstack #464: the kernel ring's match table follows them.
+        }
+        if let Some(now) = ring_moved {
             self.kring.program(&now);
         }
+    }
+
+    /// The pairs the kernel ring's match table is set from (dstack #464):
+    /// [`RxShared::rx_destinations`]' less the flows whose transmitter is
+    /// on this PC, with a generation of its own.
+    pub(super) fn ring_destinations(&self) -> RxDestinations {
+        self.ring_destinations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Whether `plan`'s transmitter is on this PC (`rx/local.rs`): its flow
+    /// is local traffic, never in the kernel ring.
+    fn is_local(&self, plan: RxPlan) -> bool {
+        plan.src.is_some_and(|src| self.local.holds(src))
+    }
+
+    /// Where a flow slot's flow (`plan`, its socket's `port`) arrives in
+    /// the kernel ring: its destination, `None` without a flow or when its
+    /// transmitter is on this PC (dstack #464: local traffic never passes
+    /// the filter, so the slot reads its socket in every profile).
+    pub(super) fn ring_destination(&self, plan: RxPlan, port: u16) -> Option<SocketAddrV4> {
+        (!self.is_local(plan))
+            .then(|| destination(self.ip, plan, port))
+            .flatten()
     }
 
     /// The (destination IPv4, UDP port) pairs our RX flows arrive on, as

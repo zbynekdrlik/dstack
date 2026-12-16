@@ -92,7 +92,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::age::arrival_age_ns;
 use super::counts::{RxStats, source_word};
-use super::destinations::destination;
 use super::lane::{Lane, SWITCH_DRAINS, count_lost};
 use super::plan::{RxPlan, RxRoute, new_flow};
 use super::socket::{
@@ -479,7 +478,8 @@ impl Intake {
                         .and_then(|c| c.read())
                         .map(|(_, w)| RxPlan::from_words(w))
                 };
-                plan.and_then(|p| destination(shared.ip, p, port))
+                // dstack #464: never a flow from this PC (local traffic).
+                plan.and_then(|p| shared.ring_destination(p, port))
             });
             r.prepare(&shared.kring, &wanted, sp.map(|sp| (sp, held)))
         });
@@ -773,7 +773,7 @@ impl Intake {
                         .plans
                         .get(slot)
                         .and_then(|c| c.read())
-                        .and_then(|(_, w)| destination(shared.ip, RxPlan::from_words(w), port));
+                        .and_then(|(_, w)| shared.ring_destination(RxPlan::from_words(w), port));
                     let ended = match (socket, shared.split.get(), shared.lanes.get(slot), pair) {
                         (Some(s), Some(sp), Some(stats), Some(pair)) => {
                             let (ended, n) = split::drop_copies(

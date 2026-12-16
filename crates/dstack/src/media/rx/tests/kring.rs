@@ -46,6 +46,10 @@ fn rig(ring: &TestRing, device: &TestDevice) -> (Arc<RxShared>, Intake) {
 /// [`rig`] with slot 0's flow at `latency` samples.
 fn rig_at(ring: &TestRing, device: &TestDevice, latency: u32) -> (Arc<RxShared>, Intake) {
     let s = shared(3);
+    // The test's transmitter is loopback, this device's own address: it
+    // stands for another PC here (local traffic never reaches a ring,
+    // `tests/local.rs`).
+    s.set_local_addrs(&[]);
     s.attach_kernel_ring(attached(ring, device));
     let unicast = RxPlan {
         latency,
