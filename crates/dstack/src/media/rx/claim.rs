@@ -3,7 +3,9 @@
 
 //! Who writes the RX rings (dstack #326, #307): the engine's pump, the
 //! app's consumer or the RX thread, claimed once at the device's start
-//! ([`RxShared`]'s `ring_writer`); the first claim holds for good.
+//! ([`RxShared`]'s `ring_writer`); the first claim holds for good. The
+//! pump's and the app's claim open the device's kernel RX ring (dstack
+//! #464, `kring.rs`), the RX thread's says why it has none.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -35,7 +37,10 @@ impl RxShared {
                 Ordering::Acquire,
             )
             .ok()
-            .map(|_| Intake::new(Arc::clone(self)))
+            .map(|_| {
+                self.open_kernel_ring();
+                Intake::new(Arc::clone(self))
+            })
     }
 
     /// Whether the engine's pump writes the rings ([`RxShared::pump_intake`]);
@@ -60,7 +65,10 @@ impl RxShared {
                 Ordering::Acquire,
             )
             .ok()
-            .map(|_| Intake::for_app(Arc::clone(self)))
+            .map(|_| {
+                self.open_kernel_ring();
+                Intake::for_app(Arc::clone(self))
+            })
     }
 
     /// Whether the app writes the rings ([`RxShared::app_intake`]).
@@ -72,13 +80,20 @@ impl RxShared {
     /// claim (the device's one RX thread); a pump's claim or another
     /// receiver's before it leaves this one without writes.
     pub(super) fn thread_writes(&self) -> bool {
-        self.ring_writer
+        let claimed = self
+            .ring_writer
             .compare_exchange(
                 WRITER_UNSET,
                 WRITER_THREAD,
                 Ordering::AcqRel,
                 Ordering::Acquire,
             )
-            .is_ok()
+            .is_ok();
+        // dstack #464: no kernel ring for the RX thread (it waits on its
+        // sockets' poll; a ring is read per block by a drain).
+        if claimed {
+            self.kring.not_used(super::kring::thread_fallback());
+        }
+        claimed
     }
 }

@@ -76,6 +76,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::age::arrival_age_ns;
 use super::counts::{RxStats, source_word};
+use super::destinations::destination;
 use super::lane::{Lane, count_lost};
 use super::plan::{RxPlan, RxRoute, new_flow};
 use super::socket::{
@@ -90,6 +91,7 @@ use crate::media::tx::{MAX_CHANNELS, ns_of};
 use crate::wire::MAX_DATAGRAM;
 
 mod resend;
+mod ring;
 mod shape;
 pub use shape::{DrainShape, SLOW_READ_NS};
 
@@ -136,6 +138,9 @@ pub struct Intake {
     /// A NACK's datagram (dstack #524, [`Intake::ask`]): made once at
     /// its largest, so a NACK never allocates.
     nack: Vec<u8>,
+    /// The device's kernel RX ring, while one is open (dstack #464,
+    /// [`super::kring`]): the drain reads it beside the sockets.
+    ring: Option<Box<ring::RingSide>>,
 }
 
 /// A packet placed by a read: its first frame and its wake delay (the
@@ -151,6 +156,7 @@ const _: () = assert!(DRAIN <= PUMP_DRAIN);
 impl Intake {
     pub(super) fn new(shared: Arc<RxShared>) -> Self {
         let channels = shared.rings.len();
+        let ring = ring::RingSide::new(&shared).map(Box::new);
         Intake {
             lanes: (0..MAX_FLOWS).map(|_| Lane::new(channels)).collect(),
             routes_seen: None,
@@ -165,6 +171,7 @@ impl Intake {
             datagrams: 0,
             shape: DrainShape::default(),
             nack: Vec::with_capacity(MAX_DATAGRAM),
+            ring,
         }
     }
 
@@ -230,6 +237,19 @@ impl Intake {
         let fresh = self.refresh();
         self.expire(now_ns);
         let mut emptied = true;
+        // dstack #464: the kernel ring's packets of this drain, routed to
+        // their slots (taken out while the slots read it).
+        let mut ring = self.ring.take();
+        let batch = ring.as_deref_mut().and_then(|r| {
+            let shared = &*self.shared;
+            let wanted: [Option<SocketAddrV4>; MAX_FLOWS] = std::array::from_fn(|s| {
+                let port = shared.slot_ports.get(s).copied().unwrap_or(0);
+                self.lanes
+                    .get(s)
+                    .and_then(|l| destination(shared.ip, l.plan, port))
+            });
+            r.begin(&shared.kring, &wanted)
+        });
         // dstack #526: each read timed, each slot's count and cap noted.
         let mut shape = DrainShape::default();
         for (slot, fresh) in fresh.into_iter().enumerate() {
@@ -237,30 +257,64 @@ impl Intake {
                 continue;
             };
             let own = self.shared.sockets.get(slot).map(handle_of);
-            let Some(handle) = self
+            let handle = self
                 .shared
                 .handles
                 .get(slot)
-                .and_then(|(handle, of)| pick(lane.plan.group, handle, of, own))
-            else {
+                .and_then(|(handle, of)| pick(lane.plan.group, handle, of, own));
+            // dstack #464: a slot whose destination the filter's table
+            // holds reads the ring.
+            let ringed = ring
+                .as_deref()
+                .zip(batch.as_ref())
+                .filter(|(r, _)| r.reads(slot));
+            if handle.is_none() && ringed.is_none() {
                 continue;
-            };
+            }
             let before = self.datagrams;
             // A slot's read reached the cap: its emptying (a new flow's)
             // or its receive.
             let mut capped = false;
-            if fresh && let Some(stats) = self.shared.lanes.get(slot) {
+            if let Some(handle) = handle
+                && fresh
+                && let Some(stats) = self.shared.lanes.get(slot)
+            {
                 let read = |buf: &mut [u8]| shape.time(|| recv_handle(handle, buf));
                 let dropped = discard(stats, &mut self.buf[..], PUMP_DRAIN, read);
                 capped = dropped == PUMP_DRAIN;
                 self.datagrams += dropped;
             }
-            let read = |buf: &mut [u8]| shape.time(|| recv_handle(handle, buf));
-            let left = !self.receive(slot, (now_ns, mono, wall), handle, PUMP_DRAIN, read);
+            let left = match (ringed, handle) {
+                (Some((r, b)), handle) => {
+                    // Copy mode: the socket got the same packets; they are
+                    // dropped (counted `copies`), so none is placed twice.
+                    if let Some(handle) = handle
+                        && let Some(stats) = self.shared.lanes.get(slot)
+                    {
+                        let read = |buf: &mut [u8]| shape.time(|| recv_handle(handle, buf));
+                        let copies = &self.shared.kring.counts.copies;
+                        self.datagrams +=
+                            discard_into(stats, copies, &mut self.buf[..], PUMP_DRAIN, read);
+                    }
+                    let mut cursor = b.from;
+                    let read = |buf: &mut [u8]| r.read(slot, &mut cursor, b, buf);
+                    let at = (now_ns, mono, b.wall_ns);
+                    !self.receive(slot, at, ring::RING_SOCKET, PUMP_DRAIN, read)
+                }
+                (None, Some(handle)) => {
+                    let read = |buf: &mut [u8]| shape.time(|| recv_handle(handle, buf));
+                    !self.receive(slot, (now_ns, mono, wall), handle, PUMP_DRAIN, read)
+                }
+                (None, None) => false,
+            };
             emptied &= !left;
             let read = u64::try_from(self.datagrams - before).unwrap_or(u64::MAX);
             shape.slot(read, capped || left);
         }
+        if let (Some(r), Some(b)) = (ring.as_deref_mut(), batch) {
+            r.finish(&self.shared.kring, b);
+        }
+        self.ring = ring;
         shape.datagrams = u64::try_from(self.datagrams).unwrap_or(u64::MAX);
         self.shape = shape;
         // dstack #524: the queued resends, after the reads (an original
@@ -611,12 +665,25 @@ pub(super) fn discard(
     stats: &RxStats,
     buf: &mut [u8],
     cap: usize,
+    read: impl FnMut(&mut [u8]) -> io::Result<Received>,
+) -> usize {
+    discard_into(stats, &stats.stray, buf, cap, read)
+}
+
+/// [`discard`], each datagram counted in `dropped` (`stray`, or a
+/// ring-read slot's socket copies, dstack #464); a failure still counts the
+/// slot's `recv_errors`.
+pub(super) fn discard_into(
+    stats: &RxStats,
+    dropped: &AtomicU64,
+    buf: &mut [u8],
+    cap: usize,
     mut read: impl FnMut(&mut [u8]) -> io::Result<Received>,
 ) -> usize {
     for n in 0..cap {
         match read(buf) {
             Ok(_) => {
-                stats.stray.fetch_add(1, Ordering::Relaxed);
+                dropped.fetch_add(1, Ordering::Relaxed);
             }
             Err(e) => {
                 if e.kind() != ErrorKind::WouldBlock {

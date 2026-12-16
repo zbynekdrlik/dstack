@@ -260,6 +260,14 @@ impl Json {
 ///   multicast flow the slot joined: no request, no keepalive), `joins` and
 ///   `join_errors` (its multicast groups joined, and the joins that
 ///   failed); `rx_poll_errors`.
+/// - `rx_ring` (dstack #464), only while a kernel RX ring of dasio's
+///   filter is open (Windows): `if_index`, `slots`, `steal`, `detached`
+///   (the filter detached it: the flows read their sockets again),
+///   `matches` (pairs in the filter's table), `packets` (read from it),
+///   `unrouted` (of no flow's destination, dropped), `bad_slots`, `lost` (a
+///   lap), `full_reads` (drains that found every slot unread), `copies`
+///   (copy mode's socket datagrams dropped). With a ring the receive-stamp
+///   keys above show too.
 /// - `channels`: each RX channel subscribed or whose ring counted anything
 ///   (written, or read by the echo or a check): `rx`, `status`
 ///   (ARC 0x3000's code, 0 without a subscription), its ring's `written`,
@@ -772,6 +780,22 @@ fn rx_part(j: &mut Json, media: &Media) {
     }
     j.close(']');
     j.num("rx_poll_errors", media.rx.poll_errors());
+    // dstack #464: the kernel RX ring source, only while one is open.
+    if let Some(k) = media.rx.kernel_ring() {
+        j.open(Some("rx_ring"), '{');
+        j.num("if_index", k.info.if_index);
+        j.num("slots", k.info.slots);
+        j.flag("steal", k.info.steal);
+        j.flag("detached", k.detached);
+        j.num("matches", k.matches);
+        j.num("packets", k.packets);
+        j.num("unrouted", k.unrouted);
+        j.num("bad_slots", k.bad_slots);
+        j.num("lost", k.lost);
+        j.num("full_reads", k.full_reads);
+        j.num("copies", k.copies);
+        j.close('}');
+    }
     j.open(Some("channels"), '[');
     for (rx, (ring, status)) in rings.iter().zip(statuses).enumerate() {
         let c = ring.counters();

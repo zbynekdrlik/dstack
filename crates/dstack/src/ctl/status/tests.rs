@@ -263,6 +263,17 @@ const WORDS: &[&str] = &[
     "keepalive_errors",
     "recv_errors",
     "rx_poll_errors",
+    "rx_ring",
+    "if_index",
+    "slots",
+    "steal",
+    "detached",
+    "matches",
+    "unrouted",
+    "bad_slots",
+    "lost",
+    "full_reads",
+    "copies",
     "status",
     "written",
     "duplicate",
@@ -1204,6 +1215,34 @@ fn the_status_shows_the_tx_thread_s_sleep_and_pass_peaks() {
         ),
         "{s}"
     );
+}
+
+/// dstack #464: the kernel RX ring's keys only while a ring is open, and
+/// the receive-stamp keys with it.
+#[test]
+fn the_status_shows_the_kernel_ring_only_with_one() {
+    use crate::media::rx::kring::fixture::{TestDevice, TestRing, attached};
+    let mut ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let dir = tempfile::tempdir().unwrap();
+    let media = media_on(&device_at(dir.path()), Arc::new(Unready));
+    media.rx.set_stamps(false);
+    let s = status(&media);
+    assert!(!s.contains("rx_ring"), "{s}");
+    media.rx.attach_kernel_ring(attached(&mut ring, &device));
+    let s = status(&media);
+    for word in words_of(&s, "test-device") {
+        assert!(WORDS.contains(&word.as_str()), "{word:?} in {s}");
+    }
+    assert!(
+        s.contains(
+            "\"rx_poll_errors\":0,\"rx_ring\":{\"if_index\":7,\"slots\":64,\"steal\":0,\"detached\":0,\
+             \"matches\":0,\"packets\":0,\"unrouted\":0,\"bad_slots\":0,\"lost\":0,\"full_reads\":0,\
+             \"copies\":0},\"channels\""
+        ),
+        "{s}"
+    );
+    assert!(media.rx.stamps());
 }
 
 /// dstack #485: a device with a host frame sender shows its relay
