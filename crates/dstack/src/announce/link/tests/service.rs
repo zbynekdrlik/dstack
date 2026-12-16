@@ -95,7 +95,7 @@ fn the_scm_starts_service_run_and_names_only_another_port() {
 }
 
 #[test]
-fn the_service_runs_as_local_service_at_boot_and_restarts_a_second_after_each_failure() {
+fn the_service_runs_as_local_service_at_boot_and_restarts_after_1_10_and_60_s() {
     let c = config(4000);
     assert_eq!(c.name, "dmdns");
     assert_eq!(c.display_name, "dstack mDNS hub (dmdns)");
@@ -103,7 +103,14 @@ fn the_service_runs_as_local_service_at_boot_and_restarts_a_second_after_each_fa
     assert_eq!(c.account, r"NT AUTHORITY\LocalService");
     assert!(c.auto_start);
     assert_eq!(c.launch, launch_args(4000));
-    assert_eq!(c.restarts, [Duration::from_secs(1); 3]);
+    assert_eq!(
+        c.restarts,
+        [
+            Duration::from_secs(1),
+            Duration::from_secs(10),
+            Duration::from_secs(60)
+        ]
+    );
     assert_eq!(c.reset_after, Duration::from_secs(86_400));
     assert!(c.on_error_exit);
     assert!(c.unrestricted_sid);
@@ -178,17 +185,89 @@ fn stop_and_shutdown_stop_the_hub_interrogate_is_answered_the_rest_refused() {
 
 #[test]
 fn the_errors_say_what_to_do() {
-    let e = explain("the service", Some(5), "Access is denied. (os error 5)");
+    let m = Act::Manage;
+    let e = explain(m, "the service", Some(5), "Access is denied. (os error 5)");
     assert_eq!(
         e,
         "the service: Access is denied. (os error 5); run it from an elevated prompt (Run as \
          administrator)"
     );
-    assert!(explain("x", Some(1060), "t").ends_with("not installed (dmdns service install)"));
-    assert!(explain("x", Some(1063), "t").contains("run `dmdns` for the hub in this console"));
-    assert!(explain("x", Some(1072), "t").contains("marked for deletion"));
-    assert_eq!(explain("x", Some(2), "t"), "x: t");
-    assert_eq!(explain("x", None, "t"), "x: t");
+    assert!(explain(m, "x", Some(1060), "t").ends_with("not installed (dmdns service install)"));
+    assert!(explain(m, "x", Some(1063), "t").contains("run `dmdns` for the hub in this console"));
+    assert!(explain(m, "x", Some(1072), "t").contains("marked for deletion"));
+    assert_eq!(explain(m, "x", Some(2), "t"), "x: t");
+    assert_eq!(explain(m, "x", None, "t"), "x: t");
+}
+
+#[test]
+fn a_refused_start_is_the_service_s_account_never_a_missing_elevation() {
+    let s = Act::Start;
+    let e = explain(s, "the service's start", Some(5), "Access is denied.");
+    assert!(
+        e.contains("the service's account (LocalService) was refused"),
+        "{e}"
+    );
+    assert!(!e.contains("elevated"), "{e}");
+    assert_eq!(explain(s, "x", Some(1060), "t"), "x: t");
+    assert_eq!(explain(s, "x", Some(1063), "t"), "x: t");
+    assert_eq!(explain(s, "x", None, "t"), "x: t");
+}
+
+#[test]
+fn the_service_s_binary_goes_to_program_files_dstack() {
+    let at = |s: &str| Path::new(s).join("dstack").join("dmdns.exe");
+    assert_eq!(
+        install_path(Some(OsString::from(r"D:\Apps"))),
+        at(r"D:\Apps")
+    );
+    assert_eq!(install_path(None), at(r"C:\Program Files"));
+    assert_eq!(install_path(Some(OsString::new())), at(r"C:\Program Files"));
+}
+
+#[test]
+fn install_copies_unless_it_runs_the_installed_binary_or_its_bytes_are_there() {
+    let target = Path::new(r"C:\Program Files\dstack\dmdns.exe");
+    let installed = Path::new(r"c:\program files\DSTACK\dmdns.EXE");
+    let elsewhere = Path::new(r"C:\Users\a\Downloads\dmdns.exe");
+    assert_eq!(place(installed, target, false), Place::Installed);
+    assert_eq!(place(target, target, true), Place::Installed);
+    assert_eq!(place(elsewhere, target, true), Place::Current);
+    assert_eq!(place(elsewhere, target, false), Place::Copy);
+}
+
+#[test]
+fn the_copy_replaces_the_installed_binary_only_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("dmdns.exe");
+    let dst = dir.path().join("pf").join("dstack").join("dmdns.exe");
+    std::fs::write(&src, b"new binary").unwrap();
+    assert!(!files_equal(&src, &dst).unwrap(), "missing: not equal");
+    copy_over(&src, &dst).unwrap();
+    assert_eq!(std::fs::read(&dst).unwrap(), b"new binary");
+    assert!(files_equal(&src, &dst).unwrap());
+    assert!(
+        !dst.with_file_name("dmdns.exe.new").exists(),
+        "no copy left"
+    );
+    std::fs::write(&src, b"newer binary").unwrap();
+    assert!(!files_equal(&src, &dst).unwrap());
+    copy_over(&src, &dst).unwrap();
+    assert_eq!(std::fs::read(&dst).unwrap(), b"newer binary");
+    // A source that cannot be read leaves the installed binary as it was.
+    assert!(copy_over(&dir.path().join("gone.exe"), &dst).is_err());
+    assert_eq!(std::fs::read(&dst).unwrap(), b"newer binary");
+    // A target that cannot be read is an error, not "different".
+    let folder = dir.path().join("folder.exe");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(files_equal(&src, &folder).is_err());
+}
+
+#[test]
+fn a_stop_or_start_waits_out_a_pending_state_only() {
+    assert!(steady(Seen::Stopped));
+    assert!(steady(Seen::Running));
+    assert!(steady(Seen::Paused));
+    assert!(!steady(Seen::Pending));
 }
 
 #[test]

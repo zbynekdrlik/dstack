@@ -7,31 +7,43 @@
 //! the mutation gate (`.cargo/mutants.toml`).
 
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::mpsc;
 
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 use windows_service::service::{
-    ServiceAccess, ServiceAction, ServiceActionType, ServiceControl, ServiceControlAccept,
+    Service, ServiceAccess, ServiceAction, ServiceActionType, ServiceControl, ServiceControlAccept,
     ServiceErrorControl, ServiceExitCode, ServiceFailureActions, ServiceFailureResetPeriod,
     ServiceInfo, ServiceSidType, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
 };
-use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
+use windows_service::service_control_handler::{
+    self, ServiceControlHandlerResult, ServiceStatusHandle,
+};
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_service::{define_windows_service, service_dispatcher};
 
 use super::super::cli::bind;
 use super::super::hub::wait_for;
 use super::{
-    Answer, Command, Config, Control, Exit, LOG_NAME, NAME, Report, STATE_WAIT, State, answer,
-    config, explain, grant_args, log_dir, serve, status_exit,
+    Act, Answer, Command, Config, Control, Exit, LOG_NAME, NAME, Place, Report, STATE_WAIT, Seen,
+    State, answer, config, copy_over, explain, files_equal, grant_args, install_path, log_dir,
+    place, report, serve, status_exit, steady,
 };
 use crate::logfile;
 
 /// The port `run` serves, for the service's main (the SCM passes it no
 /// command line of ours).
 static RUN_PORT: OnceLock<u16> = OnceLock::new();
+/// The stop for [`serve`], sent by the control handler. A static, never a
+/// capture: see [`on_control`].
+static STOP: OnceLock<mpsc::Sender<()>> = OnceLock::new();
+/// The service's status handle, for [`serve`] and the control handler.
+static STATUS: OnceLock<ServiceStatusHandle> = OnceLock::new();
+
+/// The SCM's "not installed".
+const NOT_INSTALLED: i32 = 1060;
 
 define_windows_service!(ffi_service_main, service_main);
 
@@ -52,12 +64,20 @@ pub fn command(cmd: Command) -> u8 {
     }
 }
 
-/// A `windows-service` error as text naming the Win32 error.
-fn failed(what: &str, e: windows_service::Error) -> String {
+/// A `windows-service` error of a step that did `act`, as text naming
+/// the Win32 error.
+fn failed_as(act: Act, what: &str, e: windows_service::Error) -> String {
     match e {
-        windows_service::Error::Winapi(io) => explain(what, io.raw_os_error(), &io.to_string()),
-        other => explain(what, None, &other.to_string()),
+        windows_service::Error::Winapi(io) => {
+            explain(act, what, io.raw_os_error(), &io.to_string())
+        }
+        other => explain(act, what, None, &other.to_string()),
     }
+}
+
+/// [`failed_as`] of a managing step.
+fn failed(what: &str, e: windows_service::Error) -> String {
+    failed_as(Act::Manage, what, e)
 }
 
 /// The Win32 code of a `windows-service` error.
@@ -82,36 +102,57 @@ fn service_main(_args: Vec<OsString>) {
     std::panic::set_hook(Box::new(|p| error!("dmdns service: panic: {p}")));
     let port = RUN_PORT.get().copied().unwrap_or(super::PORT);
     let (stop, stopped) = mpsc::channel::<()>();
-    let handler = move |control: ServiceControl| {
-        let control = match control {
-            ServiceControl::Stop => Control::Stop,
-            ServiceControl::Shutdown => Control::Shutdown,
-            ServiceControl::Interrogate => Control::Interrogate,
-            _ => Control::Other,
-        };
-        match answer(control) {
-            Answer::Stop => {
-                let _sent = stop.send(());
-                ServiceControlHandlerResult::NoError
-            }
-            Answer::Done => ServiceControlHandlerResult::NoError,
-            Answer::NotImplemented => ServiceControlHandlerResult::NotImplemented,
+    let _set = STOP.set(stop);
+    match service_control_handler::register(NAME, on_control) {
+        Ok(handle) => {
+            let _set = STATUS.set(handle);
         }
-    };
-    let handle = match service_control_handler::register(NAME, handler) {
-        Ok(h) => h,
         Err(e) => {
+            // No status can be told: end the process, so the SCM counts a
+            // failure (and restarts it) instead of a start left pending.
             error!("{}", failed("dmdns service: the control handler", e));
-            return;
+            std::process::exit(1);
         }
-    };
-    let mut tell = |r: Report| {
-        if let Err(e) = handle.set_service_status(status_of(r)) {
-            warn!("{}", failed("dmdns service: a status not told", e));
-        }
-    };
-    let exit = serve(|| bind(port), &stopped, &mut tell);
+    }
+    let mut told = tell;
+    let exit = serve(|| bind(port), &stopped, &mut told);
     info!(?exit, port, "dmdns service ended");
+}
+
+/// The control handler. windows-service 0.8.1 frees the handler's box
+/// after the first STOP, SHUTDOWN or PRESHUTDOWN and would call a freed
+/// closure on a later control; this one is a function, zero-sized, so
+/// that box holds nothing. A stop is told STOP_PENDING at once (no
+/// control taken any more, so no second stop reaches it), then sent to
+/// [`serve`].
+fn on_control(control: ServiceControl) -> ServiceControlHandlerResult {
+    let control = match control {
+        ServiceControl::Stop => Control::Stop,
+        ServiceControl::Shutdown => Control::Shutdown,
+        ServiceControl::Interrogate => Control::Interrogate,
+        _ => Control::Other,
+    };
+    match answer(control) {
+        Answer::Stop => {
+            tell(report(State::Stopping));
+            if let Some(stop) = STOP.get() {
+                let _sent = stop.send(());
+            }
+            ServiceControlHandlerResult::NoError
+        }
+        Answer::Done => ServiceControlHandlerResult::NoError,
+        Answer::NotImplemented => ServiceControlHandlerResult::NotImplemented,
+    }
+}
+
+/// Tells the SCM `r`.
+fn tell(r: Report) {
+    let Some(handle) = STATUS.get() else {
+        return;
+    };
+    if let Err(e) = handle.set_service_status(status_of(r)) {
+        warn!("{}", failed("dmdns service: a status not told", e));
+    }
 }
 
 /// The SCM's status of `r`.
@@ -142,32 +183,30 @@ fn status_of(r: Report) -> ServiceStatus {
     }
 }
 
-/// The service's log: `%ProgramData%\dstack\dmdns\dmdns.log`, kept and
-/// rotated by size (`logfile`); with no file the service runs unlogged
-/// (it has no console), its exit code still told to the SCM.
+/// The service's log: `%ProgramData%\dstack\dmdns\dmdns.log`, appended
+/// and rotated by size only (`logfile::append`: a restart every second
+/// keeps the first failure's lines); with no file the service runs
+/// unlogged (it has no console), its exit code still told to the SCM.
 fn start_log() {
     let log = log_dir(std::env::var_os("ProgramData")).join(LOG_NAME);
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let Ok(opened) = logfile::open(&log) else {
+    let Ok(file) = logfile::append(&log) else {
         return;
     };
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_ansi(false)
-        .with_writer(std::sync::Mutex::new(opened.file))
+        .with_writer(std::sync::Mutex::new(file))
         .init();
-    match logfile::start_line(NAME, &log, &opened.previous) {
-        (true, line) => warn!("{line}"),
-        (false, line) => info!("{line}"),
-    }
     info!(
         version = env!("CARGO_PKG_VERSION"),
-        "dmdns service starting"
+        log = %log.display(),
+        "dmdns service starting (the log appended, rotated by size)"
     );
 }
 
 /// The SCM's info of `cfg` for the binary `exe`.
-fn info_of(cfg: &Config, exe: std::path::PathBuf) -> ServiceInfo {
+fn info_of(cfg: &Config, exe: PathBuf) -> ServiceInfo {
     ServiceInfo {
         name: cfg.name.into(),
         display_name: cfg.display_name.into(),
@@ -186,12 +225,23 @@ fn info_of(cfg: &Config, exe: std::path::PathBuf) -> ServiceInfo {
     }
 }
 
-/// Creates the service or updates its config, then starts it when it is
-/// not running.
+/// An io error of a managing step as text.
+fn io_failed(what: &str, e: &std::io::Error) -> String {
+    explain(Act::Manage, what, e.raw_os_error(), &e.to_string())
+}
+
+/// Stops a running service (an older binary or config), copies this
+/// binary to [`install_path`] when it differs, creates the service or
+/// updates its config, and starts it.
 fn install(port: u16) -> Result<(), String> {
     let cfg = config(port);
     let exe = std::env::current_exe().map_err(|e| format!("this program's path: {e}"))?;
-    let info = info_of(&cfg, exe.clone());
+    let target = install_path(std::env::var_os("ProgramFiles"));
+    let running = std::fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone());
+    let installed = std::fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
+    let same = files_equal(&exe, &target)
+        .map_err(|e| io_failed(&format!("the compare with {}", target.display()), &e))?;
+    let place = place(&running, &installed, same);
     let manager = ServiceManager::local_computer(
         None::<&str>,
         ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
@@ -200,20 +250,34 @@ fn install(port: u16) -> Result<(), String> {
     let access = ServiceAccess::QUERY_STATUS
         | ServiceAccess::QUERY_CONFIG
         | ServiceAccess::CHANGE_CONFIG
-        | ServiceAccess::START;
-    let (service, done) = match manager.open_service(NAME, access) {
-        Ok(s) => {
+        | ServiceAccess::START
+        | ServiceAccess::STOP;
+    let existing = match manager.open_service(NAME, access) {
+        Ok(s) => Some(s),
+        Err(e) if code_of(&e) == Some(NOT_INSTALLED) => None,
+        Err(e) => return Err(failed("the service", e)),
+    };
+    if let Some(service) = &existing {
+        stop_service(service)?;
+    }
+    if place == Place::Copy {
+        copy_over(&exe, &target)
+            .map_err(|e| io_failed(&format!("the copy to {}", target.display()), &e))?;
+        println!("dmdns: copied to {}", target.display());
+    }
+    let info = info_of(&cfg, target.clone());
+    let (service, done) = match existing {
+        Some(s) => {
             s.change_config(&info)
                 .map_err(|e| failed("the service's config", e))?;
             (s, "updated")
         }
-        Err(e) if code_of(&e) == Some(1060) => {
+        None => {
             let s = manager
                 .create_service(&info, access)
                 .map_err(|e| failed("the service's creation", e))?;
             (s, "created")
         }
-        Err(e) => return Err(failed("the service", e)),
     };
     service
         .set_description(cfg.description)
@@ -246,45 +310,94 @@ fn install(port: u16) -> Result<(), String> {
         .set_config_service_sid_info(sid)
         .map_err(|e| failed("the service's SID type", e))?;
     println!(
-        "dmdns: service {NAME} {done}: {} {}, {}, started at boot, restarted {} ms after a \
+        "dmdns: service {NAME} {done}: {} {}, {}, started at boot, restarted {:?} after a \
          failure",
-        exe.display(),
+        target.display(),
         cfg.launch.join(" "),
         cfg.account,
-        super::RESTART_AFTER.as_millis()
+        cfg.restarts
     );
     grant_log_dir();
+    start_service(&service)?;
+    println!("dmdns: the service runs");
+    Ok(())
+}
+
+/// What the SCM says of `service` now.
+fn seen(service: &Service) -> Result<Seen, String> {
     let state = service
         .query_status()
         .map_err(|e| failed("the service's state", e))?
         .current_state;
-    if state == ServiceState::Running {
-        println!(
-            "dmdns: the service runs; a changed config applies at its next start (stop and \
-             start it)"
-        );
+    Ok(match state {
+        ServiceState::Stopped => Seen::Stopped,
+        ServiceState::Running => Seen::Running,
+        ServiceState::Paused => Seen::Paused,
+        _ => Seen::Pending,
+    })
+}
+
+/// Waits (at most [`STATE_WAIT`]) until `service` is in `want`'s state;
+/// its state at the end.
+fn wait_state(service: &Service, want: impl Fn(Seen) -> bool) -> Seen {
+    let mut last = Seen::Pending;
+    wait_for(
+        || {
+            last = seen(service).unwrap_or(Seen::Pending);
+            want(last)
+        },
+        STATE_WAIT,
+    );
+    last
+}
+
+/// Waits out a pending state (a stop or start asked then fails with 1061
+/// or 1056); the steady state.
+fn settle(service: &Service) -> Result<Seen, String> {
+    let now = wait_state(service, steady);
+    if steady(now) {
+        return Ok(now);
+    }
+    Err(format!(
+        "the service stayed in a pending state (starting or stopping) for {} s",
+        STATE_WAIT.as_secs()
+    ))
+}
+
+/// Stops `service` when it is not stopped, and waits until it is.
+fn stop_service(service: &Service) -> Result<(), String> {
+    if settle(service)? == Seen::Stopped {
+        return Ok(());
+    }
+    service
+        .stop()
+        .map_err(|e| failed("the service's stop", e))?;
+    if wait_state(service, |s| s == Seen::Stopped) == Seen::Stopped {
+        println!("dmdns: the service stopped");
+        return Ok(());
+    }
+    Err(format!(
+        "the service did not stop within {} s",
+        STATE_WAIT.as_secs()
+    ))
+}
+
+/// Starts `service` when it does not run, and waits until it does.
+fn start_service(service: &Service) -> Result<(), String> {
+    if settle(service)? == Seen::Running {
         return Ok(());
     }
     service
         .start::<&str>(&[])
-        .map_err(|e| failed("the service's start", e))?;
-    let running = wait_for(
-        || {
-            service
-                .query_status()
-                .is_ok_and(|s| s.current_state == ServiceState::Running)
-        },
-        STATE_WAIT,
-    );
-    if !running {
-        return Err(format!(
-            "the service did not run within {} s: read its log in {}",
-            STATE_WAIT.as_secs(),
-            log_dir(std::env::var_os("ProgramData")).display()
-        ));
+        .map_err(|e| failed_as(Act::Start, "the service's start", e))?;
+    if wait_state(service, |s| s == Seen::Running) == Seen::Running {
+        return Ok(());
     }
-    println!("dmdns: the service runs");
-    Ok(())
+    Err(format!(
+        "the service did not run within {} s: read its log in {}",
+        STATE_WAIT.as_secs(),
+        log_dir(std::env::var_os("ProgramData")).display()
+    ))
 }
 
 /// Lets the service write its log folder (created here, by the admin).
@@ -309,47 +422,61 @@ fn grant_log_dir() {
     }
 }
 
-/// Stops the service when it runs, then removes it.
+/// Stops the service when it runs, removes it, then its installed binary.
 fn uninstall() -> Result<(), String> {
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .map_err(|e| failed("the Service Control Manager", e))?;
     let access = ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE;
-    let service = match manager.open_service(NAME, access) {
-        Ok(s) => s,
-        Err(e) if code_of(&e) == Some(1060) => {
+    let target = install_path(std::env::var_os("ProgramFiles"));
+    match manager.open_service(NAME, access) {
+        Ok(service) => {
+            stop_service(&service)?;
+            service
+                .delete()
+                .map_err(|e| failed("the service's removal", e))?;
+            println!("dmdns: service {NAME} removed");
+        }
+        Err(e) if code_of(&e) == Some(NOT_INSTALLED) => {
             println!("dmdns: no service {NAME} to remove");
-            return Ok(());
         }
         Err(e) => return Err(failed("the service", e)),
-    };
-    let state = service
-        .query_status()
-        .map_err(|e| failed("the service's state", e))?
-        .current_state;
-    if state != ServiceState::Stopped {
-        service
-            .stop()
-            .map_err(|e| failed("the service's stop", e))?;
-        let stopped = wait_for(
-            || {
-                service
-                    .query_status()
-                    .is_ok_and(|s| s.current_state == ServiceState::Stopped)
-            },
-            STATE_WAIT,
-        );
-        if !stopped {
-            return Err(format!(
-                "the service did not stop within {} s",
-                STATE_WAIT.as_secs()
-            ));
-        }
     }
-    service
-        .delete()
-        .map_err(|e| failed("the service's removal", e))?;
-    println!("dmdns: service {NAME} removed");
+    let exe = std::env::current_exe().map_err(|e| format!("this program's path: {e}"))?;
+    let running = std::fs::canonicalize(&exe).unwrap_or(exe);
+    let installed = std::fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
+    if place(&running, &installed, false) == Place::Installed {
+        println!(
+            "dmdns: {} is this program: delete it once this command ended",
+            target.display()
+        );
+        return Ok(());
+    }
+    remove_binary(&target);
     Ok(())
+}
+
+/// Removes the installed binary (its process may take a moment to end
+/// after the stop); a failure is a warning naming the file.
+fn remove_binary(target: &Path) {
+    let mut last = None;
+    let gone = wait_for(
+        || match std::fs::remove_file(target) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(e) => {
+                last = Some(e);
+                false
+            }
+        },
+        STATE_WAIT,
+    );
+    if !gone {
+        eprintln!(
+            "dmdns: warning: {} not removed: {}",
+            target.display(),
+            last.map(|e| e.to_string()).unwrap_or_default()
+        );
+    }
 }
 
 /// Prints the service's state and config: exit [`status_exit`].
@@ -360,7 +487,7 @@ fn status() -> u8 {
         let access = ServiceAccess::QUERY_STATUS | ServiceAccess::QUERY_CONFIG;
         let service = match manager.open_service(NAME, access) {
             Ok(s) => s,
-            Err(e) if code_of(&e) == Some(1060) => return Ok(None),
+            Err(e) if code_of(&e) == Some(NOT_INSTALLED) => return Ok(None),
             Err(e) => return Err(failed("the service", e)),
         };
         let s = service

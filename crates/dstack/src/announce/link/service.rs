@@ -2,10 +2,12 @@
 // Copyright (C) 2026 dstack contributors.
 
 //! `dmdns` as a Windows service (dstack #612): `dmdns service install`
-//! puts the hub under the Service Control Manager as service [`NAME`]
-//! (account [`ACCOUNT`], started at boot, restarted [`RESTART_AFTER`]
-//! after every failure, its own unrestricted service SID for the
-//! Dante-leg group's firewall rule), `uninstall` removes it, `status`
+//! copies the binary to [`install_path`] (`%ProgramFiles%\dstack`, which
+//! only administrators can write: the service's binary must not be one a
+//! user can swap) and puts it under the Service Control Manager as
+//! service [`NAME`] (account [`ACCOUNT`], started at boot, restarted
+//! after a failure ([`RESTARTS`]), its own unrestricted service SID for
+//! the Dante-leg group's firewall rule), `uninstall` removes it, `status`
 //! reads it, and `run` is the command line the SCM starts.
 //!
 //! Every decision is here, pure and tested on every OS: the command line,
@@ -30,7 +32,7 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -53,11 +55,15 @@ pub const DESCRIPTION: &str = "The PC's one mDNS process for dstack's Dante devi
 /// The account the service runs as: the hub needs no privilege (UDP 5353
 /// with address reuse, multicast, loopback TCP).
 pub const ACCOUNT: &str = r"NT AUTHORITY\LocalService";
-/// The SCM restarts the service this long after a failure.
-pub const RESTART_AFTER: Duration = Duration::from_secs(1);
-/// How many failure actions the SCM is given: the first, the second and
-/// every later failure (the SCM repeats the last), each a restart.
-pub const RESTARTS: usize = 3;
+/// The SCM's failure actions: a restart this long after the first, the
+/// second and every later failure (the SCM repeats the last). Spaced, so
+/// a hub that cannot serve (its port taken) is not restarted every second
+/// for ever.
+pub const RESTARTS: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(10),
+    Duration::from_secs(60),
+];
 /// The SCM counts failures from 0 again after this long without one.
 pub const RESET_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 /// The wait the SCM is told while the hub starts (a bind on loopback).
@@ -68,8 +74,11 @@ pub const START_WAIT: Duration = Duration::from_secs(5);
 pub const STOP_WAIT: Duration = Duration::from_secs(10);
 /// The service's log file's name, in [`log_dir`].
 pub const LOG_NAME: &str = "dmdns.log";
-/// How long `install` and `uninstall` wait for the service to run or stop.
+/// How long `install` and `uninstall` wait for the service to leave a
+/// pending state, or to run or stop.
 pub const STATE_WAIT: Duration = Duration::from_secs(15);
+/// The installed binary's name, in [`install_path`]'s folder.
+pub const EXE_NAME: &str = "dmdns.exe";
 
 /// What `dmdns service ...` asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,7 +172,7 @@ pub fn config(port: u16) -> Config {
         account: ACCOUNT,
         auto_start: true,
         launch: launch_args(port),
-        restarts: vec![RESTART_AFTER; RESTARTS],
+        restarts: RESTARTS.to_vec(),
         reset_after: RESET_AFTER,
         on_error_exit: true,
         unrestricted_sid: true,
@@ -180,6 +189,82 @@ pub fn log_dir(program_data: Option<OsString>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
         .join("dstack")
         .join(NAME)
+}
+
+/// Where `install` puts the service's binary:
+/// `<ProgramFiles>\dstack\dmdns.exe` (`program_files` the `ProgramFiles`
+/// variable; `C:\Program Files` when it is unset or empty).
+pub fn install_path(program_files: Option<OsString>) -> PathBuf {
+    program_files
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
+        .join("dstack")
+        .join(EXE_NAME)
+}
+
+/// Where the binary `install` runs from stands against [`install_path`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// It is the installed binary itself.
+    Installed,
+    /// The installed binary has the same bytes: nothing to copy.
+    Current,
+    /// The installed binary is missing or differs: copy it over.
+    Copy,
+}
+
+/// Where `running` stands against `target` (paths compared without case,
+/// as Windows does; `same_bytes` whether the two files hold the same
+/// bytes, [`files_equal`]).
+pub fn place(running: &Path, target: &Path, same_bytes: bool) -> Place {
+    let same_path = running
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&target.to_string_lossy());
+    match (same_path, same_bytes) {
+        (true, _) => Place::Installed,
+        (false, true) => Place::Current,
+        (false, false) => Place::Copy,
+    }
+}
+
+/// Whether `a` and `b` hold the same bytes; a missing `b` is `false`.
+pub fn files_equal(a: &Path, b: &Path) -> io::Result<bool> {
+    let theirs = match std::fs::read(b) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    Ok(std::fs::read(a)? == theirs)
+}
+
+/// Copies `src` to `dst` (its folder created) through `<dst>.new` and a
+/// rename, so a failed copy never leaves a cut binary at `dst`.
+pub fn copy_over(src: &Path, dst: &Path) -> io::Result<()> {
+    if let Some(dir) = dst.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut new = dst.as_os_str().to_os_string();
+    new.push(".new");
+    let new = PathBuf::from(new);
+    std::fs::copy(src, &new)?;
+    std::fs::rename(&new, dst)
+}
+
+/// The SCM's state of a service, as `install` and `uninstall` read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen {
+    Stopped,
+    Running,
+    Paused,
+    /// Starting, stopping, pausing or continuing: no control is taken
+    /// (a stop or start then fails with 1061 or 1056).
+    Pending,
+}
+
+/// Whether a stop or start may be asked in `seen`: not while pending.
+pub fn steady(seen: Seen) -> bool {
+    seen != Seen::Pending
 }
 
 /// `icacls`'s arguments that let the service write its log folder `dir`
@@ -319,6 +404,15 @@ pub fn serve(
     Exit::Done
 }
 
+/// What a failed step did: managing the service (the SCM's database,
+/// the program folder: an administrator's) or starting it (the service's
+/// own account ran it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    Manage,
+    Start,
+}
+
 /// Win32 errors a service command names with what to do.
 const ACCESS_DENIED: i32 = 5;
 const NOT_INSTALLED: i32 = 1060;
@@ -326,16 +420,23 @@ const NOT_FROM_SCM: i32 = 1063;
 const MARKED_FOR_DELETE: i32 = 1072;
 
 /// The error text of `what` failing with the OS's `text` (its Win32 code
-/// `code`), with what to do for the codes a user meets.
-pub fn explain(what: &str, code: Option<i32>, text: &str) -> String {
-    let hint = match code {
-        Some(ACCESS_DENIED) => "; run it from an elevated prompt (Run as administrator)",
-        Some(NOT_INSTALLED) => "; the service is not installed (dmdns service install)",
-        Some(NOT_FROM_SCM) => {
+/// `code`) in a step that did `act`, with what to do for the codes a user
+/// meets. Access denied at a start is the service's account refused (its
+/// binary or a folder), never a missing elevation.
+pub fn explain(act: Act, what: &str, code: Option<i32>, text: &str) -> String {
+    let hint = match (act, code) {
+        (Act::Start, Some(ACCESS_DENIED)) => {
+            "; the service's account (LocalService) was refused: read the service's log and \
+             the rights of its binary's folder"
+        }
+        (Act::Start, _) => "",
+        (_, Some(ACCESS_DENIED)) => "; run it from an elevated prompt (Run as administrator)",
+        (_, Some(NOT_INSTALLED)) => "; the service is not installed (dmdns service install)",
+        (_, Some(NOT_FROM_SCM)) => {
             "; `dmdns service run` is started by the Service Control Manager only: run `dmdns` \
              for the hub in this console"
         }
-        Some(MARKED_FOR_DELETE) => {
+        (_, Some(MARKED_FOR_DELETE)) => {
             "; the service is marked for deletion: close the Services list and every tool \
              holding it, then try again"
         }
