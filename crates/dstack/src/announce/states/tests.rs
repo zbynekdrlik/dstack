@@ -34,14 +34,15 @@ fn the_leg_filter_is_a_value_only_while_not_filtered() {
     assert_eq!(leg_filter_word(Some(Verdict::Unknown)), Some("unknown"));
 }
 
-/// dstack #612: only mDNS outside the hub is a value; the hub and a device
-/// not started carry no key.
+/// dstack #612: only the app's own daemon is a value; the hub, a device
+/// not started and a hub whose link is down (its record would reach the
+/// network only at the reconnect, no longer true) carry no key.
 #[test]
-fn the_mdns_state_is_a_value_only_while_not_the_hub() {
+fn the_mdns_state_is_a_value_only_on_the_app_s_own_daemon() {
     assert_eq!(mdns_word(None), None);
     assert_eq!(mdns_word(Some(Via::Service)), None);
+    assert_eq!(mdns_word(Some(Via::ServiceDown)), None);
     assert_eq!(mdns_word(Some(Via::Process)), Some("process"));
-    assert_eq!(mdns_word(Some(Via::ServiceDown)), Some("service_down"));
 }
 
 /// Equal states are an equal record: a change that leaves the TXT as it
@@ -107,8 +108,12 @@ fn the_txt_names_each_state_in_a_fixed_order() {
         ["dstack_leg_filter=unknown"]
     );
     assert_eq!(
-        States::new(None, None, Some(Via::ServiceDown)).txt(),
-        ["dstack_mdns=service_down"]
+        States::new(None, None, Some(Via::Process)).txt(),
+        ["dstack_mdns=process"]
+    );
+    assert_eq!(
+        States::new(None, None, Some(Via::ServiceDown)),
+        States::default()
     );
 }
 
@@ -125,19 +130,19 @@ fn the_states_ride_on_the_arc_record_only_and_none_change_nothing() {
     assert_eq!(recs, before);
     with_states(
         &mut recs,
-        &States::new(None, Some(Verdict::Open), Some(Via::ServiceDown)),
+        &States::new(None, Some(Verdict::Open), Some(Via::Process)),
     );
     for (r, b) in recs.iter().zip(&before) {
         if r.service == ARC_SERVICE {
             assert_eq!(r.txt[..b.txt.len()], b.txt[..]);
             assert_eq!(
                 r.txt[b.txt.len()..],
-                ["dstack_leg_filter=open", "dstack_mdns=service_down"]
+                ["dstack_leg_filter=open", "dstack_mdns=process"]
             );
             // The record still builds for mdns-sd, both keys in its TXT.
             let info = r.info().unwrap();
             assert_eq!(info.get_property_val_str(LEG_FILTER_KEY), Some("open"));
-            assert_eq!(info.get_property_val_str(MDNS_KEY), Some("service_down"));
+            assert_eq!(info.get_property_val_str(MDNS_KEY), Some("process"));
         } else {
             assert_eq!(r, b);
         }

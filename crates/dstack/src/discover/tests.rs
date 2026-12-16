@@ -757,12 +757,18 @@ fn the_leg_filter_and_mdns_states_read_from_the_arc_txt() {
     ]);
     assert_eq!(both.leg_filter(), Some(Verdict::Open));
     assert_eq!(both.mdns_via(), Some(Via::Process));
-    let other = dev(&[
-        ("dstack_leg_filter", "unknown"),
-        ("dstack_mdns", "service_down"),
-    ]);
+    let other = dev(&[("dstack_leg_filter", "unknown"), ("dstack_mdns", "process")]);
     assert_eq!(other.leg_filter(), Some(Verdict::Unknown));
-    assert_eq!(other.mdns_via(), Some(Via::ServiceDown));
+    assert_eq!(other.mdns_via(), Some(Via::Process));
+    // A word a device never announces is no alarm.
+    let calm = dev(&[
+        ("dstack_leg_filter", "filtered"),
+        ("dstack_mdns", "service"),
+    ]);
+    assert_eq!(calm.leg_filter(), None);
+    assert_eq!(calm.mdns_via(), None);
+    let down = dev(&[("dstack_mdns", "service_down")]);
+    assert_eq!(down.mdns_via(), None);
     let healthy = dev(&[("dstack_vers", "0.6.298")]);
     assert_eq!(healthy.leg_filter(), None);
     assert_eq!(healthy.mdns_via(), None);

@@ -34,11 +34,15 @@ pub const OLD_CLIENT_KEY: &str = "dstack_old_client";
 pub const LEG_FILTER_KEY: &str = "dstack_leg_filter";
 
 /// The ARC record's TXT key with where the device's mDNS runs
-/// (`dstack_mdns=process`, dstack #612): `process` (the app's own daemon,
-/// no hub at its start) or `service_down` (linked to the PC's hub, whose
-/// link is down now). Absent while it runs in the hub (`service`) and
-/// before the device's start. A controller reads it through
-/// [`crate::discover::Device::mdns_via`].
+/// (`dstack_mdns=process`, dstack #612): `process`, the app's own daemon
+/// (no hub at its start). Absent while it runs in the hub, and before the
+/// device's start. Never `service_down` (linked to the hub, whose link is
+/// down): while the link is down the hub has withdrawn the device's
+/// records, so nothing announced then reaches the network, and the link
+/// would register that record again only at its reconnect, when it is no
+/// longer true (a false alarm each time the hub restarts). A controller
+/// sees that state as the device's records going away. A controller reads
+/// the key through [`crate::discover::Device::mdns_via`].
 pub const MDNS_KEY: &str = "dstack_mdns";
 
 /// The states the ARC record carries, each kept only while it is worth an
@@ -104,12 +108,14 @@ pub fn leg_filter_word(v: Option<Verdict>) -> Option<&'static str> {
     }
 }
 
-/// The mDNS state's TXT value: where it runs unless that is the hub
-/// (`service`); `None` (no key) also before the device's start.
+/// The mDNS state's TXT value: `process` only. `None` (no key) in the hub,
+/// before the device's start, and while the hub's link is down (see
+/// [`MDNS_KEY`]: such a record would reach the network only once it is no
+/// longer true).
 pub fn mdns_word(v: Option<Via>) -> Option<&'static str> {
     match v? {
-        Via::Service => None,
-        v @ (Via::Process | Via::ServiceDown) => Some(v.word()),
+        Via::Service | Via::ServiceDown => None,
+        v @ Via::Process => Some(v.word()),
     }
 }
 
