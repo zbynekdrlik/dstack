@@ -30,7 +30,10 @@
 //!   [`MAX_AGE_NS`] and asked again from half of it while it is looked up.
 //! - [`Instances`]: the [`Resolver`] the network resolver asks after the
 //!   records and before ARC; its thread ([`Instances::start`]) sends the
-//!   queries and reads the answers, on one socket bound to our address.
+//!   queries and reads the answers, on one socket bound to our address, or
+//!   through the PC's mDNS hub when a device of the process is linked to
+//!   it ([`port::Port`], dstack #612: the hub sends them from its own
+//!   query socket, so the app sends no mDNS).
 //!   For queries to mDNS's group it watches our address on the interface
 //!   list and names its interface again as the socket's multicast send
 //!   interface after a change (dstack #409: Linux keeps the interface
@@ -41,7 +44,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+#[cfg(test)]
+use std::net::UdpSocket;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -54,6 +59,9 @@ use tracing::{debug, info, trace, warn};
 use super::resolve::{Advertised, Resolver, instance, parse};
 use crate::info::sendwatch::{Report, SendWatch};
 use crate::membership::{Lister, Membership, SEND_IF, send_on};
+
+pub mod port;
+use port::{Port, Recv};
 
 /// A name not answered is asked again after this long, once the quick
 /// tries ([`QUICK_NS`]) are spent.
@@ -482,6 +490,8 @@ pub struct Instances {
     clock: Clock,
     /// The thread's failed sends ([`Instances::send_errors`]).
     send_errors: Arc<AtomicU64>,
+    /// Its queries go through the PC's mDNS hub ([`Instances::via_hub`]).
+    via_hub: bool,
     /// The thread's socket, for a test to read its options.
     #[cfg(test)]
     sock: Option<UdpSocket>,
@@ -503,6 +513,7 @@ impl Instances {
             thread: None,
             clock: Clock::Real(Instant::now()),
             send_errors: Arc::default(),
+            via_hub: false,
             #[cfg(test)]
             sock: None,
         }
@@ -531,8 +542,9 @@ impl Instances {
         self.tried
     }
 
-    /// Starts the thread on a socket bound to our address `ip`, once:
-    /// `true` when it started now.
+    /// Starts the thread on a socket bound to our address `ip` (or, when a
+    /// device of this process on `ip` is linked to the PC's mDNS hub,
+    /// through the hub: [`port::Port`]), once: `true` when it started now.
     pub fn start(&mut self, ip: Ipv4Addr) -> io::Result<bool> {
         self.start_to(ip, MDNS)
     }
@@ -582,16 +594,17 @@ impl Instances {
             return Ok(false);
         }
         self.tried = true;
-        let sock = UdpSocket::bind(SocketAddrV4::new(ip, 0))?;
-        let watch = if to.ip().is_multicast() {
-            send_on(&sock, ip)?;
-            Some((lister.watch(ip), lister))
-        } else {
-            None
-        };
+        let port = Port::open(ip, to)?;
+        // A socket of our own keeps its multicast send interface (#409;
+        // `Out::keep` acts on a socket only); the hub's relay keeps its own.
+        let watch = to.ip().is_multicast().then(|| (lister.watch(ip), lister));
+        self.via_hub = port.via_hub();
+        if self.via_hub {
+            info!("mDNS: the direct instance queries go through the PC's mDNS hub (dmdns)");
+        }
         #[cfg(test)]
         {
-            self.sock = Some(sock.try_clone()?);
+            self.sock = port.socket().map(UdpSocket::try_clone).transpose()?;
         }
         let out = Out {
             ip,
@@ -611,7 +624,7 @@ impl Instances {
                         clock: &clock,
                         heard: heard.as_deref(),
                     };
-                    run(&sock, &stop, out, &answers);
+                    run(&port, &stop, out, &answers);
                 })?,
         );
         Ok(true)
@@ -621,6 +634,12 @@ impl Instances {
     /// at debug only, so a socket that could send nothing went unseen).
     pub fn send_errors(&self) -> u64 {
         self.send_errors.load(Ordering::Relaxed)
+    }
+
+    /// Whether its queries go through the PC's mDNS hub (set at its start;
+    /// `false` before it).
+    pub fn via_hub(&self) -> bool {
+        self.via_hub
     }
 }
 
@@ -635,6 +654,12 @@ impl Instances {
     /// The stop flag its thread reads.
     fn stop_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.stop)
+    }
+
+    /// Whether the running thread has a socket of its own (none through
+    /// the PC's mDNS hub).
+    pub(crate) fn has_socket(&self) -> bool {
+        self.sock.is_some()
     }
 
     /// The running thread's socket (the same socket, another handle).
@@ -743,22 +768,33 @@ struct Out {
 impl Out {
     /// A look when due (the interface named again after a change), and the
     /// failures not reported yet once a report is due.
-    fn keep(&mut self, sock: &UdpSocket) {
+    fn keep(&mut self, port: &Port) {
         let ip = self.ip;
-        if let Some((membership, lister)) = self.watch.as_mut() {
+        if let (Some((membership, lister)), Some(sock)) = (self.watch.as_mut(), port.socket()) {
             membership.keep_as(Instant::now(), &mut lister.read, SEND_IF, QUERIES, || {
                 send_on(sock, ip)
             });
+        }
+        // The hub's refusals of our queries (dstack #612) are failed sends:
+        // counted, reported as one (`dstack-far`'s name check must never
+        // read a query the hub did not send as a name nobody holds).
+        if let Some((n, why)) = port.take_refusals() {
+            self.errors.fetch_add(n, Ordering::Relaxed);
+            let failed = self.sends.failed(Instant::now(), &io::Error::other(why));
+            if let Some(r) = &failed.report {
+                report(r);
+            }
         }
         if let Some(r) = self.sends.flush(Instant::now()) {
             report(&r);
         }
     }
 
-    /// One query sent to its target, the result watched.
-    fn send(&mut self, sock: &UdpSocket, bytes: &[u8]) {
-        let e = match sock.send_to(bytes, self.to) {
-            Ok(_) => {
+    /// One query sent to its target, the result watched (through the hub,
+    /// or from a socket of our own while its link is down).
+    fn send(&mut self, port: &Port, bytes: &[u8]) {
+        let e = match port.send_to(bytes, self.to) {
+            Ok(()) => {
                 if let Some(failures) = self.sends.sent() {
                     info!(failures, "mDNS queries go out again");
                 }
@@ -771,7 +807,7 @@ impl Out {
         if let Some(r) = &failed.report {
             report(r);
         }
-        if failed.recover.is_some() {
+        if let (Some(_), Some(sock)) = (failed.recover, port.socket()) {
             match send_on(sock, self.ip) {
                 Ok(()) => info!("mDNS queries' multicast interface named again after failed sends"),
                 Err(e) => {
@@ -793,11 +829,11 @@ fn report(r: &Report) {
 
 /// The thread: the due queries every [`ROUND`], the answers in between;
 /// the way out kept first ([`Out`]).
-fn run(sock: &UdpSocket, stop: &AtomicBool, mut out: Out, answers: &Sink<'_>) {
+fn run(port: &Port, stop: &AtomicBool, mut out: Out, answers: &Sink<'_>) {
     let mut id: u16 = 0;
     let mut buf = vec![0u8; 9000];
     while !stop.load(Ordering::Relaxed) {
-        out.keep(sock);
+        out.keep(port);
         let asks = lock(answers.table).due(answers.clock.now());
         for ask in asks {
             id = id.wrapping_add(1);
@@ -806,22 +842,22 @@ fn run(sock: &UdpSocket, stop: &AtomicBool, mut out: Out, answers: &Sink<'_>) {
                 Ask::Host(_, host) => host_query(id, host),
             };
             if let Some(b) = bytes {
-                out.send(sock, &b);
+                out.send(port, &b);
             }
             // Spaced, never a burst; answers to earlier ones are read on.
-            read_answers(sock, &mut buf, answers, PACE);
+            read_answers(port, &mut buf, answers, PACE);
         }
-        read_answers(sock, &mut buf, answers, ROUND);
+        read_answers(port, &mut buf, answers, ROUND);
     }
 }
 
 /// Answers read into `answers` for `wait` (each read waits at most the
 /// rest, [`crate::recv`]: no read timeout on Windows, dstack #454).
-fn read_answers(sock: &UdpSocket, buf: &mut [u8], answers: &Sink<'_>, wait: Duration) {
+fn read_answers(port: &Port, buf: &mut [u8], answers: &Sink<'_>, wait: Duration) {
     let until = Instant::now() + wait;
     loop {
         let left = until.saturating_duration_since(Instant::now());
-        match crate::recv::recv_from_within(sock, buf, left) {
+        match port.recv_within(buf, left) {
             Ok(Some((n, from))) => answers.take(&buf[..n], from),
             // The wait's end (a zero wait reads nothing).
             Ok(None) => return,

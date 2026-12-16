@@ -244,3 +244,132 @@ fn a_device_with_no_dmdns_runs_its_own_daemon_and_says_so() {
     assert_eq!(read, Ok(()), "the device's own daemon answers");
     assert!(matches!(stopped, host::Stopped::Done), "{stopped:?}");
 }
+
+/// Every UDP socket of this process (inodes), from `/proc/net/udp`
+/// matched against `/proc/self/fd`, on a read that lists at least `least`
+/// of them (a read can skip a row, #455), at most 3 s.
+#[cfg(target_os = "linux")]
+fn own_udp_sockets(least: usize) -> std::collections::BTreeSet<String> {
+    use std::collections::{BTreeSet, HashSet};
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let ours: HashSet<String> = std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .flatten()
+            .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+            .filter_map(|l| {
+                l.to_string_lossy()
+                    .strip_prefix("socket:[")
+                    .and_then(|s| s.strip_suffix(']'))
+                    .map(str::to_string)
+            })
+            .collect();
+        let table = std::fs::read_to_string("/proc/net/udp").unwrap();
+        let found: BTreeSet<String> = table
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_whitespace().nth(9).map(str::to_string))
+            .filter(|inode| ours.contains(inode))
+            .collect();
+        if found.len() >= least || Instant::now() >= deadline {
+            return found;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A raw link to the hub at `hub` as another app that registers a fake
+/// `_netaudio-arc` record (`relay-fake`, port 4440) and pings.
+struct FakeApp(TcpStream);
+
+impl FakeApp {
+    fn send(&mut self, m: &dstack::announce::link::wire::ToHub) {
+        dstack::announce::link::wire::write_frame(&mut self.0, &m.encode().unwrap()).unwrap();
+    }
+
+    fn start(hub: SocketAddr) -> FakeApp {
+        use dstack::announce::link::wire::{Frames, PROTO, ToDevice, ToHub, read_into};
+        let s = TcpStream::connect(hub).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut app = FakeApp(s);
+        app.send(&ToHub::Hello {
+            proto: PROTO,
+            version: "test".into(),
+            app: "relay-fake-app".into(),
+            ip: test_ipv4(),
+        });
+        let mut frames = Frames::default();
+        let welcome = loop {
+            if let Some(f) = frames.take().unwrap() {
+                break ToDevice::decode(&f).unwrap();
+            }
+            assert!(read_into(&mut app.0, &mut frames).unwrap() > 0, "closed");
+        };
+        assert!(matches!(welcome, ToDevice::Welcome { .. }), "{welcome:?}");
+        app.send(&ToHub::Register(dstack::announce::ServiceRecord {
+            service: dstack::announce::ARC_SERVICE,
+            instance: "relay-fake".into(),
+            host: "relay-fake.local.".into(),
+            ip: test_ipv4(),
+            port: 4440,
+            txt: Vec::new(),
+        }));
+        app
+    }
+}
+
+/// dstack #612's query relay, whole: a process linked to `dmdns` reads a
+/// record through it and opens no socket for its lookups; unlinked, its
+/// lookups leave from a socket of its own as before.
+#[test]
+fn a_linked_process_resolves_through_dmdns_with_no_socket_of_its_own() {
+    use dstack::announce::link::Link;
+    use dstack::announce::link::wire::ToHub;
+    let _one = ONE_DEVICE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let at = free_port();
+    let dmdns = Dmdns::start(at, dir.path(), 1);
+    let mut fake = FakeApp::start(at);
+    let link = Link::shared(test_ipv4(), at, "relay-test").expect("linked");
+    #[cfg(target_os = "linux")]
+    let before = own_udp_sockets(0);
+    let mut instances = Instances::new();
+    instances.start(test_ipv4()).expect("the query thread");
+    let deadline = Instant::now() + BOUND;
+    let srv = loop {
+        if let Some(srv) = instances.record("relay-fake", dstack::announce::ARC_SERVICE) {
+            break Some(srv);
+        }
+        if Instant::now() >= deadline {
+            break None;
+        }
+        fake.send(&ToHub::Ping);
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    #[cfg(target_os = "linux")]
+    let after = own_udp_sockets(before.len());
+    let via_hub = instances.via_hub();
+    drop(instances);
+    // Unlinked (the process's link gone): a socket of its own, as before.
+    drop(link);
+    let mut own = Instances::new();
+    own.start(test_ipv4()).expect("the query thread");
+    #[cfg(target_os = "linux")]
+    let unlinked = own_udp_sockets(before.len() + 1);
+    let own_via_hub = own.via_hub();
+    drop(own);
+    let log = dmdns.text();
+    drop(dmdns);
+    assert!(via_hub, "the lookups go through the hub");
+    let srv = srv.unwrap_or_else(|| panic!("never read through the hub: {log}"));
+    assert_eq!((srv.port, srv.ips), (4440, vec![test_ipv4()]));
+    #[cfg(target_os = "linux")]
+    assert_eq!(after, before, "no socket of its own for the queries");
+    assert!(!own_via_hub, "unlinked: its own socket");
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        unlinked.len(),
+        before.len() + 1,
+        "one socket more, unlinked"
+    );
+}
