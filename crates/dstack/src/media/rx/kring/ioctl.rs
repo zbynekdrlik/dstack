@@ -94,15 +94,19 @@ impl MatchTable {
 }
 
 /// The match table of `pairs` (our flows' destinations, dstack #464's
-/// [`super::super::RxDestinations`]): the first [`MAX_MATCHES`] with a port
-/// (the filter refuses port 0), the rest counted as left out.
-pub fn match_table(pairs: &[SocketAddrV4]) -> MatchTable {
+/// [`super::super::RxDestinations`]) when the filter holds `held` now: the
+/// held pairs still wanted keep their places first (a new flow never
+/// evicts a running one), then the new ones, at most [`MAX_MATCHES`] with
+/// a port (the filter refuses port 0), the rest counted as left out.
+pub fn match_table(held: &[SocketAddrV4], pairs: &[SocketAddrV4]) -> MatchTable {
     let mut t = MatchTable {
         pairs: [SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, 0); MAX_MATCHES],
         count: 0,
         left_out: 0,
     };
-    for &pair in pairs.iter().filter(|p| p.port() != 0) {
+    let kept = held.iter().filter(|p| pairs.contains(p));
+    let new = pairs.iter().filter(|p| !held.contains(p));
+    for &pair in kept.chain(new).filter(|p| p.port() != 0) {
         match t.pairs.get_mut(t.count) {
             Some(cell) => {
                 *cell = pair;

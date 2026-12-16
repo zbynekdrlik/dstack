@@ -212,6 +212,19 @@ pub fn follow_clock(furthest: &mut Option<u64>, holes: &mut Holes, now: u64, sin
     }
 }
 
+/// Whether a packet of `start..end` is a copy of what the flow placed
+/// already (dstack #464, a slot's switch between its socket and the
+/// kernel ring, where both sources hold the same packets): it ends at or
+/// before the furthest end and covers no open hole. A packet that fills a
+/// hole is never a copy.
+pub fn copy_of(furthest: Option<u64>, holes: &Holes, start: u64, end: u64) -> bool {
+    furthest.is_some_and(|e| end <= e)
+        && !holes
+            .open_holes()
+            .iter()
+            .any(|&(hs, he)| start < he && end > hs)
+}
+
 /// A packet of `start..end` (samples) arrived, `in_time` when it was not
 /// past its flow's playout plus block (not `late`); `furthest` is the end
 /// of the furthest packet so far, moved on by it. A jump past `furthest`

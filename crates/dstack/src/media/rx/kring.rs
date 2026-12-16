@@ -18,7 +18,8 @@
 //!   handle). The table follows [`super::RxDestinations`]: set when the
 //!   ring opens and on every publish that moves the destinations'
 //!   generation (`Shared::program`), at most 16 pairs (the filter's
-//!   table); a flow past them reads its socket.
+//!   table); a flow past them reads its socket. A pair the filter holds
+//!   keeps its place: a new flow never evicts a running one.
 //! - **Who reads it:** the rings' writer when it drains per block (the
 //!   engine's pump, or an app's consumer: [`super::RxShared::pump_intake`],
 //!   [`super::RxShared::app_intake`]); it needs no wake. It is opened at
@@ -29,21 +30,32 @@
 //!   datagram (`intake::receive`); then gives the tail back.
 //! - **Which slots:** a slot reads the ring only while its destination is
 //!   in the table the filter holds now (the active set, written after the
-//!   filter took the table, and narrowed to the pairs of both tables before
-//!   a change, so a slot never reads the ring for a pair the filter does
-//!   not copy). Every other slot reads its socket as before.
-//! - **No packet twice:** in copy mode the flow sockets still receive the
-//!   same packets; a slot that reads the ring empties its socket at each
-//!   drain and drops what it held (counted [`KernelRing::copies`], never
-//!   `stray`). In steal mode the socket simply gets nothing. dstack opens
-//!   copy mode (steal mode is dasio's next step on mbc).
+//!   filter took the table, and narrowed to the pairs of both tables
+//!   before a change; a narrowing waits until no drain still applies the
+//!   wider set, `Shared::enter`/`applying`/`leave`, so a pair leaves the
+//!   filter only once no drain drops its socket copies). Every other slot
+//!   reads its socket as before.
+//! - **No packet twice, none lost** (`intake/ring.rs`): in copy mode the
+//!   flow sockets still receive the same packets; a slot that reads the
+//!   ring drops its socket's datagrams (counted [`KernelRing::copies`],
+//!   never `stray`) BEFORE the drain reads the head, and the filter puts a
+//!   frame into the ring before it hands it up, so each dropped datagram
+//!   is read from the ring. A slot coming to the ring reads its socket
+//!   first (what came before the filter took its pair is only there); a
+//!   slot leaving it (the table narrowed, the ring detached) reads the
+//!   ring once more, then its socket; after either switch the slot drops
+//!   what the other source placed already (behind its furthest end, in no
+//!   hole), until a packet past the end comes. In steal mode the socket
+//!   simply gets nothing. dstack opens copy mode (steal mode is dasio's
+//!   next step on mbc).
 //! - **The arrival stamp** (item 4): the ring's receive time is 100 ns
 //!   interrupt time; the drain reads the interrupt time and the wall clock
-//!   once, right after it reads the head, and each packet's arrival is the
-//!   wall clock less its age on the interrupt clock. So its wake delay is
-//!   exactly the interrupt clock's difference, and Windows gets the wire
+//!   together, with its own clocks at its start, and each packet's arrival
+//!   is the wall clock less its age on the interrupt clock (a packet stamped
+//!   after that read is 0 old). So its wake delay is exactly the interrupt
+//!   clock's difference, and a slot read from the ring gets the wire
 //!   lateness, the wake and write delays and the network latency dstack
-//!   #234 has only on Linux ([`super::RxShared::stamps`]).
+//!   #234 has only on Linux ([`super::RxShared::stamped`]).
 //! - **Losses never silent:** a lap (the head more than a ring ahead of our
 //!   tail), a read that found every slot unread (the filter may have
 //!   dropped since: its `Full`), a slot that does not parse, and a packet of
@@ -54,13 +66,13 @@
 //!   kernel RX, or another layout), the switch off (`RxRingEnable` 0, every
 //!   PC by default), no adapter with the device's address under it, and the
 //!   rest. Nothing changes then. A ring the filter detaches (a pause or a
-//!   rebind of the adapter) puts every slot back on its socket for the
-//!   device's life, with a warning.
+//!   rebind of the adapter) is read once more, then every slot is back on
+//!   its socket for the device's life, with a warning.
 
 use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use tracing::{info, warn};
@@ -114,12 +126,15 @@ pub enum Fallback {
 
 impl Fallback {
     /// Whether it is the usual state of a PC (an INFO line), else a WARN.
+    /// An app that runs without elevation on a PC with the filter
+    /// ([`Fallback::NoAccess`]) is usual too.
     pub fn expected(&self) -> bool {
         matches!(
             self,
             Fallback::NotWindows
                 | Fallback::RxThreadWrites
                 | Fallback::NoDevice
+                | Fallback::NoAccess
                 | Fallback::SwitchOff
         )
     }
@@ -282,6 +297,41 @@ fn kept<'a>(
     old.iter().flatten().filter(|p| new.contains(p))
 }
 
+/// The filter's table as the control side last set it.
+#[derive(Debug, Clone, Copy)]
+struct Programmed {
+    /// The destinations' generation it was set from (`None`: never).
+    generation: Option<u64>,
+    /// The pairs the filter holds, in the table's order.
+    held: [SocketAddrV4; MAX_MATCHES],
+    len: usize,
+}
+
+impl Programmed {
+    fn held(&self) -> &[SocketAddrV4] {
+        &self.held[..self.len]
+    }
+}
+
+/// [`Shared::writer`] while no drain reads the active set.
+const IDLE: u64 = 0;
+/// [`Shared::writer`] while a drain is about to read it.
+const ENTERING: u64 = u64::MAX;
+/// The longest the control side waits for a running drain before it
+/// narrows the filter's table ([`Shared::program`]): a drain takes well
+/// under a millisecond; a thread held past this is warned.
+pub(super) const WRITER_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Whether the writer's state `state` ([`Shared::writer`]) uses no active
+/// set older than `version`: idle, or applying `version` or later.
+fn applied(state: u64, version: u32) -> bool {
+    match state {
+        IDLE => true,
+        ENTERING => false,
+        s => s > u64::from(version),
+    }
+}
+
 /// The device's ring source: the open ring, why none, the table the filter
 /// holds, the counts.
 #[derive(Debug)]
@@ -290,8 +340,14 @@ pub(super) struct Shared {
     fallback: OnceLock<Fallback>,
     /// The pairs the filter's table holds now, for the writer (seqlocked).
     active: Cell<MAX_MATCHES>,
-    /// The destinations' generation the filter's table was set from.
-    programmed: Mutex<Option<u64>>,
+    /// The filter's table as last set.
+    programmed: Mutex<Programmed>,
+    /// The writer's drain: [`IDLE`], [`ENTERING`], or the active set's
+    /// version it applies plus 1 ([`Shared::enter`], [`Shared::program`]).
+    writer: AtomicU64,
+    /// The flow slots whose packets the last drain read from the ring, one
+    /// bit each (their receive times are stamped: [`super::RxShared::stamped`]).
+    ring_slots: AtomicU32,
     pub(super) counts: Counts,
 }
 
@@ -301,7 +357,13 @@ impl Default for Shared {
             attached: OnceLock::new(),
             fallback: OnceLock::new(),
             active: Cell::new(),
-            programmed: Mutex::new(None),
+            programmed: Mutex::new(Programmed {
+                generation: None,
+                held: [SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0); MAX_MATCHES],
+                len: 0,
+            }),
+            writer: AtomicU64::new(IDLE),
+            ring_slots: AtomicU32::new(0),
             counts: Counts::default(),
         }
     }
@@ -347,6 +409,7 @@ impl Shared {
 
     /// The pairs the filter's table holds now and their version (the
     /// writer re-reads them when the version moved).
+    #[cfg(test)]
     pub(super) fn active(&self) -> &Cell<MAX_MATCHES> {
         &self.active
     }
@@ -365,21 +428,30 @@ impl Shared {
             .programmed
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if done.is_some_and(|g| g >= dest.generation) {
+        if done.generation.is_some_and(|g| g >= dest.generation) {
             return;
         }
-        let table = match_table(&dest.pairs);
+        // A running flow keeps its place: a new one never evicts it.
+        let table = match_table(done.held(), &dest.pairs);
         let before = self
             .active
             .read()
             .map_or([None; MAX_MATCHES], |(_, w)| active_pairs(&w));
+        let narrowed = kept(&before, table.pairs()).count() < before.iter().flatten().count();
         self.active
             .write(active_words(kept(&before, table.pairs())));
+        // A drain that read the wider set drops a leaving slot's socket
+        // copies; the filter stops copying it only once no drain does.
+        if narrowed {
+            self.wait_for_writer(self.active.version());
+        }
         let (input, len) = table.input();
         match ring.device.set_match(&input[..len]) {
             Ok(()) => {
                 self.active.write(active_words(table.pairs()));
-                *done = Some(dest.generation);
+                done.generation = Some(dest.generation);
+                done.held[..table.pairs().len()].copy_from_slice(table.pairs());
+                done.len = table.pairs().len();
                 drop(done);
                 info!(
                     generation = dest.generation,
@@ -406,6 +478,64 @@ impl Shared {
         }
     }
 
+    /// Waits until no drain uses an active set older than `version`: the
+    /// writer is idle (its next drain reads the set written before this
+    /// call) or applies `version` or later. At most [`WRITER_WAIT`], then a
+    /// warning (the table changes all the same).
+    fn wait_for_writer(&self, version: u32) {
+        // Pairs with `enter`'s store and fence: one of the two sees the
+        // other (the set was written before this fence).
+        std::sync::atomic::fence(Ordering::SeqCst);
+        let start = std::time::Instant::now();
+        loop {
+            if applied(self.writer.load(Ordering::SeqCst), version) {
+                return;
+            }
+            if start.elapsed() >= WRITER_WAIT {
+                warn!(
+                    wait_ms = WRITER_WAIT.as_millis() as u64,
+                    "RX kernel ring: a drain held the old match table past the wait; the table narrows all the same"
+                );
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(100));
+        }
+    }
+
+    /// The writer's drain begins: it reads the active set (the words and
+    /// their version, `None` while a write is under way); then it says
+    /// which it applies ([`Shared::applying`]) until [`Shared::leave`].
+    pub(super) fn enter(&self) -> Option<(u32, [u64; MAX_MATCHES])> {
+        self.writer.store(ENTERING, Ordering::SeqCst);
+        std::sync::atomic::fence(Ordering::SeqCst);
+        self.active.read()
+    }
+
+    /// The drain applies the active set of `version` (`None`: none read
+    /// yet, so no slot reads the ring and none drops a copy: any narrowing
+    /// is safe).
+    pub(super) fn applying(&self, version: Option<u32>) {
+        let state = version.map_or(u64::from(u32::MAX), u64::from) + 1;
+        self.writer.store(state, Ordering::SeqCst);
+    }
+
+    /// The writer's drain is done with the active set.
+    pub(super) fn leave(&self) {
+        self.writer.store(IDLE, Ordering::SeqCst);
+    }
+
+    /// The flow slots the last drain read from the ring (`mask`, one bit
+    /// each).
+    pub(super) fn set_ring_slots(&self, mask: u32) {
+        self.ring_slots.store(mask, Ordering::Relaxed);
+    }
+
+    /// Whether the last drain read flow slot `slot` from the ring.
+    pub(super) fn ring_slot(&self, slot: usize) -> bool {
+        1u32.checked_shl(slot as u32)
+            .is_some_and(|bit| self.ring_slots.load(Ordering::Relaxed) & bit != 0)
+    }
+
     /// The source's state, while a ring is open.
     pub(super) fn view(&self) -> Option<KernelRing> {
         let ring = self.attached.get()?;
@@ -425,11 +555,6 @@ impl Shared {
             full_reads: get(&c.full_reads),
             copies: get(&c.copies),
         })
-    }
-
-    /// Whether a ring is open and not detached.
-    pub(super) fn live(&self) -> bool {
-        self.attached.get().is_some() && !self.counts.detached.load(Ordering::Relaxed)
     }
 }
 

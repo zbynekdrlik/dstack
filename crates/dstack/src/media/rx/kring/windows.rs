@@ -79,11 +79,9 @@ fn interrupt_now() -> u64 {
     t
 }
 
-/// Opens a ring of `slots` slots on the adapter holding `ip`.
+/// Opens a ring of `slots` slots on the adapter holding `ip`: the device
+/// first (no filter is the usual case, and then no adapter lookup runs).
 pub(super) fn open(ip: Ipv4Addr, slots: u32, steal: bool) -> Result<Attached, Fallback> {
-    let if_index = crate::host::windows::win_nic::of_with_index(ip)
-        .map(|(_, _, _, index, _)| index)
-        .map_err(|_| Fallback::NoAdapter)?;
     let path: Vec<u16> = ioctl::DEVICE_PATH.encode_utf16().chain(Some(0)).collect();
     // SAFETY: a NUL-terminated path; no security attributes, so the handle
     // is not inheritable (the filter's reader contract).
@@ -103,6 +101,9 @@ pub(super) fn open(ip: Ipv4Addr, slots: u32, steal: bool) -> Result<Attached, Fa
         return Err(ioctl::fallback_of(Step::Device, code));
     }
     let handle = Handle(raw);
+    let if_index = crate::host::windows::win_nic::of_with_index(ip)
+        .map(|(_, _, _, index, _)| index)
+        .map_err(|_| Fallback::NoAdapter)?;
     let mut out = [0u8; OPENED_BYTES];
     let got = handle
         .call(

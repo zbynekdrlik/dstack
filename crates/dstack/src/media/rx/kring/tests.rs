@@ -64,7 +64,7 @@ fn only_a_whole_opened_reply_gives_the_mapping() {
 #[test]
 fn the_match_table_holds_16_pairs_with_a_port_and_counts_the_rest() {
     let pairs: Vec<_> = (0..20).map(|k| pair(k, 4321)).collect();
-    let t = match_table(&pairs);
+    let t = match_table(&[], &pairs);
     assert_eq!(t.pairs(), &pairs[..16]);
     assert_eq!(t.left_out, 4);
     let (input, len) = t.input();
@@ -73,7 +73,7 @@ fn the_match_table_holds_16_pairs_with_a_port_and_counts_the_rest() {
     // An entry: the address as on the wire, the port a little-endian
     // number, a zero reserved word.
     assert_eq!(&input[8..16], &[239, 69, 0, 0, 0xe1, 0x10, 0, 0]);
-    let t = match_table(&[pair(1, 0), pair(2, 5004)]);
+    let t = match_table(&[], &[pair(1, 0), pair(2, 5004)]);
     assert_eq!(
         t.pairs(),
         &[pair(2, 5004)],
@@ -83,7 +83,7 @@ fn the_match_table_holds_16_pairs_with_a_port_and_counts_the_rest() {
     let (input, len) = t.input();
     assert_eq!(len, 16, "only the entries named");
     assert_eq!(&input[0..4], &1u32.to_le_bytes());
-    let (input, len) = match_table(&[]).input();
+    let (input, len) = match_table(&[], &[]).input();
     assert_eq!((len, &input[0..8]), (8, &[0u8; 8][..]));
 }
 
@@ -176,18 +176,18 @@ fn each_fallback_says_why_in_its_line() {
     ] {
         assert!(!text(f).is_empty());
     }
-    // Every PC today: no filter or the switch off, an INFO line; anything
-    // else a WARN.
+    // Every PC today: no filter or the switch off, an INFO line, and an app
+    // without elevation on a PC with the filter; anything else a WARN.
     for f in [
         Fallback::NotWindows,
         Fallback::RxThreadWrites,
         Fallback::NoDevice,
+        Fallback::NoAccess,
         Fallback::SwitchOff,
     ] {
         assert!(f.expected(), "{f}");
     }
     for f in [
-        Fallback::NoAccess,
         Fallback::OlderFilter,
         Fallback::WrongLayout(LayoutError::Magic(0)),
         Fallback::NoAdapter,
@@ -225,38 +225,37 @@ fn the_reason_is_logged_once_at_its_level_and_never_off_windows() {
     assert!(!log.contains("RX kernel ring"), "{log}");
     assert_eq!(s.fallback(), Some(Fallback::NotWindows));
     assert!(s.view().is_none());
-    assert!(!s.live());
+    assert!(!s.ring_slot(0));
 }
 
 #[test]
 fn the_ring_in_use_is_logged_with_its_adapter_slots_and_mode() {
     crate::test_log::undecided();
-    let mut ring = TestRing::new(64);
+    let ring = TestRing::new(64);
     let device = TestDevice::default();
     let s = Shared::default();
     let log = crate::test_log::capture_at(tracing::Level::INFO, || {
-        assert!(s.attach(attached(&mut ring, &device)));
+        assert!(s.attach(attached(&ring, &device)));
     });
     assert!(log.contains("RX kernel ring in use"), "{log}");
     assert!(log.contains("if_index=7 slots=64 mode=\"copy\""), "{log}");
-    assert!(s.live());
-    assert!(!s.attach(attached(&mut ring, &device)), "one ring");
+    assert!(!s.attach(attached(&ring, &device)), "one ring");
     let v = s.view().unwrap();
     assert_eq!(v.info.slots, 64);
     assert_eq!((v.matches, v.packets, v.detached), (0, 0, false));
     s.counts.detached.store(true, Ordering::Relaxed);
-    assert!(!s.live());
+    assert!(s.view().unwrap().detached);
 }
 
 #[test]
 fn the_match_table_follows_newer_destinations_only() {
-    let mut ring = TestRing::new(64);
+    let ring = TestRing::new(64);
     let device = TestDevice::default();
     let s = Shared::default();
     // No ring: nothing to program.
     s.program(&dest(1, &[pair(1, 4321)]));
     assert!(tables(&device).is_empty());
-    assert!(s.attach(attached(&mut ring, &device)));
+    assert!(s.attach(attached(&ring, &device)));
     s.program(&dest(1, &[pair(1, 4321), pair(2, 4321)]));
     assert_eq!(tables(&device), vec![vec![pair(1, 4321), pair(2, 4321)]]);
     assert_eq!(active_of(&s), vec![pair(1, 4321), pair(2, 4321)]);
@@ -273,10 +272,10 @@ fn the_match_table_follows_newer_destinations_only() {
 #[test]
 fn a_refused_table_leaves_only_the_pairs_both_tables_hold() {
     crate::test_log::undecided();
-    let mut ring = TestRing::new(64);
+    let ring = TestRing::new(64);
     let device = TestDevice::default();
     let s = Shared::default();
-    assert!(s.attach(attached(&mut ring, &device)));
+    assert!(s.attach(attached(&ring, &device)));
     s.program(&dest(1, &[pair(1, 4321), pair(2, 4321)]));
     device
         .refuse
@@ -297,12 +296,109 @@ fn a_refused_table_leaves_only_the_pairs_both_tables_hold() {
 }
 
 #[test]
-fn more_destinations_than_the_table_holds_are_warned_and_left_to_their_sockets() {
-    crate::test_log::undecided();
-    let mut ring = TestRing::new(64);
+fn a_new_flow_never_evicts_a_running_one_from_the_table() {
+    let running: Vec<_> = (1..=16).map(|k| pair(k, 4321)).collect();
+    // A new pair that sorts before every running one.
+    let mut wanted = vec![pair(0, 4321)];
+    wanted.extend(&running);
+    let t = match_table(&running, &wanted);
+    assert_eq!(t.pairs(), &running[..]);
+    assert_eq!(t.left_out, 1);
+    // A pair gone frees its place for the new one, after the kept ones.
+    let mut wanted: Vec<_> = running[1..].to_vec();
+    wanted.insert(0, pair(0, 4321));
+    let t = match_table(&running, &wanted);
+    assert_eq!(&t.pairs()[..15], &running[1..]);
+    assert_eq!(t.pairs()[15], pair(0, 4321));
+    assert_eq!(t.left_out, 0);
+    // Through the program: the filter keeps its 16.
+    let ring = TestRing::new(64);
     let device = TestDevice::default();
     let s = Shared::default();
-    assert!(s.attach(attached(&mut ring, &device)));
+    assert!(s.attach(attached(&ring, &device)));
+    s.program(&dest(1, &running));
+    let mut all = vec![pair(0, 4321)];
+    all.extend(&running);
+    s.program(&dest(2, &all));
+    assert_eq!(tables(&device)[1], running);
+    assert_eq!(active_of(&s), running);
+}
+
+#[test]
+fn the_writer_applies_a_set_only_once_it_read_it() {
+    assert!(applied(IDLE, 7));
+    assert!(!applied(ENTERING, 0));
+    assert!(applied(8 + 1, 8));
+    assert!(applied(10 + 1, 8));
+    assert!(!applied(6 + 1, 8));
+    let s = Shared::default();
+    s.enter();
+    assert!(!applied(s.writer.load(Ordering::SeqCst), 0), "entering");
+    s.applying(Some(4));
+    assert!(applied(s.writer.load(Ordering::SeqCst), 4));
+    assert!(!applied(s.writer.load(Ordering::SeqCst), 6));
+    // None read yet: no slot reads the ring, any narrowing is safe.
+    s.applying(None);
+    assert!(applied(s.writer.load(Ordering::SeqCst), u32::MAX));
+    s.leave();
+    assert_eq!(s.writer.load(Ordering::SeqCst), IDLE);
+}
+
+#[test]
+fn a_narrowed_table_waits_for_the_drain_that_read_the_wider_one() {
+    // Review of #464: a drain that read the old set drops a leaving
+    // slot's socket copies; the filter must still copy that pair until
+    // the drain is done.
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let s = Shared::default();
+    assert!(s.attach(attached(&ring, &device)));
+    s.program(&dest(1, &[pair(1, 4321), pair(2, 4321)]));
+    // A drain runs with that set.
+    let (version, _) = s.enter().unwrap();
+    s.applying(Some(version));
+    std::thread::scope(|scope| {
+        let narrowing = scope.spawn(|| s.program(&dest(2, &[pair(2, 4321)])));
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        assert_eq!(tables(&device).len(), 1, "the filter still copies pair 1");
+        assert_eq!(active_of(&s), vec![pair(2, 4321)], "narrowed first");
+        s.leave();
+        narrowing.join().unwrap();
+    });
+    assert_eq!(tables(&device)[1], vec![pair(2, 4321)]);
+    // A widening never waits: the filter copies the new pair before any
+    // slot reads it.
+    let (version, _) = s.enter().unwrap();
+    s.applying(Some(version));
+    s.program(&dest(3, &[pair(2, 4321), pair(3, 4321)]));
+    assert_eq!(tables(&device).len(), 3);
+    s.leave();
+}
+
+#[test]
+fn a_drain_held_past_the_wait_is_warned_and_the_table_narrows() {
+    crate::test_log::undecided();
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let s = Shared::default();
+    assert!(s.attach(attached(&ring, &device)));
+    s.program(&dest(1, &[pair(1, 4321), pair(2, 4321)]));
+    let (version, _) = s.enter().unwrap();
+    s.applying(Some(version));
+    let start = std::time::Instant::now();
+    let log = crate::test_log::capture_warnings(|| s.program(&dest(2, &[pair(2, 4321)])));
+    assert!(start.elapsed() >= WRITER_WAIT);
+    assert!(log.contains("a drain held the old match table"), "{log}");
+    assert_eq!(tables(&device).len(), 2);
+}
+
+#[test]
+fn more_destinations_than_the_table_holds_are_warned_and_left_to_their_sockets() {
+    crate::test_log::undecided();
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let s = Shared::default();
+    assert!(s.attach(attached(&ring, &device)));
     let pairs: Vec<_> = (0..18).map(|k| pair(k, 4321)).collect();
     let log = crate::test_log::capture_warnings(|| s.program(&dest(1, &pairs)));
     assert!(

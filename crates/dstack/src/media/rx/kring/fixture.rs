@@ -3,8 +3,11 @@
 
 //! A ring as dasio's filter writes it, built in memory for the reader's
 //! tests (dasio `core/rx_ring.c` `pacer_rx_put`: the slot written, then the
-//! head stored with release order). Test code only.
+//! head stored with release order). Test code only. Its methods take
+//! `&self` (the memory is the filter's, written beside the reader), so a
+//! test can put packets from inside a drain (`intake::ring::AFTER_HEAD`).
 
+use std::cell::{Cell, UnsafeCell};
 use std::io;
 use std::net::SocketAddrV4;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -21,19 +24,19 @@ pub const HEADERS: usize = 14 + 20 + 8;
 /// A ring's memory and its producer's own head.
 #[derive(Debug)]
 pub struct TestRing {
-    words: Box<[u64]>,
+    words: Box<[UnsafeCell<u64>]>,
     slots: u32,
-    head: u64,
+    head: Cell<u64>,
 }
 
 impl TestRing {
     /// A version-1 ring of `slots` slots, its header written.
     pub fn new(slots: u32) -> TestRing {
         let bytes = HEADER_BYTES + slots as usize * SLOT_BYTES;
-        let mut ring = TestRing {
-            words: vec![0u64; bytes / 8].into_boxed_slice(),
+        let ring = TestRing {
+            words: (0..bytes / 8).map(|_| UnsafeCell::new(0)).collect(),
             slots,
-            head: 0,
+            head: Cell::new(0),
         };
         ring.header(
             MAGIC,
@@ -45,8 +48,20 @@ impl TestRing {
         ring
     }
 
+    fn base(&self) -> *mut u8 {
+        UnsafeCell::raw_get(self.words.as_ptr()).cast()
+    }
+
+    /// Copies `src` to byte `at` of the ring.
+    fn write(&self, at: usize, src: &[u8]) {
+        assert!(at + src.len() <= self.words.len() * 8);
+        // SAFETY: inside the box, whose words are `UnsafeCell`s; the
+        // reader reads a slot only once the head published it.
+        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), self.base().add(at), src.len()) };
+    }
+
     /// Writes the header's fields as given (a test of a bad one).
-    pub fn header(&mut self, magic: u32, version: u32, slots: u32, slot_bytes: u32, data: u32) {
+    pub fn header(&self, magic: u32, version: u32, slots: u32, slot_bytes: u32, data: u32) {
         let mut h = [0u8; 20];
         for (i, v) in [magic, version, slots, slot_bytes, data]
             .into_iter()
@@ -54,25 +69,19 @@ impl TestRing {
         {
             h[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes());
         }
-        self.bytes_mut()[..20].copy_from_slice(&h);
-    }
-
-    fn bytes_mut(&mut self) -> &mut [u8] {
-        let len = self.words.len() * 8;
-        // SAFETY: the words' own bytes, u8 has no alignment.
-        unsafe { std::slice::from_raw_parts_mut(self.words.as_mut_ptr().cast(), len) }
+        self.write(0, &h);
     }
 
     /// The ring's memory for a reader.
-    pub fn mem(&mut self) -> RingMem {
+    pub fn mem(&self) -> RingMem {
         let len = self.words.len() * 8;
         // SAFETY: the box lives as long as the test's ring, 8-aligned.
-        unsafe { RingMem::new(self.words.as_mut_ptr().cast(), len) }.unwrap()
+        unsafe { RingMem::new(self.base(), len) }.unwrap()
     }
 
     fn word64(&self, at: usize) -> &AtomicU64 {
-        // SAFETY: an 8-aligned word of the box.
-        unsafe { AtomicU64::from_ptr(self.words.as_ptr().cast::<u8>().add(at).cast_mut().cast()) }
+        // SAFETY: an 8-aligned word of the box, an `UnsafeCell`.
+        unsafe { AtomicU64::from_ptr(self.base().add(at).cast()) }
     }
 
     /// The tail the reader gave back.
@@ -82,44 +91,34 @@ impl TestRing {
 
     /// The head as published.
     pub fn head(&self) -> u64 {
-        self.head
+        self.head.get()
     }
 
     /// Publishes `head` as it is (a lap or a head gone back).
-    pub fn set_head(&mut self, head: u64) {
-        self.head = head;
+    pub fn set_head(&self, head: u64) {
+        self.head.set(head);
         self.word64(OFF_HEAD).store(head, Ordering::Release);
     }
 
     /// The filter detaches the ring.
     pub fn detach(&self) {
-        // SAFETY: a 4-aligned word of the box.
-        let w = unsafe {
-            AtomicU32::from_ptr(
-                self.words
-                    .as_ptr()
-                    .cast::<u8>()
-                    .add(OFF_DETACHED)
-                    .cast_mut()
-                    .cast(),
-            )
-        };
+        // SAFETY: a 4-aligned word of the box, an `UnsafeCell`.
+        let w = unsafe { AtomicU32::from_ptr(self.base().add(OFF_DETACHED).cast()) };
         w.store(1, Ordering::Release);
     }
 
     /// Writes packet number `n`'s slot: metadata `meta` and `frame`.
-    pub fn write_slot(&mut self, n: u64, meta: [u8; META_BYTES], frame: &[u8]) {
+    pub fn write_slot(&self, n: u64, meta: [u8; META_BYTES], frame: &[u8]) {
         let at = HEADER_BYTES + (n & u64::from(self.slots - 1)) as usize * SLOT_BYTES;
-        let bytes = self.bytes_mut();
-        bytes[at..at + META_BYTES].copy_from_slice(&meta);
-        bytes[at + META_BYTES..at + META_BYTES + frame.len()].copy_from_slice(frame);
+        self.write(at, &meta);
+        self.write(at + META_BYTES, frame);
     }
 
     /// Puts one packet as the filter does: its frame (`frame`, the payload
     /// at `offset`, `len` bytes), the addresses and the receive time, into
     /// the next slot, then publishes the head.
     pub fn put(
-        &mut self,
+        &self,
         src: SocketAddrV4,
         dst: SocketAddrV4,
         time_100ns: u64,
@@ -127,7 +126,7 @@ impl TestRing {
         offset: usize,
         len: usize,
     ) {
-        let n = self.head;
+        let n = self.head.get();
         let meta = meta(src, dst, time_100ns, offset, len, frame.len(), n);
         self.write_slot(n, meta, frame);
         self.set_head(n + 1);
@@ -136,7 +135,7 @@ impl TestRing {
     /// Puts one datagram `payload` in a frame of its own, the lengths of
     /// its headers right.
     pub fn put_datagram(
-        &mut self,
+        &self,
         src: SocketAddrV4,
         dst: SocketAddrV4,
         time_100ns: u64,
@@ -202,7 +201,7 @@ pub fn clock() -> u64 {
 
 /// An open ring over `ring`'s memory with `device` as its handle, on
 /// clock [`clock`].
-pub fn attached(ring: &mut TestRing, device: &TestDevice) -> Attached {
+pub fn attached(ring: &TestRing, device: &TestDevice) -> Attached {
     let info = RingInfo {
         if_index: 7,
         slots: ring.slots,

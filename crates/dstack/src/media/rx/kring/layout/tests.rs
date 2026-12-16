@@ -28,6 +28,16 @@ fn header(magic: u32, version: u32, slots: u32, slot_bytes: u32, data: u32) -> [
 const BYTES_64: usize = HEADER_BYTES + 64 * SLOT_BYTES;
 
 #[test]
+fn the_header_s_words_sit_where_dasio_s_rx_ring_h_puts_them() {
+    assert_eq!(OFF_HEAD, 64);
+    assert_eq!(OFF_TAIL, 128);
+    assert_eq!(OFF_WAKE, 192);
+    assert_eq!(OFF_DETACHED, 256);
+    assert_eq!((HEADER_BYTES, SLOT_BYTES, META_BYTES), (4096, 2048, 32));
+    assert_eq!((MIN_SLOTS, MAX_SLOTS, MAX_FRAME), (64, 4096, 2016));
+}
+
+#[test]
 fn a_version_1_header_gives_its_slot_count() {
     assert_eq!(MAGIC.to_le_bytes(), *b"DRXR");
     let h = header(MAGIC, 1, 64, 2048, 4096);
@@ -165,7 +175,7 @@ fn the_window_reads_from_the_tail_to_the_head_and_counts_a_lap_as_lost() {
 
 #[test]
 fn a_reader_reads_published_slots_and_gives_the_tail_back() {
-    let mut ring = TestRing::new(64);
+    let ring = TestRing::new(64);
     let mut reader = Reader::new(ring.mem()).unwrap();
     assert_eq!(reader.slots(), 64);
     assert_eq!(reader.window().head, 0);
@@ -192,7 +202,7 @@ fn a_joined_frame_s_slots_give_each_packet_s_payload_whatever_their_headers_say(
     // mbc 16.12.2026: three packets of a flow joined into one frame; the
     // filter gave each a slot with the run's headers (lengths of 603
     // bytes) and the one packet's payload.
-    let mut ring = TestRing::new(64);
+    let ring = TestRing::new(64);
     let reader = Reader::new(ring.mem()).unwrap();
     for k in 0..3u8 {
         let payload = [k + 1; 201];
@@ -210,7 +220,7 @@ fn a_joined_frame_s_slots_give_each_packet_s_payload_whatever_their_headers_say(
 
 #[test]
 fn a_reader_starts_at_the_header_s_tail_and_refuses_a_bad_header() {
-    let mut ring = TestRing::new(64);
+    let ring = TestRing::new(64);
     for _ in 0..5 {
         ring.put_datagram(src(), dst(), 1, &[0; 10]);
     }
@@ -228,7 +238,7 @@ fn a_reader_starts_at_the_header_s_tail_and_refuses_a_bad_header() {
 
 #[test]
 fn a_payload_that_does_not_fit_the_buffer_copies_nothing() {
-    let mut ring = TestRing::new(64);
+    let ring = TestRing::new(64);
     let reader = Reader::new(ring.mem()).unwrap();
     ring.put_datagram(src(), dst(), 1, &[9; 300]);
     let p = reader.packet(0).unwrap();
@@ -240,7 +250,7 @@ fn a_payload_that_does_not_fit_the_buffer_copies_nothing() {
 
 #[test]
 fn a_copy_stays_inside_its_slot() {
-    let mut ring = TestRing::new(64);
+    let ring = TestRing::new(64);
     let mem = ring.mem();
     let mut out = [0u8; 2048];
     // The last slot's last byte, and the last slot's whole.

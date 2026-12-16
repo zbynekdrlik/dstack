@@ -266,8 +266,9 @@ impl Json {
 ///   `matches` (pairs in the filter's table), `packets` (read from it),
 ///   `unrouted` (of no flow's destination, dropped), `bad_slots`, `lost` (a
 ///   lap), `full_reads` (drains that found every slot unread), `copies`
-///   (copy mode's socket datagrams dropped). With a ring the receive-stamp
-///   keys above show too.
+///   (a packet's second copy dropped: copy mode's socket datagrams, and the
+///   other source's copies at a slot's switch). A slot read from the ring shows
+///   the receive-stamp keys above too.
 /// - `channels`: each RX channel subscribed or whose ring counted anything
 ///   (written, or read by the echo or a check): `rx`, `status`
 ///   (ARC 0x3000's code, 0 without a subscription), its ring's `written`,
@@ -734,7 +735,7 @@ fn rx_part(j: &mut Json, media: &Media) {
         j.num("late", lane.late);
         j.num("late_at_read", lane.late_at_read);
         j.num("start_holes", media.rx.flow_rings(slot).start_holes);
-        if media.rx.stamps() {
+        if media.rx.stamped(slot) {
             j.num("wire_late", lane.wire_late);
             j.num("wake_delay_us", media.rx.last_wake_delay_us(slot));
             j.num("wake_delay_peak_us", lane.wake_delay_peak_us);

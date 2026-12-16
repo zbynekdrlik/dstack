@@ -535,15 +535,22 @@ impl RxShared {
             .max()
     }
 
-    /// Whether our packets come with their receive times, so `wire_late`
-    /// and the wake delays are measured: every slot socket stamps them
-    /// (dstack #234: Linux, where the kernel takes `SO_TIMESTAMPNS`; a
-    /// multicast group's socket asks for the stamp too, [`join`]), or the
-    /// flows come from a kernel RX ring, whose receive times are the
-    /// arrivals (dstack #464, Windows with dasio's filter). False on
-    /// Windows otherwise.
+    /// Whether every slot socket stamps its datagrams' receive times, so
+    /// `wire_late` and the wake delays are measured (dstack #234: Linux,
+    /// where the kernel takes `SO_TIMESTAMPNS`; false on Windows). A
+    /// multicast group's socket asks for the stamp too ([`join`]). A slot
+    /// read from a kernel RX ring is stamped too ([`RxShared::stamped`]).
     pub fn stamps(&self) -> bool {
-        self.stamps.load(Ordering::Relaxed) || self.kring.live()
+        self.stamps.load(Ordering::Relaxed)
+    }
+
+    /// Whether flow slot `slot`'s packets come with their receive times:
+    /// its socket stamps them ([`RxShared::stamps`]), or the last drain
+    /// read it from a kernel RX ring, whose receive times are the arrivals
+    /// (dstack #464, Windows with dasio's filter). The status shows the
+    /// slot's stamp keys by it.
+    pub fn stamped(&self, slot: usize) -> bool {
+        self.stamps() || self.kring.ring_slot(slot)
     }
 
     /// The kernel RX ring source's state while a ring is open (dstack

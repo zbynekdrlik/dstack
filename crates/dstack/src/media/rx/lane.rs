@@ -51,6 +51,10 @@ pub(super) struct Lane {
     /// The frames of the flow's last placed packet (0: none yet): a NACK
     /// counts its holes' packets by it.
     pub(super) fpp: u16,
+    /// The slot switched between its socket and the kernel RX ring (dstack
+    /// #464): a packet the other source placed already ([`super::holes::copy_of`])
+    /// is dropped as a copy, until one past the furthest end comes.
+    pub(super) switch: bool,
 }
 
 impl Lane {
@@ -67,6 +71,7 @@ impl Lane {
             read_at: None,
             asks: crate::resend::asks::Asks::default(),
             fpp: 0,
+            switch: false,
         }
     }
 }

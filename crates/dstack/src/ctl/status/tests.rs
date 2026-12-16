@@ -1222,14 +1222,14 @@ fn the_status_shows_the_tx_thread_s_sleep_and_pass_peaks() {
 #[test]
 fn the_status_shows_the_kernel_ring_only_with_one() {
     use crate::media::rx::kring::fixture::{TestDevice, TestRing, attached};
-    let mut ring = TestRing::new(64);
+    let ring = TestRing::new(64);
     let device = TestDevice::default();
     let dir = tempfile::tempdir().unwrap();
     let media = media_on(&device_at(dir.path()), Arc::new(Unready));
     media.rx.set_stamps(false);
     let s = status(&media);
     assert!(!s.contains("rx_ring"), "{s}");
-    media.rx.attach_kernel_ring(attached(&mut ring, &device));
+    media.rx.attach_kernel_ring(attached(&ring, &device));
     let s = status(&media);
     for word in words_of(&s, "test-device") {
         assert!(WORDS.contains(&word.as_str()), "{word:?} in {s}");
@@ -1242,7 +1242,7 @@ fn the_status_shows_the_kernel_ring_only_with_one() {
         ),
         "{s}"
     );
-    assert!(media.rx.stamps());
+    assert!(!media.rx.stamped(0), "no drain read the ring yet");
 }
 
 /// dstack #485: a device with a host frame sender shows its relay
