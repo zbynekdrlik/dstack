@@ -43,10 +43,11 @@ use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 
+use super::super::mdns::warn_at;
 use super::super::mdns::{GOODBYE_WAIT, Heard, Mdns};
 use super::super::{AGAIN_TRIES, ServiceRecord, retried};
 use super::client::counted;
-use super::relay::{self, Counts, QueryCounts, Rate, Refusal, Relay, Route};
+use super::relay::{self, Counts, QueryCounts, Rate, Refusal, Relay, Retry, Route};
 use super::wire::{Frames, MIN_PROTO, PROTO, ToDevice, ToHub, read_into};
 use super::{LEASE, MAX_LINKS, MAX_RECORDS, WRITE_WAIT};
 
@@ -334,13 +335,14 @@ impl Hub {
     }
 }
 
-/// The relay of `ip` for `state`'s links: the running one, or a new one.
-fn relay_for(state: &State, ip: Ipv4Addr) -> io::Result<Arc<Relay>> {
+/// The relay of `ip` for `state`'s links: the running one, or a new one
+/// (its SRV targets also learnt from `mdns`, the address's daemon).
+fn relay_for(state: &State, ip: Ipv4Addr, mdns: &Mdns) -> io::Result<Arc<Relay>> {
     let mut relays = lock(&state.relays);
     if let Some(r) = relays.get(&ip).and_then(Weak::upgrade) {
         return Ok(r);
     }
-    let r = Relay::open(ip, state.query_to)?;
+    let r = Relay::open(ip, state.query_to, Some(mdns.listen(Heard::All)))?;
     relays.insert(ip, Arc::downgrade(&r));
     Ok(r)
 }
@@ -488,6 +490,8 @@ struct Link<'a> {
     /// Its relay and the thread writing the relay's answers, from its
     /// first query on.
     queries: Option<(Arc<Relay>, JoinHandle<()>)>,
+    /// Its tries to open the relay (backed off after a failure).
+    relay_tries: Retry,
 }
 
 /// The thread handing the daemon's datagrams to a listening link.
@@ -554,6 +558,7 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
         origin: Instant::now(),
         counts,
         queries: None,
+        relay_tries: Retry::default(),
     };
     let why = loop {
         match next_frame(&mut stream, &mut frames) {
@@ -604,7 +609,7 @@ impl Link<'_> {
     /// A query relayed ([`super::relay`]) or refused: counted either way,
     /// a refusal warned at each power of two and told to the device.
     fn query(&mut self, tag: u32, dns: &[u8]) {
-        let now = u64::try_from(self.origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let now = self.now();
         let sent = relay::check_query(dns)
             .and_then(|asked| {
                 if self.rate.allow(now) {
@@ -614,7 +619,7 @@ impl Link<'_> {
                 }
             })
             .and_then(|asked| {
-                let relay = self.relay().ok_or(Refusal::Unsent)?;
+                let relay = self.relay(now).ok_or(Refusal::Unsent)?;
                 // A checked query holds its 12-byte header.
                 let route = Route {
                     link: self.id,
@@ -634,23 +639,45 @@ impl Link<'_> {
                         "mDNS hub: a link's query refused (counted; warned at each power of two)"
                     );
                 }
-                self.reply(&ToDevice::Refused {
+                self.reply(&ToDevice::QueryRefused {
+                    tag,
                     why: format!("a query refused: {}", why.word()),
                 });
             }
         }
     }
 
+    /// ns since the link's start.
+    fn now(&self) -> u64 {
+        u64::try_from(self.origin.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+
     /// The address's relay, attached at the link's first query (its
-    /// answers' thread started); `None` when it cannot be (warned).
-    fn relay(&mut self) -> Option<Arc<Relay>> {
+    /// answers' thread started); `None` when it cannot be. A socket that
+    /// could not be opened is tried again only after a wait that doubles
+    /// per failure ([`Retry`]), warned at each power of two.
+    fn relay(&mut self, now: u64) -> Option<Arc<Relay>> {
         if let Some((r, _)) = &self.queries {
             return Some(Arc::clone(r));
         }
-        let r = match relay_for(self.state, self.device.ip) {
-            Ok(r) => r,
+        if !self.relay_tries.due(now) {
+            return None;
+        }
+        let r = match relay_for(self.state, self.device.ip, &self.mdns) {
+            Ok(r) => {
+                self.relay_tries.worked();
+                r
+            }
             Err(e) => {
-                warn!(error = %e, app = self.device.app, "mDNS hub: no query socket for a link");
+                let failures = self.relay_tries.failed(now);
+                if warn_at(u64::from(failures)) {
+                    warn!(
+                        error = %e,
+                        app = self.device.app,
+                        failures,
+                        "mDNS hub: no query socket for a link (tried again after a wait)"
+                    );
+                }
                 return None;
             }
         };

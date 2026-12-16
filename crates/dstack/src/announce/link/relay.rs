@@ -12,20 +12,22 @@
 //!   QU bit, no record in any section, each question one the stack asks
 //!   today: PTR of one of our four `_netaudio-*` service types (the
 //!   sweep), SRV or TXT of an instance under one of them (the direct
-//!   queries), A of a host under `.local` (the SRV target's address). Any
-//!   other datagram is refused ([`Refusal`]), so the relay is no way out
-//!   for another program's mDNS (NDI's, the bypass the firewall rule
-//!   closes).
+//!   queries), A of a host under `.local` (the SRV target's address) that
+//!   an SRV the hub saw lately names ([`Targets`]: in an answer it routed,
+//!   or in a datagram its daemon heard, within [`TARGET_KEEP`]). Any other
+//!   datagram is refused ([`Refusal`]), so the relay is no way out for
+//!   another program's mDNS (NDI's, the bypass the firewall rule closes),
+//!   nor a way to ask the network any `.local` name.
 //! - **How much** ([`Rate`]): at most [`QUERY_RATE`] queries a second a
-//!   link, [`QUERY_BURST`] at once. One query thread sends one query per
-//!   `subscribe::instance::PACE` (20 ms, 50 a second) at most, and a
-//!   process runs two of them at full pace at most at once (its channels'
-//!   and its ARC directory's; a discovery's sweep is one query every 30 s
-//!   and its records' queries are re-asks once a minute): 100 a second
-//!   never refuses a device that asks as the stack does, while one app
-//!   cannot turn the hub into a flood (at most 100 x 512 bytes a second a
-//!   link). A refused query is asked again on the table's own schedule
-//!   (1, 2, 4, then 10 s).
+//!   link, [`QUERY_BURST`] at once (at most 100 x 540 bytes a second a
+//!   link: one app cannot turn the hub into a flood). One query thread
+//!   sends at most one query per `subscribe::instance::PACE` (20 ms, 50 a
+//!   second); a process can run more than two (its channels', its ARC
+//!   directory's, a discovery's records', a name check), but only at a
+//!   start or a burst of new names do they run at full pace, and after it
+//!   each re-asks a name once a minute. A refusal only delays a lookup:
+//!   it counts as a failed send and the table asks again on its own
+//!   schedule (1, 2, 4, then 10 s).
 //! - **DNS ids** ([`Ids`]): each query leaves with an id of the hub's own
 //!   (never 0), unique among the address's pending queries, so two links
 //!   (two apps) asking with the same id never take each other's answers.
@@ -66,13 +68,16 @@ use std::time::{Duration, Instant};
 use simple_dns::{CLASS, OPCODE, Packet, PacketFlag, QCLASS, QTYPE, TYPE};
 use tracing::{info, warn};
 
+use super::super::mdns::Listener;
 use super::wire::ToDevice;
 use crate::info::sendwatch::SendWatch;
 use crate::membership::{Lister, SEND_IF, send_on};
 
-/// The longest query relayed (a classic DNS datagram's 512 bytes; the
-/// stack's longest, two questions of one 255-byte name, is under 300).
-pub const MAX_QUERY: usize = 512;
+/// The longest query relayed. simple-dns 0.12 compresses no name, so the
+/// stack's longest query, an instance's SRV and TXT of a 253-byte name (255
+/// bytes on the wire, DNS's most), is 12 + 2 x (255 + 4) = 530 bytes (pinned by a
+/// test).
+pub const MAX_QUERY: usize = 540;
 /// Questions a query holds at most (the sweep asks three).
 pub const MAX_QUESTIONS: usize = 4;
 /// Queries a link may send a second, sustained (see the module).
@@ -81,9 +86,22 @@ pub const QUERY_RATE: u64 = 100;
 pub const QUERY_BURST: u64 = 200;
 /// How long a relayed query's answers are routed back.
 pub const ANSWER_WINDOW: Duration = Duration::from_secs(2);
-/// Queries pending on one address at most (all links: 32 links x 300 in
-/// two seconds is 9600; the 16-bit id space is never run through).
+/// Queries pending on one address at most. A link has at most
+/// [`QUERY_BURST`] + [`QUERY_RATE`] x 2 s = 400 pending in an
+/// [`ANSWER_WINDOW`], so all [`super::MAX_LINKS`] (32) have at most 12800:
+/// it is never reached by links within their rate, and the 16-bit id
+/// space is never run through.
 pub const MAX_PENDING: usize = 16_384;
+/// How long an SRV's target stays one whose A may be asked
+/// ([`Targets`]): past a record's 120 s use and its re-asks.
+pub const TARGET_KEEP: Duration = Duration::from_secs(600);
+/// SRV targets kept at most (the oldest go first).
+pub const MAX_TARGETS: usize = 4096;
+/// The first wait after the address's query socket could not be opened,
+/// doubled after each failure up to [`RELAY_RETRY_MAX`] ([`Retry`]).
+pub const RELAY_RETRY: Duration = Duration::from_secs(1);
+/// The longest wait between two tries to open the query socket.
+pub const RELAY_RETRY_MAX: Duration = Duration::from_secs(60);
 /// Answers waiting for one link's thread at most; more are dropped and
 /// counted (the device reads nothing).
 pub const OUTBOX: usize = 256;
@@ -114,6 +132,9 @@ pub enum Refusal {
     /// A question the stack never asks (another type, name, class, or the
     /// QU bit).
     Question,
+    /// An A question for a host no SRV the hub saw lately names
+    /// ([`Targets`]).
+    Host,
     /// Past the link's rate ([`Rate`]).
     Rate,
     /// [`MAX_PENDING`] queries pending on the address.
@@ -124,13 +145,14 @@ pub enum Refusal {
 
 impl Refusal {
     /// Every reason, in the counters' order.
-    pub const ALL: [Refusal; 9] = [
+    pub const ALL: [Refusal; 10] = [
         Refusal::Size,
         Refusal::Malformed,
         Refusal::NotQuery,
         Refusal::Records,
         Refusal::Questions,
         Refusal::Question,
+        Refusal::Host,
         Refusal::Rate,
         Refusal::Busy,
         Refusal::Unsent,
@@ -145,6 +167,7 @@ impl Refusal {
             Refusal::Records => "records",
             Refusal::Questions => "questions",
             Refusal::Question => "question",
+            Refusal::Host => "host",
             Refusal::Rate => "rate",
             Refusal::Busy => "busy",
             Refusal::Unsent => "unsent",
@@ -272,6 +295,101 @@ pub fn with_id(dns: &[u8], id: u16) -> Vec<u8> {
         head.copy_from_slice(&id.to_be_bytes());
     }
     out
+}
+
+/// The SRV targets the hub saw lately (see the module), on times in ns:
+/// the hosts whose A a link may ask.
+#[derive(Debug, Default)]
+pub struct Targets {
+    seen: HashMap<String, u64>,
+}
+
+impl Targets {
+    /// Every SRV target datagram `dns` carries (answers and additional
+    /// records), seen at `now`; at most [`MAX_TARGETS`] kept, the oldest
+    /// dropped first.
+    pub fn learn(&mut self, dns: &[u8], now: u64) {
+        let Ok(p) = Packet::parse(dns) else {
+            return;
+        };
+        let mut added = false;
+        for rr in p.answers.iter().chain(&p.additional_records) {
+            if let simple_dns::rdata::RData::SRV(srv) = &rr.rdata {
+                self.seen.insert(key(&srv.target.to_string()), now);
+                added = true;
+            }
+        }
+        if !added || self.seen.len() <= MAX_TARGETS {
+            return;
+        }
+        let keep = ns(TARGET_KEEP);
+        self.seen.retain(|_, at| now.saturating_sub(*at) < keep);
+        while self.seen.len() > MAX_TARGETS {
+            let Some(oldest) = self
+                .seen
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(n, _)| n.clone())
+            else {
+                return;
+            };
+            self.seen.remove(&oldest);
+        }
+    }
+
+    /// Whether `host` (as compared) was an SRV's target within
+    /// [`TARGET_KEEP`] of `now`.
+    pub fn knows(&self, host: &str, now: u64) -> bool {
+        self.seen
+            .get(host)
+            .is_some_and(|at| now.saturating_sub(*at) < ns(TARGET_KEEP))
+    }
+
+    /// Whether every A question of `asked` is for a known target at `now`.
+    pub fn allow(&self, asked: &[Asked], now: u64) -> bool {
+        let a = u16::from(TYPE::A);
+        asked
+            .iter()
+            .filter(|(_, ty)| *ty == a)
+            .all(|(host, _)| self.knows(host, now))
+    }
+}
+
+/// A link's tries to open its address's query socket, on times in ns: after
+/// a failure the next try waits [`RELAY_RETRY`], doubled each failure up to
+/// [`RELAY_RETRY_MAX`] (a socket that cannot be bound is not bound again
+/// for every query).
+#[derive(Debug, Default)]
+pub struct Retry {
+    failures: u32,
+    next: u64,
+}
+
+impl Retry {
+    /// Whether a try may be made at `now`.
+    pub fn due(&self, now: u64) -> bool {
+        now >= self.next
+    }
+
+    /// A try failed at `now`: the failures so far.
+    pub fn failed(&mut self, now: u64) -> u32 {
+        self.failures = self.failures.saturating_add(1);
+        self.next = now.saturating_add(ns(retry_wait(self.failures)));
+        self.failures
+    }
+
+    /// A try worked: the next failure waits the first wait again.
+    pub fn worked(&mut self) {
+        *self = Retry::default();
+    }
+}
+
+/// The wait after `failures` failed tries in a row (at least 1).
+pub fn retry_wait(failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(16);
+    RELAY_RETRY
+        .saturating_mul(1 << doublings)
+        .min(RELAY_RETRY_MAX)
 }
 
 /// A link's query rate (a generic cell rate: [`QUERY_RATE`] a second,
@@ -482,6 +600,8 @@ pub struct Relay {
     sock: UdpSocket,
     origin: Instant,
     ids: Mutex<Ids>,
+    /// The SRV targets seen lately (the A questions a link may ask).
+    targets: Mutex<Targets>,
     outboxes: Mutex<HashMap<u64, Outbox>>,
     sends: Mutex<SendWatch>,
     /// Datagrams on the query socket routed to no link (no pending id, a
@@ -492,8 +612,10 @@ pub struct Relay {
 impl Relay {
     /// The relay of address `ip`, its queries sent to `to` (mDNS's group,
     /// or a test's responder): its socket bound to `<ip>:0` (multicast
-    /// sent on `ip`'s interface), its reading thread started.
-    pub fn open(ip: Ipv4Addr, to: SocketAddrV4) -> io::Result<Arc<Relay>> {
+    /// sent on `ip`'s interface), its reading thread started; the SRV
+    /// targets learnt from its routed answers and from `heard`, the
+    /// address's daemon's datagrams.
+    pub fn open(ip: Ipv4Addr, to: SocketAddrV4, heard: Option<Listener>) -> io::Result<Arc<Relay>> {
         let sock = UdpSocket::bind(SocketAddrV4::new(ip, 0))?;
         if to.ip().is_multicast() {
             send_on(&sock, ip)?;
@@ -505,6 +627,7 @@ impl Relay {
             sock,
             origin: Instant::now(),
             ids: Mutex::default(),
+            targets: Mutex::default(),
             outboxes: Mutex::default(),
             sends: Mutex::default(),
             unrouted: AtomicU64::new(0),
@@ -512,7 +635,7 @@ impl Relay {
         let weak = Arc::downgrade(&relay);
         std::thread::Builder::new()
             .name("dmdns-relay".into())
-            .spawn(move || read_answers(&reader, &weak))?;
+            .spawn(move || read_answers(&reader, &weak, heard.as_ref()))?;
         info!("mDNS hub: the query relay's socket opened for an address");
         Ok(relay)
     }
@@ -549,6 +672,9 @@ impl Relay {
     /// The checked query `dns` (questions `asked`) of `route`'s asker sent
     /// with an id of the hub's own.
     pub fn send(&self, route: Route, dns: &[u8], asked: Vec<Asked>) -> Result<(), Refusal> {
+        if !lock(&self.targets).allow(&asked, self.now()) {
+            return Err(Refusal::Host);
+        }
         let id = lock(&self.ids)
             .assign(route, asked, self.now())
             .ok_or(Refusal::Busy)?;
@@ -583,7 +709,9 @@ impl Relay {
             .unwrap_or_default();
         if routes.is_empty() {
             self.unrouted.fetch_add(1, Ordering::Relaxed);
+            return;
         }
+        lock(&self.targets).learn(dns, self.now());
         for route in routes {
             let outbox = lock(&self.outboxes)
                 .get(&route.link)
@@ -621,7 +749,7 @@ const RELAY_QUERIES: &str = "the mDNS hub's relayed queries";
 /// The relay's thread: the answers on its socket routed, its multicast
 /// send interface named again after an interface change (dstack #409),
 /// until the relay is dropped.
-fn read_answers(sock: &UdpSocket, relay: &Weak<Relay>) {
+fn read_answers(sock: &UdpSocket, relay: &Weak<Relay>, heard: Option<&Listener>) {
     let mut buf = vec![0u8; 9000];
     let mut lister = Lister::default();
     let Some((ip, multicast)) = relay.upgrade().map(|r| (r.ip, r.to.ip().is_multicast())) else {
@@ -643,6 +771,11 @@ fn read_answers(sock: &UdpSocket, relay: &Weak<Relay>) {
         }
         if let Some(rep) = lock(&r.sends).flush(Instant::now()) {
             report(&rep);
+        }
+        // The SRV targets the daemon heard (announcements, multicast
+        // answers, others' answers) since the last look.
+        while let Some(d) = heard.and_then(|h| h.recv_timeout(Duration::ZERO).ok()) {
+            lock(&r.targets).learn(&d.bytes, r.now());
         }
         match crate::recv::recv_from_within(sock, &mut buf, READ_WAIT) {
             Ok(Some((n, SocketAddr::V4(from)))) => r.route(&buf[..n], from),

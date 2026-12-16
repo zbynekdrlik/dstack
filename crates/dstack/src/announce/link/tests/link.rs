@@ -9,9 +9,9 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::super::client::{Link, Told, ping_due, read_ended, welcomed};
+use super::super::client::{Link, Told, older_hub, ping_due, read_ended, welcomed};
 use super::super::hub::Hub;
-use super::super::wire::{PROTO, ToDevice};
+use super::super::wire::{MIN_PROTO, PROTO, ToDevice};
 use super::super::{PING_EVERY, Records, WELCOME_WAIT};
 use super::hub::{counts, hub, one_daemon, within};
 use crate::announce::mdns::{GOODBYE_WAIT, Heard, Mdns};
@@ -36,18 +36,100 @@ fn a_welcome_of_our_protocol_is_taken_and_anything_else_says_why_not() {
         proto,
         version: "9.9.9".into(),
     };
-    assert_eq!(welcomed(&welcome(PROTO)), Ok(()));
-    let other = welcomed(&welcome(PROTO + 1)).unwrap_err();
-    assert!(
-        other.contains("dmdns 9.9.9") && other.contains("protocol 3"),
-        "{other}"
-    );
-    // A hub of 0.6.298 to 0.6.300 (protocol 1) relays no query: not taken
-    // (it refuses our Hello anyway; the device runs its own daemon).
-    assert!(welcomed(&welcome(PROTO - 1)).is_err());
+    assert_eq!(welcomed(&welcome(PROTO)), Ok(PROTO));
+    // A hub of 0.6.298 to 0.6.300 (protocol 1) takes the records, relays
+    // no query.
+    assert_eq!(welcomed(&welcome(MIN_PROTO)), Ok(1));
+    for proto in [PROTO + 1, MIN_PROTO - 1] {
+        let other = welcomed(&welcome(proto)).unwrap_err();
+        assert!(
+            other.contains("dmdns 9.9.9") && other.contains(&format!("protocol {proto}")),
+            "{other}"
+        );
+    }
     let refused = welcomed(&ToDevice::Refused { why: "full".into() }).unwrap_err();
     assert!(refused.contains("refused the link: full"), "{refused}");
     assert!(welcomed(&ToDevice::Synced { id: 1 }).is_err());
+}
+
+#[test]
+fn only_a_hub_s_refusal_of_our_protocol_is_greeted_again_in_the_oldest() {
+    // dmdns 0.6.298 to 0.6.300's words, through `welcomed`.
+    let old = welcomed(&ToDevice::Refused {
+        why: "the link's protocol 2 is not the hub's 1: update dstack or dmdns".into(),
+    })
+    .unwrap_err();
+    assert!(older_hub(&old), "{old}");
+    // This hub's words for a newer device.
+    let new = welcomed(&ToDevice::Refused {
+        why: "the link's protocol 3 is not one the hub speaks (1 to 2): update dstack or dmdns"
+            .into(),
+    })
+    .unwrap_err();
+    assert!(older_hub(&new), "{new}");
+    for other in [
+        "the mDNS hub refused the link: no interface of this PC holds the device's address",
+        "the mDNS hub refused the link: the hub serves at most 32 links",
+        "the mDNS hub (dmdns 9) speaks protocol 3, this dstack 1 to 2",
+        "no mDNS hub at 127.0.0.1:1: refused",
+    ] {
+        assert!(!older_hub(other), "{other}");
+    }
+}
+
+/// A hub of 0.6.298 to 0.6.300 on loopback: a Hello of another protocol
+/// than 1 refused in its words, one of protocol 1 welcomed; every frame
+/// after it read (pings, registrations) and none answered.
+fn old_hub() -> SocketAddr {
+    use super::super::wire::{Frames, ToHub, read_into, write_frame};
+    let l = TcpListener::bind((LO, 0)).unwrap();
+    let at = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for s in l.incoming().take(4) {
+            let Ok(mut s) = s else { return };
+            std::thread::spawn(move || {
+                let mut frames = Frames::default();
+                loop {
+                    while let Ok(Some(f)) = frames.take() {
+                        let answer = match ToHub::decode(&f) {
+                            Ok(ToHub::Hello { proto: 1, .. }) => ToDevice::Welcome {
+                                proto: 1,
+                                version: "0.6.300".into(),
+                            },
+                            Ok(ToHub::Hello { proto, .. }) => ToDevice::Refused {
+                                why: format!(
+                                    "the link's protocol {proto} is not the hub's 1: update \
+                                     dstack or dmdns"
+                                ),
+                            },
+                            _ => continue,
+                        };
+                        let _ = write_frame(&mut s, &answer.encode().unwrap());
+                    }
+                    if !matches!(read_into(&mut s, &mut frames), Ok(n) if n > 0) {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    at
+}
+
+#[test]
+fn an_older_hub_takes_the_records_and_the_lookups_keep_their_own_socket() {
+    let _one = one_daemon();
+    let link = Link::shared(LO, old_hub(), "link-test-old").unwrap();
+    assert!(link.up());
+    assert_eq!(link.proto(), MIN_PROTO, "greeted again in protocol 1");
+    assert!(!link.relays());
+    let port =
+        crate::subscribe::instance::port::Port::open(LO, crate::subscribe::instance::MDNS).unwrap();
+    assert!(!port.via_hub(), "its lookups: a socket of its own");
+    assert!(port.socket().is_some());
+    // A querier on it does not send to a hub that relays nothing.
+    let e = link.querier().send(&[0; 12]).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::Unsupported);
 }
 
 #[test]

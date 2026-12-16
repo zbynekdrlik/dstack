@@ -32,7 +32,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
@@ -42,7 +42,7 @@ use tracing::{info, warn};
 
 use super::super::mdns::{Heard, Listener, Taps, warn_at};
 use super::super::{Announcer, Registry, ServiceRecord};
-use super::wire::{Frames, PROTO, ToDevice, ToHub, read_into, write_frame};
+use super::wire::{Frames, MIN_PROTO, PROTO, ToDevice, ToHub, read_into, write_frame};
 
 mod querier;
 use super::{CONNECT_WAIT, PING_EVERY, READ_WAIT, RECONNECT_EVERY, WELCOME_WAIT, WRITE_WAIT};
@@ -126,6 +126,11 @@ pub fn counted(counter: &AtomicU64) -> Option<u64> {
     warn_at(n).then_some(n)
 }
 
+/// Whether a hub that welcomed a link in protocol `proto` relays lookups.
+pub fn relays(proto: u16) -> bool {
+    proto >= 2
+}
+
 /// Whether a ping is due `since` the last.
 pub fn ping_due(since: Duration) -> bool {
     since >= PING_EVERY
@@ -166,6 +171,9 @@ struct Shared {
     reconnects: AtomicU64,
     /// The process's askers of lookups, by tag.
     queriers: Queriers,
+    /// The protocol the hub welcomed the link with (1: an older `dmdns`
+    /// that relays no query).
+    proto: AtomicU16,
 }
 
 impl Shared {
@@ -178,16 +186,24 @@ impl Shared {
                 *synced = (*synced).max(id);
                 self.synced_cv.notify_all();
             }
-            ToDevice::Refused { why } => {
-                if let Some(n) = counted(&self.refusals) {
-                    warn!(
-                        refusals = n,
-                        why, "the mDNS hub refused a frame of this process"
-                    );
-                }
+            ToDevice::Refused { why } => self.refused(&why),
+            ToDevice::QueryRefused { tag, why } => {
+                self.refused(&why);
+                self.queriers.refuse(tag, why);
             }
             ToDevice::Answer { tag, from, dns } => self.queriers.deliver(tag, from, dns),
             ToDevice::Welcome { .. } => {}
+        }
+    }
+
+    /// A refusal of a frame of this process: counted, warned at each power
+    /// of two.
+    fn refused(&self, why: &str) {
+        if let Some(n) = counted(&self.refusals) {
+            warn!(
+                refusals = n,
+                why, "the mDNS hub refused a frame of this process"
+            );
         }
     }
 
@@ -211,32 +227,62 @@ impl Shared {
     }
 }
 
-/// The Hello of a device on `ip` in `app`.
-fn hello(ip: Ipv4Addr, app: &str) -> ToHub {
-    ToHub::Hello {
-        proto: PROTO,
-        version: env!("CARGO_PKG_VERSION").into(),
-        app: app.into(),
-        ip,
+/// Who a link's Hello says it is: its address and app.
+#[derive(Debug, Clone)]
+struct Greeting {
+    ip: Ipv4Addr,
+    app: String,
+}
+
+impl Greeting {
+    /// Its Hello in protocol `proto`.
+    fn hello(&self, proto: u16) -> ToHub {
+        ToHub::Hello {
+            proto,
+            version: env!("CARGO_PKG_VERSION").into(),
+            app: self.app.clone(),
+            ip: self.ip,
+        }
     }
 }
 
-/// The hub's answer to a Hello: welcomed with our protocol, or why not.
-pub fn welcomed(answer: &ToDevice) -> Result<(), String> {
+/// The hub's answer to a Hello: the protocol it welcomed the link with
+/// ([`MIN_PROTO`] to our [`PROTO`]), or why not.
+pub fn welcomed(answer: &ToDevice) -> Result<u16, String> {
     match answer {
-        ToDevice::Welcome { proto, .. } if *proto == PROTO => Ok(()),
+        ToDevice::Welcome { proto, .. } if (MIN_PROTO..=PROTO).contains(proto) => Ok(*proto),
         ToDevice::Welcome { proto, version } => Err(format!(
-            "the mDNS hub (dmdns {version}) speaks protocol {proto}, this dstack {PROTO}"
+            "the mDNS hub (dmdns {version}) speaks protocol {proto}, this dstack {MIN_PROTO} to \
+             {PROTO}"
         )),
         ToDevice::Refused { why } => Err(format!("the mDNS hub refused the link: {why}")),
         other => Err(format!("the mDNS hub answered the Hello with {other:?}")),
     }
 }
 
+/// Whether a refused Hello (`why`, [`welcomed`]'s error) is the hub's
+/// refusal of our protocol: an older `dmdns` (0.6.298 to 0.6.300 refuse
+/// any protocol but 1, `the link's protocol 2 is not the hub's 1`), which
+/// is then greeted again in [`MIN_PROTO`].
+pub fn older_hub(why: &str) -> bool {
+    why.starts_with("the mDNS hub refused the link: the link's protocol ")
+}
+
+/// Connects to the hub at `to` and greets it in our [`PROTO`], again in
+/// [`MIN_PROTO`] when an older hub refused it ([`older_hub`]: its records
+/// go through the hub, its lookups stay the process's own): the stream
+/// once welcomed, any frame after the Welcome, and the protocol taken.
+fn handshake(to: SocketAddr, greeting: &Greeting) -> Result<(TcpStream, Frames, u16), String> {
+    match handshake_as(to, &greeting.hello(PROTO)) {
+        Err(why) if older_hub(&why) => handshake_as(to, &greeting.hello(MIN_PROTO)),
+        other => other,
+    }
+}
+
 /// Connects to the hub at `to` and sends `hello`; the stream once
 /// welcomed (its read wait [`READ_WAIT`]), with any frame after the
-/// Welcome kept in the returned [`Frames`].
-fn handshake(to: SocketAddr, hello: &ToHub) -> Result<(TcpStream, Frames), String> {
+/// Welcome kept in the returned [`Frames`], and the Welcome's protocol.
+fn handshake_as(to: SocketAddr, hello: &ToHub) -> Result<(TcpStream, Frames, u16), String> {
     let mut stream = TcpStream::connect_timeout(&to, CONNECT_WAIT)
         .map_err(|e| format!("no mDNS hub at {to}: {e}"))?;
     let setup = |s: &TcpStream| -> io::Result<()> {
@@ -252,8 +298,8 @@ fn handshake(to: SocketAddr, hello: &ToHub) -> Result<(TcpStream, Frames), Strin
     loop {
         if let Some(f) = frames.take().map_err(|e| e.to_string())? {
             let answer = ToDevice::decode(&f).map_err(|e| e.to_string())?;
-            welcomed(&answer)?;
-            return Ok((stream, frames));
+            let proto = welcomed(&answer)?;
+            return Ok((stream, frames, proto));
         }
         if deadline.saturating_duration_since(Instant::now()).is_zero() {
             return Err(format!(
@@ -305,9 +351,12 @@ impl Link {
         if let Some(l) = live(&mut lock(&LINKS), ip, Some(to)).and_then(|e| e.link.upgrade()) {
             return Ok(l);
         }
-        let hello = hello(ip, app);
-        let (stream, frames) = handshake(to, &hello)?;
-        let link = Arc::new(Link::start(ip, to, hello, stream, frames)?);
+        let greeting = Greeting {
+            ip,
+            app: app.into(),
+        };
+        let (stream, frames, proto) = handshake(to, &greeting)?;
+        let link = Arc::new(Link::start(to, greeting, stream, frames, proto)?);
         let mut all = lock(&LINKS);
         if let Some(first) = live(&mut all, ip, Some(to)).and_then(|e| e.link.upgrade()) {
             return Ok(first);
@@ -324,12 +373,13 @@ impl Link {
     /// The link on its welcomed `stream`: the heard datagrams asked, its
     /// meter, its thread.
     fn start(
-        ip: Ipv4Addr,
         to: SocketAddr,
-        hello: ToHub,
+        greeting: Greeting,
         stream: TcpStream,
         frames: Frames,
+        proto: u16,
     ) -> Result<Link, String> {
+        let ip = greeting.ip;
         let writer = stream
             .try_clone()
             .map_err(|e| format!("the mDNS hub link's socket: {e}"))?;
@@ -343,6 +393,7 @@ impl Link {
             refusals: AtomicU64::new(0),
             reconnects: AtomicU64::new(0),
             queriers: Queriers::default(),
+            proto: AtomicU16::new(proto),
         });
         shared.restore(writer);
         let meter = match Meter::start(taps.listen(Heard::All), MINUTE_NS, Browsers::default()) {
@@ -356,7 +407,7 @@ impl Link {
         let theirs = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
             .name("dstack-mdns-link".into())
-            .spawn(move || run(&theirs, Some((stream, frames)), &stopped, to, &hello))
+            .spawn(move || run(&theirs, Some((stream, frames)), &stopped, to, &greeting))
             .map_err(|e| format!("the mDNS hub link's thread: {e}"))?;
         info!(
             meter = meter.is_some(),
@@ -374,6 +425,17 @@ impl Link {
     /// The address it serves.
     pub fn ip(&self) -> Ipv4Addr {
         self.ip
+    }
+
+    /// The protocol the hub welcomed the link with (the last connection's).
+    pub fn proto(&self) -> u16 {
+        self.shared.proto.load(Ordering::Relaxed)
+    }
+
+    /// Whether the hub relays this process's lookups (protocol 2 and up;
+    /// an older `dmdns` takes the records only).
+    pub fn relays(&self) -> bool {
+        relays(self.proto())
     }
 
     /// Connected to the hub now.
@@ -527,7 +589,7 @@ fn run(
     mut conn: Option<(TcpStream, Frames)>,
     stopped: &Receiver<()>,
     to: SocketAddr,
-    hello: &ToHub,
+    greeting: &Greeting,
 ) {
     let mut pinged = Instant::now();
     let mut told = Told::default();
@@ -540,10 +602,11 @@ fn run(
                 Err(RecvTimeoutError::Timeout) => {}
                 _ => return,
             }
-            let linked = handshake(to, hello).and_then(|(stream, frames)| {
+            let linked = handshake(to, greeting).and_then(|(stream, frames, proto)| {
                 let writer = stream
                     .try_clone()
                     .map_err(|e| format!("the mDNS hub link's socket: {e}"))?;
+                shared.proto.store(proto, Ordering::Relaxed);
                 Ok((stream, frames, writer))
             });
             match linked {

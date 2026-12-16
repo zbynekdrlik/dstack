@@ -344,6 +344,27 @@ fn a_link_s_record_is_registered_and_withdrawn_by_its_own_frames() {
     assert_eq!(counts(&mdns).1 - unreg, 1, "nothing left to withdraw");
 }
 
+/// A device of 0.6.298 to 0.6.300 (protocol 1) on a new hub: welcomed in
+/// its own protocol (its `welcomed` takes only 1), its records taken.
+#[test]
+fn a_hello_of_the_oldest_protocol_is_welcomed_in_it_and_its_records_taken() {
+    let _one = one_daemon();
+    let mdns = Mdns::shared(LO).unwrap();
+    let hub = hub();
+    let mut r = Raw::to(hub.addr());
+    r.send(&hello(MIN_PROTO, LO));
+    assert!(
+        matches!(r.answer(), Some(ToDevice::Welcome { proto: 1, .. })),
+        "welcomed in protocol 1"
+    );
+    let (reg, _) = counts(&mdns);
+    r.send(&ToHub::Register(record("hub-test-old", LO)));
+    assert_eq!(r.sync(1), []);
+    assert_eq!(counts(&mdns).0 - reg, 1);
+    r.close();
+    assert!(within(Duration::from_secs(2), || hub.links() == 0));
+}
+
 /// dstack #609: a device announces its record again with a changed TXT
 /// (its leg filter or mDNS state, `daemon::serve`) on the same link; the
 /// hub takes it as the link's own record (no refusal) and registers it

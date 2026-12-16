@@ -44,6 +44,7 @@ const SYNCED: u8 = 0x82;
 const HEARD: u8 = 0x83;
 const REFUSED: u8 = 0x84;
 const ANSWER: u8 = 0x85;
+const QUERY_REFUSED: u8 = 0x86;
 
 /// A device's frame to the hub.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +94,9 @@ pub enum ToDevice {
         from: SocketAddrV4,
         dns: Vec<u8>,
     },
+    /// The [`ToHub::Query`] of `tag` not sent, and why (the asker counts
+    /// it as a failed send).
+    QueryRefused { tag: u32, why: String },
 }
 
 /// Why a frame cannot be read.
@@ -307,6 +311,7 @@ impl ToDevice {
                 .ip(*from.ip())
                 .u16(from.port())
                 .bytes(dns),
+            ToDevice::QueryRefused { tag, why } => Out::new(QUERY_REFUSED).u32(*tag).str(why),
         }
         .done()
     }
@@ -340,6 +345,10 @@ impl ToDevice {
                     dns: r.rest().to_vec(),
                 }
             }
+            QUERY_REFUSED => ToDevice::QueryRefused {
+                tag: r.u32()?,
+                why: r.str()?,
+            },
             other => return Err(WireError::Tag(other)),
         };
         r.end(msg)

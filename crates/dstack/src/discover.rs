@@ -799,12 +799,10 @@ impl Run {
         let mut id: u16 = 0;
         let mut buf = vec![0u8; 9000];
         let mut membership = lister.watch(self.ip);
-        // Only a sweeper of its own has a send interface to keep (the hub's
-        // relay keeps its own).
-        let multicast = match self.sweeper.socket() {
-            Some(_) => self.mdns.ip().is_multicast(),
-            None => false,
-        };
+        // The sweeper's own socket keeps its send interface (`follow` acts
+        // on it once it exists: a hub sweeper's after a sweep went out
+        // while the link was down); the hub's relay keeps its own.
+        let multicast = self.mdns.ip().is_multicast();
         let says = follows(self.joined().is_some(), multicast);
         while !self.stop.load(Ordering::Relaxed) {
             // After an interface change: the group joined again (dstack
@@ -820,6 +818,13 @@ impl Run {
                 // send is seen (dstack #409).
                 if let Err(e) = self.sweeper.send_to(&sweep_query(id), self.mdns) {
                     warn!(%e, "discovery: a sweep not sent");
+                }
+                // The hub's refusals of earlier sweeps (dstack #612).
+                if let Some((refused, why)) = self.sweeper.take_refusals() {
+                    warn!(
+                        refused,
+                        why, "discovery: sweeps refused by the PC's mDNS hub"
+                    );
                 }
                 // dstack #321: the whole list against the network floor.
                 let listed = lock(&self.devices).list();

@@ -511,7 +511,7 @@ fn a_query_the_hub_must_not_send_is_refused_counted_and_never_sent() {
     assert_eq!(refused.len(), 2, "{refused:?}");
     for (msg, word) in refused.iter().zip(["question", "size"]) {
         assert!(
-            matches!(msg, ToDevice::Refused { why } if why.ends_with(word)),
+            matches!(msg, ToDevice::QueryRefused { tag: 1, why } if why.ends_with(word)),
             "{msg:?} for {word}"
         );
     }
@@ -524,11 +524,17 @@ fn a_query_the_hub_must_not_send_is_refused_counted_and_never_sent() {
     let rate = r.sync(2);
     assert!(
         rate.iter()
-            .all(|m| matches!(m, ToDevice::Refused { why } if why.ends_with("rate"))),
+            .all(|m| matches!(m, ToDevice::QueryRefused { tag: 1, why } if why.ends_with("rate"))),
         "{rate:?}"
     );
     let rate = u64::try_from(rate.len()).unwrap();
-    assert!((40..=50).contains(&rate), "{rate} refused for the rate");
+    // How many depends on the time the sends took (one more each 10 ms):
+    // the burst went, some were refused.
+    assert!(rate > 0, "none refused for the rate");
+    assert!(
+        sent - rate >= QUERY_BURST,
+        "{rate} refused within the burst"
+    );
     // What reached the network: our queries only, never NDI's.
     resp.set_read_timeout(Some(Duration::from_millis(300)))
         .unwrap();
@@ -563,9 +569,9 @@ fn a_query_the_hub_s_socket_cannot_send_is_refused_unsent() {
     let refused = r.sync(1);
     assert_eq!(refused.len(), 3, "{refused:?}");
     assert!(
-        refused
-            .iter()
-            .all(|m| matches!(m, ToDevice::Refused { why } if why.ends_with("unsent"))),
+        refused.iter().all(
+            |m| matches!(m, ToDevice::QueryRefused { tag: 1, why } if why.ends_with("unsent"))
+        ),
         "{refused:?}"
     );
     let c = &hub.queries()[0];
@@ -628,8 +634,8 @@ fn a_linked_process_s_lookups_and_sweeps_go_through_the_hub_with_no_socket_of_th
     assert!(!unicast.via_hub() && unicast.socket().is_some());
     let c = &hub.queries()[0];
     assert!(c.relayed >= 2 && c.answers >= 2, "{c:?}");
-    // The hub gone: a query fails at once (no wait), the asker asks again
-    // on its own schedule.
+    // The hub gone: the querier refuses at once (no wait), and a port sends
+    // from a socket of its own then.
     drop(hub);
     assert!(within(Duration::from_secs(3), || !link.up()));
     let q = link.querier();
@@ -638,6 +644,204 @@ fn a_linked_process_s_lookups_and_sweeps_go_through_the_hub_with_no_socket_of_th
     assert_eq!(e.kind(), std::io::ErrorKind::NotConnected);
     assert!(since.elapsed() < Duration::from_millis(50));
     assert!(q.recv_within(Duration::ZERO).is_none());
+    let port = Port::open(LO, MDNS).unwrap();
+    assert!(port.via_hub() && port.socket().is_none());
+    port.send_to(&query(1, FAKE).unwrap(), MDNS).unwrap();
+    let own = port.socket().expect("opened for the lookup");
+    assert_eq!(own.local_addr().unwrap().ip(), std::net::IpAddr::V4(LO));
+    assert_eq!(socket2::SockRef::from(own).multicast_if_v4().unwrap(), LO);
+}
+
+#[test]
+fn while_the_hub_is_gone_a_linked_process_s_lookups_leave_from_its_own_socket() {
+    use crate::announce::Registry;
+    let _one = one_daemon();
+    let hub = Hub::start_to(TcpListener::bind((LO, 0)).unwrap(), responder(4440)).unwrap();
+    let link = Link::shared(LO, hub.addr(), "relay-test-down").unwrap();
+    drop(hub);
+    assert!(within(Duration::from_secs(3), || !link.up()));
+    // A record this process's own daemon answers on 127.0.0.1 (as the
+    // PC's other responders answer a lookup from the app's port).
+    let mdns = crate::announce::mdns::Mdns::shared(LO).unwrap();
+    let mut rec = fake(4441);
+    rec.instance = "relay-down".into();
+    let info = rec.info().unwrap();
+    let fullname = info.get_fullname().to_string();
+    Registry::register(mdns.daemon(), &rec, info).unwrap();
+    let mut i = Instances::new();
+    i.start(LO).unwrap();
+    assert!(i.via_hub(), "linked, its hub gone");
+    let mut srv = None;
+    let read = within(Duration::from_secs(10), || {
+        srv = i.record("relay-down", ARC_SERVICE);
+        srv.is_some()
+    });
+    Registry::unregister(mdns.daemon(), &fullname).unwrap();
+    assert!(read, "read from the process's own socket");
+    assert_eq!(srv.unwrap().port, 4441);
+    assert_eq!(i.send_errors(), 0, "every lookup went out");
+}
+
+#[test]
+fn a_hub_s_refusals_of_a_linked_process_s_queries_count_as_failed_sends() {
+    let _one = one_daemon();
+    // Every relayed send fails (a broadcast without SO_BROADCAST): the hub
+    // refuses each query `unsent`.
+    let to = SocketAddrV4::new(Ipv4Addr::BROADCAST, 5353);
+    let hub = Hub::start_to(TcpListener::bind((LO, 0)).unwrap(), to).unwrap();
+    let _link = Link::shared(LO, hub.addr(), "relay-test-refused").unwrap();
+    let mut i = Instances::new();
+    i.start(LO).unwrap();
+    assert!(i.via_hub());
+    assert_eq!(i.record("relay-fake", ARC_SERVICE), None, "wanted, asked");
+    assert!(
+        within(Duration::from_secs(3), || i.send_errors() > 0),
+        "a refused query is a failed send (dstack-far's name check reads it)"
+    );
+    assert!(
+        hub.queries()[0]
+            .refused
+            .iter()
+            .any(|(w, n)| *w == "unsent" && *n > 0)
+    );
+}
+
+#[test]
+fn a_host_s_a_is_relayed_only_once_an_srv_the_hub_saw_names_it() {
+    let _one = one_daemon();
+    let resp = UdpSocket::bind((LO, 0)).unwrap();
+    resp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let at = v4(resp.local_addr().unwrap());
+    let hub = Hub::start_to(TcpListener::bind((LO, 0)).unwrap(), at).unwrap();
+    let mut r = Raw::linked(hub.addr());
+    let host = host_query(0x2222, "relay-fake.local.").unwrap();
+    r.send(&ToHub::Query {
+        tag: 1,
+        dns: host.clone(),
+    });
+    let refused = r.sync(1);
+    assert!(
+        matches!(&refused[..], [ToDevice::QueryRefused { tag: 1, why }] if why.ends_with("host")),
+        "{refused:?}"
+    );
+    // An SRV naming it, in an answer the hub routed.
+    r.send(&ToHub::Query {
+        tag: 1,
+        dns: query(0x1234, FAKE).unwrap(),
+    });
+    let mut buf = [0u8; 1500];
+    let (n, hub_at) = resp.recv_from(&mut buf).unwrap();
+    let q = buf[..n].to_vec();
+    for d in crate::announce::responder::answers(&q, &[fake(4440)]) {
+        resp.send_to(&with_id(&d, u16::from_be_bytes([q[0], q[1]])), hub_at)
+            .unwrap();
+    }
+    next_answer(&mut r);
+    r.send(&ToHub::Query { tag: 1, dns: host });
+    assert!(r.sync(2).is_empty(), "relayed");
+    let (n, _) = resp.recv_from(&mut buf).unwrap();
+    assert_eq!(
+        check_query(&buf[..n]),
+        Ok(vec![asked("relay-fake.local", TYPE::A)])
+    );
+    // An SRV the hub's daemon heard (another device's announcement) names
+    // a host too.
+    let mut heard = fake(4442);
+    heard.instance = "relay-heard".into();
+    heard.host = "relay-heard.local.".into();
+    let asked_heard = query(0, "relay-heard._netaudio-arc._udp.local.").unwrap();
+    let announcement = crate::announce::responder::answer(&asked_heard, &[heard]).unwrap();
+    let sender = UdpSocket::bind((LO, 0)).unwrap();
+    socket2::SockRef::from(&sender)
+        .set_multicast_if_v4(&LO)
+        .unwrap();
+    let other = host_query(0x3333, "relay-heard.local.").unwrap();
+    let mut id = 2;
+    let relayed = within(Duration::from_secs(5), || {
+        sender
+            .send_to(&announcement, ("224.0.0.251", 5353))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        id += 1;
+        r.send(&ToHub::Query {
+            tag: 1,
+            dns: other.clone(),
+        });
+        r.sync(id).is_empty()
+    });
+    assert!(relayed, "the heard SRV's target taken");
+    r.close();
+}
+
+#[test]
+fn a_target_is_known_from_an_srv_for_its_keep_and_the_oldest_go_past_the_most() {
+    let keep = u64::try_from(TARGET_KEEP.as_nanos()).unwrap();
+    let srv_of = |host: &str| {
+        let mut rec = fake(4440);
+        rec.host = format!("{host}.local.");
+        crate::announce::responder::answer(&query(0, FAKE).unwrap(), &[rec]).unwrap()
+    };
+    let mut t = Targets::default();
+    let a_of = |host: &str| vec![asked(host, TYPE::A)];
+    assert!(!t.knows("dev-a.local", 0));
+    assert!(!t.allow(&a_of("dev-a.local"), 0));
+    t.learn(&srv_of("Dev-A"), 10);
+    assert!(t.knows("dev-a.local", 10), "names compare lower case");
+    assert!(t.knows("dev-a.local", 10 + keep - 1));
+    assert!(!t.knows("dev-a.local", 10 + keep), "past its keep");
+    assert!(t.allow(&a_of("dev-a.local"), 11));
+    // Questions of other types are not its to judge.
+    assert!(t.allow(&[asked(FAKE, TYPE::SRV)], 11));
+    assert!(!t.allow(&[asked(FAKE, TYPE::SRV), asked("dev-b.local", TYPE::A)], 11));
+    // A query (no record) and what does not read teach nothing.
+    t.learn(&query(0, FAKE).unwrap(), 12);
+    t.learn(&[1, 2, 3], 12);
+    // Past the most, the oldest goes first.
+    let mut t = Targets::default();
+    for n in 0..=MAX_TARGETS {
+        t.learn(&srv_of(&format!("h{n}")), u64::try_from(n).unwrap() + 1);
+    }
+    assert!(!t.knows("h0.local", 5000), "the oldest dropped");
+    assert!(t.knows("h1.local", 5000));
+    assert!(t.knows(&format!("h{MAX_TARGETS}.local"), 5000));
+}
+
+#[test]
+fn the_query_socket_is_tried_again_after_a_wait_that_doubles() {
+    let s = |d: Duration| u64::try_from(d.as_nanos()).unwrap();
+    assert_eq!(retry_wait(1), RELAY_RETRY);
+    assert_eq!(retry_wait(2), RELAY_RETRY * 2);
+    assert_eq!(retry_wait(6), Duration::from_secs(32));
+    assert_eq!(retry_wait(7), RELAY_RETRY_MAX);
+    assert_eq!(retry_wait(u32::MAX), RELAY_RETRY_MAX);
+    let mut r = Retry::default();
+    assert!(r.due(0));
+    assert_eq!(r.failed(100), 1);
+    assert!(!r.due(100 + s(RELAY_RETRY) - 1));
+    assert!(r.due(100 + s(RELAY_RETRY)));
+    assert_eq!(r.failed(200), 2);
+    assert!(!r.due(200 + s(RELAY_RETRY) * 2 - 1));
+    assert!(r.due(200 + s(RELAY_RETRY) * 2));
+    r.worked();
+    assert!(r.due(0));
+    assert_eq!(r.failed(0), 1, "counted from the start again");
+}
+
+#[test]
+fn the_stack_s_longest_query_fits() {
+    // A 253-byte instance name (DNS's longest: 255 bytes on the wire), labels of
+    // at most 63 bytes.
+    let suffix = "._netaudio-chan._udp.local";
+    let label = "a".repeat(63);
+    let mut name = format!("{label}.{label}.{label}");
+    name.push('.');
+    name.push_str(&"b".repeat(253 - name.len() - suffix.len()));
+    name.push_str(suffix);
+    assert_eq!(name.len(), 253);
+    let longest = query(1, &name).expect("a name DNS carries");
+    assert_eq!(longest.len(), 530, "simple-dns compresses no name");
+    assert!(longest.len() <= MAX_QUERY);
+    assert!(check_query(&longest).is_ok());
 }
 
 #[test]

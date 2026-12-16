@@ -775,13 +775,23 @@ impl Out {
                 send_on(sock, ip)
             });
         }
+        // The hub's refusals of our queries (dstack #612) are failed sends:
+        // counted, reported as one (`dstack-far`'s name check must never
+        // read a query the hub did not send as a name nobody holds).
+        if let Some((n, why)) = port.take_refusals() {
+            self.errors.fetch_add(n, Ordering::Relaxed);
+            let failed = self.sends.failed(Instant::now(), &io::Error::other(why));
+            if let Some(r) = &failed.report {
+                report(r);
+            }
+        }
         if let Some(r) = self.sends.flush(Instant::now()) {
             report(&r);
         }
     }
 
-    /// One query sent to its target, the result watched (through the hub:
-    /// a link that is down fails at once).
+    /// One query sent to its target, the result watched (through the hub,
+    /// or from a socket of our own while its link is down).
     fn send(&mut self, port: &Port, bytes: &[u8]) {
         let e = match port.send_to(bytes, self.to) {
             Ok(()) => {
