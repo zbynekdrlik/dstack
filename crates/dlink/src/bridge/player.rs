@@ -63,8 +63,11 @@
 //!   +40 ms is gone): the latency stays the stated term, and a PC that
 //!   needs more sets a larger [`AppBuffer`].
 //! - **Re-centre:** a depth more than [`hard_excess_s`] over the target
-//!   (a burst the controller cannot steer back) skips the excess back to
-//!   the target. A deficit has no floor (dstack #303): it is a dropout only
+//!   (a burst the controller cannot steer back, a held output's catch-up)
+//!   skips the excess down to the level a priming ending at that block
+//!   leaves, so the sawtooth's mean is on the target again; up to v0.6.298
+//!   it skipped to the bare target, half a swing under that mean (~5 ms
+//!   for a 10 ms callback), for minutes. A deficit has no floor (dstack #303): it is a dropout only
 //!   when the FIFO cannot serve the converter's next call (an underrun).
 //!   A writer late inside its app's pass (OBS's NDI output ahead of
 //!   dlink's TX tap, ~10 ms) took the depth under the old floor
@@ -132,6 +135,16 @@ pub fn hard_excess_s(target_s: f64, chunk_s: f64) -> f64 {
     (2.0 * target_s)
         .max(2.0 * chunk_s)
         .min(2.0 * (MAX_APP_BUFFER_NS as f64 / 1e9))
+}
+
+/// Where a re-centre leaves the FIFO, input frames: a priming's `level`
+/// at the block that saw the excess ([`Player::start_level`]) less the
+/// call that block took (`need`), so the depth is the one a priming ending
+/// there leaves; at most half the excess bound `excess` over the target
+/// `target`, so a landing never crosses the bound again (a level over it,
+/// a callback far wider than the app's chunk, would re-centre every call).
+fn recentre_level(level: usize, need: usize, target: usize, excess: usize) -> usize {
+    level.saturating_sub(need).min(target + excess / 2)
 }
 
 /// The output's usual call after a call of `call` frames, the call before
@@ -317,6 +330,8 @@ pub struct Player {
     state: State,
     /// The FIFO's target, s ([`AppBuffer::target_s`]).
     target_s: f64,
+    /// The controller's excess bound ([`hard_excess_s`]), input frames.
+    excess_in: usize,
     /// Output frames made (blocks, silence too): the output's clock.
     made: u64,
     /// Input frames converted.
@@ -438,6 +453,7 @@ impl Player {
             chunk_in,
             state: State::Priming(frames_of(target_s, net_rate)),
             target_s,
+            excess_in: frames_of(hard_excess_s(target_s, buffer.chunk_s()), net_rate),
             made: 0,
             consumed: 0,
             underruns: stats.underruns(),
@@ -776,52 +792,61 @@ impl Player {
         Self::phased_level(target, chunk, until_next, need).max(call + need)
     }
 
+    /// The depth a priming ends at when it ends at this block, input
+    /// frames: the target `target` and the sawtooth's half, so the
+    /// controller's reads average the target; `need` the converter's next
+    /// call. A re-centre lands there too ([`recentre_level`]).
+    fn start_level(&mut self, target: usize, need: usize) -> usize {
+        // The controller reads the depth after each block, so over a
+        // callback it reads half a callback (and a block) under the
+        // depth at the callback's start: start that much over the
+        // level, so its reads begin at the level, not a callback under.
+        // A chunked producer (dsend's 10 ms packets, OBS's 1024-frame
+        // ticks) makes the same sawtooth from the other side: the
+        // priming ends just after a chunk landed, and the depth falls a
+        // whole chunk before the next one (dstack #247: at a target of
+        // a chunk and a block, that start alone took the depth down to
+        // a dropout). The wider of the two swings is the one to centre.
+        let swing = self.callback_in.max(self.chunk_in);
+        // A chunked producer on its own schedule: the depth whose mean
+        // is the target at this moment of its cycle (module doc).
+        // The caller reads the depth first, then the schedule: a write
+        // since the call's start (the producer's own thread) is in both,
+        // and one landing between the two reads is in the schedule only,
+        // so the start errs a chunk high (drained by the bounded level
+        // loop), never a chunk low (a dropout).
+        self.look(self.at);
+        let now_s = self.schedule_s(self.at);
+        (match self.writer.until_next(now_s, self.arrived) {
+            Some(until_next) if self.chunk_in > self.callback_in => Self::phased_start(
+                target,
+                self.chunk_in,
+                frames_of(until_next, self.net_rate),
+                need,
+                self.callback_in,
+            ),
+            _ => target + (swing + need) / 2,
+        }) + if self.writer_on_line {
+            // On the producer's line the first observation comes
+            // after this call's take and the line holds through the
+            // call: half a call more, a whole call over the level in
+            // all, where the sampled reads average half a call
+            // (dstack #303).
+            need / 2
+        } else {
+            0
+        }
+    }
+
     /// The next [`BLOCK`] output frames into `block`.
     fn next_block(&mut self) {
         self.pos = 0;
         self.made += BLOCK as u64;
-        if let State::Priming(level) = self.state {
-            // The controller reads the depth after each block, so over a
-            // callback it reads half a callback (and a block) under the
-            // depth at the callback's start: start that much over the
-            // level, so its reads begin at the level, not a callback under.
-            // A chunked producer (dsend's 10 ms packets, OBS's 1024-frame
-            // ticks) makes the same sawtooth from the other side: the
-            // priming ends just after a chunk landed, and the depth falls a
-            // whole chunk before the next one (dstack #247: at a target of
-            // a chunk and a block, that start alone took the depth down to
-            // a dropout). The wider of the two swings is the one to centre.
-            let swing = self.callback_in.max(self.chunk_in);
+        if let State::Priming(target) = self.state {
             let need = self.conv.input_frames_next();
-            // A chunked producer on its own schedule: the depth whose mean
-            // is the target at this moment of its cycle (module doc).
-            // The depth first, then the schedule: a write since the call's
-            // start (the producer's own thread) is in both, and one landing
-            // between the two reads is in the schedule only, so the start
-            // errs a chunk high (drained by the bounded level loop), never a
-            // chunk low (a dropout).
+            // The depth first, then the schedule ([`Player::start_level`]).
             let held = self.fifo.len();
-            self.look(self.at);
-            let now_s = self.schedule_s(self.at);
-            let level = match self.writer.until_next(now_s, self.arrived) {
-                Some(until_next) if self.chunk_in > self.callback_in => Self::phased_start(
-                    level,
-                    self.chunk_in,
-                    frames_of(until_next, self.net_rate),
-                    need,
-                    self.callback_in,
-                ),
-                _ => level + (swing + need) / 2,
-            } + if self.writer_on_line {
-                // On the producer's line the first observation comes
-                // after this call's take and the line holds through the
-                // call: half a call more, a whole call over the level in
-                // all, where the sampled reads average half a call
-                // (dstack #303).
-                need / 2
-            } else {
-                0
-            };
+            let level = self.start_level(target, need);
             if held < level {
                 self.block.fill(0.0);
                 return;
@@ -852,7 +877,7 @@ impl Player {
             self.convert_errors += 1;
         }
         self.consumed += need as u64;
-        self.steer();
+        self.steer(need);
     }
 
     /// The block's input was not there, the one dropout (dstack #303: no
@@ -906,7 +931,15 @@ impl Player {
     /// the FIFO may hold that period. It is the gap's, not an excess of the
     /// producer's: taken for one, it re-centred mid-call and ran the rest
     /// of the big call dry.
-    fn steer(&mut self) {
+    ///
+    /// A re-centre (`need` the input frames the call just took) lands
+    /// where a priming ending at this block would have left the FIFO after
+    /// its first call ([`Player::start_level`] less `need`, held under the
+    /// excess bound: [`recentre_level`]), so the sawtooth's mean is back on
+    /// the target. Up to v0.6.298 it skipped to the bare target, about
+    /// half a swing under the mean a prime gives (half a 10 ms callback),
+    /// which the controller's 5 ppm/s took minutes to lift.
+    fn steer(&mut self, need: usize) {
         if self.gap.left > 0 {
             return;
         }
@@ -919,13 +952,18 @@ impl Player {
         let produced_s = produced / net;
         let ppm = match self.ctl.observe(now_s, depth_s, 2.0 * now_s - produced_s) {
             Step::Hold(ppm) => ppm,
-            Step::Recentre { by_s, ppm } | Step::Prime { by_s, ppm } => {
+            Step::Recentre { ppm, .. } | Step::Prime { ppm, .. } => {
                 // Only an excess re-centres (a floor of 0: no depth is under
                 // it, and a deficit is at most the target, under the
-                // excess bound), so `by_s` is the excess to skip, negative.
-                // `Prime` never comes: the controller is made without
-                // `with_priming` (the player primes itself, `State::Priming`).
-                self.fifo.skip(frames_of(-by_s, self.net_rate));
+                // excess bound). `Prime` never comes: the controller is made
+                // without `with_priming` (the player primes itself,
+                // `State::Priming`). The FIFO's own depth, as a priming
+                // reads it (never the producer's line: a priming measures
+                // the FIFO).
+                let target = frames_of(self.target_s, self.net_rate);
+                let level = self.start_level(target, need);
+                let land = recentre_level(level, need, target, self.excess_in);
+                self.fifo.skip(self.fifo.len().saturating_sub(land));
                 // The audio jumps: the filter's history is no longer its
                 // past.
                 self.conv.reset();

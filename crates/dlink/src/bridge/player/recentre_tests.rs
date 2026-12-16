@@ -168,3 +168,17 @@ fn a_re_centre_lands_where_a_prime_does() {
         );
     }
 }
+
+/// The landing is the priming's level less the call that saw the excess,
+/// at most half the excess bound over the target: dlisten's shape (level
+/// 912 = 608 + (480 + 128) / 2, bound 1216) lands at 784; a level past
+/// that cap (a callback far wider than the app's chunk) lands on the cap,
+/// so the next call never re-centres again.
+#[test]
+fn a_re_centre_lands_on_the_priming_s_level_under_half_the_bound() {
+    assert_eq!(recentre_level(912, 128, 608, 1216), 784);
+    assert_eq!(recentre_level(1500, 128, 608, 1216), 1216);
+    assert_eq!(recentre_level(1345, 128, 608, 1216), 1216);
+    assert_eq!(recentre_level(1343, 128, 608, 1216), 1215);
+    assert_eq!(recentre_level(100, 128, 608, 1216), 0);
+}
