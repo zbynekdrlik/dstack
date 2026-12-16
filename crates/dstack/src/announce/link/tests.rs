@@ -9,6 +9,7 @@ use super::*;
 
 mod hub;
 mod link;
+mod service;
 mod wire;
 
 #[test]

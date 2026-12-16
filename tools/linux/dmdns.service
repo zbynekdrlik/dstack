@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# dmdns, the PC's one mDNS process for dstack's Dante devices (dstack #612):
+# the hub announces and answers for the records of every dstack device on
+# this PC and serves their links on loopback TCP 127.0.0.1:18699.
+#
+# Install (as root; the release ships the binary and this file):
+#   install -m 0755 dmdns-<tag>-linux-x86_64 /usr/local/bin/dmdns
+#   install -m 0644 dmdns.service /etc/systemd/system/dmdns.service
+#   systemctl daemon-reload && systemctl enable --now dmdns
+# Its log is the journal: journalctl -u dmdns
+#
+# No privilege: UDP 5353 is above 1024 (bound with address reuse beside
+# avahi), multicast needs none, the link port is loopback TCP, and the
+# interface list is a netlink read. A stop (SIGTERM) sends no goodbyes:
+# the devices register again within a second of the restart.
+# Restart=always restarts it 1 s after any exit, with no start limit.
+# Restart the PC's dstack apps once after dmdns first runs: an app started
+# before it keeps its own mDNS (mdns_via: process).
+# Never PrivateNetwork= or IPAddressDeny=: the hub's sockets are the PC's
+# Dante legs. tests/dmdns_unit.rs checks the lines that matter.
+
+[Unit]
+Description=dstack mDNS hub (dmdns)
+Documentation=https://github.com/zbynekdrlik/dstack/blob/main/.claude/rules/mdns-hub.md
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/dmdns
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=1
+DynamicUser=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LockPersonality=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=multi-user.target

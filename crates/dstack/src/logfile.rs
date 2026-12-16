@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The run's log file dlisten and dsend open at start (`<state file>.log`,
-//! beside the settings file): the run before is kept as `<name>.log.1`
+//! beside the settings file; dtray's tray and dmdns's Windows service
+//! open theirs in their own folders): the run before is kept as `<name>.log.1`
 //! (dstack #470), so a restart (a deploy, a crash, a reboot) no longer
 //! erases it, and since dstack #506 the log also rotates by size: past
 //! [`MAX_BYTES`] it moves to `.log.1` (the older ones to `.2` and `.3`,
@@ -94,6 +95,34 @@ pub fn open_bounded(log: &Path, max_bytes: u64, kept: u32) -> io::Result<Opened>
             kept,
         },
         previous,
+    })
+}
+
+/// Opens `log` to append (it and its folder created when missing),
+/// rotated by size only ([`MAX_BYTES`], [`KEPT`]): a start keeps the
+/// lines before it in the same file. For a service the SCM may restart
+/// every second (dmdns, dstack #612): a shift at each start would push the
+/// first failure's log out of `.log.3` within four restarts.
+pub fn append(log: &Path) -> io::Result<Rotating> {
+    append_bounded(log, MAX_BYTES, KEPT)
+}
+
+/// [`append`] with another size bound and count (the tests' small ones).
+pub fn append_bounded(log: &Path, max_bytes: u64, kept: u32) -> io::Result<Rotating> {
+    if let Some(dir) = log.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)?;
+    let written = file.metadata()?.len();
+    Ok(Rotating {
+        path: log.to_path_buf(),
+        file: Some(file),
+        written,
+        max_bytes,
+        kept,
     })
 }
 
@@ -386,6 +415,43 @@ mod tests {
             kept_of(Path::new("s/dlisten.log"), 3),
             PathBuf::from("s/dlisten.log.3")
         );
+    }
+
+    #[test]
+    fn appended_starts_keep_one_file_until_its_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("svc").join("dmdns.log");
+        for line in ["first run\n", "second run\n", "third run\n"] {
+            let mut file = append_bounded(&log, 40, 3).expect("the log opens");
+            file.write_all(line.as_bytes()).unwrap();
+        }
+        assert_eq!(read(&log), "first run\nsecond run\nthird run\n");
+        assert_eq!(names(&dir.path().join("svc")), ["dmdns.log"]);
+        // 30 bytes there: a start's 11-byte line passes 40 and rotates.
+        let mut file = append_bounded(&log, 40, 3).expect("the log opens");
+        file.write_all(b"fourth run\n").unwrap();
+        assert_eq!(read(&log), "fourth run\n");
+        assert_eq!(
+            read(&dir.path().join("svc").join("dmdns.log.1")),
+            "first run\nsecond run\nthird run\n"
+        );
+        // Up to the bound exactly it stays in the file.
+        let mut file = append_bounded(&log, 40, 3).expect("the log opens");
+        file.write_all(&[b'x'; 29]).unwrap();
+        assert_eq!(names(&dir.path().join("svc")), ["dmdns.log", "dmdns.log.1"]);
+    }
+
+    #[test]
+    fn append_is_bounded_at_ten_mib_with_three_older_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("dmdns.log");
+        std::fs::write(&log, vec![b'a'; 10_485_760 - 3]).unwrap();
+        let mut file = append(&log).expect("the log opens");
+        file.write_all(b"ok\n").unwrap();
+        assert_eq!(names(dir.path()), ["dmdns.log"]);
+        file.write_all(b"z\n").unwrap();
+        assert_eq!(names(dir.path()), ["dmdns.log", "dmdns.log.1"]);
+        assert_eq!(read(&log), "z\n");
     }
 
     #[test]

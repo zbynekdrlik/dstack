@@ -26,7 +26,7 @@
 //!   state file's folder).
 //! - [`stream`]: whether a stream's error needs the endpoint opened again.
 //! - [`alert`]: where a failure the user must see goes (Windows).
-//! - [`logfile`] (dlink's, re-exported): the run's log file, the run
+//! - [`logfile`] (dstack's, through dlink): the run's log file, the run
 //!   before kept as `<name>.log.1` (dstack #470).
 //! - [`endpoints`], [`host`] and `win` (Windows only): thin glue (cpal's
 //!   device list, the PC's name and routed address, the log, Ctrl+C, the
@@ -37,8 +37,9 @@ pub mod cli;
 pub mod contract;
 pub mod endpoints;
 pub mod host;
-/// The run's log file, now dlink's (`dlink::logfile`, so dtray's tray
-/// writes its log the same way, dstack #571); kept here by name.
+/// The run's log file, now dstack's (`dstack::logfile`, re-exported by
+/// dlink: dtray's tray, dstack #571, and dmdns's Windows service, dstack
+/// #612, write theirs the same way); kept here by name.
 pub use dlink::logfile;
 pub mod outputs;
 pub mod settings;

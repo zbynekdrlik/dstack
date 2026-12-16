@@ -242,9 +242,10 @@ pub use dstack_audio_io::{Block, Process};
 
 pub mod bridge;
 // The run's rotating log file (dlisten, dsend and dtray's tray on
-// Windows): moved here from dstack-endpoint so dtray, which must not
-// depend on dstack-endpoint (cpal), shares it (dstack #571).
-pub mod logfile;
+// Windows): moved from dstack-endpoint so dtray, which must not depend on
+// dstack-endpoint (cpal), shares it (dstack #571); now dstack's, so
+// dmdns's Windows service shares it too (dstack #612).
+pub use dstack::logfile;
 pub mod rated;
 pub mod slots;
 

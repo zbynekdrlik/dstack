@@ -99,6 +99,10 @@ pub mod health;
 pub mod host;
 pub mod info;
 pub mod latency;
+// The run's rotating log file (dlisten, dsend, dtray's tray on Windows and
+// dmdns's Windows service): moved here from dlink so dmdns, a binary of
+// this crate, shares it (dstack #612); dlink re-exports it.
+pub mod logfile;
 pub mod lso;
 pub mod media;
 pub mod membership;
