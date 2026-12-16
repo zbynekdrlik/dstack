@@ -978,3 +978,6 @@ mod line_tests;
 
 #[cfg(test)]
 mod gap_tests;
+
+#[cfg(test)]
+mod recentre_tests;
