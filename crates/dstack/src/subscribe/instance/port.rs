@@ -151,7 +151,7 @@ fn copied(buf: &mut [u8], d: crate::announce::mdns::Datagram) -> (usize, SocketA
 
 impl Recv for Port {
     /// A hub port with a socket of its own reads both, each looked at every
-    /// [`BOTH_LOOK`] until `wait` ends.
+    /// 5 ms until `wait` ends.
     fn recv_within(
         &self,
         buf: &mut [u8],
