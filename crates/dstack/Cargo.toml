@@ -60,13 +60,17 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # dasio (plan Task 2): the precise system time and a high-resolution
 # waitable timer (the media clock), MMCSS and thread affinity (the media
 # threads), the NIC's MAC and speed (the network info), SIO_UDP_CONNRESET;
-# a thread's CPU cycles (QueryThreadCycleTime, dstack #485).
+# a thread's CPU cycles (QueryThreadCycleTime, dstack #485); the kernel RX
+# ring's device (CreateFileW, DeviceIoControl) and its clock
+# (QueryInterruptTimePrecise), dstack #464.
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_NetworkManagement_IpHelper",
   "Win32_NetworkManagement_Ndis",
   "Win32_NetworkManagement_QoS",
   "Win32_Networking_WinSock",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
   "Win32_System_IO",
   "Win32_System_Performance",
   "Win32_System_Registry",

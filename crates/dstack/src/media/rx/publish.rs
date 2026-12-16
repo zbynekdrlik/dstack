@@ -93,6 +93,8 @@ impl RxShared {
                 pairs = ?now.pairs,
                 "RX flow destinations changed"
             );
+            // dstack #464: the kernel ring's match table follows them.
+            self.kring.program(&now);
         }
     }
 

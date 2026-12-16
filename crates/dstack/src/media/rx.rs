@@ -51,7 +51,9 @@
 //!   (the pass's wall clock less that time) is kept, the largest until
 //!   read and since the start, and a packet already late on the wire (by
 //!   `late`'s rule, at the pass's time less its wake delay) counts
-//!   `wire_late`. Windows has no stamp: both stay 0.
+//!   `wire_late`. Windows has no stamp: both stay 0, unless the flows come
+//!   from a kernel RX ring of dasio's filter (dstack #464, [`kring`]),
+//!   whose receive times are the arrivals.
 //! - The measured network latency (dstack #244, Linux): each such packet's
 //!   arrival on our PTP clock (the pass's now less its wake delay) less its
 //!   own stamp, as min, p99 and max of each heartbeat second, from a fixed
@@ -115,6 +117,8 @@ mod destinations;
 mod handles;
 mod holes;
 mod intake;
+// dstack #464: our flows' packets from dasio's kernel ring (its own docs).
+pub mod kring;
 mod lane;
 mod minute;
 mod netlat;
@@ -255,6 +259,9 @@ pub struct RxShared {
     parked: Mutex<Vec<mio::net::UdpSocket>>,
     /// Resend on request's state (dstack #524, `rx/resend.rs`).
     resend: resend::Side,
+    /// The kernel RX ring source (dstack #464, `rx/kring.rs`): opened at
+    /// the pump's or the app's claim, or why not.
+    kring: kring::Shared,
 }
 
 /// The last of the [`MAX_FLOWS`] ports from `base`, `None` past 65535.
@@ -338,6 +345,7 @@ impl RxShared {
             handles: Handles::new(),
             parked: Mutex::new(Vec::new()),
             resend: resend::Side::default(),
+            kring: kring::Shared::default(),
         })
     }
 
@@ -530,9 +538,63 @@ impl RxShared {
     /// Whether every slot socket stamps its datagrams' receive times, so
     /// `wire_late` and the wake delays are measured (dstack #234: Linux,
     /// where the kernel takes `SO_TIMESTAMPNS`; false on Windows). A
-    /// multicast group's socket asks for the stamp too ([`join`]).
+    /// multicast group's socket asks for the stamp too ([`join`]). A slot
+    /// read from a kernel RX ring is stamped too ([`RxShared::stamped`]).
     pub fn stamps(&self) -> bool {
         self.stamps.load(Ordering::Relaxed)
+    }
+
+    /// Whether flow slot `slot`'s packets come with their receive times:
+    /// its socket stamps them ([`RxShared::stamps`]), or the last drain
+    /// read it from a kernel RX ring, whose receive times are the arrivals
+    /// (dstack #464, Windows with dasio's filter). The status shows the
+    /// slot's stamp keys by it.
+    pub fn stamped(&self, slot: usize) -> bool {
+        self.stamps() || self.kring.ring_slot(slot)
+    }
+
+    /// The kernel RX ring source's state while a ring is open (dstack
+    /// #464, [`kring`]): its adapter, slots and mode, whether the filter
+    /// detached it, the pairs its table holds and its counts (packets read,
+    /// unrouted, bad slots, lost to a lap, full reads, socket copies
+    /// dropped). `None` without a ring (every PC whose filter has kernel RX
+    /// off, and every OS but Windows).
+    pub fn kernel_ring(&self) -> Option<kring::KernelRing> {
+        self.kring.view()
+    }
+
+    /// Why the flows read their sockets and no kernel ring, once that was
+    /// decided (the pump's or the app's claim, or the RX thread's);
+    /// `None` while a ring is open or before the claim.
+    pub fn kernel_ring_fallback(&self) -> Option<kring::Fallback> {
+        self.kring.fallback()
+    }
+
+    /// At the pump's or the app's claim (dstack #464): opens the kernel
+    /// ring on the adapter holding our address and sets its match table
+    /// from the destinations published so far, or logs once why the
+    /// sockets stay.
+    fn open_kernel_ring(&self) {
+        if self.kring.attached().is_none() {
+            match kring::open(self.ip) {
+                Ok(ring) => {
+                    self.kring.attach(ring);
+                }
+                Err(why) => {
+                    self.kring.not_used(why);
+                    return;
+                }
+            }
+        }
+        self.kring.program(&self.rx_destinations());
+    }
+
+    /// Takes `ring` as the device's kernel ring, as an open at the claim
+    /// would (tests: a ring built in memory).
+    #[cfg(test)]
+    pub(crate) fn attach_kernel_ring(&self, ring: kring::Attached) {
+        assert!(self.kring.attach(ring), "one ring");
+        self.kring.program(&self.rx_destinations());
     }
 
     /// Turns the measuring off as on a box without receive stamps: the
