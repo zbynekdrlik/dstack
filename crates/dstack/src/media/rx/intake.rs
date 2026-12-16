@@ -216,9 +216,23 @@ struct Seen {
 const _: () = assert!(DRAIN <= PUMP_DRAIN);
 
 impl Intake {
+    /// The writer of a drain (the pump's or the app's): the kernel ring's
+    /// side too, while one is open.
     pub(super) fn new(shared: Arc<RxShared>) -> Self {
+        Intake::build(shared, true)
+    }
+
+    /// The RX thread's writer: it reads no kernel ring (dstack #464: only
+    /// a drain does), so it holds no reader of one.
+    pub(super) fn for_rx_thread(shared: Arc<RxShared>) -> Self {
+        Intake::build(shared, false)
+    }
+
+    fn build(shared: Arc<RxShared>, reads_ring: bool) -> Self {
         let channels = shared.rings.len();
-        let ring = ring::RingSide::new(&shared).map(Box::new);
+        let ring = reads_ring
+            .then(|| ring::RingSide::new(&shared).map(Box::new))
+            .flatten();
         Intake {
             lanes: (0..MAX_FLOWS).map(|_| Lane::new(channels)).collect(),
             routes_seen: None,
@@ -258,8 +272,14 @@ impl Intake {
                 pump: false,
                 held: u32::MAX,
             }),
-            ..Intake::new(shared)
+            ..Intake::for_rx_thread(shared)
         }
+    }
+
+    /// Whether this writer holds a reader of the kernel ring.
+    #[cfg(test)]
+    pub(super) fn reads_ring(&self) -> bool {
+        self.ring.is_some()
     }
 
     /// Whether this is one side of the low-latency split.
@@ -645,8 +665,16 @@ impl Intake {
             // drops its socket's copies from here on); a slot that left goes
             // back with its switch on, the RX thread dropping what this side
             // placed.
+            let mut taken = false;
             for slot in (0..MAX_FLOWS).filter(|&s| modes[s] == ring::Mode::ToRing) {
                 sp.set(slot, split::RING);
+                taken = true;
+            }
+            // The RX thread drops the copies from now on: at once, not
+            // after its poll's longest wait (the socket's readiness it saw
+            // while the slot was given waits for its next pass).
+            if taken {
+                sp.wake();
             }
             for (slot, lane) in self.lanes.iter_mut().enumerate() {
                 if leaving & !keep & (1 << slot) != 0 {
@@ -733,9 +761,21 @@ impl Intake {
                     }
                 }
                 Step::Copies => {
-                    let ended = match (socket, self.shared.split.get(), self.shared.lanes.get(slot))
-                    {
-                        (Some(s), Some(sp), Some(stats)) => {
+                    let shared = &*self.shared;
+                    // The slot's destination by its published plan: a copy
+                    // is dropped only while the filter still puts it into
+                    // the ring (not detached, the pair in the active set,
+                    // `kring::Shared::copies`), so a datagram that came
+                    // after a detach or a narrowing's IOCTL waits for the
+                    // pump's next drain to give the slot back.
+                    let port = shared.slot_ports.get(slot).copied().unwrap_or(0);
+                    let pair = shared
+                        .plans
+                        .get(slot)
+                        .and_then(|c| c.read())
+                        .and_then(|(_, w)| destination(shared.ip, RxPlan::from_words(w), port));
+                    let ended = match (socket, shared.split.get(), shared.lanes.get(slot), pair) {
+                        (Some(s), Some(sp), Some(stats), Some(pair)) => {
                             let (ended, n) = split::drop_copies(
                                 stats,
                                 &self.shared.kring.counts.copies,
@@ -743,11 +783,12 @@ impl Intake {
                                 DRAIN,
                                 |buf| s.peek_from(buf).map(|_| ()),
                                 |buf| recv_stamped(s, buf).map(|_| ()),
-                                || sp.state(slot) == split::RING,
+                                || sp.state(slot) == split::RING && shared.kring.copies(pair),
                             );
                             self.datagrams += n;
                             ended
                         }
+                        (_, _, _, None) => Dropped::Left,
                         _ => Dropped::Emptied,
                     };
                     match ended {

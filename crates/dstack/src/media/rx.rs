@@ -583,13 +583,19 @@ impl RxShared {
     /// from the destinations published so far, or logs once why the
     /// sockets stay.
     fn open_kernel_ring(&self) {
+        self.open_kernel_ring_as(false);
+    }
+
+    /// [`RxShared::open_kernel_ring`], its reason for no ring an INFO line
+    /// when `quiet` (the low-latency claim, dstack #464).
+    fn open_kernel_ring_as(&self, quiet: bool) {
         if self.kring.attached().is_none() {
-            match kring::open(self.ip) {
+            match self.kring.open(self.ip) {
                 Ok(ring) => {
                     self.kring.attach(ring);
                 }
                 Err(why) => {
-                    self.kring.not_used(why);
+                    self.kring.not_used_as(why, quiet);
                     return;
                 }
             }
@@ -1045,6 +1051,34 @@ fn failed_wait(shared: &RxShared, e: &io::Error) -> bool {
     true
 }
 
+/// The RX thread's start line: the flow sockets' receive buffer and who
+/// writes the rings; `ring_split` only while the low-latency split runs
+/// (dstack #464), so the line is as before on every device without a ring.
+fn start_line(shared: &RxShared) {
+    if shared.ring_splits() {
+        info!(
+            bytes = shared.recv_buffer(),
+            asked = RECV_BUFFER_BYTES,
+            pump_writes = shared.pump_writes(),
+            app_writes = shared.app_writes(),
+            // dstack #464: the pump the kernel ring's slots, this thread
+            // the rest.
+            ring_split = true,
+            "RX flow sockets' receive buffer"
+        );
+        return;
+    }
+    info!(
+        bytes = shared.recv_buffer(),
+        asked = RECV_BUFFER_BYTES,
+        // dstack #326: who writes the rings, the pump or this thread.
+        pump_writes = shared.pump_writes(),
+        // dstack #307: or the app's consumer (an RX bridge it pulls).
+        app_writes = shared.app_writes(),
+        "RX flow sockets' receive buffer"
+    );
+}
+
 /// The RX thread's loop (glue: every decision is [`Receiver`]'s and
 /// [`failed_wait`]'s).
 fn run(
@@ -1056,18 +1090,7 @@ fn run(
 ) {
     take_priority(MediaThread::Rx, RX_PRIORITY, scheduling);
     place("RX thread", cpu);
-    info!(
-        bytes = shared.recv_buffer(),
-        asked = RECV_BUFFER_BYTES,
-        // dstack #326: who writes the rings, the pump or this thread.
-        pump_writes = shared.pump_writes(),
-        // dstack #307: or the app's consumer (an RX bridge it pulls).
-        app_writes = shared.app_writes(),
-        // dstack #464: or the pump the kernel ring's slots, this thread
-        // the rest (the low-latency profile with a ring).
-        ring_split = shared.ring_splits(),
-        "RX flow sockets' receive buffer"
-    );
+    start_line(shared);
     let mut pin = super::repin::RePin::new(cpu);
     while !shared.stopping() {
         shared.serve_stall();

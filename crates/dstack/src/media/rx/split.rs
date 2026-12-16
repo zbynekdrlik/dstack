@@ -38,22 +38,35 @@
 //!
 //! **No packet lost at a copy's drop.** The RX thread drops a datagram as a
 //! copy only after a peek showed it in the socket, a SeqCst fence, and a
-//! read of the state still `RING` ([`drop_copies`]); the pump stores
-//! `LEAVING`, fences, and only then reads the head. Of the two, one sees
-//! the other (a store-fence-load pair on each side, as `kring::Shared`'s
-//! narrowing): a datagram dropped was in the socket while the state was
-//! still `RING`, so its frame (the filter puts a frame into the ring
-//! before it hands it up, `driver/rxring.c`) is at or below the head the
-//! leaving drain reads, and that drain places it. Only the RX thread reads
-//! a `RING` slot's socket, so the datagram the drop reads is the one the
-//! peek saw.
+//! read of the state still `RING`, the ring not detached and the slot's
+//! pair still in the active set (`kring::Shared::copies`, [`drop_copies`]);
+//! the pump stores `LEAVING`, fences, and only then reads the head. Of the
+//! two, one sees the other (a store-fence-load pair on each side, as
+//! `kring::Shared`'s narrowing): a datagram dropped was in the socket while
+//! the state was still `RING`, so its frame (the filter puts a frame into
+//! the ring before it hands it up, `driver/rxring.c`) is at or below the
+//! head the leaving drain reads, and that drain places it. The pump learns
+//! of a detach or a narrowing only at its next drain, while the filter
+//! stops copying at once (a narrowing's IOCTL goes out at once while the
+//! pump is between drains): the detach word and the active set (written
+//! before the IOCTL, then a fence) are read after the same fence, so a
+//! datagram that came after either stays in the socket until the pump's
+//! next drain gives the slot back. Only the RX thread reads a `RING`
+//! slot's socket, so the datagram the drop reads is the one the peek
+//! saw.
 //!
 //! **The pump's system calls.** None per block for a ring slot. Only at a
 //! switch: the `ToRing` drain's one socket read (what came before the
 //! filter took the pair is only there), the lane's mail (an uncontended
 //! lock: the states hand the mail to one side at a time) and a wake of
-//! the RX thread when a slot comes back to it, so its datagrams are read
-//! at once, not after the poll's longest wait.
+//! the RX thread when a slot goes to the ring (its copies dropped at once)
+//! or comes back to it (its datagrams read at once), not after the poll's
+//! longest wait.
+//!
+//! **The adapter's rings.** The filter has 4 an adapter, taken in the
+//! order the devices start; a device with no RX channel takes none, one
+//! with RX channels opens its ring at its start (flows or not yet). Every
+//! reason for no ring is an INFO line in the low-latency claim.
 //!
 //! Without a ring nothing of this exists: the RX thread claims the rings
 //! as before (`RxShared::thread_intake`).

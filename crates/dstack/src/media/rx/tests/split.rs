@@ -499,3 +499,184 @@ fn an_ask_withdrawn_before_the_rx_thread_gives_leaves_the_slot_its_own() {
     assert!(r.rx_holds(0));
     assert_eq!(r.s.lane(0).packets, 1);
 }
+
+/// How long the RX thread's wait for `up_to` lasted.
+fn waited(r: &mut Rig, up_to: Duration) -> Duration {
+    let began = Instant::now();
+    r.rx.wait(up_to).unwrap();
+    began.elapsed()
+}
+
+#[test]
+fn the_pump_wakes_the_rx_thread_when_a_slot_goes_to_the_ring_and_when_it_comes_back() {
+    // Review of #464: without the wake the RX thread first drops a ring
+    // slot's copies, or reads a slot given back, after its poll's longest
+    // wait (33 ms in production).
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let mut r = rig(&ring, &device);
+    r.take_to_ring();
+    assert!(
+        waited(&mut r, Duration::from_secs(2)) < Duration::from_secs(1),
+        "woken when the slots went to the ring"
+    );
+    // Nothing else wakes it.
+    assert!(waited(&mut r, Duration::from_millis(50)) >= Duration::from_millis(40));
+    table(&r.s, 100, vec![own(&r.s, 1)]);
+    r.drain();
+    assert_eq!(r.state(0), THREAD);
+    assert!(
+        waited(&mut r, Duration::from_secs(2)) < Duration::from_secs(1),
+        "woken when slot 0 came back"
+    );
+}
+
+#[test]
+fn a_copy_that_came_after_a_detach_is_placed_never_dropped() {
+    // Review of #464: between the filter's detach and the pump's next
+    // drain the slot is still the ring's, but the filter puts nothing into
+    // the ring any more: a datagram then is no copy.
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let mut r = rig(&ring, &device);
+    r.take_to_ring();
+    ring.detach();
+    let t = transmitter(LOOPBACK);
+    r.socket_only(&t, 0, 0);
+    settle();
+    r.pass();
+    assert_eq!(r.s.kernel_ring().unwrap().copies, 0, "not dropped");
+    r.drain();
+    assert_eq!(r.state(0), THREAD);
+    r.pass();
+    let c = r.s.lane(0);
+    assert_eq!((c.packets, c.out_of_order, c.gaps), (1, 0, 0), "{c:?}");
+    r.whole(0, 1);
+}
+
+#[test]
+fn a_copy_that_came_after_a_narrowing_s_ioctl_is_placed_never_dropped() {
+    // Review of #464: a narrowing while the pump is between drains sends
+    // its IOCTL at once (the pump is idle); until the pump's next drain
+    // the slot is still the ring's, but its frames reach the socket only.
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let mut r = rig(&ring, &device);
+    r.take_to_ring();
+    table(&r.s, 100, vec![own(&r.s, 1)]);
+    assert_eq!(tables(&device).last(), Some(&vec![own(&r.s, 1)]));
+    assert_eq!(r.state(0), RING, "the pump has not drained since");
+    let t = transmitter(LOOPBACK);
+    r.socket_only(&t, 0, 0);
+    settle();
+    r.pass();
+    assert_eq!(r.s.kernel_ring().unwrap().copies, 0, "not dropped");
+    r.drain();
+    r.pass();
+    let c = r.s.lane(0);
+    assert_eq!((c.packets, c.out_of_order, c.gaps), (1, 0, 0), "{c:?}");
+    r.whole(0, 1);
+}
+
+#[test]
+fn a_low_latency_device_without_a_ring_says_why_in_one_info_line_never_a_warning() {
+    // Review of #464: a PC whose filter cannot give a ring runs as before;
+    // its every device start must not warn.
+    use crate::media::rx::kring::Fallback;
+    crate::test_log::undecided();
+    for why in [
+        Fallback::NoAdapter,
+        Fallback::NotReady,
+        Fallback::OlderFilter,
+        Fallback::NoRingFree,
+        Fallback::Failed {
+            step: crate::media::rx::kring::ioctl::Step::Open,
+            code: 5,
+        },
+        Fallback::NoDevice,
+        Fallback::SwitchOff,
+    ] {
+        let s = shared(1);
+        s.kring.offer(Err(why));
+        let mut infos = String::new();
+        let warnings = crate::test_log::capture_warnings(|| {
+            infos = crate::test_log::capture_at(tracing::Level::INFO, || {
+                assert!(s.ring_intake().is_none(), "{why:?}: no claim");
+            });
+        });
+        assert!(warnings.is_empty(), "{why:?}: {warnings}");
+        assert_eq!(
+            infos.matches("RX kernel ring not used").count(),
+            1,
+            "{why:?}: {infos}"
+        );
+        assert_eq!(s.kernel_ring_fallback(), Some(why));
+        // The RX thread's claim adds no second line.
+        let more = crate::test_log::capture_at(tracing::Level::INFO, || {
+            let _rx = Receiver::new(Arc::clone(&s)).unwrap();
+        });
+        assert!(!more.contains("RX kernel ring"), "{why:?}: {more}");
+    }
+    // The normal profile's pump still warns about a filter that failed.
+    let s = shared(1);
+    s.kring.offer(Err(Fallback::NoAdapter));
+    let warnings = crate::test_log::capture_warnings(|| {
+        let _pump = s.pump_intake().unwrap();
+    });
+    assert!(warnings.contains("RX kernel ring not used"), "{warnings}");
+}
+
+#[test]
+fn the_rx_thread_s_start_line_names_the_split_only_while_it_runs() {
+    crate::test_log::undecided();
+    let s = shared(1);
+    assert!(s.ring_intake().is_none());
+    let line = crate::test_log::capture_at(tracing::Level::INFO, || start_line(&s));
+    assert!(line.contains("RX flow sockets' receive buffer"), "{line}");
+    assert!(
+        !line.contains("ring_split"),
+        "as before without a ring: {line}"
+    );
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let r = rig(&ring, &device);
+    let line = crate::test_log::capture_at(tracing::Level::INFO, || start_line(&r.s));
+    assert!(line.contains("ring_split=true"), "{line}");
+}
+
+#[test]
+fn a_low_latency_device_without_rx_channels_takes_none_of_the_adapter_s_rings() {
+    // Review of #464: the filter has 4 rings an adapter; a TX-only device
+    // must not take one from a device that receives.
+    use crate::media::rx::kring::Fallback;
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let s = shared(0);
+    s.kring.offer(Ok(attached(&ring, &device)));
+    assert!(s.ring_intake().is_none());
+    assert!(s.kernel_ring().is_none(), "no ring opened");
+    assert!(s.kring.offered(), "the open was never tried");
+    assert_eq!(s.kernel_ring_fallback(), Some(Fallback::NoRx));
+    // A device that receives opens it.
+    let s = shared(1);
+    s.kring.offer(Ok(attached(&ring, &device)));
+    assert!(s.ring_intake().is_some());
+    assert!(s.kernel_ring().is_some());
+}
+
+#[test]
+fn only_a_drain_holds_a_reader_of_the_ring() {
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let r = rig(&ring, &device);
+    assert!(r.pump.reads_ring());
+    assert!(
+        !r.rx.intake.as_ref().unwrap().reads_ring(),
+        "the RX thread reads no ring"
+    );
+    // The RX thread as the one writer (no pump claim) holds none either.
+    let s = shared(1);
+    s.attach_kernel_ring(attached(&ring, &TestDevice::default()));
+    let rx = Receiver::new(Arc::clone(&s)).unwrap();
+    assert!(!rx.intake.as_ref().unwrap().reads_ring());
+}

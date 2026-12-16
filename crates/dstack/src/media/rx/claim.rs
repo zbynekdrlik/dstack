@@ -58,11 +58,23 @@ impl RxShared {
     /// without a ring it claims nothing (the RX thread writes every slot,
     /// as before; the reason is logged once), and `None` then, or when
     /// another writer claimed first.
+    ///
+    /// A device with no RX channel takes no ring: the filter has 4 a
+    /// adapter, taken in the order the devices start. A device with RX
+    /// channels opens one at its start, flows or not yet (a ring opened
+    /// later would need the claim made again); the fifth on an adapter
+    /// reads its sockets. Every reason is an INFO line here, once
+    /// (`kring::warns`): a PC whose filter cannot give a ring runs as
+    /// before it had one.
     pub fn ring_intake(self: &Arc<Self>) -> Option<Intake> {
         if self.ring_writer.load(Ordering::Acquire) != WRITER_UNSET {
             return None;
         }
-        self.open_kernel_ring();
+        if self.rings.is_empty() {
+            self.kring.not_used_as(super::kring::Fallback::NoRx, true);
+            return None;
+        }
+        self.open_kernel_ring_as(true);
         self.kring.attached()?;
         // Set before the claim, so the RX thread's claim finds it.
         let _ = self.split.set(split::Split::new(self.rings.len()));
@@ -121,7 +133,7 @@ impl RxShared {
     /// `None` when another writer has the rings.
     pub(super) fn thread_intake(self: &Arc<Self>) -> Option<Intake> {
         if self.thread_writes() {
-            return Some(Intake::new(Arc::clone(self)));
+            return Some(Intake::for_rx_thread(Arc::clone(self)));
         }
         let split = self.split.get().filter(|_| self.ring_splits())?;
         split
