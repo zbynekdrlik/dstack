@@ -32,6 +32,10 @@ exclude_globs = [
   "crates/dstack/src/media/dscp/windows.rs",
   # The RX receive path off Linux (dstack #234): recv_from with no stamp.
   "crates/dstack/src/media/rx/socket/other.rs",
+  # The kernel RX ring's Windows glue (dstack #464): CreateFileW and the
+  # filter's IOCTLs; its decisions are kring::ioctl's and kring::layout's
+  # (each tested on every OS).
+  "crates/dstack/src/media/rx/kring/windows.rs",
   # The UDP read's wait on Windows (dstack #454): WSAPoll glue; its
   # decisions are recv::read_when_ready and recv::poll_ms (each tested).
   "crates/dstack/src/recv/windows.rs",

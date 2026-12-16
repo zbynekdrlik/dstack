@@ -51,7 +51,9 @@
 //!   (the pass's wall clock less that time) is kept, the largest until
 //!   read and since the start, and a packet already late on the wire (by
 //!   `late`'s rule, at the pass's time less its wake delay) counts
-//!   `wire_late`. Windows has no stamp: both stay 0.
+//!   `wire_late`. Windows has no stamp: both stay 0, unless the flows come
+//!   from a kernel RX ring of dasio's filter (dstack #464, [`kring`]),
+//!   whose receive times are the arrivals.
 //! - The measured network latency (dstack #244, Linux): each such packet's
 //!   arrival on our PTP clock (the pass's now less its wake delay) less its
 //!   own stamp, as min, p99 and max of each heartbeat second, from a fixed

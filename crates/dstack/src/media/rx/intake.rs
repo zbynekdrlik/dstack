@@ -66,6 +66,16 @@
 //! socket's readiness only on mio's own read); the pump's through the
 //! sockets' handles, which no poll registered.
 //!
+//! With a kernel RX ring of dasio's filter open (dstack #464,
+//! [`super::kring`], Windows; opened at the pump's or the app's claim),
+//! each drain reads the ring first (`intake/ring.rs`): every packet
+//! published, routed by its (destination, port) to the slot whose
+//! destination the filter's table holds, at most [`PUMP_DRAIN`] a slot.
+//! Such a slot reads its packets from the ring through the same
+//! [`Intake::receive`] as a socket's, with the ring's receive time as each
+//! one's arrival, and drops what its socket got too (copy mode, counted
+//! `copies`); every other slot reads its socket as before.
+//!
 //! The per-packet path allocates nothing, takes no lock and logs nothing
 //! (`tests/hot_path.rs`).
 

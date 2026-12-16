@@ -115,7 +115,11 @@ fn a_coalesced_frame_s_packets_each_place_their_own_payload() {
     }
     intake.drain_into_rings(Some(ns_of(P0 + 200, RATE)));
     let c = s.lane(0);
-    assert_eq!((c.packets, c.refused, c.gaps), (3, 0, 0), "{c:?}");
+    assert_eq!(
+        (c.packets, c.refused, c.gaps, c.out_of_order),
+        (3, 0, 0, 0),
+        "each packet its own 32 frames: {c:?}"
+    );
     let mut got = [0i32; 96];
     assert_eq!(s.rings()[0].read_at(P0, &mut got).holes, 0);
     assert!((0..96).all(|f| got[f] == value(P0 + f as u64, 0)));
