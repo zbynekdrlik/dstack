@@ -22,6 +22,11 @@ test_tool = "nextest"
 exclude_globs = [
   "crates/dstack/src/clock/sys_windows.rs",
   "crates/dstack/src/daemon/cli/windows.rs",
+  # dmdns's Windows service (dstack #612): the SCM glue on the
+  # windows-service crate; its decisions are announce::link::service's
+  # (parse, config, report, answer, serve, exit_of, explain, status_exit:
+  # each tested on every OS).
+  "crates/dstack/src/announce/link/service/windows.rs",
   "crates/dstack/src/host/windows.rs",
   # The leg-load watch's interface table (dstack #425): GetIfTable2 glue;
   # the parent pick and the reading are leg_load::parent_row and

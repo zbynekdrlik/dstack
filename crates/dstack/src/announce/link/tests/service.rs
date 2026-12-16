@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) 2026 dstack contributors.
+
+//! `dmdns` as a Windows service (dstack #612): its command line, its
+//! config, the status the SCM is told, the answers to its controls, and a
+//! run of the service on loopback (a real hub, no records: no mDNS daemon
+//! is opened) from its start to its stop.
+
+use std::ffi::OsString;
+use std::io::{self, Read};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use super::super::PORT;
+use super::super::cli::{self, Mode};
+use super::super::hub::Hub;
+use super::super::service::*;
+
+fn args(a: &[&str]) -> Vec<String> {
+    a.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn the_service_commands_are_read_with_their_port() {
+    assert_eq!(
+        parse(&args(&["install"])),
+        Ok(Command::Install { port: PORT })
+    );
+    assert_eq!(
+        parse(&args(&["install", "--port", "4000"])),
+        Ok(Command::Install { port: 4000 })
+    );
+    assert_eq!(parse(&args(&["run"])), Ok(Command::Run { port: PORT }));
+    assert_eq!(
+        parse(&args(&["run", "--port", "4001"])),
+        Ok(Command::Run { port: 4001 })
+    );
+    assert_eq!(parse(&args(&["uninstall"])), Ok(Command::Uninstall));
+    assert_eq!(parse(&args(&["status"])), Ok(Command::Status));
+    for bad in [
+        &[][..],
+        &["start"],
+        &["install", "--port"],
+        &["install", "--port", "0"],
+        &["install", "--bind", "1"],
+        &["install", "--port", "4000", "x"],
+        &["uninstall", "now"],
+        &["status", "--port", "4000"],
+    ] {
+        assert!(parse(&args(bad)).is_err(), "{bad:?}");
+    }
+    let e = parse(&args(&["status", "x"])).unwrap_err();
+    assert!(e.contains("service status takes no argument"), "{e}");
+}
+
+#[test]
+fn dmdns_s_command_line_hands_service_on_and_only_as_its_first_word() {
+    assert_eq!(
+        cli::parse(&args(&["service", "install", "--port", "4000"])),
+        Ok(Mode::Service(Command::Install { port: 4000 }))
+    );
+    assert_eq!(
+        cli::parse(&args(&["service", "status"])),
+        Ok(Mode::Service(Command::Status))
+    );
+    assert!(cli::parse(&args(&["service"])).is_err());
+    assert!(cli::parse(&args(&["--port", "4000", "service", "status"])).is_err());
+    assert_eq!(cli::port_of("65535"), Ok(65535));
+    assert!(cli::port_of("0").is_err());
+    assert!(cli::port_of("x").is_err());
+}
+
+#[test]
+fn off_windows_the_service_is_refused_with_exit_2() {
+    assert_eq!(refuse(Command::Status), 2);
+    let text = refusal(&Command::Uninstall);
+    assert!(text.contains("tools/linux/dmdns.service"), "{text}");
+    #[cfg(not(windows))]
+    assert_eq!(
+        cli::main(&args(&["service", "status"])),
+        std::process::ExitCode::from(2)
+    );
+}
+
+#[test]
+fn the_scm_starts_service_run_and_names_only_another_port() {
+    assert_eq!(launch_args(PORT), ["service", "run"]);
+    assert_eq!(launch_args(4000), ["service", "run", "--port", "4000"]);
+    assert_eq!(
+        parse(&launch_args(4000)[1..]),
+        Ok(Command::Run { port: 4000 })
+    );
+}
+
+#[test]
+fn the_service_runs_as_local_service_at_boot_and_restarts_a_second_after_each_failure() {
+    let c = config(4000);
+    assert_eq!(c.name, "dmdns");
+    assert_eq!(c.display_name, "dstack mDNS hub (dmdns)");
+    assert!(c.description.contains("dstack #612"), "{}", c.description);
+    assert_eq!(c.account, r"NT AUTHORITY\LocalService");
+    assert!(c.auto_start);
+    assert_eq!(c.launch, launch_args(4000));
+    assert_eq!(c.restarts, [Duration::from_secs(1); 3]);
+    assert_eq!(c.reset_after, Duration::from_secs(86_400));
+    assert!(c.on_error_exit);
+    assert!(c.unrestricted_sid);
+    assert_eq!(config(PORT).launch, ["service", "run"]);
+}
+
+#[test]
+fn the_log_is_under_program_data_s_dstack_folder() {
+    let base = |s: &str| Path::new(s).join("dstack").join("dmdns");
+    assert_eq!(log_dir(Some(OsString::from(r"D:\PD"))), base(r"D:\PD"));
+    assert_eq!(log_dir(None), base(r"C:\ProgramData"));
+    assert_eq!(log_dir(Some(OsString::new())), base(r"C:\ProgramData"));
+    assert_eq!(LOG_NAME, "dmdns.log");
+    let dir = PathBuf::from(r"C:\ProgramData\dstack\dmdns");
+    assert_eq!(
+        grant_args(&dir),
+        [
+            OsString::from(r"C:\ProgramData\dstack\dmdns"),
+            "/grant:r".into(),
+            r"NT SERVICE\dmdns:(OI)(CI)M".into(),
+            "/T".into(),
+            "/Q".into(),
+        ]
+    );
+}
+
+#[test]
+fn a_failure_s_exit_is_its_win32_error_or_a_service_specific_one() {
+    assert_eq!(
+        exit_of(&io::Error::from_raw_os_error(10048)),
+        Exit::Win32(10048)
+    );
+    assert_eq!(exit_of(&io::Error::from_raw_os_error(1)), Exit::Win32(1));
+    assert_eq!(exit_of(&io::Error::from_raw_os_error(0)), Exit::Specific(1));
+    assert_eq!(exit_of(&io::Error::other("no")), Exit::Specific(1));
+}
+
+#[test]
+fn only_a_running_service_takes_a_stop_and_only_pending_states_wait() {
+    let r = report(State::Starting);
+    assert_eq!(
+        (r.accepts_stop, r.checkpoint, r.wait_hint),
+        (false, 1, Duration::from_secs(5))
+    );
+    let r = report(State::Running);
+    assert_eq!(
+        (r.accepts_stop, r.checkpoint, r.wait_hint),
+        (true, 0, Duration::ZERO)
+    );
+    let r = report(State::Stopping);
+    assert_eq!(
+        (r.accepts_stop, r.checkpoint, r.wait_hint),
+        (false, 1, Duration::from_secs(10))
+    );
+    for exit in [Exit::Done, Exit::Win32(5), Exit::Specific(1)] {
+        let r = report(State::Stopped(exit));
+        assert_eq!(r.state, State::Stopped(exit));
+        assert_eq!(
+            (r.accepts_stop, r.checkpoint, r.wait_hint),
+            (false, 0, Duration::ZERO)
+        );
+    }
+}
+
+#[test]
+fn stop_and_shutdown_stop_the_hub_interrogate_is_answered_the_rest_refused() {
+    assert_eq!(answer(Control::Stop), Answer::Stop);
+    assert_eq!(answer(Control::Shutdown), Answer::Stop);
+    assert_eq!(answer(Control::Interrogate), Answer::Done);
+    assert_eq!(answer(Control::Other), Answer::NotImplemented);
+}
+
+#[test]
+fn the_errors_say_what_to_do() {
+    let e = explain("the service", Some(5), "Access is denied. (os error 5)");
+    assert_eq!(
+        e,
+        "the service: Access is denied. (os error 5); run it from an elevated prompt (Run as \
+         administrator)"
+    );
+    assert!(explain("x", Some(1060), "t").ends_with("not installed (dmdns service install)"));
+    assert!(explain("x", Some(1063), "t").contains("run `dmdns` for the hub in this console"));
+    assert!(explain("x", Some(1072), "t").contains("marked for deletion"));
+    assert_eq!(explain("x", Some(2), "t"), "x: t");
+    assert_eq!(explain("x", None, "t"), "x: t");
+}
+
+#[test]
+fn status_exits_0_running_3_stopped_4_not_installed() {
+    assert_eq!(status_exit(true, true), 0);
+    assert_eq!(status_exit(true, false), 3);
+    assert_eq!(status_exit(false, false), 4);
+    assert_eq!(status_exit(false, true), 4);
+}
+
+/// The hub on a loopback port of the OS's, its address noted in `at`.
+fn start_on(at: &mpsc::Sender<SocketAddr>) -> io::Result<Hub> {
+    let hub = Hub::start(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?)?;
+    at.send(hub.addr()).unwrap();
+    Ok(hub)
+}
+
+#[test]
+fn a_service_run_serves_until_its_stop_then_closes_its_links_and_port() {
+    let (told_tx, told) = mpsc::channel::<Report>();
+    let (at_tx, at) = mpsc::channel();
+    let (stop, stopped) = mpsc::channel::<()>();
+    let run = std::thread::spawn(move || {
+        let mut tell = |r: Report| told_tx.send(r).unwrap();
+        serve(|| start_on(&at_tx), &stopped, &mut tell)
+    });
+    let wait = Duration::from_secs(10);
+    assert_eq!(told.recv_timeout(wait).unwrap(), report(State::Starting));
+    assert_eq!(told.recv_timeout(wait).unwrap(), report(State::Running));
+    let addr = at.recv_timeout(wait).unwrap();
+    let mut device = TcpStream::connect(addr).expect("a link while it runs");
+    device.set_read_timeout(Some(wait)).unwrap();
+    // Running: nothing more is told until the stop.
+    assert!(told.recv_timeout(Duration::from_millis(300)).is_err());
+    stop.send(()).unwrap();
+    assert_eq!(told.recv_timeout(wait).unwrap(), report(State::Stopping));
+    assert_eq!(
+        told.recv_timeout(wait).unwrap(),
+        report(State::Stopped(Exit::Done))
+    );
+    assert_eq!(run.join().unwrap(), Exit::Done);
+    // The link was closed by the hub's stop (its end read, no timeout).
+    let read = device.read(&mut [0u8; 64]);
+    assert!(
+        matches!(read, Ok(0))
+            || read.as_ref().is_err_and(|e| {
+                !matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                )
+            }),
+        "{read:?}"
+    );
+    // And the port is no longer served.
+    assert!(TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_err());
+}
+
+#[test]
+fn the_service_and_the_foreground_bind_the_hub_on_loopback() {
+    let hub = cli::bind(0).expect("a hub on a port of the OS's");
+    let addr = hub.addr();
+    assert!(addr.ip().is_loopback(), "{addr}");
+    assert_ne!(addr.port(), 0);
+    TcpStream::connect_timeout(&addr, Duration::from_secs(1)).expect("served");
+}
+
+#[test]
+fn a_service_whose_control_handler_is_gone_stops_too() {
+    let (stop, stopped) = mpsc::channel::<()>();
+    drop(stop);
+    let (at_tx, _at) = mpsc::channel();
+    let mut told = Vec::new();
+    let exit = serve(|| start_on(&at_tx), &stopped, &mut |r| told.push(r.state));
+    assert_eq!(exit, Exit::Done);
+    assert_eq!(
+        told,
+        [
+            State::Starting,
+            State::Running,
+            State::Stopping,
+            State::Stopped(Exit::Done)
+        ]
+    );
+}
+
+#[test]
+fn a_hub_that_cannot_serve_stops_the_service_with_its_error_for_a_restart() {
+    let (_stop, stopped) = mpsc::channel::<()>();
+    let mut told = Vec::new();
+    let exit = serve(
+        || Err(io::Error::from_raw_os_error(10048)),
+        &stopped,
+        &mut |r| told.push(r),
+    );
+    assert_eq!(exit, Exit::Win32(10048));
+    assert_eq!(
+        told,
+        [
+            report(State::Starting),
+            report(State::Stopped(Exit::Win32(10048)))
+        ]
+    );
+}

@@ -55,6 +55,7 @@ use super::{Registry, ServiceRecord};
 pub mod cli;
 pub mod client;
 pub mod hub;
+pub mod service;
 pub mod wire;
 
 pub use client::Link;
