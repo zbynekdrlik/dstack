@@ -269,6 +269,9 @@ pub struct RxShared {
     /// is open (dstack #464, `rx/split.rs`): set at the pump's claim
     /// ([`RxShared::ring_intake`]), never without a ring.
     split: OnceLock<split::Split>,
+    /// Tests: the addresses named this PC's own ([`RxShared::set_local_addrs`]).
+    #[cfg(test)]
+    test_local: Mutex<Vec<Ipv4Addr>>,
 }
 
 /// The last of the [`MAX_FLOWS`] ports from `base`, `None` past 65535.
@@ -354,6 +357,8 @@ impl RxShared {
             resend: resend::Side::default(),
             kring: kring::Shared::default(),
             split: OnceLock::new(),
+            #[cfg(test)]
+            test_local: Mutex::new(Vec::new()),
         })
     }
 
@@ -609,6 +614,16 @@ impl RxShared {
     pub(crate) fn attach_kernel_ring(&self, ring: kring::Attached) {
         assert!(self.kring.attach(ring), "one ring");
         self.kring.program(&self.rx_destinations());
+    }
+
+    /// Tests: `addrs` are this PC's own addresses (a transmitter there
+    /// sends local traffic, which never passes a filter below the stack).
+    #[cfg(test)]
+    pub(crate) fn set_local_addrs(&self, addrs: &[Ipv4Addr]) {
+        *self
+            .test_local
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = addrs.to_vec();
     }
 
     /// Turns the measuring off as on a box without receive stamps: the

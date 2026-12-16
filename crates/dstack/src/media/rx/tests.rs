@@ -11,6 +11,7 @@ use crate::wire::tests::Rng;
 mod arrival;
 mod destinations;
 mod kring;
+mod local;
 mod mean_age;
 mod network_p99;
 mod other_base;
