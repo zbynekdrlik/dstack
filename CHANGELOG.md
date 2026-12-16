@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.299
+
+- **The live rig version read (#616, owner 16.12.2026).** The weekly consumer sync read only the pins in the consumers' repos and closed on their word, while the rig ran seven dstack versions (0.6.215 to 0.6.298), two of them dstack's own apps never upgraded. New `scripts/rig_versions.py`: browses `_netaudio-arc._udp` with avahi on a box on the site's Dante network, reads each dstack device's `dstack_vers` TXT key and the latest release, prints every device with its version (behind first) and a summary line, and exits 1 when any device is behind (an unreadable version counts as behind), 2 when no dstack device answered. `--counts` prints the summary alone (no device names: they stay off the public repo), `--latest` and `--from` for a fixed version or a saved browse. The sync issue's work paragraph now says it closes only on a live read with none behind.
+- No library change: consumers have nothing to move for.
+
 ## 0.6.298
 
 - **One mDNS process per PC, first step (#612; owner 15.12.2026, #609: only the Dante mDNS moves to one shared dstack process per PC, audio, ARC, CMC, flows and info stay in each app).** Windows Firewall tells traffic apart by program, never by socket, so an app with both NDI and a dstack device (OBS, SongPlayer) sends both mDNS from one exe on 5353 and no Dante-leg rule can keep NDI's off the leg. New binary **`dmdns`** (the `dstack` crate's, like `dstack-dev`): the PC's mDNS hub. It runs today's per-address daemon (bound to the address on Windows, its reopen watch, legacy/QU answers) and serves device links on loopback TCP 127.0.0.1:18699 (`--port` another). Foreground only in this release (Linux, Windows console); the Windows service, the systemd unit and their deploy with dtray come next.
