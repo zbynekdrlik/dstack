@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The run's log file dlisten and dsend open at start (`<state file>.log`,
-//! beside the settings file): the run before is kept as `<name>.log.1`
+//! beside the settings file; dtray's tray and dmdns's Windows service
+//! open theirs in their own folders): the run before is kept as `<name>.log.1`
 //! (dstack #470), so a restart (a deploy, a crash, a reboot) no longer
 //! erases it, and since dstack #506 the log also rotates by size: past
 //! [`MAX_BYTES`] it moves to `.log.1` (the older ones to `.2` and `.3`,

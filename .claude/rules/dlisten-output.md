@@ -3,7 +3,7 @@ paths:
   - "crates/dlisten/**"
   - "crates/dstack-endpoint/src/outputs.rs"
   - "crates/dstack-endpoint/src/endpoints.rs"
-  - "crates/dlink/src/logfile.rs"
+  - "crates/dstack/src/logfile.rs"
   - "crates/dstack-endpoint/src/host.rs"
 ---
 
