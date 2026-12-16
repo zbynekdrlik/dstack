@@ -267,7 +267,9 @@ fn send_answer(socket: &UdpSocket, out: &mut Vec<u8>, answer: &Answer, to: Socke
 
 /// Whether another device on the network has `name`: one legacy-unicast
 /// mDNS query of its ARC record from our address `ip`
-/// ([`Instances`], its own socket, dropped after), any answer within
+/// ([`Instances`], dropped after: through the PC's mDNS hub when the
+/// bridge's device is linked to it, dstack #612, else its own socket), any
+/// answer within
 /// [`TAKEN_WAIT`] is another device's.
 fn name_taken(ip: Ipv4Addr, name: &str, stop: &AtomicBool) -> Result<bool, String> {
     let mut ask = Instances::new();

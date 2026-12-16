@@ -11,7 +11,7 @@ use std::sync::{MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::super::hub::*;
-use super::super::wire::{Frames, PROTO, ToDevice, ToHub, read_into, write_frame};
+use super::super::wire::{Frames, MIN_PROTO, PROTO, ToDevice, ToHub, read_into, write_frame};
 use super::super::{LEASE, MAX_LINKS};
 use crate::announce::mdns::{GOODBYE_WAIT, Mdns};
 use crate::announce::{CHAN_SERVICE, ServiceRecord};
@@ -87,6 +87,7 @@ fn a_link_s_owner_key_is_its_app_and_address() {
         ip: LO,
         app: "obs64".into(),
         version: "x".into(),
+        proto: PROTO,
     };
     assert_eq!(a.who(), "obs64@127.0.0.1");
 }
@@ -135,14 +136,19 @@ fn a_hello_of_our_protocol_and_a_local_address_is_taken() {
         Ok(Admitted {
             ip: LO,
             app: "obs".into(),
-            version: "0.6.297".into()
+            version: "0.6.297".into(),
+            proto: PROTO,
         })
     );
+    // A device of 0.6.298 to 0.6.300 (protocol 1, no queries) is served.
+    assert_eq!(admit(&hello(MIN_PROTO, LO), ours).map(|a| a.proto), Ok(1));
     let other = admit(&hello(PROTO + 1, LO), ours).unwrap_err();
     assert!(
-        other.contains("protocol 2") && other.contains("hub's 1"),
+        other.contains("protocol 3") && other.contains("(1 to 2)"),
         "{other}"
     );
+    let old = admit(&hello(MIN_PROTO - 1, LO), ours).unwrap_err();
+    assert!(old.contains("protocol 0"), "{old}");
     let foreign = admit(&hello(PROTO, Ipv4Addr::new(192, 0, 2, 1)), ours).unwrap_err();
     assert!(foreign.contains("no interface"), "{foreign}");
     let not_hello = admit(&ToHub::Ping, ours).unwrap_err();

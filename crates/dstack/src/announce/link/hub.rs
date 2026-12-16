@@ -19,6 +19,10 @@
 //!   discovery read as before;
 //! - answers a Sync once the daemon ran every command before it (the
 //!   device's goodbyes confirmed);
+//! - sends the link's lookups from the address's query socket and routes
+//!   their answers back to it alone ([`super::relay`]: only the questions
+//!   the stack asks, at most [`super::relay::QUERY_RATE`] a second, DNS ids
+//!   of the hub's own);
 //! - withdraws every record the link holds when it ends ([`ended`]: closed,
 //!   failed, or no frame within [`LEASE`]): a crashed app's records get
 //!   their goodbyes at once (before, they lingered in the peers' caches to
@@ -31,9 +35,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -42,7 +46,8 @@ use tracing::{info, warn};
 use super::super::mdns::{GOODBYE_WAIT, Heard, Mdns};
 use super::super::{AGAIN_TRIES, ServiceRecord, retried};
 use super::client::counted;
-use super::wire::{Frames, PROTO, ToDevice, ToHub, read_into};
+use super::relay::{self, Counts, QueryCounts, Rate, Refusal, Relay, Route};
+use super::wire::{Frames, MIN_PROTO, PROTO, ToDevice, ToHub, read_into};
 use super::{LEASE, MAX_LINKS, MAX_RECORDS, WRITE_WAIT};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -141,6 +146,8 @@ pub struct Admitted {
     pub ip: Ipv4Addr,
     pub app: String,
     pub version: String,
+    /// The link's protocol: the device's (the hub's Welcome says it back).
+    pub proto: u16,
 }
 
 impl Admitted {
@@ -151,8 +158,8 @@ impl Admitted {
 }
 
 /// The link's first frame `first` taken, or why not: it must be a Hello of
-/// our [`PROTO`] whose address `held` says a local interface holds (the hub
-/// serves this PC's own devices only).
+/// a protocol from [`MIN_PROTO`] to our [`PROTO`] whose address `held` says
+/// a local interface holds (the hub serves this PC's own devices only).
 pub fn admit(first: &ToHub, held: impl Fn(Ipv4Addr) -> bool) -> Result<Admitted, String> {
     let ToHub::Hello {
         proto,
@@ -163,9 +170,10 @@ pub fn admit(first: &ToHub, held: impl Fn(Ipv4Addr) -> bool) -> Result<Admitted,
     else {
         return Err("the link's first frame is no Hello".into());
     };
-    if *proto != PROTO {
+    if !(MIN_PROTO..=PROTO).contains(proto) {
         return Err(format!(
-            "the link's protocol {proto} is not the hub's {PROTO}: update dstack or dmdns"
+            "the link's protocol {proto} is not one the hub speaks ({MIN_PROTO} to {PROTO}): \
+             update dstack or dmdns"
         ));
     }
     if !held(*ip) {
@@ -175,6 +183,7 @@ pub fn admit(first: &ToHub, held: impl Fn(Ipv4Addr) -> bool) -> Result<Admitted,
         ip: *ip,
         app: app.clone(),
         version: version.clone(),
+        proto: *proto,
     })
 }
 
@@ -249,6 +258,12 @@ struct State {
     serial: Mutex<HashMap<Ipv4Addr, Arc<Mutex<()>>>>,
     /// Each live link's stream (a clone), so the hub's drop can close it.
     links: Mutex<HashMap<u64, TcpStream>>,
+    /// Where relayed queries go (mDNS's group; a test's responder).
+    query_to: SocketAddrV4,
+    /// Each address's query relay, while a link of it holds it.
+    relays: Mutex<HashMap<Ipv4Addr, Weak<Relay>>>,
+    /// Each admitted link's app and relay counters.
+    counts: Mutex<HashMap<u64, (String, Arc<Counts>)>>,
     next: AtomicU64,
     stop: AtomicBool,
 }
@@ -263,13 +278,23 @@ pub struct Hub {
 
 impl Hub {
     /// Serves links on `listener` (127.0.0.1 and [`super::PORT`] in
-    /// production), each device address checked by [`held_locally`].
+    /// production), each device address checked by [`held_locally`], the
+    /// links' queries relayed to mDNS's group.
     pub fn start(listener: TcpListener) -> io::Result<Hub> {
+        Hub::start_to(listener, crate::subscribe::instance::MDNS)
+    }
+
+    /// [`Hub::start`] with the links' queries relayed to `query_to` (a
+    /// test's responder).
+    pub fn start_to(listener: TcpListener, query_to: SocketAddrV4) -> io::Result<Hub> {
         let addr = listener.local_addr()?;
         let state = Arc::new(State {
             owners: Mutex::default(),
             serial: Mutex::default(),
             links: Mutex::default(),
+            query_to,
+            relays: Mutex::default(),
+            counts: Mutex::default(),
             next: AtomicU64::new(1),
             stop: AtomicBool::new(false),
         });
@@ -294,6 +319,30 @@ impl Hub {
     pub fn links(&self) -> usize {
         lock(&self.state.links).len()
     }
+
+    /// Each admitted link's relay counters now (by link, oldest first).
+    pub fn queries(&self) -> Vec<QueryCounts> {
+        let counts = lock(&self.state.counts);
+        let mut ids: Vec<&u64> = counts.keys().collect();
+        ids.sort();
+        ids.iter()
+            .map(|id| {
+                let (app, c) = &counts[*id];
+                c.read(app)
+            })
+            .collect()
+    }
+}
+
+/// The relay of `ip` for `state`'s links: the running one, or a new one.
+fn relay_for(state: &State, ip: Ipv4Addr) -> io::Result<Arc<Relay>> {
+    let mut relays = lock(&state.relays);
+    if let Some(r) = relays.get(&ip).and_then(Weak::upgrade) {
+        return Ok(r);
+    }
+    let r = Relay::open(ip, state.query_to)?;
+    relays.insert(ip, Arc::downgrade(&r));
+    Ok(r)
 }
 
 impl Drop for Hub {
@@ -431,6 +480,14 @@ struct Link<'a> {
     forward: Option<Forward>,
     /// Its frames refused so far (warned at each power of two).
     refusals: AtomicU64,
+    /// Its queries' rate (ns since `origin`).
+    rate: Rate,
+    origin: Instant,
+    /// Its relay counters.
+    counts: Arc<Counts>,
+    /// Its relay and the thread writing the relay's answers, from its
+    /// first query on.
+    queries: Option<(Arc<Relay>, JoinHandle<()>)>,
 }
 
 /// The thread handing the daemon's datagrams to a listening link.
@@ -471,7 +528,7 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
         }
     };
     let welcome = ToDevice::Welcome {
-        proto: PROTO,
+        proto: device.proto,
         version: env!("CARGO_PKG_VERSION").into(),
     };
     if !send(&mut *lock(&writer), &welcome) {
@@ -482,6 +539,8 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
         version = device.version,
         "mDNS hub: a device linked"
     );
+    let counts = Arc::new(Counts::default());
+    lock(&state.counts).insert(id, (device.app.clone(), Arc::clone(&counts)));
     let mut link = Link {
         state,
         id,
@@ -491,6 +550,10 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
         owned: BTreeSet::new(),
         forward: None,
         refusals: AtomicU64::new(0),
+        rate: Rate::default(),
+        origin: Instant::now(),
+        counts,
+        queries: None,
     };
     let why = loop {
         match next_frame(&mut stream, &mut frames) {
@@ -534,6 +597,89 @@ impl Link<'_> {
                 Err(e) => self.refused(format!("the daemon's round trip: {e}")),
             },
             ToHub::Hello { .. } => self.refused("a second Hello".into()),
+            ToHub::Query { tag, dns } => self.query(tag, &dns),
+        }
+    }
+
+    /// A query relayed ([`super::relay`]) or refused: counted either way,
+    /// a refusal warned at each power of two and told to the device.
+    fn query(&mut self, tag: u32, dns: &[u8]) {
+        let now = u64::try_from(self.origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let sent = relay::check_query(dns)
+            .and_then(|asked| {
+                if self.rate.allow(now) {
+                    Ok(asked)
+                } else {
+                    Err(Refusal::Rate)
+                }
+            })
+            .and_then(|asked| {
+                let relay = self.relay().ok_or(Refusal::Unsent)?;
+                // A checked query holds its 12-byte header.
+                let route = Route {
+                    link: self.id,
+                    tag,
+                    id: u16::from_be_bytes([dns[0], dns[1]]),
+                };
+                relay.send(route, dns, asked)
+            });
+        match sent {
+            Ok(()) => self.counts.relayed(),
+            Err(why) => {
+                if let Some(refusals) = self.counts.refused(why) {
+                    warn!(
+                        app = self.device.app,
+                        refusals,
+                        why = why.word(),
+                        "mDNS hub: a link's query refused (counted; warned at each power of two)"
+                    );
+                }
+                self.reply(&ToDevice::Refused {
+                    why: format!("a query refused: {}", why.word()),
+                });
+            }
+        }
+    }
+
+    /// The address's relay, attached at the link's first query (its
+    /// answers' thread started); `None` when it cannot be (warned).
+    fn relay(&mut self) -> Option<Arc<Relay>> {
+        if let Some((r, _)) = &self.queries {
+            return Some(Arc::clone(r));
+        }
+        let r = match relay_for(self.state, self.device.ip) {
+            Ok(r) => r,
+            Err(e) => {
+                warn!(error = %e, app = self.device.app, "mDNS hub: no query socket for a link");
+                return None;
+            }
+        };
+        let answers = r.attach(self.id, Arc::clone(&self.counts));
+        let writer = Arc::clone(&self.writer);
+        let spawned = std::thread::Builder::new()
+            .name("dmdns-answers".into())
+            .spawn(move || {
+                // Ends when the relay closes the outbox (the link's end),
+                // or at a write that failed (the link is closed then).
+                while let Ok(answer) = answers.recv() {
+                    let Ok(frame) = answer.encode() else {
+                        continue;
+                    };
+                    if !super::send_or_close(&mut *lock(&writer), &frame) {
+                        return;
+                    }
+                }
+            });
+        match spawned {
+            Ok(thread) => {
+                self.queries = Some((Arc::clone(&r), thread));
+                Some(r)
+            }
+            Err(e) => {
+                r.detach(self.id);
+                warn!(error = %e, "mDNS hub: a link's answers thread not started");
+                None
+            }
         }
     }
 
@@ -653,6 +799,12 @@ impl Link<'_> {
             f.stop.store(true, Ordering::Relaxed);
             let _ended = f.thread.join();
         }
+        if let Some((relay, thread)) = self.queries.take() {
+            relay.detach(self.id);
+            let _ended = thread.join();
+        }
+        let queries = self.counts.read(&self.device.app);
+        lock(&self.state.counts).remove(&self.id);
         // Released and withdrawn under the address's lock: a newer link's
         // claim of a name comes before both or after both, never between
         // (its record then withdrawn by this end).
@@ -670,11 +822,16 @@ impl Link<'_> {
             (names, failed)
         };
         let _closed = lock(&self.writer).shutdown(Shutdown::Both);
+        let refused: u64 = queries.refused.iter().map(|(_, n)| n).sum();
         info!(
             app = self.device.app,
             why,
             withdrawn = names.len() - failed,
             failed,
+            relayed = queries.relayed,
+            answers = queries.answers,
+            answers_dropped = queries.dropped,
+            refused,
             "mDNS hub: a device link ended; its records withdrawn"
         );
     }

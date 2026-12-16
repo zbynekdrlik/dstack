@@ -27,7 +27,12 @@
 //!   every [`PING_EVERY`] (the hub withdraws a link silent for [`LEASE`]
 //!   or closed: a crashed app's records get their goodbyes at once);
 //! - the frames ([`wire`]): a versioned protocol ([`wire::PROTO`]) that
-//!   carries our four `_netaudio-*` record types only.
+//!   carries our four `_netaudio-*` record types only;
+//! - the lookups ([`relay`], protocol 2): a linked device's direct queries
+//!   and sweeps go to the hub as their DNS bytes, the hub checks and sends
+//!   them from its own query socket and hands their answers back to the
+//!   asking link alone ([`client::Querier`] on the device side).
+
 //!
 //! The device chooses at its start (`host`): the hub when one welcomes it
 //! within [`CONNECT_WAIT`] + [`WELCOME_WAIT`], else its own daemon as
@@ -37,10 +42,9 @@
 //! every [`RECONNECT_EVERY`] and registers its records again; it never
 //! opens a daemon of its own mid-run.
 //!
-//! Not yet through the hub (dstack #612's next steps): the devices'
-//! lookups (`subscribe::instance`'s direct queries and discovery's sweeps,
-//! sent from an ephemeral port of the app's own), so the Dante-leg group
-//! keeps 5353 open until they are.
+//! With the lookups relayed, a linked device sends no mDNS of its own; the
+//! Dante-leg group's 5353 rule still waits until the consumers report
+//! `mdns_via: service` on a release with the relay (dstack #612).
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,6 +59,7 @@ use super::{Registry, ServiceRecord};
 pub mod cli;
 pub mod client;
 pub mod hub;
+pub mod relay;
 pub mod service;
 pub mod wire;
 

@@ -39,9 +39,12 @@ fn a_welcome_of_our_protocol_is_taken_and_anything_else_says_why_not() {
     assert_eq!(welcomed(&welcome(PROTO)), Ok(()));
     let other = welcomed(&welcome(PROTO + 1)).unwrap_err();
     assert!(
-        other.contains("dmdns 9.9.9") && other.contains("protocol 2"),
+        other.contains("dmdns 9.9.9") && other.contains("protocol 3"),
         "{other}"
     );
+    // A hub of 0.6.298 to 0.6.300 (protocol 1) relays no query: not taken
+    // (it refuses our Hello anyway; the device runs its own daemon).
+    assert!(welcomed(&welcome(PROTO - 1)).is_err());
     let refused = welcomed(&ToDevice::Refused { why: "full".into() }).unwrap_err();
     assert!(refused.contains("refused the link: full"), "{refused}");
     assert!(welcomed(&ToDevice::Synced { id: 1 }).is_err());

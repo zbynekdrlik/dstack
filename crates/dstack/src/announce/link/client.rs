@@ -22,6 +22,12 @@
 //!   an INFO when back). It never opens a daemon of its own.
 //! - Its drop stops the thread and closes the link (the hub withdraws
 //!   whatever is still registered).
+//! - Its lookups ([`Querier`], [`Link::querier`]): each asker in the
+//!   process (a query thread, a discovery's sweeper) has a tag of its own;
+//!   its queries go to the hub as [`ToHub::Query`] and the answers the hub
+//!   routes back with its tag come to it alone. While the link is down a
+//!   query is not sent (an error at once, never a wait): the asker's table
+//!   asks again on its own schedule.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -37,8 +43,12 @@ use tracing::{info, warn};
 use super::super::mdns::{Heard, Listener, Taps, warn_at};
 use super::super::{Announcer, Registry, ServiceRecord};
 use super::wire::{Frames, PROTO, ToDevice, ToHub, read_into, write_frame};
+
+mod querier;
 use super::{CONNECT_WAIT, PING_EVERY, READ_WAIT, RECONNECT_EVERY, WELCOME_WAIT, WRITE_WAIT};
 use crate::discover::senders::{MINUTE_NS, Meter, browsers::Browsers};
+pub use querier::Querier;
+use querier::Queriers;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -154,6 +164,8 @@ struct Shared {
     taps: Arc<Taps>,
     refusals: AtomicU64,
     reconnects: AtomicU64,
+    /// The process's askers of lookups, by tag.
+    queriers: Queriers,
 }
 
 impl Shared {
@@ -174,6 +186,7 @@ impl Shared {
                     );
                 }
             }
+            ToDevice::Answer { tag, from, dns } => self.queriers.deliver(tag, from, dns),
             ToDevice::Welcome { .. } => {}
         }
     }
@@ -329,6 +342,7 @@ impl Link {
             taps: Arc::clone(&taps),
             refusals: AtomicU64::new(0),
             reconnects: AtomicU64::new(0),
+            queriers: Queriers::default(),
         });
         shared.restore(writer);
         let meter = match Meter::start(taps.listen(Heard::All), MINUTE_NS, Browsers::default()) {
@@ -391,6 +405,12 @@ impl Link {
     /// A new listener on the datagrams the hub hands on.
     pub fn listen(&self, heard: Heard) -> Listener {
         self.shared.taps.listen(heard)
+    }
+
+    /// This process's running link on `ip`, if one runs there (none is
+    /// opened): a device of this process on `ip` chose the PC's hub.
+    pub fn running(ip: Ipv4Addr) -> Option<Arc<Link>> {
+        live(&mut lock(&LINKS), ip, None)?.link.upgrade()
     }
 
     /// A new listener on this process's running link on `ip`, if one runs

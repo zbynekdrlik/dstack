@@ -13,6 +13,8 @@
 //! A record's service is one of our four `_netaudio-*` types or the frame
 //! is refused ([`service_of`]): the hub announces Dante records only, never
 //! what an app might ask it to (the bypass the firewall's 5353 rule closes).
+//! A query ([`ToHub::Query`]) is carried as its DNS bytes; the hub checks
+//! them before it sends anything ([`super::relay::check_query`]).
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -20,8 +22,13 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use super::super::mdns::Datagram;
 use super::super::{ARC_SERVICE, CHAN_SERVICE, CMC_SERVICE, DBC_SERVICE, ServiceRecord};
 
-/// The link's protocol version: a Hello of another is refused.
-pub const PROTO: u16 = 1;
+/// The link's protocol version (2: the query relay, dstack #612). A device
+/// takes a Welcome of this version only; the hub takes a Hello of
+/// [`MIN_PROTO`] to this one (a device of 0.6.298 to 0.6.300 speaks 1 and
+/// sends no query) and answers with the device's.
+pub const PROTO: u16 = 2;
+/// The oldest protocol the hub serves.
+pub const MIN_PROTO: u16 = 1;
 /// The longest frame's tag and payload (its `u16` length's limit).
 pub const MAX_FRAME: usize = u16::MAX as usize;
 
@@ -31,10 +38,12 @@ const UNREGISTER: u8 = 0x03;
 const LISTEN: u8 = 0x04;
 const PING: u8 = 0x05;
 const SYNC: u8 = 0x06;
+const QUERY: u8 = 0x07;
 const WELCOME: u8 = 0x81;
 const SYNCED: u8 = 0x82;
 const HEARD: u8 = 0x83;
 const REFUSED: u8 = 0x84;
+const ANSWER: u8 = 0x85;
 
 /// A device's frame to the hub.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +68,11 @@ pub enum ToHub {
     /// Answered [`ToDevice::Synced`] once the hub's daemon ran every frame
     /// before it (a withdrawal's goodbyes sent).
     Sync { id: u32 },
+    /// A DNS query (`dns`, the whole datagram) for the hub to send to
+    /// mDNS's group from its own query socket (protocol 2); `tag` names the
+    /// asker in the device's process: its answers come back as
+    /// [`ToDevice::Answer`] with the same tag.
+    Query { tag: u32, dns: Vec<u8> },
 }
 
 /// The hub's frame to a device.
@@ -72,6 +86,13 @@ pub enum ToDevice {
     Heard(Datagram),
     /// A frame refused, and why (after a refused Hello the hub closes).
     Refused { why: String },
+    /// An answer to the [`ToHub::Query`] of `tag` (its DNS id the query's
+    /// own again), and its source.
+    Answer {
+        tag: u32,
+        from: SocketAddrV4,
+        dns: Vec<u8>,
+    },
 }
 
 /// Why a frame cannot be read.
@@ -222,6 +243,7 @@ impl ToHub {
             ToHub::Listen => Out::new(LISTEN),
             ToHub::Ping => Out::new(PING),
             ToHub::Sync { id } => Out::new(SYNC).u32(*id),
+            ToHub::Query { tag, dns } => Out::new(QUERY).u32(*tag).bytes(dns),
         }
         .done()
     }
@@ -259,6 +281,10 @@ impl ToHub {
             LISTEN => ToHub::Listen,
             PING => ToHub::Ping,
             SYNC => ToHub::Sync { id: r.u32()? },
+            QUERY => ToHub::Query {
+                tag: r.u32()?,
+                dns: r.rest().to_vec(),
+            },
             other => return Err(WireError::Tag(other)),
         };
         r.end(msg)
@@ -276,6 +302,11 @@ impl ToDevice {
                 .u16(d.from.port())
                 .bytes(&d.bytes),
             ToDevice::Refused { why } => Out::new(REFUSED).str(why),
+            ToDevice::Answer { tag, from, dns } => Out::new(ANSWER)
+                .u32(*tag)
+                .ip(*from.ip())
+                .u16(from.port())
+                .bytes(dns),
         }
         .done()
     }
@@ -299,6 +330,16 @@ impl ToDevice {
                 })
             }
             REFUSED => ToDevice::Refused { why: r.str()? },
+            ANSWER => {
+                let tag = r.u32()?;
+                let ip = r.ip()?;
+                let port = r.u16()?;
+                ToDevice::Answer {
+                    tag,
+                    from: SocketAddrV4::new(ip, port),
+                    dns: r.rest().to_vec(),
+                }
+            }
             other => return Err(WireError::Tag(other)),
         };
         r.end(msg)

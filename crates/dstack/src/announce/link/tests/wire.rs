@@ -225,3 +225,43 @@ fn a_read_adds_what_came_and_says_how_much() {
     assert_eq!(frames.take(), Ok(Some(vec![0x05])));
     assert_eq!(read_into(&mut src, &mut frames).unwrap(), 0, "the end");
 }
+
+#[test]
+fn a_query_and_its_answer_carry_the_tag_and_the_dns_bytes_whole() {
+    let dns = vec![0x12, 0x34, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 9];
+    let q = ToHub::Query {
+        tag: 0x0102_0304,
+        dns: dns.clone(),
+    };
+    let bytes = q.encode().unwrap();
+    assert_eq!(&bytes[..5], [0x07, 1, 2, 3, 4]);
+    assert_eq!(&bytes[5..], &dns[..]);
+    assert_eq!(ToHub::decode(&bytes), Ok(q));
+    let a = ToDevice::Answer {
+        tag: 7,
+        from: SocketAddrV4::new(IP, 5353),
+        dns: dns.clone(),
+    };
+    let bytes = a.encode().unwrap();
+    assert_eq!(&bytes[..11], [0x85, 0, 0, 0, 7, 10, 0, 0, 10, 0x14, 0xe9]);
+    assert_eq!(&bytes[11..], &dns[..]);
+    assert_eq!(ToDevice::decode(&bytes), Ok(a));
+    // A query or an answer cut inside its fixed fields is refused.
+    assert_eq!(ToHub::decode(&[0x07, 0, 0]), Err(WireError::Short));
+    assert_eq!(
+        ToDevice::decode(&[0x85, 0, 0, 0, 7, 10, 0]),
+        Err(WireError::Short)
+    );
+    // A query past a frame is not encoded.
+    let long = ToHub::Query {
+        tag: 1,
+        dns: vec![0; MAX_FRAME],
+    };
+    assert_eq!(long.encode(), Err(WireError::TooLong));
+}
+
+#[test]
+fn the_protocol_with_the_relay_is_2_and_the_hub_serves_1_too() {
+    assert_eq!(PROTO, 2);
+    assert_eq!(MIN_PROTO, 1);
+}
