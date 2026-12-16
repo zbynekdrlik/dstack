@@ -232,3 +232,136 @@ fn a_re_centre_lands_on_the_priming_s_level_under_half_the_bound() {
     assert_eq!(recentre_level(1343, 480, 480, 128, 608, 1216), 1215);
     assert_eq!(recentre_level(100, 1, 1, 128, 608, 1216), 0);
 }
+
+/// mbc's dlisten (dstack #600, 16.12.2026): a WASAPI shared output whose
+/// engine reads a 480-frame period from a 1056-frame buffer at each tick
+/// (48 kHz), the network at 96 kHz, the default target (10 ms + a pump
+/// block), the callback pulling just before its fill
+/// ([`Player::fill_pulled`]). Each call is woken at its tick, its pull
+/// reads the time since the last pull exactly, and it asks for the room the
+/// engine left. One callback held 15 to 19.5 ms past its tick (one tick
+/// passed, the buffer not run dry: a call of two periods, no gap) pulls
+/// 10 ms + the hold, and the call after it, on its tick, pulls only what is
+/// left to it (20 ms less the hold). Up to v0.6.300 the held call's
+/// lateness read as an excess: past the bound (from a hold of 18.5 ms at
+/// the prime's level, 15.5 ms with the FIFO 3 ms over it) it re-centred,
+/// and the short pull after it ran the FIFO dry (the field's pair
+/// `underruns=1 recentres=1`, 17 times on 16.12).
+mod held_call {
+    use super::*;
+
+    const OUT: u32 = 48_000;
+    const NET: u32 = 96_000;
+    /// The engine's period and the client's buffer, output frames.
+    const PERIOD: u64 = 480;
+    const WASAPI_BUFFER: u64 = 1056;
+
+    /// The output on fake time: the engine's padding and ticks, the last
+    /// pull's time, output frames.
+    struct Wasapi {
+        fifo: Arc<Fifo>,
+        player: Player,
+        padding: u64,
+        tick: u64,
+        last_pull: u64,
+        /// The next event's tick (its index).
+        next: u64,
+        out: Vec<f32>,
+    }
+
+    impl Wasapi {
+        fn new() -> Self {
+            let fifo = Arc::new(fifo_for(1, NET));
+            let buffer = AppBuffer::new(chunk_ns(PERIOD, OUT), chunk_ns(PUMP_BLOCK as u64, NET));
+            let player = Player::new(
+                Arc::clone(&fifo),
+                NET,
+                OUT,
+                buffer,
+                buffer.chunk_ns(),
+                Arc::default(),
+            )
+            .unwrap();
+            Wasapi {
+                fifo,
+                player,
+                padding: 0,
+                tick: 0,
+                last_pull: 0,
+                next: 1,
+                out: vec![0.0; WASAPI_BUFFER as usize],
+            }
+        }
+
+        /// The next callback, `late` output frames after its tick: the
+        /// engine's ticks up to then, the pull, the fill of the room.
+        /// Returns the call's frames.
+        fn call(&mut self, late: u64) -> u64 {
+            let at = self.next * PERIOD + late;
+            while self.tick + PERIOD <= at {
+                self.tick += PERIOD;
+                self.padding = self.padding.saturating_sub(PERIOD);
+            }
+            let room = WASAPI_BUFFER - self.padding;
+            let pulled = ((at - self.last_pull) * u64::from(NET / OUT)) as usize;
+            self.last_pull = at;
+            self.fifo.push_with(pulled, |_, _| 0.25);
+            self.player
+                .fill_pulled(pulled, &mut self.out[..room as usize], 1, |x| x as f32);
+            self.padding += room;
+            // Events of the ticks the call slept through are one event.
+            self.next = at / PERIOD + 1;
+            room
+        }
+
+        /// `calls` calls, each up to 1 ms late (a fixed pattern).
+        fn run(&mut self, calls: u64) {
+            for _ in 0..calls {
+                let late = self.next * 7919 % 13 * 4;
+                self.call(late);
+            }
+        }
+    }
+
+    /// One run: settled, the FIFO `over_ms` over its level half a second
+    /// before one callback is held `hold_tenths` tenths of a ms past its
+    /// tick; returns the re-centres and underruns from there on, and the
+    /// output's gaps of the whole run.
+    fn held(over_ms: usize, hold_tenths: u64) -> (u64, u64, u64) {
+        let mut w = Wasapi::new();
+        // 15 s: primed, the level settled.
+        w.run(1500);
+        let stats = w.player.stats();
+        let at = (stats.recentres(), stats.underruns());
+        // The controller's offset the field showed before its faults (the
+        // foot at 9-11 ms against the prime's 7.7).
+        w.fifo.push_with(over_ms * 96, |_, _| 0.25);
+        w.run(50);
+        let room = w.call(hold_tenths * u64::from(OUT) / 10_000);
+        assert_eq!(room, 2 * PERIOD, "a hold of one tick: two periods, no gap");
+        w.run(200);
+        (
+            stats.recentres() - at.0,
+            stats.underruns() - at.1,
+            stats.output_gaps(),
+        )
+    }
+
+    #[test]
+    fn a_callback_held_one_tick_runs_on_without_a_re_centre_or_a_dropout() {
+        let mut faults = Vec::new();
+        for over_ms in [0, 1, 2, 3] {
+            for hold_tenths in [155, 165, 175, 185, 195] {
+                let (recentres, underruns, gaps) = held(over_ms, hold_tenths);
+                assert_eq!(gaps, 0, "no hold reached a gap");
+                if (recentres, underruns) != (0, 0) {
+                    faults.push(format!(
+                        "{over_ms} ms over, held {:.1} ms: {recentres} re-centres, {underruns} underruns",
+                        hold_tenths as f64 / 10.0
+                    ));
+                }
+            }
+        }
+        assert!(faults.is_empty(), "{faults:#?}");
+    }
+}
