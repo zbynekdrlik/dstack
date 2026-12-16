@@ -598,18 +598,16 @@ fn a_low_latency_device_without_a_ring_says_why_in_one_info_line_never_a_warning
     ] {
         let s = shared(1);
         s.kring.offer(Err(why));
-        let mut infos = String::new();
-        let warnings = crate::test_log::capture_warnings(|| {
-            infos = crate::test_log::capture_at(tracing::Level::INFO, || {
-                assert!(s.ring_intake().is_none(), "{why:?}: no claim");
-            });
+        let line = crate::test_log::capture_at(tracing::Level::INFO, || {
+            assert!(s.ring_intake().is_none(), "{why:?}: no claim");
         });
-        assert!(warnings.is_empty(), "{why:?}: {warnings}");
         assert_eq!(
-            infos.matches("RX kernel ring not used").count(),
+            line.matches("RX kernel ring not used").count(),
             1,
-            "{why:?}: {infos}"
+            "{why:?}: {line}"
         );
+        assert!(line.contains(" INFO "), "{why:?}: {line}");
+        assert!(!line.contains("WARN"), "{why:?}: {line}");
         assert_eq!(s.kernel_ring_fallback(), Some(why));
         // The RX thread's claim adds no second line.
         let more = crate::test_log::capture_at(tracing::Level::INFO, || {
