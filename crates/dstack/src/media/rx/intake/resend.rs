@@ -13,7 +13,7 @@
 use super::super::counts::RxStats;
 use super::super::holes;
 use super::super::lane::{Lane, count_lost};
-use super::{FRAMES_MAX, Intake, reads_apart};
+use super::{FRAMES_MAX, Intake, owns, reads_apart};
 use crate::clock;
 use crate::media::packet;
 use crate::media::ring::Ring;
@@ -35,6 +35,7 @@ impl Intake {
             buf,
             frames,
             gap,
+            split,
             ..
         } = self;
         let (Some(asking), Some(ns)) = (shared.resend.asking.get(), now_ns) else {
@@ -51,8 +52,11 @@ impl Intake {
             // From the slot's target now, which is the flow's own source:
             // a resend queued for a flow the slot no longer holds never
             // fills the new flow's holes.
-            let ours = from
-                .is_some_and(|f| asking.target(slot) == Some(f) && lane.plan.src == Some(*f.ip()));
+            // Under the split (dstack #464) only the slot's writer places.
+            let ours = owns(*split, slot)
+                && from.is_some_and(|f| {
+                    asking.target(slot) == Some(f) && lane.plan.src == Some(*f.ip())
+                });
             let resent = Resend {
                 packet: &buf[..len],
                 rate,
@@ -87,6 +91,7 @@ impl Intake {
             lanes,
             gap,
             nack,
+            split,
             ..
         } = self;
         let Some(asking) = shared.resend.asking.get() else {
@@ -100,6 +105,10 @@ impl Intake {
         let grace = samples_of(GRACE_NS, rate);
         let retry = samples_of(RETRY_NS, rate);
         for (slot, lane) in lanes.iter_mut().enumerate() {
+            // Under the split (dstack #464) the other writer's slot.
+            if !owns(*split, slot) {
+                continue;
+            }
             // The address the NACK goes to is the one whose lease was
             // checked, read once (`Asking::leased`).
             let live = asking

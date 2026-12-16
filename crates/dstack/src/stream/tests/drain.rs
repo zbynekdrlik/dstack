@@ -19,10 +19,22 @@ pub(super) fn flow_rig(profile: TimingProfile) -> Rig {
 /// `latency` as the manager publishes it (P, or P - H with the hand-off
 /// lead, dstack #476).
 pub(super) fn flow_rig_at(profile: TimingProfile, timing: Timing, latency: u64) -> Rig {
+    flow_rig_on(profile, timing, latency, |_| {})
+}
+
+/// [`flow_rig_at`] with `before` run on the device's RX side before the
+/// pump's claim (a kernel RX ring attached, dstack #464).
+fn flow_rig_on(
+    profile: TimingProfile,
+    timing: Timing,
+    latency: u64,
+    before: impl FnOnce(&RxShared),
+) -> Rig {
     let mut cfg = DeviceConfig::from_toml(TEST_DEVICE).expect("config/test-device.toml");
     cfg.timing = profile;
     let rings: Arc<[Ring]> = (0..cfg.rx.len()).map(|_| Ring::new()).collect();
     let rx = Arc::new(RxShared::new(RATE, Ipv4Addr::LOCALHOST, Arc::clone(&rings)).unwrap());
+    before(&rx);
     rx.publish(
         |slot| {
             if slot == 0 {
@@ -147,6 +159,58 @@ fn the_pump_drains_the_flow_just_before_the_block_that_reads_it() {
     let mut got = [0i32; B as usize];
     r.rx.rings()[0].read_at(T + 4 * B, &mut got);
     assert_eq!(got[7], counter(T + 4 * B + 7));
+}
+
+#[test]
+fn a_low_latency_pump_drains_the_kernel_ring_before_each_block_when_one_is_open() {
+    // dstack #464 (dasio's mbc run, 16.12.2026): the low-latency profile
+    // reads the ring's slots in the pump, the RX thread keeps the rest.
+    use crate::media::rx::kring::fixture::{TestDevice, TestRing, attached, set_clock};
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let mut r = flow_rig_on(TimingProfile::LowLatency, TIMING, P, |rx| {
+        rx.attach_kernel_ring(attached(&ring, &device));
+    });
+    assert!(r.pump.drains(), "the pump drains the ring's slots");
+    assert!(r.rx.ring_splits() && !r.rx.pump_writes());
+    set_clock(1_000);
+    let mut thread = crate::media::rx::Receiver::new(Arc::clone(&r.rx)).unwrap();
+    // Slot 0 handed to the pump: asked, given, taken.
+    for _ in 0..2 {
+        r.pump.drain(None);
+        thread.wait(Duration::from_millis(5)).unwrap();
+        thread.pass(None, r.rx.now_ns());
+    }
+    // Block T's input in the ring (and its socket copy, copy mode): the
+    // block reads it, drained from the ring just before.
+    let mut out = [0u8; 1500];
+    let (secs, sub) = crate::clock::stamp(T, RATE);
+    let n = packet::write(&mut out, secs, sub, 1, 3, B as usize, |f, _| {
+        counter(T + f as u64)
+    });
+    let dst = match r.rx.local_addr(0).unwrap() {
+        std::net::SocketAddr::V4(a) => a,
+        std::net::SocketAddr::V6(_) => unreachable!(),
+    };
+    let src = std::net::SocketAddrV4::new(Ipv4Addr::LOCALHOST, 5004);
+    ring.put_datagram(src, dst, 1_000, &out[..n]);
+    let t = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    t.send_to(&out[..n], dst).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    r.pump.media(T + B + P, 0);
+    let counts = r.rx.rings()[0].counters();
+    assert_eq!(
+        (counts.written, counts.holes, counts.late),
+        (B, 0, 0),
+        "{counts:?}"
+    );
+    assert!(r.pump.processor.loudest > 0.0, "the block heard it");
+    assert_eq!(r.rx.lane(0).packets, 1);
+    // The socket's copy is the RX thread's to drop, never placed again.
+    thread.wait(Duration::from_millis(5)).unwrap();
+    thread.pass(None, r.rx.now_ns());
+    assert_eq!(r.rx.kernel_ring().unwrap().copies, 1);
+    assert_eq!(r.rx.lane(0).packets, 1);
 }
 
 #[test]

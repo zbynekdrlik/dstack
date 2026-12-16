@@ -22,9 +22,11 @@
 //!   keeps its place: a new flow never evicts a running one.
 //! - **Who reads it:** the rings' writer when it drains per block (the
 //!   engine's pump, or an app's consumer: [`super::RxShared::pump_intake`],
-//!   [`super::RxShared::app_intake`]); it needs no wake. It is opened at
-//!   that claim, never for the RX thread (its poll would need the ring's
-//!   wake event). Each drain reads every packet published
+//!   [`super::RxShared::app_intake`]; in the low-latency profile the pump
+//!   for the slots the filter's table holds, [`super::RxShared::ring_intake`],
+//!   while the RX thread writes the rest and drops the ring slots' socket
+//!   copies, `split.rs`); it needs no wake. It is opened at that claim,
+//!   never for the RX thread (its poll would need the ring's wake event). Each drain reads every packet published
 //!   ([`layout::Reader`]), routes it by its (destination, port) to the flow
 //!   slot whose plan receives there, and places it exactly as a socket's
 //!   datagram (`intake::receive`); then gives the tail back.
@@ -103,9 +105,12 @@ pub const SLOTS: u32 = layout::MAX_SLOTS;
 pub enum Fallback {
     /// Not Windows: no such filter (never logged).
     NotWindows,
-    /// The RX thread writes the rings (the low-latency profile, or a device
-    /// without a pump): a ring is read only per block, by a drain.
+    /// The RX thread writes the rings (a device without a pump, or a pump
+    /// that claimed none): a ring is read only per block, by a drain.
     RxThreadWrites,
+    /// The device has no RX channel: it takes none of the adapter's 4
+    /// rings (the low-latency claim, dstack #464).
+    NoRx,
     /// No `\\.\dasiopacer`: the filter is not installed.
     NoDevice,
     /// The device refused this process (Administrators and SYSTEM only).
@@ -136,6 +141,7 @@ impl Fallback {
             self,
             Fallback::NotWindows
                 | Fallback::RxThreadWrites
+                | Fallback::NoRx
                 | Fallback::NoDevice
                 | Fallback::NoAccess
                 | Fallback::SwitchOff
@@ -149,8 +155,9 @@ impl fmt::Display for Fallback {
             Fallback::NotWindows => write!(f, "not Windows: the dasiopacer filter is Windows only"),
             Fallback::RxThreadWrites => write!(
                 f,
-                "the RX thread writes the rings (low-latency profile or no engine pump): a ring is read only by a drain per block"
+                "the RX thread writes the rings (no engine pump): a ring is read only by a drain per block"
             ),
+            Fallback::NoRx => write!(f, "the device has no RX channel: it takes no ring"),
             Fallback::NoDevice => {
                 write!(f, "no dasiopacer filter on this PC (no \\\\.\\dasiopacer)")
             }
@@ -335,11 +342,24 @@ fn applied(state: u64, version: u32) -> bool {
     }
 }
 
+/// Whether a fallback is logged as a WARN: never in the low-latency
+/// profile's open (`quiet`, dstack #464: a PC whose filter cannot give a
+/// ring runs exactly as before it had one, so its every device start says
+/// why in an INFO line), else when it is not a PC's usual state
+/// ([`Fallback::expected`]).
+pub(super) fn warns(why: Fallback, quiet: bool) -> bool {
+    !quiet && !why.expected()
+}
+
 /// The device's ring source: the open ring, why none, the table the filter
 /// holds, the counts.
 #[derive(Debug)]
 pub(super) struct Shared {
     attached: OnceLock<Attached>,
+    /// Tests: what the next open gives instead of the OS's (a ring built
+    /// in memory, or a fallback).
+    #[cfg(test)]
+    test_open: Mutex<Option<Result<Attached, Fallback>>>,
     fallback: OnceLock<Fallback>,
     /// The pairs the filter's table holds now, for the writer (seqlocked).
     active: Cell<MAX_MATCHES>,
@@ -358,6 +378,8 @@ impl Default for Shared {
     fn default() -> Self {
         Shared {
             attached: OnceLock::new(),
+            #[cfg(test)]
+            test_open: Mutex::new(None),
             fallback: OnceLock::new(),
             active: Cell::new(),
             programmed: Mutex::new(Programmed {
@@ -395,14 +417,70 @@ impl Shared {
 
     /// No ring: the reason, logged once (never for [`Fallback::NotWindows`]).
     pub(super) fn not_used(&self, why: Fallback) {
+        self.not_used_as(why, false);
+    }
+
+    /// [`Shared::not_used`], an INFO line whatever the reason when `quiet`
+    /// ([`warns`]).
+    pub(super) fn not_used_as(&self, why: Fallback, quiet: bool) {
         if self.fallback.set(why).is_err() || why == Fallback::NotWindows {
             return;
         }
-        if why.expected() {
-            info!(why = %why, "RX kernel ring not used: the flows read their sockets");
-        } else {
+        if warns(why, quiet) {
             warn!(why = %why, "RX kernel ring not used: the flows read their sockets");
+        } else {
+            info!(why = %why, "RX kernel ring not used: the flows read their sockets");
         }
+    }
+
+    /// Opens a ring on the adapter holding `ip` ([`open`]; tests: what
+    /// [`Shared::offer`] left).
+    pub(super) fn open(&self, ip: Ipv4Addr) -> Result<Attached, Fallback> {
+        #[cfg(test)]
+        if let Some(given) = self
+            .test_open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            return given;
+        }
+        open(ip)
+    }
+
+    /// Tests: the next [`Shared::open`] gives `given`.
+    #[cfg(test)]
+    pub(super) fn offer(&self, given: Result<Attached, Fallback>) {
+        *self
+            .test_open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(given);
+    }
+
+    /// Tests: whether an offered open is still untaken.
+    #[cfg(test)]
+    pub(super) fn offered(&self) -> bool {
+        self.test_open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// Whether the filter puts `pair`'s frames into the ring now: a ring is
+    /// open and not detached, and the active set holds the pair (written
+    /// BEFORE a narrowing's IOCTL, so a reader that sees the pair after a
+    /// fence saw it before the filter stopped copying it). The RX thread's
+    /// check before it drops a socket copy under the low-latency split
+    /// (dstack #464, `split::drop_copies`): a copy dropped is in the ring.
+    pub(super) fn copies(&self, pair: SocketAddrV4) -> bool {
+        let Some(ring) = self.attached.get() else {
+            return false;
+        };
+        !ring.mem.detached()
+            && self
+                .active
+                .read()
+                .is_some_and(|(_, w)| active_pairs(&w).contains(&Some(pair)))
     }
 
     /// Why no ring, once that was decided.
