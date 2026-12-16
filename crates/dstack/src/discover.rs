@@ -14,9 +14,13 @@
 //! - **A sweep** ([`sweep_query`]): one PTR query of `_netaudio-arc`,
 //!   `_netaudio-dbc` and `_netaudio-cmc` every [`SWEEP`] plus a jitter
 //!   ([`sweep_after`]), sent from a port of our own (legacy unicast: the
-//!   answers come back to us alone). Its multicast send interface is
-//!   named again after an interface change (dstack #409: Linux keeps the
-//!   interface index, which a re-created NIC no longer has). The records'
+//!   answers come back to us alone), or through the PC's mDNS hub when a
+//!   device of this process on the address is linked to it (dstack #612,
+//!   [`crate::subscribe::instance::port::Port`]: the hub's query socket
+//!   sends it and hands back its answers). Its own socket's multicast send
+//!   interface is named again after an interface change (dstack #409:
+//!   Linux keeps the interface index, which a re-created NIC no longer
+//!   has). The records'
 //!   queries below keep their own watch: two reads of the interface list
 //!   every 2 s per discovery.
 //! - **Listening**: the mDNS group's traffic on the interface, as a
@@ -87,6 +91,7 @@ use crate::announce::mdns::Listener;
 use crate::announce::{ARC_SERVICE, CMC_SERVICE};
 use crate::membership::{Lister, REJOINED, SEND_IF, Says, rejoin, send_on};
 use crate::subscribe::directory::DBC_SERVICE;
+use crate::subscribe::instance::port::Port;
 use crate::subscribe::instance::{Instances, MDNS, Srv};
 
 pub use answers::{Answer, Answers, SameName};
@@ -521,9 +526,9 @@ pub struct Discovery {
     thread: Option<JoinHandle<()>>,
     /// The records' queries; its thread ends when the last holder drops.
     _records: Arc<Instances>,
-    /// The thread's sweeper, for a test to read its options.
+    /// The thread's sweeper's own socket, for a test to read its options.
     #[cfg(test)]
-    sweeper: UdpSocket,
+    sweeper: Option<UdpSocket>,
 }
 
 /// The mDNS group's traffic on the interface with the address `ip`, as a
@@ -612,12 +617,9 @@ impl Discovery {
         group: Option<Group>,
         lister: Lister,
     ) -> Result<(Self, Receiver<Change>), DiscoverError> {
-        let sweeper = UdpSocket::bind(SocketAddrV4::new(ip, 0))?;
-        if mdns.ip().is_multicast() {
-            send_on(&sweeper, ip)?;
-        }
+        let sweeper = Port::open(ip, mdns)?;
         #[cfg(test)]
-        let probe = sweeper.try_clone()?;
+        let probe = sweeper.socket().map(UdpSocket::try_clone).transpose()?;
         let clock = Clock::now();
         let answers = Arc::new(Mutex::new(Answers::default()));
         let mut records = Instances::with_max(MAX_NAMES);
@@ -667,7 +669,13 @@ impl Discovery {
     /// The thread's sweeper (the same socket, another handle).
     #[cfg(test)]
     fn sweeper(&self) -> &UdpSocket {
-        &self.sweeper
+        self.sweeper.as_ref().expect("a sweeper of its own")
+    }
+
+    /// Whether its sweeps go through the PC's mDNS hub.
+    #[cfg(test)]
+    pub(crate) fn sweeps_via_hub(&self) -> bool {
+        self.sweeper.is_none()
     }
 
     /// The devices listed now.
@@ -753,7 +761,7 @@ fn said_same_names(count: usize, moved: Option<bool>) {
 struct Run {
     /// Our address: the group is joined on its interface.
     ip: Ipv4Addr,
-    sweeper: UdpSocket,
+    sweeper: Port,
     group: Option<Group>,
     mdns: SocketAddrV4,
     records: Arc<Instances>,
@@ -791,6 +799,9 @@ impl Run {
         let mut id: u16 = 0;
         let mut buf = vec![0u8; 9000];
         let mut membership = lister.watch(self.ip);
+        // The sweeper's own socket keeps its send interface (`follow` acts
+        // on it once it exists: a hub sweeper's after a sweep went out
+        // while the link was down); the hub's relay keeps its own.
         let multicast = self.mdns.ip().is_multicast();
         let says = follows(self.joined().is_some(), multicast);
         while !self.stop.load(Ordering::Relaxed) {
@@ -807,6 +818,13 @@ impl Run {
                 // send is seen (dstack #409).
                 if let Err(e) = self.sweeper.send_to(&sweep_query(id), self.mdns) {
                     warn!(%e, "discovery: a sweep not sent");
+                }
+                // The hub's refusals of earlier sweeps (dstack #612).
+                if let Some((refused, why)) = self.sweeper.take_refusals() {
+                    warn!(
+                        refused,
+                        why, "discovery: sweeps refused by the PC's mDNS hub"
+                    );
                 }
                 // dstack #321: the whole list against the network floor.
                 let listed = lock(&self.devices).list();
@@ -845,10 +863,9 @@ impl Run {
         let joined = self
             .joined()
             .map_or(Ok(()), |l| rejoin(l, *MDNS.ip(), self.ip));
-        let named = if multicast {
-            send_on(&self.sweeper, self.ip)
-        } else {
-            Ok(())
+        let named = match (multicast, self.sweeper.socket()) {
+            (true, Some(sweeper)) => send_on(sweeper, self.ip),
+            _ => Ok(()),
         };
         joined.and(named)
     }
