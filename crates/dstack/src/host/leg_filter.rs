@@ -1,26 +1,29 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) 2026 dstack contributors.
 
-//! The Dante leg's filter, checked by what it does (dstack #609, the owner's
-//! "not silently disabled", 15.12.2026). Once a minute the device sends one
-//! empty datagram from its Dante address, out of its Dante interface, to a
-//! port that is no Dante port on a link-local group nobody uses
-//! ([`PROBE_TO`]). With the generic filter loaded (docs/two-networks.md:
-//! UDP out only to Dante's ports) the OS refuses the send: Linux's output
-//! hook drop fails it with EPERM, Windows Firewall's outbound Block with
-//! WSAEACCES; both read as [`std::io::ErrorKind::PermissionDenied`]. A send
-//! that goes out means the leg has no working filter.
+//! The Dante leg's filter, checked once a minute (dstack #609, the owner's
+//! "not silently disabled", 15.12.2026), each OS by what it can tell:
 //!
-//! Linux only: Windows Firewall drops a blocked outbound datagram silently
-//! (measured 15.12.2026: `sendto` returns success with a Block rule on the
-//! destination), so a Windows device does not probe ([`checks_leg`]); its
-//! check reads the group's rules instead (dstack #609, a line of its own).
+//! - **Linux, by what the filter does.** The device sends one empty
+//!   datagram from its Dante address, out of its Dante interface, to a port
+//!   that is no Dante port on a link-local group nobody uses
+//!   ([`PROBE_TO`]). With the generic filter loaded (docs/two-networks.md:
+//!   UDP out only to Dante's ports) the output hook's drop fails the send
+//!   with EPERM ([`std::io::ErrorKind::PermissionDenied`]); a send that goes
+//!   out means the leg has no working filter. It needs no privilege (an app
+//!   such as OBS runs as a user), costs one socket a minute and tests the
+//!   behaviour, not a rule's text.
+//! - **Windows, by the firewall's own store** ([`group`]): Windows Firewall
+//!   drops a blocked outbound datagram silently (measured 15.12.2026:
+//!   `sendto` returns success with a Block rule on the destination), so the
+//!   probe cannot tell. The device reads the registry instead (no
+//!   PowerShell, no CIM: `.claude/rules/windows-pcs.md`, #312): the group
+//!   `dstack Dante leg` exactly as `tools/windows/dante-leg.ps1` installs
+//!   it, on the device's Dante adapter, and every firewall profile on.
 //!
-//! It needs no privilege (an app such as OBS runs as a user), costs one
-//! socket a minute and tests the behaviour, not a rule's text. Only a
-//! two-leg PC is checked ([`Shown::set_checked`]): a one-leg PC by
-//! decision (its Dante interface holds the default route) has the mDNS cap
-//! only, and a test run on loopback has no leg.
+//! Only a two-leg PC is checked ([`checks_leg`], [`Shown::set_checked`]): a
+//! one-leg PC by decision (its Dante interface holds the default route:
+//! FOH, mbc) has the mDNS cap only, and a test run on loopback has no leg.
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -36,7 +39,7 @@ pub const EVERY_NS: u64 = crate::traffic::EVERY_NS;
 pub const PROBE_TO: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 250), 9);
 
 /// The warning while the leg has no working filter.
-pub const OPEN: &str = "the Dante leg has no working filter: a datagram to a non-Dante port left it \
+pub const OPEN: &str = "the Dante leg has no working filter \
                         (load the generic Dante-leg filter, docs/two-networks.md, dstack #609)";
 
 /// What a probe's send says about the leg's filter.
@@ -89,12 +92,80 @@ pub fn verdict(probed: &Probed) -> Verdict {
     }
 }
 
+/// One check of the leg's filter: the verdict and what it rests on (the
+/// log's reason: the probe's outcome on Linux, the group's or a profile's
+/// state on Windows).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    pub verdict: Verdict,
+    pub why: String,
+    /// Whether this verdict is reported only once the next check agrees
+    /// ([`FilterWatch::watch`]): a Windows store read across a change (a
+    /// reinstall writes the new rules before it removes the old ones) can
+    /// read `open` once. A Linux probe tests the behaviour: never.
+    pub confirm: bool,
+}
+
+impl Look {
+    pub fn new(verdict: Verdict, why: impl Into<String>) -> Self {
+        Look {
+            verdict,
+            why: why.into(),
+            confirm: false,
+        }
+    }
+
+    /// This look, reported only once the next check agrees.
+    pub fn confirmed_by_the_next(mut self) -> Self {
+        self.confirm = true;
+        self
+    }
+
+    /// The look of a Linux probe ([`verdict`]), its reason the send's
+    /// outcome.
+    pub fn of_probe(probed: &Probed) -> Self {
+        let v = verdict(probed);
+        let why = match probed {
+            Ok(Ok(_)) => format!("a datagram to {PROBE_TO} (no Dante port) left the leg"),
+            Ok(Err(e)) if v == Verdict::Filtered => {
+                format!("a datagram to {PROBE_TO} (no Dante port) was refused ({e})")
+            }
+            Ok(Err(e)) => format!("the probe's send failed: {e}"),
+            Err(e) => format!("the probe's socket could not be set up: {e}"),
+        };
+        Look::new(v, why)
+    }
+}
+
+/// Whether this OS's devices check their leg (Linux by the probe, Windows
+/// by the firewall's store); another OS has no check.
+pub const OS_CHECKS: bool = cfg!(any(target_os = "linux", windows));
+
 /// Whether a device on `ip` whose Dante interface's default gateway is
 /// `gateway` checks its leg's filter: a two-leg PC (no default route on
-/// the Dante interface), not loopback, and on Linux only (see the module).
-pub fn checks_leg(gateway: Ipv4Addr, ip: Ipv4Addr, linux: bool) -> bool {
-    linux && gateway.is_unspecified() && !ip.is_loopback()
+/// the Dante interface; a one-leg PC such as FOH or mbc, Dante and the LAN
+/// on one adapter with the gateway, has the mDNS cap only and is never
+/// `open`), not loopback, and on an OS with a check (`os_checks`,
+/// [`OS_CHECKS`]).
+pub fn checks_leg(gateway: Ipv4Addr, ip: Ipv4Addr, os_checks: bool) -> bool {
+    os_checks && gateway.is_unspecified() && !ip.is_loopback()
 }
+
+/// The check of the leg holding `ip` on this OS: Linux probes ([`probe`]),
+/// Windows reads the firewall's store ([`group::look`] on the adapter that
+/// holds `ip`).
+#[cfg(not(windows))]
+pub fn check(ip: Ipv4Addr) -> Look {
+    Look::of_probe(&probe(ip))
+}
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::check;
+
+pub mod group;
+pub mod store;
 
 /// One probe from `ip`: an empty datagram to [`PROBE_TO`], out of the
 /// interface that holds `ip`, one hop.
@@ -128,7 +199,7 @@ pub struct Shown {
 
 impl Shown {
     /// Whether this device checks its leg's filter ([`checks_leg`]: a
-    /// two-leg Linux PC's device, not on loopback).
+    /// two-leg PC's device on Linux or Windows, not on loopback).
     pub fn set_checked(&self, checked: bool) {
         self.checked.store(checked, Ordering::Relaxed);
     }
@@ -169,6 +240,9 @@ pub struct FilterWatch {
     /// When the next check is due; `None` before the first look.
     next: Option<u64>,
     told: Option<Verdict>,
+    /// A verdict to confirm ([`Look::confirm`]) read once and held back:
+    /// reported when the next check reads it again.
+    held: Option<Verdict>,
 }
 
 impl FilterWatch {
@@ -183,7 +257,15 @@ impl FilterWatch {
         FilterWatch {
             next: Some(0),
             told: None,
+            held: None,
         }
+    }
+
+    /// The next look checks at once, the verdicts told and held kept
+    /// (tests: a second check without a minute's wait).
+    #[cfg(test)]
+    pub(crate) fn rearm(&mut self) {
+        self.next = Some(0);
     }
 
     /// Whether a check at `now_ns` is due: [`EVERY_NS`] after the last, the
@@ -194,14 +276,18 @@ impl FilterWatch {
     }
 
     /// At `now_ns`, when the device checks its leg ([`Shown::checked`]) and
-    /// a check is due: probes (`probe`), shows the verdict on `shown` and
-    /// logs it when it changes: the first time and on a return an INFO, an
-    /// open leg ([`OPEN`]) or a check that cannot be made a WARN. The
-    /// verdict; `None` when not due or not checked here.
+    /// a check is due: checks (`check`, [`check`] in production), shows the
+    /// verdict on `shown` and logs it when it changes: the first time and
+    /// on a return an INFO, an open leg ([`OPEN`]) or a check that cannot
+    /// be made a WARN, each with the look's reason. A look to confirm
+    /// ([`Look::confirm`]) whose verdict differs from the one shown is held
+    /// back once (an INFO, the status unchanged) and shown when the next
+    /// check reads the same. The verdict; `None` when not due, not checked
+    /// here or held.
     pub fn watch(
         &mut self,
         now_ns: u64,
-        probe: impl FnOnce() -> Probed,
+        check: impl FnOnce() -> Look,
         shown: &Shown,
     ) -> Option<Verdict> {
         if !shown.checked() {
@@ -218,27 +304,33 @@ impl FilterWatch {
             return None;
         }
         self.next = Some(now_ns + EVERY_NS);
-        let sent = probe();
-        let v = verdict(&sent);
+        let look = check();
+        let v = look.verdict;
+        if look.confirm && self.told != Some(v) && self.held != Some(v) {
+            self.held = Some(v);
+            info!(
+                why = %look.why,
+                verdict = v.word(),
+                "the Dante leg's filter reads {} once: the next check (in a minute) must agree before it is reported",
+                v.word()
+            );
+            return None;
+        }
+        self.held = None;
         shown.set(v);
         let before = self.told.replace(v);
         if before == Some(v) {
             return Some(v);
         }
+        let why = &look.why;
         match v {
-            Verdict::Open => warn!(to = %PROBE_TO, "{OPEN}"),
-            Verdict::Unknown => warn!(
-                error = %match &sent {
-                    Ok(Err(e)) | Err(e) => e.to_string(),
-                    Ok(Ok(_)) => String::new(),
-                },
-                "the Dante leg's filter could not be checked (the probe's socket setup or send failed)"
-            ),
+            Verdict::Open => warn!(why = %why, "{OPEN}"),
+            Verdict::Unknown => warn!(error = %why, "the Dante leg's filter could not be checked"),
             Verdict::Filtered if before.is_none() => info!(
-                to = %PROBE_TO,
+                how = %why,
                 "the Dante leg's filter refuses non-Dante traffic (checked once a minute)"
             ),
-            Verdict::Filtered => info!("the Dante leg's filter works again"),
+            Verdict::Filtered => info!(how = %why, "the Dante leg's filter works again"),
         }
         Some(v)
     }

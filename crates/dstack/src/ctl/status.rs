@@ -351,9 +351,14 @@ impl Json {
 ///   A WARN `a dstack device below the network floor` goes with each, once
 ///   an hour.
 /// - `leg_filter` (dstack #609), on a two-leg PC's device once its first
-///   check ran: `filtered` (the OS refused a datagram to a non-Dante port
-///   on the leg: the filter works), `open` (it went out: no working filter;
-///   dcontroller alarms) or `unknown` (the probe's send failed otherwise).
+///   check ran: `filtered` (the filter works: on Linux the OS refused a
+///   datagram to a non-Dante port on the leg; on Windows, since v0.6.305,
+///   the group `dstack Dante leg` is exactly dante-leg.ps1's, enabled, on
+///   the Dante adapter, every firewall profile on), `open` (no working
+///   filter: the datagram went out, or the group is missing, partial,
+///   disabled, on another adapter, or a profile is off; dcontroller
+///   alarms) or `unknown` (the check could not be made: the probe's send
+///   failed otherwise, or the firewall's store could not be read).
 /// - `mdns_via` (dstack #612), once the device started: where its mDNS
 ///   runs, `service` (the PC's mDNS hub, `dmdns`, linked now),
 ///   `service_down` (linked to the hub, whose link is down now: the

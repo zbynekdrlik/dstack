@@ -25,11 +25,13 @@ use super::{ARC_SERVICE, ServiceRecord};
 pub const OLD_CLIENT_KEY: &str = "dstack_old_client";
 
 /// The ARC record's TXT key with the device's Dante-leg filter verdict
-/// (`dstack_leg_filter=open`, dstack #609): `open` (a datagram to a
-/// non-Dante port left the leg) or `unknown` (the check could not be
-/// made). Absent while the leg is `filtered`, and on a device that does
-/// not check its leg (a one-leg PC, Windows, loopback) or before its first
-/// check. A controller reads it through
+/// (`dstack_leg_filter=open`, dstack #609): `open` (the leg has no
+/// working filter: on Linux a datagram to a non-Dante port left it, on
+/// Windows the group `dstack Dante leg` is not complete and enabled on the
+/// Dante adapter or a firewall profile is off) or `unknown` (the check
+/// could not be made). Absent while the leg is `filtered`, and on a device
+/// that does not check its leg (a one-leg PC, loopback) or before its
+/// first check. A controller reads it through
 /// [`crate::discover::Device::leg_filter`].
 pub const LEG_FILTER_KEY: &str = "dstack_leg_filter";
 

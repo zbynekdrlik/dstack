@@ -7,11 +7,11 @@ use std::time::Duration;
 use super::*;
 use crate::test_log::{capture_at, undecided};
 
-fn refused() -> Probed {
+fn refused_send() -> Probed {
     Ok(Err(io::Error::from(io::ErrorKind::PermissionDenied)))
 }
 
-fn went() -> Probed {
+fn went_out() -> Probed {
     Ok(Ok(0))
 }
 
@@ -20,24 +20,37 @@ fn unroutable() -> Probed {
 }
 
 /// A setup refused (a sandboxed process may not open the socket).
-fn sandboxed() -> Probed {
+fn sandboxed_setup() -> Probed {
     Err(io::Error::from(io::ErrorKind::PermissionDenied))
+}
+
+/// The watch's checks: the looks of those probes.
+fn refused() -> Look {
+    Look::of_probe(&refused_send())
+}
+
+fn went() -> Look {
+    Look::of_probe(&went_out())
+}
+
+fn sandboxed() -> Look {
+    Look::of_probe(&sandboxed_setup())
 }
 
 #[test]
 fn only_a_refused_send_is_a_working_filter() {
-    assert_eq!(verdict(&refused()), Verdict::Filtered);
+    assert_eq!(verdict(&refused_send()), Verdict::Filtered);
     // Linux's EPERM reads as PermissionDenied.
     #[cfg(unix)]
     assert_eq!(
         verdict(&Ok(Err(io::Error::from_raw_os_error(1)))),
         Verdict::Filtered
     );
-    assert_eq!(verdict(&went()), Verdict::Open);
+    assert_eq!(verdict(&went_out()), Verdict::Open);
     assert_eq!(verdict(&Ok(Ok(1))), Verdict::Open);
     assert_eq!(verdict(&unroutable()), Verdict::Unknown);
     // A setup refusal is no filter's work: not known (the review of #611).
-    assert_eq!(verdict(&sandboxed()), Verdict::Unknown);
+    assert_eq!(verdict(&sandboxed_setup()), Verdict::Unknown);
     assert_eq!(
         [Verdict::Filtered, Verdict::Open, Verdict::Unknown].map(Verdict::word),
         ["filtered", "open", "unknown"]
@@ -45,7 +58,39 @@ fn only_a_refused_send_is_a_working_filter() {
 }
 
 #[test]
-fn only_a_two_leg_linux_device_off_loopback_checks() {
+fn a_probe_s_look_names_its_outcome() {
+    assert_eq!(refused().verdict, Verdict::Filtered);
+    assert!(refused().why.contains("was refused"), "{}", refused().why);
+    assert_eq!(went().verdict, Verdict::Open);
+    assert_eq!(
+        went().why,
+        "a datagram to 224.0.0.250:9 (no Dante port) left the leg"
+    );
+    let unroutable = Look::of_probe(&unroutable());
+    assert_eq!(unroutable.verdict, Verdict::Unknown);
+    assert!(unroutable.why.starts_with("the probe's send failed: "));
+    assert_eq!(sandboxed().verdict, Verdict::Unknown);
+    assert!(
+        sandboxed()
+            .why
+            .starts_with("the probe's socket could not be set up: ")
+    );
+}
+
+#[test]
+fn linux_and_windows_check_their_legs() {
+    #[cfg(any(target_os = "linux", windows))]
+    const _: () = assert!(OS_CHECKS);
+    // A two-leg PC's device here checks, on Windows too since v0.6.305.
+    let lan = Ipv4Addr::new(192, 0, 2, 7);
+    assert_eq!(
+        checks_leg(Ipv4Addr::UNSPECIFIED, lan, OS_CHECKS),
+        cfg!(any(target_os = "linux", windows))
+    );
+}
+
+#[test]
+fn only_a_two_leg_device_off_loopback_checks() {
     let lan = Ipv4Addr::new(192, 0, 2, 7);
     let gw = Ipv4Addr::new(192, 0, 2, 1);
     assert!(checks_leg(Ipv4Addr::UNSPECIFIED, lan, true));
@@ -57,7 +102,7 @@ fn only_a_two_leg_linux_device_off_loopback_checks() {
         Ipv4Addr::LOCALHOST,
         true
     ));
-    // Windows drops a blocked datagram silently: no probe there.
+    // An OS with no check (neither Linux nor Windows).
     assert!(!checks_leg(Ipv4Addr::UNSPECIFIED, lan, false));
 }
 
@@ -125,7 +170,7 @@ fn each_change_is_logged_once_the_open_leg_a_warn() {
     let mut w = FilterWatch::new();
     assert_eq!(w.watch(0, refused, &shown), None, "armed");
     let mut t = EVERY_NS;
-    let mut step = |probe: fn() -> Probed| {
+    let mut step = |probe: fn() -> Look| {
         let at = t;
         t += EVERY_NS;
         capture_at(tracing::Level::INFO, || {
@@ -149,6 +194,75 @@ fn each_change_is_logged_once_the_open_leg_a_warn() {
         "{unknown}"
     );
     assert_eq!(shown.last(), Some(Verdict::Unknown));
+}
+
+/// A Windows store look: `v` to be confirmed by the next check.
+fn store_look(v: Verdict) -> Look {
+    Look::new(v, format!("store reads {}", v.word())).confirmed_by_the_next()
+}
+
+#[test]
+fn a_verdict_to_confirm_is_shown_only_once_the_next_check_agrees() {
+    undecided();
+    let shown = Shown::default();
+    shown.set_checked(true);
+    let mut w = FilterWatch::armed();
+    let filtered = || Look::new(Verdict::Filtered, "the group is whole");
+    let open = || store_look(Verdict::Open);
+    let unknown = || store_look(Verdict::Unknown);
+    let mut t = 0;
+    let mut step = |check: &dyn Fn() -> Look| {
+        let at = t;
+        t += EVERY_NS;
+        let mut got = None;
+        let log = capture_at(tracing::Level::INFO, || {
+            got = w.watch(at, check, &shown);
+        });
+        (got, log)
+    };
+    assert_eq!(step(&filtered).0, Some(Verdict::Filtered));
+    // One open read (a reinstall read half way): held, logged at INFO, the
+    // status still filtered.
+    let (got, log) = step(&open);
+    assert_eq!(got, None);
+    assert!(
+        log.contains("reads open once") && !log.contains("WARN"),
+        "{log}"
+    );
+    assert_eq!(shown.last(), Some(Verdict::Filtered));
+    // The next read is filtered again: never reported, no WARN.
+    let (got, log) = step(&filtered);
+    assert_eq!(got, Some(Verdict::Filtered));
+    assert!(log.is_empty(), "{log}");
+    // Open twice in a row: reported (WARN) at the second.
+    assert_eq!(step(&open).0, None);
+    let (got, log) = step(&open);
+    assert_eq!(got, Some(Verdict::Open));
+    assert!(log.contains("WARN") && log.contains(OPEN), "{log}");
+    assert_eq!(shown.last(), Some(Verdict::Open));
+    // Still open: shown at once (it is the verdict told), no new line.
+    let (got, log) = step(&open);
+    assert_eq!(got, Some(Verdict::Open));
+    assert!(log.is_empty(), "{log}");
+    // Open, then unknown, then unknown: each new verdict waits for its own
+    // second read.
+    assert_eq!(step(&unknown).0, None);
+    assert_eq!(shown.last(), Some(Verdict::Open));
+    assert_eq!(step(&unknown).0, Some(Verdict::Unknown));
+    // A held verdict that the next check does not repeat is dropped: open,
+    // unknown (shown), open held again.
+    assert_eq!(step(&open).0, None);
+    assert_eq!(step(&unknown).0, Some(Verdict::Unknown));
+    assert_eq!(step(&open).0, None, "held anew, not carried from before");
+    // A filtered read (never held) is shown at once.
+    assert_eq!(step(&filtered).0, Some(Verdict::Filtered));
+    // The first verdict ever, open: held too.
+    let fresh = Shown::default();
+    fresh.set_checked(true);
+    let mut w = FilterWatch::armed();
+    assert_eq!(w.watch(0, open, &fresh), None);
+    assert_eq!(fresh.last(), None);
+    assert_eq!(w.watch(EVERY_NS, open, &fresh), Some(Verdict::Open));
 }
 
 /// The probe's datagram is empty and leaves from the device's address

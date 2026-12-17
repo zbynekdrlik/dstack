@@ -32,6 +32,10 @@ exclude_globs = [
   # the parent pick and the reading are leg_load::parent_row and
   # reading_of (tested on every OS).
   "crates/dstack/src/host/leg_load/windows.rs",
+  # The leg filter's Windows read (dstack #609): the registry and the
+  # adapter's GUID; the parse and the verdict are leg_filter::group's
+  # (parse, look, expected: tested on every OS).
+  "crates/dstack/src/host/leg_filter/windows.rs",
   "crates/dstack/src/lso/windows.rs",
   "crates/dstack/src/media/bypass/windows.rs",
   "crates/dstack/src/media/dscp/windows.rs",
