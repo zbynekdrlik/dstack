@@ -196,6 +196,75 @@ fn each_change_is_logged_once_the_open_leg_a_warn() {
     assert_eq!(shown.last(), Some(Verdict::Unknown));
 }
 
+/// A Windows store look: `v` to be confirmed by the next check.
+fn store_look(v: Verdict) -> Look {
+    Look::new(v, format!("store reads {}", v.word())).confirmed_by_the_next()
+}
+
+#[test]
+fn a_verdict_to_confirm_is_shown_only_once_the_next_check_agrees() {
+    undecided();
+    let shown = Shown::default();
+    shown.set_checked(true);
+    let mut w = FilterWatch::armed();
+    let filtered = || Look::new(Verdict::Filtered, "the group is whole");
+    let open = || store_look(Verdict::Open);
+    let unknown = || store_look(Verdict::Unknown);
+    let mut t = 0;
+    let mut step = |check: &dyn Fn() -> Look| {
+        let at = t;
+        t += EVERY_NS;
+        let mut got = None;
+        let log = capture_at(tracing::Level::INFO, || {
+            got = w.watch(at, check, &shown);
+        });
+        (got, log)
+    };
+    assert_eq!(step(&filtered).0, Some(Verdict::Filtered));
+    // One open read (a reinstall read half way): held, logged at INFO, the
+    // status still filtered.
+    let (got, log) = step(&open);
+    assert_eq!(got, None);
+    assert!(
+        log.contains("reads open once") && !log.contains("WARN"),
+        "{log}"
+    );
+    assert_eq!(shown.last(), Some(Verdict::Filtered));
+    // The next read is filtered again: never reported, no WARN.
+    let (got, log) = step(&filtered);
+    assert_eq!(got, Some(Verdict::Filtered));
+    assert!(log.is_empty(), "{log}");
+    // Open twice in a row: reported (WARN) at the second.
+    assert_eq!(step(&open).0, None);
+    let (got, log) = step(&open);
+    assert_eq!(got, Some(Verdict::Open));
+    assert!(log.contains("WARN") && log.contains(OPEN), "{log}");
+    assert_eq!(shown.last(), Some(Verdict::Open));
+    // Still open: shown at once (it is the verdict told), no new line.
+    let (got, log) = step(&open);
+    assert_eq!(got, Some(Verdict::Open));
+    assert!(log.is_empty(), "{log}");
+    // Open, then unknown, then unknown: each new verdict waits for its own
+    // second read.
+    assert_eq!(step(&unknown).0, None);
+    assert_eq!(shown.last(), Some(Verdict::Open));
+    assert_eq!(step(&unknown).0, Some(Verdict::Unknown));
+    // A held verdict that the next check does not repeat is dropped: open,
+    // unknown (shown), open held again.
+    assert_eq!(step(&open).0, None);
+    assert_eq!(step(&unknown).0, Some(Verdict::Unknown));
+    assert_eq!(step(&open).0, None, "held anew, not carried from before");
+    // A filtered read (never held) is shown at once.
+    assert_eq!(step(&filtered).0, Some(Verdict::Filtered));
+    // The first verdict ever, open: held too.
+    let fresh = Shown::default();
+    fresh.set_checked(true);
+    let mut w = FilterWatch::armed();
+    assert_eq!(w.watch(0, open, &fresh), None);
+    assert_eq!(fresh.last(), None);
+    assert_eq!(w.watch(EVERY_NS, open, &fresh), Some(Verdict::Open));
+}
+
 /// The probe's datagram is empty and leaves from the device's address
 /// (a receiver of the test's own on loopback stands in for the group).
 #[test]

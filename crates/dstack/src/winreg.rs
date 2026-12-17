@@ -7,10 +7,10 @@
 //! (`.cargo/mutants.toml`); the decisions over what it reads are tested on
 //! every platform where they live.
 
-use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS};
+use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, FILETIME};
 use windows_sys::Win32::System::Registry::{
     KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_SZ, RRF_RT_ANY, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
-    RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW,
+    RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW,
 };
 
 pub use windows_sys::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE};
@@ -30,6 +30,36 @@ pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// What `RegQueryInfoKeyW` says of a key ([`Key::info`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Info {
+    /// Its number of values.
+    pub values: u32,
+    /// Its longest value name, in characters without the NUL.
+    pub max_name: u32,
+    /// Its largest value data, in bytes.
+    pub max_data: u32,
+    /// Its last-write time (a FILETIME, 100 ns since 1601): moves when a
+    /// value of the key changes.
+    pub written: u64,
+}
+
+/// The buffers [`Key::each_value`] reads into, kept between reads.
+#[derive(Debug, Default)]
+pub struct Buffers {
+    name: Vec<u16>,
+    data: Vec<u8>,
+}
+
+impl Buffers {
+    pub const fn new() -> Self {
+        Buffers {
+            name: Vec::new(),
+            data: Vec::new(),
+        }
+    }
+}
+
 /// An open key, closed on drop.
 pub struct Key(HKEY);
 
@@ -42,6 +72,102 @@ impl Key {
         // SAFETY: a NUL-terminated path and a writable handle.
         let r = unsafe { RegOpenKeyExW(root, path.as_ptr(), 0, KEY_READ, &mut key) };
         if r == 0 { Ok(Key(key)) } else { Err(r) }
+    }
+
+    /// Its subkey `path`, opened for reading (2: no such key).
+    pub fn sub(&self, path: &str) -> Result<Self, u32> {
+        Key::open(self.0, path)
+    }
+
+    /// Its value count, longest value name (characters, no NUL), largest
+    /// value data (bytes) and last-write time (`RegQueryInfoKeyW`).
+    pub fn info(&self) -> Result<Info, u32> {
+        let mut values = 0u32;
+        let mut max_name = 0u32;
+        let mut max_data = 0u32;
+        let mut written = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        // SAFETY: an open key; every out pointer is writable or null (not
+        // wanted).
+        let r = unsafe {
+            RegQueryInfoKeyW(
+                self.0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut values,
+                &mut max_name,
+                &mut max_data,
+                std::ptr::null_mut(),
+                &mut written,
+            )
+        };
+        if r != 0 {
+            return Err(r);
+        }
+        Ok(Info {
+            values,
+            max_name,
+            max_data,
+            written: (u64::from(written.dwHighDateTime) << 32) + u64::from(written.dwLowDateTime),
+        })
+    }
+
+    /// Every value of this key, its name, type and data each in ONE
+    /// `RegEnumValueW` call, into `bufs` (sized from [`Key::info`], grown
+    /// only when the key's maxima grew, kept for the next call): `each`
+    /// gets the name (UTF-16, no NUL), the type and the data. Any
+    /// enumeration error but the end is returned, never a silent stop:
+    /// `ERROR_MORE_DATA` (234) means a value grew past the sizes asked at
+    /// the start (the key changed during the read).
+    pub fn each_value(
+        &self,
+        bufs: &mut Buffers,
+        mut each: impl FnMut(&[u16], u32, &[u8]),
+    ) -> Result<(), u32> {
+        let info = self.info()?;
+        let name_len = info.max_name as usize + 1;
+        let data_len = (info.max_data as usize).max(1);
+        if bufs.name.len() < name_len {
+            bufs.name.resize(name_len, 0);
+        }
+        if bufs.data.len() < data_len {
+            bufs.data.resize(data_len, 0);
+        }
+        for index in 0u32.. {
+            let mut name_chars = bufs.name.len() as u32;
+            let mut data_bytes = bufs.data.len() as u32;
+            let mut kind = 0u32;
+            // SAFETY: an open key; `name` holds `name_chars` characters and
+            // `data` `data_bytes` bytes, both writable; `kind` writable.
+            let r = unsafe {
+                RegEnumValueW(
+                    self.0,
+                    index,
+                    bufs.name.as_mut_ptr(),
+                    &mut name_chars,
+                    std::ptr::null(),
+                    &mut kind,
+                    bufs.data.as_mut_ptr(),
+                    &mut data_bytes,
+                )
+            };
+            match r {
+                0 => {
+                    let n = (name_chars as usize).min(bufs.name.len());
+                    let d = (data_bytes as usize).min(bufs.data.len());
+                    each(&bufs.name[..n], kind, &bufs.data[..d]);
+                }
+                ERROR_NO_MORE_ITEMS => return Ok(()),
+                code => return Err(code),
+            }
+        }
+        Ok(())
     }
 
     /// The names of its subkeys; on an enumeration error the names read

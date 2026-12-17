@@ -99,6 +99,11 @@ pub fn verdict(probed: &Probed) -> Verdict {
 pub struct Look {
     pub verdict: Verdict,
     pub why: String,
+    /// Whether this verdict is reported only once the next check agrees
+    /// ([`FilterWatch::watch`]): a Windows store read across a change (a
+    /// reinstall writes the new rules before it removes the old ones) can
+    /// read `open` once. A Linux probe tests the behaviour: never.
+    pub confirm: bool,
 }
 
 impl Look {
@@ -106,7 +111,14 @@ impl Look {
         Look {
             verdict,
             why: why.into(),
+            confirm: false,
         }
+    }
+
+    /// This look, reported only once the next check agrees.
+    pub fn confirmed_by_the_next(mut self) -> Self {
+        self.confirm = true;
+        self
     }
 
     /// The look of a Linux probe ([`verdict`]), its reason the send's
@@ -153,6 +165,7 @@ mod windows;
 pub use windows::check;
 
 pub mod group;
+pub mod store;
 
 /// One probe from `ip`: an empty datagram to [`PROBE_TO`], out of the
 /// interface that holds `ip`, one hop.
@@ -227,6 +240,9 @@ pub struct FilterWatch {
     /// When the next check is due; `None` before the first look.
     next: Option<u64>,
     told: Option<Verdict>,
+    /// A verdict to confirm ([`Look::confirm`]) read once and held back:
+    /// reported when the next check reads it again.
+    held: Option<Verdict>,
 }
 
 impl FilterWatch {
@@ -241,7 +257,15 @@ impl FilterWatch {
         FilterWatch {
             next: Some(0),
             told: None,
+            held: None,
         }
+    }
+
+    /// The next look checks at once, the verdicts told and held kept
+    /// (tests: a second check without a minute's wait).
+    #[cfg(test)]
+    pub(crate) fn rearm(&mut self) {
+        self.next = Some(0);
     }
 
     /// Whether a check at `now_ns` is due: [`EVERY_NS`] after the last, the
@@ -255,8 +279,11 @@ impl FilterWatch {
     /// a check is due: checks (`check`, [`check`] in production), shows the
     /// verdict on `shown` and logs it when it changes: the first time and
     /// on a return an INFO, an open leg ([`OPEN`]) or a check that cannot
-    /// be made a WARN, each with the look's reason. The verdict; `None`
-    /// when not due or not checked here.
+    /// be made a WARN, each with the look's reason. A look to confirm
+    /// ([`Look::confirm`]) whose verdict differs from the one shown is held
+    /// back once (an INFO, the status unchanged) and shown when the next
+    /// check reads the same. The verdict; `None` when not due, not checked
+    /// here or held.
     pub fn watch(
         &mut self,
         now_ns: u64,
@@ -279,6 +306,17 @@ impl FilterWatch {
         self.next = Some(now_ns + EVERY_NS);
         let look = check();
         let v = look.verdict;
+        if look.confirm && self.told != Some(v) && self.held != Some(v) {
+            self.held = Some(v);
+            info!(
+                why = %look.why,
+                verdict = v.word(),
+                "the Dante leg's filter reads {} once: the next check (in a minute) must agree before it is reported",
+                v.word()
+            );
+            return None;
+        }
+        self.held = None;
         shown.set(v);
         let before = self.told.replace(v);
         if before == Some(v) {

@@ -264,7 +264,7 @@ fn the_rule_names_are_dante_leg_ps1_s() {
     let mut ps1_names = fixed;
     for p in ps1_programs() {
         for inbound in [true, false] {
-            ps1_names.push(program_rule_name(&p, inbound));
+            ps1_names.push(program_rule_name(GROUP, &p, inbound));
         }
     }
     let ours: Vec<String> = expected().into_iter().map(|r| r.name).collect();
@@ -278,6 +278,8 @@ fn the_installed_group_with_every_profile_on_is_filtered() {
     let l = look(&healthy(), ADAPTER);
     assert_eq!(l.verdict, Verdict::Filtered, "{}", l.why);
     assert!(l.why.contains("12 rules"), "{}", l.why);
+    // Filtered is shown at once.
+    assert!(!l.confirm);
     // The GUID's case and braces do not matter.
     let bare = look(&healthy(), "00000000-1111-2222-3333-444444444444");
     assert_eq!(bare.verdict, Verdict::Filtered, "{}", bare.why);
@@ -296,6 +298,9 @@ fn a_missing_group_is_open() {
     let l = look(&none, ADAPTER);
     assert_eq!(l.verdict, Verdict::Open);
     assert_eq!(l.why, "the group 'dstack Dante leg' is missing (no rule)");
+    // Open and unknown wait for the next check to agree.
+    assert!(l.confirm);
+    assert!(look(&Err("x".to_string()), ADAPTER).confirm);
     assert_eq!(verdict_of(&read_with(Vec::new())), Verdict::Open);
 }
 
@@ -447,4 +452,60 @@ fn the_private_profile_is_standard_in_the_local_store() {
     assert_eq!(Profile::local_key("Domain"), "DomainProfile");
     assert_eq!(Profile::local_key("Private"), "StandardProfile");
     assert_eq!(Profile::local_key("Public"), "PublicProfile");
+}
+
+/// Only the values holding the group's mark are kept by the glue; the
+/// mark is in every rule of the group and in no other.
+#[test]
+fn the_member_mark_picks_the_group_s_values() {
+    let mark = member_mark(GROUP);
+    assert_eq!(mark, "|EmbedCtxt=dstack Dante leg|");
+    assert!(STORE.iter().all(|s| s.contains(&mark)));
+    assert!(!OTHERS.iter().any(|s| s.contains(&mark)));
+    assert!(!"v2.33|Name=x|EmbedCtxt=dstack Dante leg 2|".contains(&mark));
+}
+
+/// The group's rules as installed under another name (dante-leg.ps1's
+/// `$script:Group`, the Windows end-to-end test) read with that name.
+#[test]
+fn a_group_of_another_name_is_read_with_its_name() {
+    let name = "dstack-test-leg-1234";
+    let renamed: Vec<String> = STORE
+        .iter()
+        .map(|s| s.replace("dstack Dante leg", name))
+        .collect();
+    let read = read_with(renamed);
+    let l = look_in(&read, ADAPTER, name);
+    assert_eq!(l.verdict, Verdict::Filtered, "{}", l.why);
+    assert!(l.why.contains(name), "{}", l.why);
+    assert_eq!(expected_in(name).len(), 12);
+    assert!(
+        expected_in(name)
+            .iter()
+            .all(|r| r.name.starts_with(&format!("{name}: ")))
+    );
+    // Under the real name the same store has no group.
+    assert_eq!(look(&read, ADAPTER).verdict, Verdict::Open);
+    // Every rule disabled: twelve lines, one a rule (the end-to-end test's
+    // shape), whatever the GUID's case or braces.
+    let off: Vec<String> = read
+        .as_ref()
+        .unwrap()
+        .rules
+        .iter()
+        .map(|s| s.replace("Active=TRUE", "Active=FALSE"))
+        .collect();
+    let problems = rule_problems(
+        &Read {
+            rules: off,
+            profiles: Vec::new(),
+        },
+        "00000000-1111-2222-3333-444444444444",
+        name,
+    );
+    let want: Vec<String> = expected_in(name)
+        .iter()
+        .map(|r| format!("'{}' is disabled", r.name))
+        .collect();
+    assert_eq!(problems, want);
 }

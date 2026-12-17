@@ -96,8 +96,8 @@ fn windows_unreadable(_ip: Ipv4Addr) -> Look {
 
 /// The Windows check rides the same tick, status key and ARC TXT key as
 /// Linux's probe: `filtered` shows in the status and adds no TXT key; a
-/// disabled rule is `open` in both, with the rule named in the warning; an
-/// unreadable store is `unknown`.
+/// disabled rule is `open` in both, with the rule named in the warning,
+/// once a second read agrees; an unreadable store is `unknown`.
 #[tokio::test(flavor = "current_thread")]
 async fn a_windows_store_s_verdict_reaches_the_status_and_the_arc_record() {
     use crate::test_log::{capture_at, undecided};
@@ -123,9 +123,23 @@ async fn a_windows_store_s_verdict_reaches_the_status_and_the_arc_record() {
         txt(&media)
     );
 
+    // A disabled rule: the first read is held (INFO, the status and the
+    // record unchanged), the second agreeing read reports it.
     let (mut driver, _answers, _changes) = driver_of(&media);
     driver.set_nic(|_| Some(0));
     driver.set_filter_check(windows_rule_off);
+    let log = capture_at(tracing::Level::INFO, || driver.tick(&records));
+    assert!(
+        log.contains("reads open once") && !log.contains("WARN"),
+        "{log}"
+    );
+    assert!(crate::ctl::status(&media).contains("\"leg_filter\":\"filtered\""));
+    assert!(
+        !txt(&media)
+            .iter()
+            .any(|t| t.starts_with("dstack_leg_filter"))
+    );
+    driver.rearm_filter();
     let log = capture_at(tracing::Level::INFO, || driver.tick(&records));
     assert!(
         log.contains("WARN") && log.contains("no working filter"),
@@ -138,9 +152,12 @@ async fn a_windows_store_s_verdict_reaches_the_status_and_the_arc_record() {
     assert!(crate::ctl::status(&media).contains("\"leg_filter\":\"open\""));
     assert!(txt(&media).contains(&"dstack_leg_filter=open".to_string()));
 
-    let (mut driver, _answers, _changes) = driver_of(&media);
-    driver.set_nic(|_| Some(0));
+    // An unreadable store, twice: unknown.
     driver.set_filter_check(windows_unreadable);
+    driver.rearm_filter();
+    driver.tick(&records);
+    assert!(crate::ctl::status(&media).contains("\"leg_filter\":\"open\""));
+    driver.rearm_filter();
     let log = capture_at(tracing::Level::INFO, || driver.tick(&records));
     assert!(log.contains("could not be checked"), "{log}");
     assert!(crate::ctl::status(&media).contains("\"leg_filter\":\"unknown\""));

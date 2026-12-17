@@ -211,7 +211,7 @@ pub fn address_complement(list: &[&str]) -> Addresses {
 
 /// The display name of the program rule for `program` in one direction
 /// (`"$($script:Group): $leaf$where UDP $($dir.ToLower())"`).
-fn program_rule_name(program: &str, inbound: bool) -> String {
+fn program_rule_name(group: &str, program: &str, inbound: bool) -> String {
     let leaf = program.rsplit('\\').next().unwrap_or(program);
     let place = if program.contains("(x86)") {
         " (x86)"
@@ -219,17 +219,23 @@ fn program_rule_name(program: &str, inbound: bool) -> String {
         ""
     };
     let dir = if inbound { "inbound" } else { "outbound" };
-    format!("{GROUP}: {leaf}{place} UDP {dir}")
+    format!("{group}: {leaf}{place} UDP {dir}")
 }
 
 /// The group's rules as `dante-leg.ps1`'s `Get-DanteLegRules` makes them,
 /// in its order.
 pub fn expected() -> Vec<Rule> {
+    expected_in(GROUP)
+}
+
+/// [`expected`] for a group of another name (dante-leg.ps1 installs one
+/// under `$script:Group`: the Windows end-to-end test's own group).
+pub fn expected_in(group: &str) -> Vec<Rule> {
     let dante = ports(DANTE_UDP_PORTS);
     let groups_off = address_complement(DANTE_GROUPS);
     let with = |a: &[&str], b: &[&str]| ports(&[a, b].concat());
     let rule = |what: &str, inbound, protocol, lp: Ports, rp: Ports, la: Addresses| Rule {
-        name: format!("{GROUP}: {what}"),
+        name: format!("{group}: {what}"),
         shape: Shape {
             inbound,
             protocol,
@@ -292,7 +298,7 @@ pub fn expected() -> Vec<Rule> {
     for program in MDNS_PROGRAMS {
         for inbound in [true, false] {
             rules.push(Rule {
-                name: program_rule_name(program, inbound),
+                name: program_rule_name(group, program, inbound),
                 shape: Shape {
                     inbound,
                     protocol: 17,
@@ -461,6 +467,28 @@ const MAX_LISTED: usize = 3;
 /// `unknown` when the store could not be read (or a profile's state is
 /// not there and nothing else is wrong).
 pub fn look(read: &Result<Read, String>, adapter: &str) -> Look {
+    look_in(read, adapter, GROUP)
+}
+
+/// The text a value of `group`'s rules holds (its `EmbedCtxt` field): the
+/// glue keeps only the values that hold it, before any parse.
+pub fn member_mark(group: &str) -> String {
+    format!("|EmbedCtxt={group}|")
+}
+
+/// [`look`] for the group `group`. Any verdict but `filtered` is
+/// [`Look::confirm`]ed: reported only when the next check agrees (a store
+/// read across a reinstall or a rewrite by Windows can read open once).
+pub fn look_in(read: &Result<Read, String>, adapter: &str, group: &str) -> Look {
+    let look = look_of(read, adapter, group);
+    if look.verdict == Verdict::Filtered {
+        look
+    } else {
+        look.confirmed_by_the_next()
+    }
+}
+
+fn look_of(read: &Result<Read, String>, adapter: &str, group: &str) -> Look {
     let read = match read {
         Ok(read) => read,
         Err(e) => {
@@ -471,7 +499,7 @@ pub fn look(read: &Result<Read, String>, adapter: &str) -> Look {
         }
     };
     let ours = guid(adapter);
-    let mut problems = rule_problems(read, &ours);
+    let mut problems = rule_problems(read, &ours, group);
     let mut unknown = Vec::new();
     for name in PROFILES {
         match read.profiles.iter().find(|p| p.name == name) {
@@ -493,34 +521,37 @@ pub fn look(read: &Result<Read, String>, adapter: &str) -> Look {
     Look::new(
         Verdict::Filtered,
         format!(
-            "the group '{GROUP}' ({} rules) is on the Dante adapter, every firewall profile on",
-            expected().len()
+            "the group '{group}' ({} rules) is on the Dante adapter, every firewall profile on",
+            expected_in(group).len()
         ),
     )
 }
 
-/// The group's rules against [`expected`], one line a problem.
-fn rule_problems(read: &Read, ours: &str) -> Vec<String> {
-    let group: Vec<Stored> = read
+/// The rules of `group` in `read` against [`expected_in`] for the
+/// adapter whose GUID is `adapter` (any case, braces or not), one line a
+/// problem.
+pub fn rule_problems(read: &Read, adapter: &str, group: &str) -> Vec<String> {
+    let ours = guid(adapter);
+    let rules: Vec<Stored> = read
         .rules
         .iter()
         .filter_map(|v| parse(v))
-        .filter(|r| r.group == GROUP)
+        .filter(|r| r.group == group)
         .collect();
-    let wanted = expected();
-    if group.is_empty() {
-        return vec![format!("the group '{GROUP}' is missing (no rule)")];
+    let wanted = expected_in(group);
+    if rules.is_empty() {
+        return vec![format!("the group '{group}' is missing (no rule)")];
     }
     let mut problems = Vec::new();
-    if group.len() != wanted.len() {
+    if rules.len() != wanted.len() {
         problems.push(format!(
-            "the group '{GROUP}' holds {} rules, not {}",
-            group.len(),
+            "the group '{group}' holds {} rules, not {}",
+            rules.len(),
             wanted.len()
         ));
     }
     for want in &wanted {
-        let found: Vec<&Stored> = group.iter().filter(|r| r.name == want.name).collect();
+        let found: Vec<&Stored> = rules.iter().filter(|r| r.name == want.name).collect();
         let [r] = found[..] else {
             problems.push(format!(
                 "'{}': {} rules with that name",
@@ -536,7 +567,7 @@ fn rule_problems(read: &Read, ours: &str) -> Vec<String> {
             problems.push(format!("'{}' is not a Block rule", want.name));
         }
         let on: Vec<String> = r.interfaces.iter().map(|i| guid(i)).collect();
-        if on != [ours] {
+        if on != [ours.as_str()] {
             let on = if on.is_empty() {
                 "every adapter".to_string()
             } else {

@@ -46,6 +46,13 @@ impl Driver {
         }
     }
 
+    /// The leg filter's next check due at the next tick, what it told and
+    /// held kept (tests: a second check without a minute's wait).
+    #[cfg(test)]
+    pub(crate) fn rearm_filter(&mut self) {
+        self.filter.rearm();
+    }
+
     /// The mDNS-via warning's watch due at the next tick (dstack #612; its
     /// first look only arms it).
     #[cfg(test)]
