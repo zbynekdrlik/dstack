@@ -330,7 +330,14 @@ fn quoted(p: &Path) -> String {
 /// there (`dmdns.service`, the release asset), else the release's own.
 pub fn linux_commands(binary: &Path, unit_beside: bool, version: &str) -> String {
     let unit = if unit_beside {
-        quoted(&binary.with_file_name("dmdns.service"))
+        // A Linux path, built with '/' whatever OS dtray was built for:
+        // `Path::with_file_name` joins with '\\' on Windows.
+        let text = binary.to_string_lossy();
+        let unit = match text.rsplit_once('/') {
+            Some((dir, _)) => format!("{dir}/dmdns.service"),
+            None => "dmdns.service".to_string(),
+        };
+        quoted(Path::new(&unit))
     } else {
         "/tmp/dmdns.service".to_string()
     };
