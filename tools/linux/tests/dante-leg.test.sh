@@ -46,7 +46,9 @@ echo "dante-leg.nft: loads, reloads idempotently, refuses a load without the int
 
 # TCP on the leg (#239, #264): in only to 22 (ssh), 8092 (the remoteos MCP)
 # and 8898 (dsync's status, read by dsync#179's node watch); out only to 22
-# and 8092 (8898 is served here, never asked of another PC). The leg is one
+# and 8092 (8898 is served here, never asked of another PC). Bome Network's
+# MIDI 37000 both ways (owner 17.12.2026, #609), its neighbours 36999 and
+# 37001 neither way. The leg is one
 # end of a veth pair (TEST-NET-3), the other end in a peer namespace with no
 # filter. A connect that gets no answer was dropped; a listener on every
 # port tried tells a drop from a refusal. The reply to an accepted inbound
@@ -99,9 +101,9 @@ nsenter -t "$peer" -n ip link set lo up
 nsenter -t "$peer" -n ip addr add 203.0.113.2/24 dev tl1
 nsenter -t "$peer" -n ip link set tl1 up
 nft -D dante_leg=tl0 -f "$rules"
-python3 "$dir/listen.py" "$dir/here.ready" 203.0.113.1 22 8092 8897 8898 8899 &
+python3 "$dir/listen.py" "$dir/here.ready" 203.0.113.1 22 8092 8897 8898 8899 36999 37000 37001 &
 listen_here=$!
-nsenter -t "$peer" -n python3 "$dir/listen.py" "$dir/peer.ready" 203.0.113.2 22 8092 8898 &
+nsenter -t "$peer" -n python3 "$dir/listen.py" "$dir/peer.ready" 203.0.113.2 22 8092 8898 36999 37000 37001 &
 listen_peer=$!
 # A failed check below leaves no process or veth behind.
 trap 'ip link del tl0 2>/dev/null || true; kill "$listen_here" "$listen_peer" "$peer" 2>/dev/null || true' EXIT
@@ -126,6 +128,18 @@ for port in 22 8092; do
 done
 got="$(python3 "$dir/connect.py" 203.0.113.1 203.0.113.2 8898)"
 [ "$got" = "dropped" ] || fail "TCP out to 8898 on the leg: $got, not dropped"
+# Bome Network's MIDI: TCP 37000 in to this PC's listener (its SYN-ACK
+# leaves as established) and out to the peer's; 36999 and 37001 neither.
+got="$(nsenter -t "$peer" -n python3 "$dir/connect.py" 203.0.113.2 203.0.113.1 37000)"
+[ "$got" = "open" ] || fail "TCP in to Bome Network's 37000 on the leg: $got, not open"
+got="$(python3 "$dir/connect.py" 203.0.113.1 203.0.113.2 37000)"
+[ "$got" = "open" ] || fail "TCP out to Bome Network's 37000 on the leg: $got, not open"
+for port in 36999 37001; do
+    got="$(nsenter -t "$peer" -n python3 "$dir/connect.py" 203.0.113.2 203.0.113.1 "$port")"
+    [ "$got" = "dropped" ] || fail "TCP in to $port on the leg: $got, not dropped"
+    got="$(python3 "$dir/connect.py" 203.0.113.1 203.0.113.2 "$port")"
+    [ "$got" = "dropped" ] || fail "TCP out to $port on the leg: $got, not dropped"
+done
 # UDP out is an allow list too (dstack #609): a datagram to a Dante port
 # leaves, one to any other port (NDI's 5960, 5354) is dropped in the output
 # hook (the send fails with EPERM); a reply from 8700 to an asker's
@@ -145,8 +159,9 @@ PY
 cat >"$dir/answer.py" <<'PY'
 import socket, sys
 ready, addr = sys.argv[1], sys.argv[2]
+port = int(sys.argv[3]) if len(sys.argv) > 3 else 8700
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-s.bind((addr, 8700))
+s.bind((addr, port))
 s.settimeout(10)
 open(ready, "w").close()
 data, peer = s.recvfrom(64)
@@ -159,10 +174,11 @@ PY
 cat >"$dir/ask.py" <<'PY'
 import socket, sys
 src, dst = sys.argv[1], sys.argv[2]
+port = int(sys.argv[3]) if len(sys.argv) > 3 else 8700
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.bind((src, 0))
 s.settimeout(2)
-s.sendto(b"ask", (dst, 8700))
+s.sendto(b"ask", (dst, port))
 try:
     print(s.recvfrom(64)[0].decode())
 except TimeoutError:
@@ -229,6 +245,51 @@ for _ in $(seq 100); do [ -e "$dir/answer.ready" ] && break; sleep 0.05; done
 got="$(nsenter -t "$peer" -n python3 "$dir/ask.py" 203.0.113.2 203.0.113.1)"
 wait "$answer" || true
 [ "$got" = "answer" ] || fail "an answer from 8700 to the asker's ephemeral port: $got ($(cat "$dir/answer.out"))"
+# Bome Network's MIDI, UDP 37000 (owner 17.12.2026, #609): out to the
+# peer's 37000 from any port; in to this PC's 37000, whose answer to the
+# asker's ephemeral port leaves (established). 36999 and 37001 neither
+# way, and 37000 is no Dante port: from it to an ephemeral port unasked
+# is dropped.
+got="$(python3 "$dir/udp.py" 203.0.113.1 203.0.113.2 37000)"
+[ "$got" = "sent" ] || fail "UDP out to Bome Network's 37000 on the leg: $got, not sent"
+got="$(python3 "$dir/udpfrom.py" 203.0.113.1 37000 203.0.113.2 37000)"
+[ "$got" = "sent" ] || fail "UDP out from 37000 to Bome Network's 37000 on the leg: $got, not sent"
+for port in 36999 37001; do
+    got="$(python3 "$dir/udp.py" 203.0.113.1 203.0.113.2 "$port")"
+    [ "$got" = "dropped" ] || fail "UDP out to $port on the leg: $got, not dropped"
+done
+got="$(python3 "$dir/udpfrom.py" 203.0.113.1 37000 203.0.113.2 50000)"
+[ "$got" = "dropped" ] || fail "UDP out from 37000 to the ephemeral 50000 unasked: $got, not dropped"
+rm -f "$dir/answer.ready"
+python3 "$dir/answer.py" "$dir/answer.ready" 203.0.113.1 37000 >"$dir/answer.out" &
+answer=$!
+for _ in $(seq 100); do [ -e "$dir/answer.ready" ] && break; sleep 0.05; done
+got="$(nsenter -t "$peer" -n python3 "$dir/ask.py" 203.0.113.2 203.0.113.1 37000)"
+wait "$answer" || true
+[ "$got" = "answer" ] || fail "UDP in to Bome Network's 37000 and its answer: $got ($(cat "$dir/answer.out"))"
+cat >"$dir/udprecv.py" <<'PY'
+import socket, sys
+ready, addr, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((addr, port))
+s.settimeout(2)
+open(ready, "w").close()
+try:
+    s.recvfrom(64)
+    print("got")
+except TimeoutError:
+    print("nothing")
+PY
+for port in 36999 37001; do
+    rm -f "$dir/recv.ready"
+    python3 "$dir/udprecv.py" "$dir/recv.ready" 203.0.113.1 "$port" >"$dir/recv.out" &
+    recv=$!
+    for _ in $(seq 100); do [ -e "$dir/recv.ready" ] && break; sleep 0.05; done
+    sent="$(nsenter -t "$peer" -n python3 "$dir/udp.py" 203.0.113.2 203.0.113.1 "$port")"
+    [ "$sent" = "sent" ] || fail "the peer could not send to $port: $sent"
+    wait "$recv" || true
+    [ "$(cat "$dir/recv.out")" = "nothing" ] || fail "UDP in to $port on the leg: $(cat "$dir/recv.out"), not dropped"
+done
 # The veth goes first: once the peer namespace's last process ends, the
 # kernel removes its end, and tl0 with it, in the background.
 trap - EXIT
@@ -239,7 +300,7 @@ wait "$listen_peer" 2>/dev/null || true
 wait "$peer" 2>/dev/null || true
 rm -r "$dir"
 
-echo "dante-leg.nft: TCP in to 22, 8092 and 8898 only, out to 22 and 8092 only; UDP out to Dante's ports only, answers to an asker pass"
+echo "dante-leg.nft: TCP in to 22, 8092 and 8898 only, out to 22 and 8092 only; UDP out to Dante's ports only, answers to an asker pass; Bome Network's TCP and UDP 37000 both ways, 36999 and 37001 neither"
 
 # The notrack table, with a dummy interface as the leg (192.0.2.0/24 is
 # TEST-NET-1) and lo as the other NIC.
