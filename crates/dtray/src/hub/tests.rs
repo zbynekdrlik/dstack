@@ -22,7 +22,98 @@ fn seen(status: Result<String, String>, service: Option<Service>, installer: boo
         status,
         service,
         installer: installer.then(|| PathBuf::from("/opt/dstack/dmdns")),
+        refused: None,
     }
+}
+
+/// [`seen`] whose `dmdns` may not be run elevated (`why`).
+fn refused(status: Result<String, String>, service: Option<Service>, why: &str) -> Seen {
+    Seen {
+        refused: Some(why.to_string()),
+        ..seen(status, service, true)
+    }
+}
+
+#[test]
+fn a_dmdns_outside_program_files_is_never_offered_and_the_line_says_why() {
+    let why = "installed only from a dtray under C:\\Program Files (this one runs from D:\\x, \
+               a folder its user can write)";
+    let none = shown(
+        &refused(
+            Err("connection refused".into()),
+            Some(Service::NotInstalled),
+            why,
+        ),
+        OURS,
+    );
+    assert!(!none.install);
+    assert_eq!(
+        none.line,
+        format!("mDNS hub: not installed (each app runs its own mDNS); no install here: {why}")
+    );
+    assert_eq!(none.colour, Colour::Grey, "the colour stays the hub's");
+    let old = shown(
+        &refused(status("dmdns", "0.6.305", "ok", ""), None, why),
+        OURS,
+    );
+    assert!(!old.install);
+    assert!(
+        old.line.ends_with(&format!("; no install here: {why}")),
+        "{}",
+        old.line
+    );
+    // Nothing to offer anyway: no reason added.
+    let current = shown(&refused(status("dmdns", OURS, "ok", "x"), None, why), OURS);
+    assert_eq!(current.line, "mDNS hub: running v0.6.306, x");
+    let pending = shown(&refused(Err("x".into()), Some(Service::Pending), why), OURS);
+    assert_eq!(pending.line, "mDNS hub: starting or stopping");
+}
+
+#[test]
+fn only_a_dtray_and_dmdns_under_program_files_may_run_it_elevated() {
+    let pf = Path::new("/pf");
+    let at = |dir: &str| {
+        (
+            Path::new(dir).join("dtray.exe"),
+            Path::new(dir).join("dmdns.exe"),
+        )
+    };
+    let (d, m) = at("/pf/dasio");
+    assert_eq!(elevation(&d, &m, Some(pf)), Ok(()));
+    let (d, m) = at("/PF/Dasio");
+    assert_eq!(
+        elevation(&d, &m, Some(pf)),
+        Ok(()),
+        "case as Windows compares"
+    );
+    let (d, m) = at("/home/u/Downloads");
+    assert_eq!(
+        elevation(&d, &m, Some(pf)),
+        Err(
+            "installed only from a dtray under /pf (this one runs from /home/u/Downloads, a \
+             folder its user can write)"
+                .to_string()
+        )
+    );
+    // dtray in Program Files, the dmdns it would run elsewhere: refused.
+    let (d, _) = at("/pf/dasio");
+    let (_, m) = at("/tmp/x");
+    assert!(elevation(&d, &m, Some(pf)).unwrap_err().contains("/tmp/x"));
+    // The reverse too.
+    let (_, m) = at("/pf/dasio");
+    let (d, _) = at("/tmp/y");
+    assert!(elevation(&d, &m, Some(pf)).unwrap_err().contains("/tmp/y"));
+    // Program Files itself is no folder under it; unknown refuses.
+    assert!(elevation(Path::new("/pf"), Path::new("/pf"), Some(pf)).is_err());
+    let (d, m) = at("/pf/dasio");
+    assert_eq!(
+        elevation(&d, &m, None),
+        Err("the Program Files folder is not known".to_string())
+    );
+    assert_eq!(
+        elevation(&d, &m, Some(Path::new(""))),
+        Err("the Program Files folder is not known".to_string())
+    );
 }
 
 #[test]

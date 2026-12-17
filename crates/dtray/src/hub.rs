@@ -9,7 +9,10 @@
 //! service install` run as administrator (UAC asks; never a silent
 //! install), on Linux the commands copied for a root shell
 //! ([`linux_commands`]; dtray elevates nothing on Linux). No `dmdns` next
-//! to dtray: no action.
+//! to dtray: no action. On Windows the install is offered only when dtray
+//! and that `dmdns.exe` sit under Program Files ([`elevation`], dasio's
+//! `may_elevate` rule): a `dmdns.exe` in a folder its user can write is
+//! never run as administrator; the line then says why instead.
 //!
 //! What dtray reads: the hub's rig-service status on 127.0.0.1
 //! ([`STATUS_AT`], `GET /api/status`, [`read_status`]), served by the
@@ -101,6 +104,38 @@ pub struct Seen {
     pub service: Option<Service>,
     /// The `dmdns` next to dtray, when there is one.
     pub installer: Option<PathBuf>,
+    /// Why that `dmdns` may not be run as administrator ([`elevation`]:
+    /// not in an admin-only folder, Windows); `None` when it may, or where
+    /// dtray runs nothing elevated (Linux copies the commands).
+    pub refused: Option<String>,
+}
+
+/// Whether the `dmdns` at `installer` may be run as administrator: only
+/// from under `program_files` (dasio's rule, [`crate::dasio::may_elevate`]:
+/// an admin-only folder; a `dmdns.exe` anywhere its user can write could
+/// be swapped by another program of that user and then run elevated).
+/// `dtray` is the program beside it, checked the same way. Why not, in the
+/// hub's words.
+pub fn elevation(
+    dtray: &Path,
+    installer: &Path,
+    program_files: Option<&Path>,
+) -> Result<(), String> {
+    for exe in [dtray, installer] {
+        if crate::dasio::may_elevate(exe, program_files).is_err() {
+            let folder = exe.parent().unwrap_or(exe);
+            return Err(match program_files.filter(|p| !p.as_os_str().is_empty()) {
+                Some(base) => format!(
+                    "installed only from a dtray under {} (this one runs from {}, a folder \
+                     its user can write)",
+                    base.display(),
+                    folder.display()
+                ),
+                None => "the Program Files folder is not known".to_string(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// What the panel and the menu show of the hub.
@@ -152,6 +187,17 @@ pub fn status_of(text: &str) -> Result<Status, String> {
 /// The hub's line, its colour and whether the install is offered, from
 /// what dtray saw; `ours` is dtray's version (the `dmdns` shipped with it).
 pub fn shown(seen: &Seen, ours: &str) -> Shown {
+    let mut s = read_line(seen, ours);
+    if let (true, Some(why)) = (s.install, &seen.refused) {
+        s.install = false;
+        s.line = format!("{}; no install here: {why}", s.line);
+    }
+    s
+}
+
+/// [`shown`] before [`Seen::refused`]: the install wanted whenever a
+/// `dmdns` lies next to dtray and the hub needs it.
+fn read_line(seen: &Seen, ours: &str) -> Shown {
     let offer = seen.installer.is_some();
     let read = seen.status.as_deref().map_err(String::as_str);
     match read.map(status_of) {

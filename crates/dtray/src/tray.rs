@@ -400,15 +400,21 @@ impl Tray {
         if self.hub_job.is_some() {
             return Some("dtray: the mDNS hub's install still runs".to_string());
         }
-        let exe = std::env::current_exe()
-            .ok()
-            .and_then(|e| hub::installer_next_to(&e));
-        let Some(exe) = exe else {
+        let dtray = match std::env::current_exe() {
+            Ok(p) => p,
+            Err(e) => return Some(format!("dtray: the program's path: {e}")),
+        };
+        let Some(exe) = hub::installer_next_to(&dtray) else {
             return Some(format!(
                 "dtray: no {} next to dtray.exe: nothing to install",
                 hub::binary_name()
             ));
         };
+        // Checked again at the click: never a user-writable dmdns.exe run
+        // as administrator.
+        if let Err(why) = elevation(&dtray, &exe) {
+            return Some(format!("dtray: the mDNS hub was not installed ({why})"));
+        }
         tracing::info!(exe = %exe.display(), "dtray: the mDNS hub's install asked (elevated)");
         let (tx, rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
@@ -487,14 +493,18 @@ fn dasio_names() -> Option<Vec<String>> {
 fn read_hub(was: Option<&hub::Shown>) -> hub::Shown {
     let status = hub::read_status(SocketAddr::V4(hub::STATUS_AT), hub::READ_WAIT);
     let service = service_state(status.is_err());
-    let installer = std::env::current_exe()
-        .ok()
-        .and_then(|e| hub::installer_next_to(&e));
+    let exe = std::env::current_exe().ok();
+    let installer = exe.as_deref().and_then(hub::installer_next_to);
+    let refused = match (&exe, &installer) {
+        (Some(dtray), Some(dmdns)) => elevation(dtray, dmdns).err(),
+        _ => None,
+    };
     let now = hub::shown(
         &hub::Seen {
             status,
             service,
             installer,
+            refused,
         },
         env!("CARGO_PKG_VERSION"),
     );
@@ -506,6 +516,20 @@ fn read_hub(was: Option<&hub::Shown>) -> hub::Shown {
         );
     }
     now
+}
+
+/// Whether the `dmdns` next to `dtray` may be run as administrator
+/// (Windows: both under Program Files, [`hub::elevation`]).
+#[cfg(windows)]
+fn elevation(dtray: &std::path::Path, dmdns: &std::path::Path) -> Result<(), String> {
+    let program_files = dtray::dasio::system::program_files().map(std::path::PathBuf::from);
+    hub::elevation(dtray, dmdns, program_files.as_deref())
+}
+
+/// Linux runs nothing elevated (the commands are copied for a root shell).
+#[cfg(not(windows))]
+fn elevation(_dtray: &std::path::Path, _dmdns: &std::path::Path) -> Result<(), String> {
+    Ok(())
 }
 
 /// The hub's service's state when `wanted` (Windows).
