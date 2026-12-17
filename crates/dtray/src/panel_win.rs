@@ -108,6 +108,9 @@ const ID_FOOT_SETTINGS: usize = 302;
 const ID_COPY: usize = 303;
 const ID_QUIT: usize = 304;
 const ID_QUIT_NOTE: usize = 305;
+/// The PC's mDNS hub's line and its install button (dstack #612).
+const ID_HUB: usize = 306;
+const ID_HUB_INSTALL: usize = 307;
 // Each row's, from ROW + ROW_IDS x its index:
 const ROW: usize = 1000;
 const TITLE: usize = 0;
@@ -477,6 +480,7 @@ fn create(anchor: Rect) -> Result<(), String> {
                 switches: Vec::new(),
                 switch_error: None,
                 footer_settings: false,
+                hub: dtray::hub::Shown::default(),
                 sign_in: panel::sign_in(false, false),
             },
             shape: None,
@@ -639,6 +643,7 @@ fn colour_ref(c: Colour) -> u32 {
 fn static_colour(st: &State, id: usize) -> Option<u32> {
     match id {
         ID_HEADER => return Some(colour_ref(st.content.colour)),
+        ID_HUB => return Some(colour_ref(st.content.hub.colour)),
         ID_SW_ERR => return Some(colour_ref(Colour::Red)),
         ID_VERSION | ID_SIGN_NOTE | ID_QUIT_NOTE => return Some(colour_ref(Colour::Grey)),
         _ => {}

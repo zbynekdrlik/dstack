@@ -19,8 +19,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{
-    ID_COPY, ID_FOOT_SETTINGS, ID_QUIT, ID_SIGN_IN, LAT_PICK, PICK, RENAME, ROW, ROW_IDS, SETTINGS,
-    SW_IDS, SW_PICK, SWITCH, State, item,
+    ID_COPY, ID_FOOT_SETTINGS, ID_HUB_INSTALL, ID_QUIT, ID_SIGN_IN, LAT_PICK, PICK, RENAME, ROW,
+    ROW_IDS, SETTINGS, SW_IDS, SW_PICK, SWITCH, State, item,
 };
 
 /// What a click asks.
@@ -81,6 +81,7 @@ pub(super) fn clicked(st: &mut State, id: usize, code: u32) -> Click {
         ID_COPY => Click::Ask(Command::Copy),
         ID_QUIT => Click::Ask(Command::Quit),
         ID_FOOT_SETTINGS => Click::Ask(Command::Settings),
+        ID_HUB_INSTALL => panel::hub_command(&st.content.hub).into(),
         _ if (ROW..SWITCH).contains(&id) && (id - ROW) % ROW_IDS == SETTINGS => {
             Click::Ask(Command::Settings)
         }

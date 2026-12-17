@@ -22,15 +22,17 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{
-    ID_COPY, ID_EMPTY, ID_FOOT_SETTINGS, ID_HEADER, ID_QUIT, ID_QUIT_NOTE, ID_SIGN_IN,
-    ID_SIGN_NOTE, ID_SW_ERR, ID_SW_HEAD, ID_VERSION, LABEL, LABEL_ID, LAT_LABEL, LAT_PICK,
-    LATENCY_LABEL, LATENCY_UNKNOWN, LINE, OUTPUT_LABEL, PICK, PLAYS, RENAME, RENAME_TEXT, ROW,
-    ROW_IDS, SETTINGS, SETTINGS_TEXT, SIGN_IN_TEXT, SW_IDS, SW_NOTE, SW_PICK, SW_TEXT, SWITCH,
+    ID_COPY, ID_EMPTY, ID_FOOT_SETTINGS, ID_HEADER, ID_HUB, ID_HUB_INSTALL, ID_QUIT, ID_QUIT_NOTE,
+    ID_SIGN_IN, ID_SIGN_NOTE, ID_SW_ERR, ID_SW_HEAD, ID_VERSION, LABEL, LABEL_ID, LAT_LABEL,
+    LAT_PICK, LATENCY_LABEL, LATENCY_UNKNOWN, LINE, OUTPUT_LABEL, PICK, PLAYS, RENAME, RENAME_TEXT,
+    ROW, ROW_IDS, SETTINGS, SETTINGS_TEXT, SIGN_IN_TEXT, SW_IDS, SW_NOTE, SW_PICK, SW_TEXT, SWITCH,
     State, TEXT, TITLE, VOLUME, WARN, child, fonts, item, layout, set_font, set_text, wide,
 };
 
 /// The header and footer ids (every one, built or not).
-const FIXED_IDS: [usize; 11] = [
+const FIXED_IDS: [usize; 13] = [
+    ID_HUB,
+    ID_HUB_INSTALL,
     ID_HEADER,
     ID_VERSION,
     ID_EMPTY,
@@ -95,6 +97,7 @@ pub(super) fn statics(c: &Content) -> Vec<Static> {
         out.push((base + SW_TEXT, s.text.clone(), true));
         out.push((base + SW_NOTE, s.note.clone().unwrap_or_default(), false));
     }
+    out.push((ID_HUB, c.hub.line.clone(), false));
     out.push((
         ID_SIGN_NOTE,
         c.sign_in.note.clone().unwrap_or_default(),
@@ -194,6 +197,9 @@ fn create(st: &State, c: &Content) {
     for (j, s) in c.switches.iter().enumerate() {
         let labels: Vec<&str> = s.sources.iter().map(String::as_str).collect();
         picker(st, SWITCH + j * SW_IDS + SW_PICK, &labels, inner);
+    }
+    if c.hub.install {
+        button(st, ID_HUB_INSTALL, dtray::hub::ACTION, BS_PUSHBUTTON as u32);
     }
     button(st, ID_SIGN_IN, SIGN_IN_TEXT, BS_AUTOCHECKBOX as u32);
     if c.footer_settings {

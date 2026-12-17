@@ -18,11 +18,11 @@
 use std::net::SocketAddrV4;
 
 use crate::discover::Reading;
-use crate::far;
 use crate::latency::Choice;
 use crate::menu::Shape;
 use crate::model::{Colour, View};
 use crate::switches::Item;
+use crate::{far, hub};
 
 use super::{Row, rows};
 
@@ -83,6 +83,9 @@ pub struct Content {
     /// The "dasio settings…" button in the footer: the PC has a dasio
     /// instance whose device no row shows.
     pub footer_settings: bool,
+    /// The PC's mDNS hub (dstack #612): its line above the footer, with
+    /// the "Install or update the mDNS hub" button when offered.
+    pub hub: hub::Shown,
     pub sign_in: SignIn,
 }
 
@@ -100,6 +103,8 @@ pub struct Input<'a> {
     /// The device names of the PC's dasio instances; `None` when it has
     /// none (no "dasio settings…" button at all).
     pub dasio: Option<&'a [String]>,
+    /// The PC's mDNS hub as last read ([`hub::shown`]).
+    pub hub: &'a hub::Shown,
     pub sign_in: &'a SignIn,
     /// dtray's version.
     pub version: &'a str,
@@ -146,6 +151,7 @@ pub fn content(input: &Input<'_>) -> Content {
         switches,
         switch_error,
         footer_settings,
+        hub: input.hub.clone(),
         sign_in: input.sign_in.clone(),
     }
 }
@@ -194,6 +200,9 @@ pub enum Command {
     Settings,
     /// Set (`true`) or remove the user's start at sign-in.
     SignIn(bool),
+    /// Install or update the PC's mDNS hub (dstack #612: `dmdns.exe
+    /// service install` from beside dtray, elevated).
+    InstallHub,
     /// Every device's status to the clipboard.
     Copy,
     /// End the tray (the devices keep running).
@@ -225,6 +234,12 @@ pub fn switch_command(rows: &[SwitchRow], switch: usize, item: usize) -> Option<
 /// only or already so.
 pub fn sign_in_command(s: &SignIn, checked: bool) -> Option<Command> {
     (s.enabled && checked != s.checked).then_some(Command::SignIn(checked))
+}
+
+/// The hub's button clicked: the install, none when it is not offered (a
+/// click that raced a refresh that took the button away).
+pub fn hub_command(h: &hub::Shown) -> Option<Command> {
+    h.install.then_some(Command::InstallHub)
 }
 
 /// A mouse button on the tray icon.
@@ -262,6 +277,8 @@ pub struct ContentShape {
     /// Each switch's sources.
     pub switches: Vec<Vec<String>>,
     pub footer_settings: bool,
+    /// The hub's install button.
+    pub hub_install: bool,
 }
 
 /// [`ContentShape`] of `c`.
@@ -283,6 +300,7 @@ pub fn content_shape(c: &Content) -> ContentShape {
             .collect(),
         switches: c.switches.iter().map(|s| s.sources.clone()).collect(),
         footer_settings: c.footer_settings,
+        hub_install: c.hub.install,
     }
 }
 

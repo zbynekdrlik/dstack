@@ -40,8 +40,9 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
-    MB_ICONERROR, MB_OK, MSG, MSGFLT_ALLOW, MessageBoxW, RegisterClassW, RegisterWindowMessageW,
-    SetTimer, TranslateMessage, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MSG, MSGFLT_ALLOW, MessageBoxW, RegisterClassW,
+    RegisterWindowMessageW, SetTimer, TranslateMessage, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW,
+    WS_POPUP,
 };
 
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
@@ -82,6 +83,21 @@ pub fn message(text: &str) {
             t.as_ptr(),
             c.as_ptr(),
             MB_OK | MB_ICONERROR,
+        )
+    };
+}
+
+/// An information box (a step that went well and asks the user for one
+/// more: the mDNS hub installed, the apps to restart).
+pub fn note(text: &str) {
+    let (t, c) = (wide(text), wide("dtray"));
+    // SAFETY: valid NUL-terminated strings, no owner window.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            t.as_ptr(),
+            c.as_ptr(),
+            MB_OK | MB_ICONINFORMATION,
         )
     };
 }
@@ -322,6 +338,15 @@ pub fn run() -> Result<(), String> {
                 crate::panel_win::feed(tray.content(&sign_in()), devices);
             }
             crate::panel_win::rename::feed(tray.far());
+            // The mDNS hub's install, once it ended (dstack #612).
+            if let Some(ran) = tray.hub_done() {
+                let text = dtray::hub::install_result(&ran);
+                if let Ok(0) = ran {
+                    note(&text);
+                } else {
+                    message(&text);
+                }
+            }
         } else if !crate::settings_win::dialog_message(&msg)
             && !crate::panel_win::dialog_message(&msg)
             && !crate::panel_win::rename::dialog_message(&msg)

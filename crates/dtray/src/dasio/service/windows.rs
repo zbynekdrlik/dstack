@@ -8,7 +8,8 @@
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_SERVICE_CANNOT_ACCEPT_CTRL, ERROR_SERVICE_NOT_ACTIVE, GetLastError,
+    ERROR_SERVICE_CANNOT_ACCEPT_CTRL, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NOT_ACTIVE,
+    GetLastError,
 };
 use windows_sys::Win32::System::Services::{
     CloseServiceHandle, ControlService, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
@@ -126,4 +127,30 @@ pub fn restart(name: &str) -> Result<(), String> {
         return Err(last_error(&format!("starting {name}")));
     }
     wait_for(&svc, SERVICE_RUNNING).map_err(|e| format!("starting {name}: {e}"))
+}
+
+/// The service `name`'s current state (`dwCurrentState`), `None` when no
+/// such service is installed (the mDNS hub's line, dstack #612; the
+/// decision is `dtray::hub::service_of`). Query access only: no
+/// elevation.
+pub fn state(name: &str) -> Result<Option<u32>, String> {
+    // SAFETY: the local SCM, connect access only.
+    let scm = unsafe { OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT) };
+    if scm.is_null() {
+        return Err(last_error("OpenSCManagerW"));
+    }
+    let scm = Handle(scm);
+    let w = wide(name);
+    // SAFETY: a valid SCM handle and NUL-terminated name.
+    let svc = unsafe { OpenServiceW(scm.0, w.as_ptr(), SERVICE_QUERY_STATUS) };
+    if svc.is_null() {
+        // SAFETY: plain call, right after the failed one.
+        let code = unsafe { GetLastError() };
+        if code == ERROR_SERVICE_DOES_NOT_EXIST {
+            return Ok(None);
+        }
+        return Err(format!("opening the service {name} failed (error {code})"));
+    }
+    let svc = Handle(svc);
+    Ok(Some(status(&svc)?.dwCurrentState))
 }

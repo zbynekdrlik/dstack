@@ -20,11 +20,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::build::{rescale, title_of};
 use super::{
-    BUTTON_H, BUTTON_W, GAP, ID_COPY, ID_EMPTY, ID_FOOT_SETTINGS, ID_HEADER, ID_QUIT, ID_QUIT_NOTE,
-    ID_SIGN_IN, ID_SIGN_NOTE, ID_SW_ERR, ID_SW_HEAD, ID_VERSION, LABEL, LABEL_ID, LAT_LABEL,
-    LAT_PICK, LATENCY_LABEL, LATENCY_UNKNOWN, LINE, MARGIN, OUTPUT_LABEL, PICK, PLAYS, RENAME, ROW,
-    ROW_GAP, ROW_IDS, SETTINGS, SW_IDS, SW_NOTE, SW_PICK, SW_TEXT, SWITCH, State, TITLE, VOLUME,
-    WARN, WIDTH, item, rect_of, set_scroll,
+    BUTTON_H, BUTTON_W, GAP, ID_COPY, ID_EMPTY, ID_FOOT_SETTINGS, ID_HEADER, ID_HUB,
+    ID_HUB_INSTALL, ID_QUIT, ID_QUIT_NOTE, ID_SIGN_IN, ID_SIGN_NOTE, ID_SW_ERR, ID_SW_HEAD,
+    ID_VERSION, LABEL, LABEL_ID, LAT_LABEL, LAT_PICK, LATENCY_LABEL, LATENCY_UNKNOWN, LINE, MARGIN,
+    OUTPUT_LABEL, PICK, PLAYS, RENAME, ROW, ROW_GAP, ROW_IDS, SETTINGS, SW_IDS, SW_NOTE, SW_PICK,
+    SW_TEXT, SWITCH, State, TITLE, VOLUME, WARN, WIDTH, item, rect_of, set_scroll,
 };
 
 /// The window's borders, pixels.
@@ -165,6 +165,16 @@ impl Flow<'_> {
         self.y += self.d(BUTTON_H);
     }
 
+    /// A button `id` as wide as its `text` and a margin each side (at most
+    /// the whole width): a text longer than [`BUTTON_W`] (the hub's).
+    fn fitted_button(&mut self, id: usize, text: &str) {
+        let (tw, _) = line_size(self.st.hwnd, self.st.font, text);
+        let w = (tw + self.d(MARGIN) * 2).min(self.inner).max(1);
+        self.places
+            .push((item(self.st.hwnd, id), self.x, self.y, w, self.d(BUTTON_H)));
+        self.y += self.d(BUTTON_H);
+    }
+
     fn gap(&mut self, dips: i32) {
         self.y += self.d(dips);
     }
@@ -244,6 +254,13 @@ pub(super) fn layout(st: &mut State) {
         f.text(base + SW_TEXT, &s.text, true);
         f.wide_picker(base + SW_PICK);
         f.text(base + SW_NOTE, s.note.as_deref().unwrap_or(""), false);
+    }
+    // The PC's mDNS hub (dstack #612): its line, its install when offered.
+    f.gap(ROW_GAP);
+    f.text(ID_HUB, &c.hub.line, false);
+    if c.hub.install {
+        f.gap(6);
+        f.fitted_button(ID_HUB_INSTALL, dtray::hub::ACTION);
     }
     // The footer.
     f.gap(ROW_GAP);

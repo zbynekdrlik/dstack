@@ -28,13 +28,21 @@
 //! once. Only a change of state is logged. On Linux the icon is built once
 //! (AppIndicator takes it whether a tray host runs or not).
 //!
+//! The PC's mDNS hub (dstack #612, [`dtray::hub`]): read every 5 ticks
+//! (its status on 127.0.0.1:8712, on Windows the service's state when the
+//! status does not answer), shown as one line (the panel above its
+//! footer, the Linux menu above Copy status); its install runs
+//! `dmdns.exe service install` elevated on a thread of its own (Windows,
+//! `Tray::hub_done` hands the result back) or copies the commands for a
+//! root shell (Linux).
+//!
 //! Both write through the same methods: a latency with
 //! [`control::set_latency`] through [`dtray::arc::call`], a switch's
 //! source with [`switches::set_live`]. The decisions (when to read
 //! settings, whether a choice writes) are [`dtray::menu`]'s and
 //! [`dtray::panel`]'s.
 
-use std::net::SocketAddrV4;
+use std::net::{SocketAddr, SocketAddrV4};
 
 use dstack::arc::control;
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
@@ -44,7 +52,7 @@ use dtray::discover::{self, Local, Reading, Scanner};
 use dtray::menu::Known;
 use dtray::model::{Colour, Tracker, View};
 use dtray::switches::{self, Current, Switch};
-use dtray::{expected, far, icon};
+use dtray::{expected, far, hub, icon};
 #[cfg(windows)]
 use dtray::{
     menu, model,
@@ -113,6 +121,13 @@ pub struct Tray {
     /// The icon's tries (Windows, dstack #571).
     #[cfg(windows)]
     retry: Retry,
+    /// The PC's mDNS hub as last read (dstack #612) and the tick of that
+    /// read.
+    hub: hub::Shown,
+    hub_read: Option<u32>,
+    /// The elevated install's result while it runs (Windows, dstack #612).
+    #[cfg(windows)]
+    hub_job: Option<std::sync::mpsc::Receiver<Result<u32, String>>>,
 }
 
 impl Tray {
@@ -128,10 +143,11 @@ impl Tray {
         // The switches are read from the first tick on: discovery has only
         // just started.
         let switch_file = switches::load(&switches::path());
+        let hub = read_hub(None);
         #[cfg(target_os = "linux")]
         let (menu, icon) = {
             let (menu, native) =
-                menu_linux::Menu::first(&first, &now, &known, &part(&switch_file, &[]))?;
+                menu_linux::Menu::first(&first, &now, &known, &part(&switch_file, &[]), &hub)?;
             let icon = TrayIconBuilder::new()
                 .with_tooltip(&first.tooltip)
                 .with_icon(tray_icon(first.colour)?)
@@ -161,6 +177,10 @@ impl Tray {
             icon: None,
             #[cfg(windows)]
             retry: Retry::new(far::now_ms()),
+            hub,
+            hub_read: Some(0),
+            #[cfg(windows)]
+            hub_job: None,
         };
         // On Windows the first add; a failure is tried again (dstack #571).
         #[cfg(windows)]
@@ -236,6 +256,10 @@ impl Tray {
         read_settings(&self.now.devices, &mut self.known, self.ticks);
         if switches::due(self.switch_read, self.ticks) {
             self.read_switches();
+        }
+        if hub::due(self.hub_read, self.ticks) {
+            self.hub = read_hub(Some(&self.hub));
+            self.hub_read = Some(self.ticks);
         }
         let v = self
             .tracker
@@ -343,6 +367,7 @@ impl Tray {
             shapes: &shapes,
             switches: &switches,
             dasio: self.dasio.as_deref(),
+            hub: &self.hub,
             sign_in,
             version: env!("CARGO_PKG_VERSION"),
         })
@@ -359,9 +384,72 @@ impl Tray {
             }
             Command::Settings => Some(Action::Settings),
             Command::SignIn(on) => Some(Action::SignIn(on)),
+            Command::InstallHub => self.install_hub().map(Action::Error),
             Command::Copy => Some(Action::Copy(model::copy_json(&self.now.readings))),
             Command::Quit => Some(Action::Exit),
         }
+    }
+
+    /// The panel's "Install or update the mDNS hub" (Windows, dstack #612):
+    /// `dmdns.exe service install` from beside dtray, run as administrator
+    /// (UAC asks) on a thread of its own, so the tray keeps ticking while
+    /// the prompt and the install run; [`Tray::hub_done`] hands its
+    /// result back. Why not, when it cannot start.
+    #[cfg(windows)]
+    fn install_hub(&mut self) -> Option<String> {
+        if self.hub_job.is_some() {
+            return Some("dtray: the mDNS hub's install still runs".to_string());
+        }
+        let exe = std::env::current_exe()
+            .ok()
+            .and_then(|e| hub::installer_next_to(&e));
+        let Some(exe) = exe else {
+            return Some(format!(
+                "dtray: no {} next to dtray.exe: nothing to install",
+                hub::binary_name()
+            ));
+        };
+        tracing::info!(exe = %exe.display(), "dtray: the mDNS hub's install asked (elevated)");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("dtray-hub-install".into())
+            .spawn(move || {
+                let ran = dtray::dasio::system::run_elevated(
+                    &exe,
+                    hub::INSTALL_ARGS,
+                    hub::INSTALL_WAIT,
+                    std::ptr::null_mut(),
+                );
+                let _sent = tx.send(ran);
+            });
+        match spawned {
+            Ok(_) => {
+                self.hub_job = Some(rx);
+                None
+            }
+            Err(e) => Some(format!("dtray: the install's thread did not start: {e}")),
+        }
+    }
+
+    /// The mDNS hub's install's result once it ended (Windows, dstack
+    /// #612): logged, and the hub read again at the next tick.
+    #[cfg(windows)]
+    pub fn hub_done(&mut self) -> Option<Result<u32, String>> {
+        use std::sync::mpsc::TryRecvError;
+        let got = match self.hub_job.as_ref()?.try_recv() {
+            Ok(ran) => ran,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => {
+                Err("the install's thread ended without a result".to_string())
+            }
+        };
+        self.hub_job = None;
+        self.hub_read = None;
+        match &got {
+            Ok(code) => tracing::info!(code, "dtray: the mDNS hub's install ended"),
+            Err(e) => tracing::warn!(error = %e, "dtray: the mDNS hub was not installed"),
+        }
+        Some(got)
     }
 
     /// The icon's position and size in screen pixels, as the shell gives
@@ -391,6 +479,45 @@ fn dasio_names() -> Option<Vec<String>> {
             .map(|f| f.name)
             .collect()
     })
+}
+
+/// The PC's mDNS hub read (dstack #612): its status on 127.0.0.1, on
+/// Windows the service's state when the status did not answer, and the
+/// `dmdns` next to dtray; a changed line (from `was`) is logged.
+fn read_hub(was: Option<&hub::Shown>) -> hub::Shown {
+    let status = hub::read_status(SocketAddr::V4(hub::STATUS_AT), hub::READ_WAIT);
+    let service = service_state(status.is_err());
+    let installer = std::env::current_exe()
+        .ok()
+        .and_then(|e| hub::installer_next_to(&e));
+    let now = hub::shown(
+        &hub::Seen {
+            status,
+            service,
+            installer,
+        },
+        env!("CARGO_PKG_VERSION"),
+    );
+    if was.map(|w| &w.line) != Some(&now.line) {
+        tracing::info!(
+            line = now.line,
+            install = now.install,
+            "dtray: the mDNS hub"
+        );
+    }
+    now
+}
+
+/// The hub's service's state when `wanted` (Windows).
+#[cfg(windows)]
+fn service_state(wanted: bool) -> Option<hub::Service> {
+    wanted.then(|| hub::service_of(dtray::dasio::service::state(hub::SERVICE)))
+}
+
+/// No service is read off Windows (the systemd unit serves the status).
+#[cfg(not(windows))]
+fn service_state(_wanted: bool) -> Option<hub::Service> {
+    None
 }
 
 /// Discovery kept in step with the PC's addresses (a failure is tried

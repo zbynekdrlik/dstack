@@ -32,6 +32,7 @@ fn content(colour: Colour, rows: Vec<Row>) -> Content {
         switches: Vec::new(),
         switch_error: None,
         footer_settings: false,
+        hub: crate::hub::Shown::default(),
         sign_in: SignIn {
             checked: true,
             enabled: true,

@@ -5,10 +5,10 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use dstack::arc::control::Settings;
 
 use super::*;
-use crate::latency;
 use crate::menu::Known;
 use crate::model::Tracker;
 use crate::output::OutputChoice;
+use crate::{hub, latency};
 
 // Documentation addresses (RFC 5737) only.
 const A: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 10), 4440);
@@ -81,6 +81,13 @@ fn fixture() -> Fixture {
     }
 }
 
+/// A hub with nothing to offer (the tests about other parts).
+static NO_HUB: hub::Shown = hub::Shown {
+    line: String::new(),
+    colour: Colour::Grey,
+    install: false,
+};
+
 fn input<'a>(f: &'a Fixture, dasio: Option<&'a [String]>, s: &'a SignIn) -> Input<'a> {
     Input {
         readings: &f.readings,
@@ -89,6 +96,7 @@ fn input<'a>(f: &'a Fixture, dasio: Option<&'a [String]>, s: &'a SignIn) -> Inpu
         shapes: &f.shapes,
         switches: &f.switches,
         dasio,
+        hub: &NO_HUB,
         sign_in: s,
         version: "0.6.269",
     }
@@ -121,6 +129,7 @@ fn a_pc_with_no_device_says_so() {
         shapes: &[],
         switches: &switches,
         dasio: None,
+        hub: &NO_HUB,
         sign_in: &s,
         version: "1",
     });
@@ -181,6 +190,7 @@ fn a_far_row_has_no_latency_picker() {
         shapes: &shapes,
         switches: &switches,
         dasio: None,
+        hub: &NO_HUB,
         sign_in: &s,
         version: "1",
     });
@@ -434,6 +444,40 @@ fn the_shape_follows_the_pickers_and_buttons() {
         })
         .footer_settings
     );
+}
+
+/// dstack #612: the panel shows the hub's line as read, its install
+/// button only when offered, and the button is a shape (built or not).
+#[test]
+fn the_hub_s_line_and_button_come_from_its_read() {
+    let f = fixture();
+    let s = not_on();
+    let offered = hub::Shown {
+        line: "mDNS hub: not installed (each app runs its own mDNS)".into(),
+        colour: Colour::Grey,
+        install: true,
+    };
+    let c = content(&Input {
+        hub: &offered,
+        ..input(&f, None, &s)
+    });
+    assert_eq!(c.hub, offered);
+    assert_eq!(hub_command(&c.hub), Some(Command::InstallHub));
+    assert!(content_shape(&c).hub_install);
+    let quiet = content(&input(&f, None, &s));
+    assert_eq!(hub_command(&quiet.hub), None, "not offered: no install");
+    assert!(!content_shape(&quiet).hub_install);
+    assert_ne!(content_shape(&c), content_shape(&quiet));
+    // A new line alone is no shape: its text is set in place.
+    let other_line = hub::Shown {
+        line: "mDNS hub: running v0.6.305".into(),
+        ..offered.clone()
+    };
+    let c2 = content(&Input {
+        hub: &other_line,
+        ..input(&f, None, &s)
+    });
+    assert_eq!(content_shape(&c2), content_shape(&c));
 }
 
 /// dstack #565: Quit's note says the devices keep running, as the native

@@ -17,7 +17,12 @@
 //! - the app's own part, once the app sets one
 //!   ([`dstack::daemon::media::Media::set_app_status`]): `app.line`, a
 //!   short text shown after the device's line, and `app.state`, `"ok"`,
-//!   `"warn"` (orange) or `"error"` (red). Its other keys are the app's.
+//!   `"warn"` (orange) or `"error"` (red). Its other keys are the app's;
+//! - where its mDNS runs, `mdns_via` (dstack #612: `service` through the
+//!   PC's hub, `service_down` while the hub's link is down, `process` in
+//!   the app), shown at the end of its line; it never colours the device
+//!   (a PC with no hub yet is today's normal case: the hub's own line,
+//!   [`crate::hub`], says what to do).
 //!
 //! The devices this PC should have ([`crate::expected`]) that no reading
 //! names show as "expected, not running", red ([`Tracker::update_with`]).
@@ -31,6 +36,8 @@
 //! ([`Colour`]).
 
 use std::collections::BTreeMap;
+
+use dstack::announce::link::Via;
 
 use dstack::subscribe::{SubState, SubStatus};
 use serde_json::Value;
@@ -113,6 +120,8 @@ pub struct Status {
     pub engine: bool,
     /// The app's own part, when the status has one.
     pub app: Option<App>,
+    /// Where its mDNS runs (`mdns_via`), when the status says.
+    pub mdns_via: Option<Via>,
 }
 
 /// The app's own part of a status (`app`), the keys the tray reads.
@@ -238,6 +247,10 @@ pub fn parse(line: &str) -> Option<Status> {
         },
         engine: engine.is_some_and(Value::is_object),
         app: obj.get("app").and_then(app_of),
+        mdns_via: obj
+            .get("mdns_via")
+            .and_then(Value::as_str)
+            .and_then(Via::from_word),
     })
 }
 
@@ -328,6 +341,10 @@ fn line_with(name: &str, status: &Status, grew: Counts, app: Option<&str>) -> St
     if let Some(l) = app {
         s.push_str("; ");
         s.push_str(l);
+    }
+    if let Some(via) = status.mdns_via {
+        s.push_str("; mDNS via ");
+        s.push_str(via.word());
     }
     s
 }

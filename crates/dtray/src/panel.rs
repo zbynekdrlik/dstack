@@ -383,8 +383,8 @@ pub mod rename;
 
 pub use content::{
     Button, Command, Content, ContentShape, Input, LatencyRow, QUIT_NOTE, RowShape, SignIn,
-    SwitchRow, content, content_shape, latency_command, sign_in, sign_in_command, switch_command,
-    toggles,
+    SwitchRow, content, content_shape, hub_command, latency_command, sign_in, sign_in_command,
+    switch_command, toggles,
 };
 
 #[cfg(test)]
