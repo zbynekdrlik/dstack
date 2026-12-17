@@ -122,6 +122,7 @@ fn a_stored_rule_reads_its_fields() {
         "RPort=IPHTTPS",
         "RA4=192.0.2.1",
         "Svc=fdphost",
+        "Edge=1",
         "junk",
     ] {
         let r = parse(&format!("v2.33|Dir=In|Protocol=17|{odd}|Name=x|")).unwrap();

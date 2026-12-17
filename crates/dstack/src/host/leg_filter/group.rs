@@ -124,9 +124,7 @@ fn merged<T: Copy + Ord>(
         if let Some(last) = out.last_mut() {
             let joins = next(*last.end()).is_none_or(|after| *s.start() <= after);
             if joins {
-                if *s.end() > *last.end() {
-                    *last = *last.start()..=*s.end();
-                }
+                *last = *last.start()..=(*last.end()).max(*s.end());
                 continue;
             }
         }
