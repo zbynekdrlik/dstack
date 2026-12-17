@@ -110,9 +110,9 @@ pub const UNNAMED: &str = "unnamed";
 /// What the Linux menu's item `id` is: one of the `fixed` items (its
 /// name), a latency choice (`ns`), an output (its request) or a switch's
 /// source, with a label; `item` for none of them.
-pub fn menu_item<'a, I: PartialEq + 'a>(
+pub fn menu_item<'a, I: PartialEq + 'a, const N: usize>(
     id: &I,
-    fixed: [(&'a I, &'static str); 2],
+    fixed: [(&'a I, &'static str); N],
     latencies: impl IntoIterator<Item = (&'a I, u32)>,
     outputs: impl IntoIterator<Item = (&'a I, &'a str)>,
     switches: impl IntoIterator<Item = (&'a I, usize, usize)>,

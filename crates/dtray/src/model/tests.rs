@@ -307,6 +307,7 @@ fn missing_fields_read_as_absent() {
             counts: Counts::default(),
             engine: false,
             app: None,
+            mdns_via: None,
         }
     );
     let v = Tracker::default().update(&[ok("bare", "{}".into())]);
@@ -359,6 +360,7 @@ fn the_line_shows_holdover_and_the_engine_only_when_there() {
         counts: Counts::default(),
         engine: false,
         app: None,
+        mdns_via: None,
     };
     let grew = Counts {
         late: 1,
@@ -388,6 +390,7 @@ fn judge_weighs_the_clock_then_subscriptions_then_counts() {
         counts: Counts::default(),
         engine: true,
         app: None,
+        mdns_via: None,
     };
     let grew = Counts {
         late: 1,
@@ -605,6 +608,7 @@ fn judge_weighs_the_app_s_error_after_the_clock_and_its_warning_after_subscripti
         counts: Counts::default(),
         engine: false,
         app: app(AppState::Error),
+        mdns_via: None,
     };
     let grew = Counts {
         late: 1,
@@ -873,5 +877,48 @@ fn far_senders_add_their_lines_after_the_expected_devices() {
     assert_eq!(
         Tracker::default().update_with(&[ok("app", healthy())], &[]),
         Tracker::default().update_all(&[ok("app", healthy())], &[], &[])
+    );
+}
+
+/// `healthy()` with `mdns_via` set to `word`.
+fn via(word: &str) -> String {
+    let h = healthy();
+    format!(r#"{},"mdns_via":"{word}"}}"#, &h[..h.len() - 1])
+}
+
+#[test]
+fn a_device_s_line_ends_with_where_its_mdns_runs_and_keeps_its_colour() {
+    use dstack::announce::link::Via;
+    for (word, want) in [
+        ("service", Via::Service),
+        ("service_down", Via::ServiceDown),
+        ("process", Via::Process),
+    ] {
+        let s = parse(&via(word)).expect("parsed");
+        assert_eq!(s.mdns_via, Some(want));
+        let shown = line("dev", &s, Counts::default());
+        assert!(shown.ends_with(&format!("; mDNS via {word}")), "{shown}");
+        assert_eq!(super::whole_line("dev", &s, Counts::default()), shown);
+        // Never a colour of its own (a PC with no hub is today's normal).
+        assert_eq!(judge(&s, Counts::default()).0, Colour::Green, "{word}");
+        let v = Tracker::default().update(&[ok("dev", via(word))]);
+        assert!(v.whole[0].ends_with(&format!("mDNS via {word}")), "{v:?}");
+    }
+    // Before the device's start, or another word: nothing shown.
+    let bare = parse(&healthy()).expect("parsed");
+    assert_eq!(bare.mdns_via, None);
+    assert!(!line("dev", &bare, Counts::default()).contains("mDNS"));
+    assert_eq!(parse(&via("hub")).expect("parsed").mdns_via, None);
+    // After the app's part.
+    let h = via("process");
+    let with_app = format!(
+        r#"{},"app":{{"line":"plays","state":"ok"}}}}"#,
+        &h[..h.len() - 1]
+    );
+    let s = parse(&with_app).expect("parsed");
+    assert!(
+        line("dev", &s, Counts::default()).ends_with("; plays; mDNS via process"),
+        "{:?}",
+        line("dev", &s, Counts::default())
     );
 }

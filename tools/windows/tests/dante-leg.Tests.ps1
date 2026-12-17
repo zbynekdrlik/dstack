@@ -49,18 +49,18 @@ function Same {
 Check 'the TCP exception leaves ssh and the MCP open, as the dstack155 rule did' {
     Same (Get-PortComplement -Ports @('22', '8092')) @('1-21', '23-8091', '8093-65535')
 }
-Check 'TCP in leaves ssh, the MCP and dsync''s status port 8898 open; TCP out only ssh and the MCP (#264)' {
+Check 'TCP in leaves ssh, the MCP, dsync''s status port 8898 and Bome Network''s 37000 open; TCP out only ssh, the MCP and 37000 (#264, #609)' {
     $rules = @(Get-DanteLegRules)
     $in = @($rules | Where-Object { $_.DisplayName -eq "$($script:Group): TCP in" })[0]
     $out = @($rules | Where-Object { $_.DisplayName -eq "$($script:Group): TCP out" })[0]
-    (Same $in.LocalPort @('1-21', '23-8091', '8093-8897', '8899-65535')) -and
-    (Same $out.RemotePort @('1-21', '23-8091', '8093-65535'))
+    (Same $in.LocalPort @('1-21', '23-8091', '8093-8897', '8899-36999', '37001-65535')) -and
+    (Same $out.RemotePort @('1-21', '23-8091', '8093-36999', '37001-65535'))
 }
-Check 'UDP out: every port but Dante''s (no DHCP: the leg is static, svchost blocked), whatever the address (a group is no pass: SSDP, LLMNR) (#609)' {
+Check 'UDP out: every port but Dante''s and Bome Network''s 37000 (no DHCP: the leg is static, svchost blocked), whatever the address (a group is no pass: SSDP, LLMNR) (#609)' {
     $r = @(Get-DanteLegRules | Where-Object { $_.DisplayName -eq "$($script:Group): UDP out" })[0]
     $r.Direction -eq 'Outbound' -and $r.Protocol -eq 'UDP' -and
     (Same $r.RemotePort @('1-318', '321-4320', '4322-4439', '4487-5352', '5354-8699', '8709-8799',
-            '8832-14335', '14592-29799', '31880-65535')) -and
+            '8832-14335', '14592-29799', '31880-36999', '37001-65535')) -and
     (Same $r.LocalPort (Get-PortComplement -Ports $script:DanteUdpPorts)) -and -not $r.Contains('RemoteAddress')
 }
 Check 'UDP out from a Dante port: only to an asker''s ephemeral port 32768-65535 or a Dante port (#610 review)' {
@@ -105,10 +105,15 @@ Check 'the group is twelve Block rules: TCP in and out, UDP in twice, UDP out tw
     @($rules | Where-Object { $_.Contains('Program') }).Count -eq 6 -and
     @($rules | Where-Object { $_.Protocol -eq 'UDP' -and $_.Direction -eq 'Inbound' -and $_.Contains('LocalAddress') }).Count -eq 2
 }
-Check 'UDP in: every port but Dante''s and the ephemeral ones, from anywhere' {
+Check 'UDP in: every port but Dante''s, Bome Network''s 37000 and the ephemeral ones, from anywhere' {
     $r = @(Get-DanteLegRules | Where-Object { $_.DisplayName -like '*: UDP in' })[0]
     (Same $r.LocalPort @('1-318', '321-4320', '4322-4439', '4487-5352', '5354-8699', '8709-8799',
-            '8832-14335', '14592-29799', '31880-49151')) -and -not $r.Contains('RemotePort')
+            '8832-14335', '14592-29799', '31880-36999', '37001-49151')) -and -not $r.Contains('RemotePort')
+}
+Check 'Bome Network''s MIDI is its own set, 37000, no Dante port and no remote-access port (owner 17.12.2026, #609)' {
+    (Same $script:MidiPorts @('37000')) -and
+    -not (@($script:DanteUdpPorts) -contains '37000') -and -not (@($script:RemoteTcpPorts) -contains '37000') -and
+    @(Get-DanteLegRules).Count -eq 12
 }
 Check 'UDP in on the ephemeral ports: from anything but remote port 5353' {
     $r = @(Get-DanteLegRules | Where-Object { $_.DisplayName -like '*ephemeral ports' })[0]

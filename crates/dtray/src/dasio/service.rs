@@ -8,7 +8,7 @@
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::restart;
+pub use windows::{restart, state};
 
 /// Off Windows there is no dasio service: the reason.
 #[cfg(not(windows))]

@@ -48,6 +48,7 @@ use super::super::mdns::{GOODBYE_WAIT, Heard, Mdns};
 use super::super::{AGAIN_TRIES, ServiceRecord, retried};
 use super::client::counted;
 use super::relay::{self, Counts, QueryCounts, Rate, Refusal, Relay, Retry, Route};
+use super::status::{Facts, Tally};
 use super::wire::{Frames, MIN_PROTO, PROTO, ToDevice, ToHub, read_into};
 use super::{LEASE, MAX_LINKS, MAX_RECORDS, WRITE_WAIT};
 
@@ -267,6 +268,97 @@ struct State {
     counts: Mutex<HashMap<u64, (String, Arc<Counts>)>>,
     next: AtomicU64,
     stop: AtomicBool,
+    /// The hub's failures since its start, for its status ([`Watch`]).
+    totals: Totals,
+}
+
+/// One failure kind's count and last time, as [`Tally`] reads it.
+#[derive(Debug, Default)]
+struct Kept {
+    count: AtomicU64,
+    /// ns since the hub's start + 1; 0: never.
+    last: AtomicU64,
+}
+
+impl Kept {
+    fn hit(&self, origin: Instant) {
+        let at = u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX - 1);
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.last.store(at + 1, Ordering::Relaxed);
+    }
+
+    fn read(&self) -> Tally {
+        let last = self.last.load(Ordering::Relaxed);
+        Tally {
+            count: self.count.load(Ordering::Relaxed),
+            last_ns: last.checked_sub(1),
+        }
+    }
+}
+
+/// The hub's failures since its start and its relayed queries (its
+/// status, dstack #612: [`super::status`]).
+#[derive(Debug)]
+struct Totals {
+    origin: Instant,
+    relayed: AtomicU64,
+    no_daemon: Kept,
+    no_query_socket: Kept,
+    queries_refused: Kept,
+    links_refused: Kept,
+    accept_failed: Kept,
+}
+
+impl Totals {
+    fn new() -> Totals {
+        Totals {
+            origin: Instant::now(),
+            relayed: AtomicU64::new(0),
+            no_daemon: Kept::default(),
+            no_query_socket: Kept::default(),
+            queries_refused: Kept::default(),
+            links_refused: Kept::default(),
+            accept_failed: Kept::default(),
+        }
+    }
+
+    fn hit(&self, kind: &Kept) {
+        kind.hit(self.origin);
+    }
+}
+
+/// A read-only view of a running hub's facts for its status (dstack #612):
+/// kept by the status server, it never holds the hub up (the hub's drop
+/// stops it as before; its facts then read no link).
+#[derive(Clone)]
+pub struct Watch {
+    addr: SocketAddr,
+    state: Arc<State>,
+}
+
+impl Watch {
+    /// The hub's facts now.
+    pub fn facts(&self) -> Facts {
+        let t = &self.state.totals;
+        let apps = {
+            let counts = lock(&self.state.counts);
+            let mut ids: Vec<&u64> = counts.keys().collect();
+            ids.sort();
+            ids.iter().map(|id| counts[*id].0.clone()).collect()
+        };
+        Facts {
+            listening: self.addr,
+            up_ns: u64::try_from(t.origin.elapsed().as_nanos()).unwrap_or(u64::MAX),
+            links: lock(&self.state.links).len(),
+            apps,
+            relayed: t.relayed.load(Ordering::Relaxed),
+            no_daemon: t.no_daemon.read(),
+            no_query_socket: t.no_query_socket.read(),
+            queries_refused: t.queries_refused.read(),
+            links_refused: t.links_refused.read(),
+            accept_failed: t.accept_failed.read(),
+        }
+    }
 }
 
 /// The hub serving links (see the module); its drop stops accepting and
@@ -298,6 +390,7 @@ impl Hub {
             counts: Mutex::default(),
             next: AtomicU64::new(1),
             stop: AtomicBool::new(false),
+            totals: Totals::new(),
         });
         let theirs = Arc::clone(&state);
         let accept = std::thread::Builder::new()
@@ -314,6 +407,14 @@ impl Hub {
     /// Where it listens.
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// A view of its facts for its status ([`Watch::facts`]).
+    pub fn watch(&self) -> Watch {
+        Watch {
+            addr: self.addr,
+            state: Arc::clone(&self.state),
+        }
     }
 
     /// The links now.
@@ -380,6 +481,7 @@ fn accept_links(listener: &TcpListener, state: &Arc<State>) {
         let stream = match stream {
             Ok(s) => s,
             Err(e) => {
+                state.totals.hit(&state.totals.accept_failed);
                 if let Some(failed) = counted(&failed) {
                     warn!(error = %e, failed, "mDNS hub: a link not accepted");
                 }
@@ -518,6 +620,7 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
     let device = match next_frame(&mut stream, &mut frames).and_then(|f| admit(&f, held_locally)) {
         Ok(d) => d,
         Err(why) => {
+            state.totals.hit(&state.totals.links_refused);
             warn!(why, "mDNS hub: a link refused");
             refuse(&stream, &why);
             return;
@@ -526,6 +629,7 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
     let mdns = match Mdns::shared(device.ip) {
         Ok(m) => m,
         Err(e) => {
+            state.totals.hit(&state.totals.no_daemon);
             warn!(error = %e, app = device.app, "mDNS hub: no daemon for a link");
             refuse(&stream, &format!("the hub's mDNS daemon: {e}"));
             return;
@@ -628,9 +732,14 @@ impl Link<'_> {
                 };
                 relay.send(route, dns, asked)
             });
+        let totals = &self.state.totals;
         match sent {
-            Ok(()) => self.counts.relayed(),
+            Ok(()) => {
+                self.counts.relayed();
+                totals.relayed.fetch_add(1, Ordering::Relaxed);
+            }
             Err(why) => {
+                totals.hit(&totals.queries_refused);
                 if let Some(refusals) = self.counts.refused(why) {
                     warn!(
                         app = self.device.app,
@@ -669,6 +778,8 @@ impl Link<'_> {
                 r
             }
             Err(e) => {
+                let totals = &self.state.totals;
+                totals.hit(&totals.no_query_socket);
                 let failures = self.relay_tries.failed(now);
                 if warn_at(u64::from(failures)) {
                     warn!(

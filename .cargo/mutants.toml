@@ -185,7 +185,8 @@ exclude_re = [
   "src/bin/dstack-dev.rs.*replace main",
   # dmdns's binary and its wait for a stop signal (dstack #612): the
   # command line's decisions are `link::cli::parse` and `main`'s exits
-  # (tested); tests/mdns_service.rs runs the binary (not per mutant).
+  # (tested); dstack-endpoint's tests/mdns_service.rs runs the binary (not
+  # per mutant; the binary lives in dstack-endpoint since v0.6.306).
   "src/bin/dmdns.rs.*replace main",
   "link/cli.rs.*replace wait_for_stop",
   # dtray's binaries and their command-line modes (dstack #218: one

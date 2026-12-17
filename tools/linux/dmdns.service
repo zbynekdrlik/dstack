@@ -27,7 +27,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/dmdns
+ExecStart=/usr/local/bin/dmdns --api 0.0.0.0:8712
 Environment=RUST_LOG=info
 Restart=always
 RestartSec=1

@@ -10,7 +10,10 @@ name: Release
 # output driver as a zip (drivers/dsend-audio, #184), and their sha256
 # files, and the one-step far-notebook setup script with its sha256 (#543);
 # `dmdns`, the PC's mDNS hub (#612), for Linux and Windows, with its systemd
-# unit `dmdns.service` (Linux; on Windows `dmdns service install`).
+# unit `dmdns.service` (Linux; on Windows `dmdns service install`); dmdns is
+# dstack-endpoint's binary since v0.6.306 (it serves the rig-service status
+# through that crate's contract), and dtray installs it from a `dmdns.exe`
+# placed next to `dtray.exe` (the assets stay separate: rename on copy).
 # dsync's stability gate pins
 # an exact tag and checks the sha256 (dsync#98), so a dstack change never
 # moves the gate by itself. The soak job (dstack #304) runs first: a tag
@@ -92,7 +95,7 @@ jobs:
       - name: GTK, AppIndicator and ALSA headers (dtray's Linux tray, dlisten's output)
         if: runner.os == 'Linux'
         run: scripts/ci-apt-deps.sh
-      - run: cargo build --release --locked -p dstack --bin dstack-dev --bin dmdns -p dtray --bin dtray --bin dtray-cli -p dlisten --bin dlisten -p dsend --bin dsend -p dstack-asio --bin asio-probe -p dstack-far --bin dstack-far-trial
+      - run: cargo build --release --locked -p dstack --bin dstack-dev -p dstack-endpoint --bin dmdns -p dtray --bin dtray --bin dtray-cli -p dlisten --bin dlisten -p dsend --bin dsend -p dstack-asio --bin asio-probe -p dstack-far --bin dstack-far-trial
       - name: Name, hash and upload the binaries
         shell: bash
         env:
@@ -117,7 +120,7 @@ jobs:
           set -euo pipefail
           name=dmdns.service
           cp "tools/linux/$name" "$name"
-          grep -qx 'ExecStart=/usr/local/bin/dmdns' "$name"
+          grep -qx 'ExecStart=/usr/local/bin/dmdns --api 0.0.0.0:8712' "$name"
           sha256sum "$name" > "$name.sha256"
           cat "$name.sha256"
           gh release upload "$TAG" "$name" "$name.sha256" -R "$GITHUB_REPOSITORY" --clobber

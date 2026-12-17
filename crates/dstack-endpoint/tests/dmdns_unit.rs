@@ -44,7 +44,7 @@ fn the_unit_restarts_dmdns_a_second_after_any_exit_for_ever() {
     assert_eq!(one("Service", "Type").as_deref(), Some("simple"));
     assert_eq!(
         one("Service", "ExecStart").as_deref(),
-        Some("/usr/local/bin/dmdns")
+        Some("/usr/local/bin/dmdns --api 0.0.0.0:8712")
     );
     assert_eq!(one("Service", "Restart").as_deref(), Some("always"));
     assert_eq!(one("Service", "RestartSec").as_deref(), Some("1"));

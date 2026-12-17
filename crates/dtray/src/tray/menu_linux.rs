@@ -22,15 +22,31 @@ use tray_icon::menu::{
 
 use dtray::menu::{self, Known, Shape};
 use dtray::model::{self, View};
-use dtray::{output, probe};
+use dtray::{hub, output, probe};
 
 use super::{Action, SwitchPart, Tick, Tray, part};
 
 /// The menu's fixed items.
 struct Fixed {
     version: MenuItem,
+    /// The PC's mDNS hub's line (dstack #612), and its install commands
+    /// to the clipboard (enabled while the install is offered).
+    hub: MenuItem,
+    hub_copy: MenuItem,
     copy: MenuItem,
     exit: MenuItem,
+}
+
+impl Fixed {
+    /// The hub's items set to `h` where they changed.
+    fn set_hub(&self, h: &hub::Shown) {
+        if self.hub.text() != h.line {
+            self.hub.set_text(&h.line);
+        }
+        if self.hub_copy.is_enabled() != h.install {
+            self.hub_copy.set_enabled(h.install);
+        }
+    }
 }
 
 /// The menu's items that change between builds.
@@ -55,7 +71,11 @@ impl Menu {
         let (f, b) = (&self.fixed, &self.built);
         let (kind, label) = dtray::usage::menu_item(
             id,
-            [(f.exit.id(), "exit"), (f.copy.id(), "copy")],
+            [
+                (f.exit.id(), "exit"),
+                (f.copy.id(), "copy"),
+                (f.hub_copy.id(), "hub-install"),
+            ],
             b.choices.iter().map(|(i, _, ns)| (i, *ns)),
             b.outputs.iter().map(|(i, _, _, r)| (i, r.as_str())),
             b.switches.iter().map(|(i, sw, src)| (i, *sw, *src)),
@@ -63,6 +83,7 @@ impl Menu {
         let text = match kind {
             "exit" => f.exit.text(),
             "copy" => f.copy.text(),
+            "hub-install" => f.hub_copy.text(),
             _ => label,
         };
         (kind, text)
@@ -97,9 +118,12 @@ impl Menu {
         now: &Tick,
         known: &Known,
         switch_part: &SwitchPart,
+        hub: &hub::Shown,
     ) -> Result<(Menu, Native), String> {
         let fixed = Fixed {
             version: MenuItem::new(format!("dstack {}", env!("CARGO_PKG_VERSION")), false, None),
+            hub: MenuItem::new(&hub.line, false, None),
+            hub_copy: MenuItem::new(hub::LINUX_ACTION, hub.install, None),
             copy: MenuItem::new("Copy status", true, None),
             exit: MenuItem::new("Exit (the devices keep running)", true, None),
         };
@@ -125,6 +149,7 @@ impl Tray {
         let new_part = part(&self.switch_file, &self.currents);
         let new_shapes = menu::shapes_of(&self.now.devices, &self.known, &self.now.readings);
         let devices = self.now.readings.len();
+        self.menu.fixed.set_hub(&self.hub);
         let m = &mut self.menu;
         if new_part != m.switch_part
             || menu::needs_rebuild(
@@ -163,6 +188,25 @@ impl Tray {
                 break;
             } else if e.id == *self.menu.fixed.copy.id() {
                 out.push(Action::Copy(model::copy_json(&self.now.readings)));
+            } else if e.id == *self.menu.fixed.hub_copy.id() {
+                // The install commands for a root shell (dstack #612):
+                // dtray elevates nothing on Linux.
+                let installer = std::env::current_exe()
+                    .ok()
+                    .and_then(|e| hub::installer_next_to(&e));
+                match installer {
+                    Some(bin) => {
+                        let unit = bin.with_file_name("dmdns.service").is_file();
+                        out.push(Action::Copy(hub::linux_commands(
+                            &bin,
+                            unit,
+                            env!("CARGO_PKG_VERSION"),
+                        )));
+                    }
+                    None => out.push(Action::Error(
+                        "dtray: no dmdns next to dtray: nothing to install".to_string(),
+                    )),
+                }
             } else if let Some(&(_, arc, ns)) = self
                 .menu
                 .built
@@ -316,6 +360,9 @@ fn build(
             e(menu.append(&MenuItem::new(format!("Switch file: {why}"), false, None)))?;
         }
     }
+    e(menu.append(&PredefinedMenuItem::separator()))?;
+    e(menu.append(&fixed.hub))?;
+    e(menu.append(&fixed.hub_copy))?;
     e(menu.append(&PredefinedMenuItem::separator()))?;
     e(menu.append(&fixed.copy))?;
     e(menu.append(&fixed.exit))?;

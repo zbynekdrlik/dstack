@@ -18,6 +18,9 @@
 //!   each in a folder its installers write.
 //! - [`far`]: dsend's far senders (dstack #543), which have no Dante device:
 //!   their status files in dsend's state folder, one line each.
+//! - [`hub`]: the PC's mDNS hub (`dmdns`, dstack #612): its line from its
+//!   status API (and the Windows service's state), and the install or
+//!   update from the `dmdns` next to dtray.
 //! - [`model`]: the readings as the tray shows them: a colour, a tooltip
 //!   and a line per device ([`model::Tracker`]), the app's own part of the
 //!   status (`app`: its `line` and `state`) and the expected devices not
@@ -86,6 +89,7 @@ pub mod desktop;
 pub mod discover;
 pub mod expected;
 pub mod far;
+pub mod hub;
 pub mod icon;
 pub mod latency;
 pub mod menu;

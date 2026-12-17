@@ -11,6 +11,7 @@ mod hub;
 mod link;
 mod relay;
 mod service;
+mod status;
 mod wire;
 
 #[test]
@@ -93,13 +94,22 @@ fn args(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| s.to_string()).collect()
 }
 
+/// A status API starter that must not be called (the command line's
+/// answers end before any hub).
+fn no_api(_: &cli::Api, _: super::hub::Watch) -> Result<std::net::SocketAddr, String> {
+    panic!("no API in this test")
+}
+
 #[test]
 fn the_command_line_serves_the_default_port_or_the_one_named() {
     use cli::{Mode, parse};
-    assert_eq!(parse(&[]), Ok(Mode::Serve { port: PORT }));
+    assert_eq!(parse(&[]), Ok(Mode::Serve(cli::Options::with_api(None))));
     assert_eq!(
         parse(&args(&["--port", "4000"])),
-        Ok(Mode::Serve { port: 4000 })
+        Ok(Mode::Serve(cli::Options {
+            port: 4000,
+            ..cli::Options::with_api(None)
+        }))
     );
     assert_eq!(parse(&args(&["--version"])), Ok(Mode::Version));
     assert_eq!(parse(&args(&["--help"])), Ok(Mode::Help));
@@ -113,9 +123,9 @@ fn the_command_line_serves_the_default_port_or_the_one_named() {
 #[test]
 fn the_command_line_s_errors_and_answers_end_the_process_at_once() {
     use std::process::ExitCode;
-    assert_eq!(cli::main(&args(&["--nope"])), ExitCode::from(2));
-    assert_eq!(cli::main(&args(&["--version"])), ExitCode::SUCCESS);
-    assert_eq!(cli::main(&args(&["--help"])), ExitCode::SUCCESS);
+    assert_eq!(cli::main(&args(&["--nope"]), no_api), ExitCode::from(2));
+    assert_eq!(cli::main(&args(&["--version"]), no_api), ExitCode::SUCCESS);
+    assert_eq!(cli::main(&args(&["--help"]), no_api), ExitCode::SUCCESS);
 }
 
 /// A stream that takes `room` bytes, then fails every write; it records

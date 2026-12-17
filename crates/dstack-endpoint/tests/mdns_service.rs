@@ -5,7 +5,8 @@
 //! crate's binary, run on loopback on a port of the test's own) has its
 //! records announced by the hub's process and holds no 5353 socket of its
 //! own; the status says `mdns_via`; a hub killed and started again gets
-//! the records back within seconds; a device with no hub runs its own
+//! the records back within seconds, and with `--api` its rig-service
+//! status (`GET /api/status`, v0.6.306) counts the link; a device with no hub runs its own
 //! daemon as before and says so.
 //!
 //! The devices are served on loopback (dstack #366); a test run tries no
@@ -53,10 +54,16 @@ struct Dmdns {
 
 impl Dmdns {
     fn start(at: SocketAddr, dir: &Path, n: u32) -> Dmdns {
+        Dmdns::start_with(at, dir, n, &[])
+    }
+
+    /// [`Dmdns::start`] with more arguments (`--api`).
+    fn start_with(at: SocketAddr, dir: &Path, n: u32, more: &[&str]) -> Dmdns {
         let log = dir.join(format!("dmdns-{n}.log"));
         let file = std::fs::File::create(&log).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_dmdns"))
             .args(["--port", &at.port().to_string()])
+            .args(more)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(file)
@@ -91,6 +98,34 @@ impl Drop for Dmdns {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// `GET /api/status` of the dmdns API at `at` (up to 5 s for it to bind).
+fn api_status(at: SocketAddr) -> Result<serde_json::Value, String> {
+    use std::io::{Read, Write};
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut s = loop {
+        match TcpStream::connect_timeout(&at, Duration::from_millis(100)) {
+            Ok(s) => break s,
+            Err(e) if Instant::now() >= deadline => return Err(format!("{at}: {e}")),
+            Err(_) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    s.set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| e.to_string())?;
+    write!(
+        s,
+        "GET /api/status HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+    )
+    .map_err(|e| e.to_string())?;
+    let mut text = String::new();
+    s.read_to_string(&mut text).map_err(|e| e.to_string())?;
+    let body = text
+        .split_once("\r\n\r\n")
+        .filter(|(head, _)| head.starts_with("HTTP/1.1 200"))
+        .ok_or_else(|| format!("not a 200: {text}"))?
+        .1;
+    serde_json::from_str(body).map_err(|e| format!("{e}: {body}"))
 }
 
 /// The test device's config with its state file in `dir`.
@@ -205,11 +240,13 @@ fn a_device_s_records_go_through_dmdns_and_come_back_after_its_restart() {
     // dmdns killed (a crash, no goodbyes): the device says so at once.
     first.kill();
     let down = via_within(&media, "service_down", Duration::from_secs(3));
-    // dmdns started again on its port: the link comes back by itself and
-    // registers the records again.
-    let second = Dmdns::start(at, dir.path(), 2);
+    // dmdns started again on its port, now with its status API (dstack
+    // #612): the link comes back by itself and registers the records again.
+    let api = free_port();
+    let second = Dmdns::start_with(at, dir.path(), 2, &["--api", &api.to_string()]);
     let back = via_within(&media, "service", Duration::from_secs(5));
     let read_again = read_record(&name, &tx1);
+    let status = api_status(api);
     let stopped = host.stop(Duration::from_secs(5));
     // The device's stop closes its link (the process's last holder of it):
     // dmdns logs the link's end on its own thread, read up to 5 s.
@@ -227,6 +264,13 @@ fn a_device_s_records_go_through_dmdns_and_come_back_after_its_restart() {
     assert_eq!(down, Ok(()), "the hub's loss shown");
     assert_eq!(back, Ok(()), "linked again within 5 s");
     assert_eq!(read_again, Ok(()), "answered again after the restart");
+    let status = status.expect("the status API answers");
+    assert_eq!(status["app"], "dmdns", "{status}");
+    assert_eq!(status["version"], env!("CARGO_PKG_VERSION"), "{status}");
+    assert_eq!(status["contract"], 2, "{status}");
+    assert_eq!(status["links"], 1, "the device's link: {status}");
+    assert_eq!(status["listening"], at.to_string().as_str(), "{status}");
+    assert_eq!(status["switchable"], false, "{status}");
     assert!(matches!(stopped, host::Stopped::Done), "{stopped:?}");
     assert!(log.contains("a device linked"), "{log}");
     assert!(log.contains("its records withdrawn"), "the goodbyes: {log}");
