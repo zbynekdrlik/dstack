@@ -24,7 +24,7 @@ use windows_service::service_control_handler::{
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_service::{define_windows_service, service_dispatcher};
 
-use super::super::cli::bind;
+use super::super::cli::{Options, StartApi, bind, start_api};
 use super::super::hub::wait_for;
 use super::{
     Act, Answer, Command, Config, Control, Exit, LOG_NAME, NAME, Place, Report, STATE_WAIT, Seen,
@@ -33,9 +33,9 @@ use super::{
 };
 use crate::logfile;
 
-/// The port `run` serves, for the service's main (the SCM passes it no
-/// command line of ours).
-static RUN_PORT: OnceLock<u16> = OnceLock::new();
+/// The options `run` serves and the binary's API starter, for the
+/// service's main (the SCM passes it no command line of ours).
+static RUN: OnceLock<(Options, StartApi)> = OnceLock::new();
 /// The stop for [`serve`], sent by the control handler. A static, never a
 /// capture: see [`on_control`].
 static STOP: OnceLock<mpsc::Sender<()>> = OnceLock::new();
@@ -48,12 +48,13 @@ const NOT_INSTALLED: i32 = 1060;
 define_windows_service!(ffi_service_main, service_main);
 
 /// `dmdns service ...`: its exit code.
-pub fn command(cmd: Command) -> u8 {
+/// `api` serves the status API of `run`.
+pub fn command(cmd: Command, api: StartApi) -> u8 {
     let done = match cmd {
-        Command::Install { port } => install(port),
+        Command::Install(o) => install(&o),
         Command::Uninstall => uninstall(),
         Command::Status => return status(),
-        Command::Run { port } => run(port),
+        Command::Run(o) => run(o, api),
     };
     match done {
         Ok(()) => 0,
@@ -90,8 +91,8 @@ fn code_of(e: &windows_service::Error) -> Option<i32> {
 
 /// The SCM's dispatcher, which runs [`service_main`] until the service
 /// stops.
-fn run(port: u16) -> Result<(), String> {
-    let _set = RUN_PORT.set(port);
+fn run(o: Options, api: StartApi) -> Result<(), String> {
+    let _set = RUN.set((o, api));
     service_dispatcher::start(NAME, ffi_service_main)
         .map_err(|e| failed("the Service Control Manager's dispatcher", e))
 }
@@ -100,7 +101,11 @@ fn run(port: u16) -> Result<(), String> {
 fn service_main(_args: Vec<OsString>) {
     start_log();
     std::panic::set_hook(Box::new(|p| error!("dmdns service: panic: {p}")));
-    let port = RUN_PORT.get().copied().unwrap_or(super::PORT);
+    let Some((o, api)) = RUN.get() else {
+        error!("dmdns service: started with no options (not through `service run`)");
+        std::process::exit(1);
+    };
+    let port = o.port;
     let (stop, stopped) = mpsc::channel::<()>();
     let _set = STOP.set(stop);
     match service_control_handler::register(NAME, on_control) {
@@ -115,7 +120,14 @@ fn service_main(_args: Vec<OsString>) {
         }
     }
     let mut told = tell;
-    let exit = serve(|| bind(port), &stopped, &mut told);
+    // The status API once the hub serves (never the service's end, dstack
+    // #612: its devices' mDNS matters more than its status).
+    let start = || {
+        bind(port).inspect(|hub| {
+            let _api = start_api(o, *api, hub);
+        })
+    };
+    let exit = serve(start, &stopped, &mut told);
     info!(?exit, port, "dmdns service ended");
 }
 
@@ -233,8 +245,8 @@ fn io_failed(what: &str, e: &std::io::Error) -> String {
 /// Stops a running service (an older binary or config), copies this
 /// binary to [`install_path`] when it differs, creates the service or
 /// updates its config, and starts it.
-fn install(port: u16) -> Result<(), String> {
-    let cfg = config(port);
+fn install(o: &Options) -> Result<(), String> {
+    let cfg = config(o);
     let exe = std::env::current_exe().map_err(|e| format!("this program's path: {e}"))?;
     let target = install_path(std::env::var_os("ProgramFiles"));
     let running = std::fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone());

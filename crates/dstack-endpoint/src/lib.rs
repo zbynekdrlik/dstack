@@ -22,6 +22,10 @@
 //!   one dtray's menu saved, the default) and the file that keeps it.
 //! - [`status`]: the shared parts of the app status dtray shows and of its
 //!   `app output <n>` command.
+//! - [`contract`]: the rig-service contract's HTTP API (dstack #602), and
+//!   [`dmdns`]: the PC's mDNS hub's status on it (dstack #612; the `dmdns`
+//!   binary is this crate's, since the hub's own crate cannot use the
+//!   contract).
 //! - [`cli`]: the command line's shared parts (ports, the default name, the
 //!   state file's folder).
 //! - [`stream`]: whether a stream's error needs the endpoint opened again.
@@ -35,6 +39,7 @@
 pub mod alert;
 pub mod cli;
 pub mod contract;
+pub mod dmdns;
 pub mod endpoints;
 pub mod host;
 /// The run's log file, now dstack's (`dstack::logfile`, re-exported by

@@ -10,6 +10,10 @@ description = "A PC's audio endpoint bridged to a dlink device: dlink's bridge (
 
 [dependencies]
 dlink = { path = "../dlink" }
+# The PC's mDNS hub (dstack #612): the `dmdns` binary is this crate's, so
+# its status is served through `contract` (the dstack crate cannot use
+# this crate: a cycle); `dmdns` itself runs `dstack::announce::link`.
+dstack = { path = "../dstack" }
 # The endpoints (WASAPI shared on Windows, ALSA on Linux), as dlisten
 # already used it (RustAudio, Apache-2.0); on Linux it builds against
 # libasound2-dev (CI installs it).
@@ -38,8 +42,6 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 http-body-util = "0.1"
 # Settings files in tests (already in the lockfile).
 tempfile = "3"
-# The status's size bound (dstack::ctl::app_object).
-dstack = { path = "../dstack" }
 
 [target.'cfg(windows)'.dependencies]
 # The parent console for the command line's output (a GUI-subsystem

@@ -14,7 +14,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use super::super::PORT;
-use super::super::cli::{self, Mode};
+use super::super::cli::{self, Mode, Options};
 use super::super::hub::Hub;
 use super::super::service::*;
 
@@ -22,20 +22,34 @@ fn args(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| s.to_string()).collect()
 }
 
+/// The service's API: every address, port 8712 (dstack #612).
+fn api() -> Option<SocketAddr> {
+    Some("0.0.0.0:8712".parse().unwrap())
+}
+
+/// Options of `port`, the API at `api`, no machine name.
+fn opts(port: u16, api: Option<SocketAddr>) -> Options {
+    Options {
+        port,
+        api,
+        machine: None,
+    }
+}
+
 #[test]
 fn the_service_commands_are_read_with_their_port() {
     assert_eq!(
         parse(&args(&["install"])),
-        Ok(Command::Install { port: PORT })
+        Ok(Command::Install(opts(PORT, api())))
     );
     assert_eq!(
         parse(&args(&["install", "--port", "4000"])),
-        Ok(Command::Install { port: 4000 })
+        Ok(Command::Install(opts(4000, api())))
     );
-    assert_eq!(parse(&args(&["run"])), Ok(Command::Run { port: PORT }));
+    assert_eq!(parse(&args(&["run"])), Ok(Command::Run(opts(PORT, None))));
     assert_eq!(
         parse(&args(&["run", "--port", "4001"])),
-        Ok(Command::Run { port: 4001 })
+        Ok(Command::Run(opts(4001, None)))
     );
     assert_eq!(parse(&args(&["uninstall"])), Ok(Command::Uninstall));
     assert_eq!(parse(&args(&["status"])), Ok(Command::Status));
@@ -46,6 +60,10 @@ fn the_service_commands_are_read_with_their_port() {
         &["install", "--port", "0"],
         &["install", "--bind", "1"],
         &["install", "--port", "4000", "x"],
+        &["install", "--port", "4000", "--port", "4001"],
+        &["install", "--api", "8712"],
+        &["install", "--machine", " "],
+        &["install", "--machine"],
         &["uninstall", "now"],
         &["status", "--port", "4000"],
     ] {
@@ -53,13 +71,68 @@ fn the_service_commands_are_read_with_their_port() {
     }
     let e = parse(&args(&["status", "x"])).unwrap_err();
     assert!(e.contains("service status takes no argument"), "{e}");
+    let e = parse(&args(&["install", "--api", "8712"])).unwrap_err();
+    assert_eq!(e, "--api is <ip:port> or off, not \"8712\"");
+    let e = parse(&args(&["run", "--api", "off", "--api", "off"])).unwrap_err();
+    assert_eq!(e, "--api given twice");
+}
+
+#[test]
+fn install_serves_the_status_api_on_8712_unless_told_otherwise() {
+    assert_eq!(
+        parse(&args(&["install", "--api", "127.0.0.1:9000"])),
+        Ok(Command::Install(opts(
+            PORT,
+            Some("127.0.0.1:9000".parse().unwrap())
+        )))
+    );
+    assert_eq!(
+        parse(&args(&["install", "--api", "off"])),
+        Ok(Command::Install(opts(PORT, None)))
+    );
+    assert_eq!(
+        parse(&args(&["install", "--machine", " mbc-snv "])),
+        Ok(Command::Install(Options {
+            machine: Some("mbc-snv".into()),
+            ..opts(PORT, api())
+        }))
+    );
+    assert_eq!(super::super::API_PORT, 8712);
+    assert_eq!(super::super::API.to_string(), "0.0.0.0:8712");
+}
+
+#[test]
+fn the_foreground_hub_serves_no_api_unless_asked() {
+    assert_eq!(cli::parse(&args(&[])), Ok(Mode::Serve(opts(PORT, None))));
+    assert_eq!(
+        cli::parse(&args(&["--api", "0.0.0.0:8712", "--port", "4000"])),
+        Ok(Mode::Serve(opts(4000, api())))
+    );
+    assert_eq!(
+        cli::parse(&args(&["--machine", "x", "--api", "127.0.0.1:1"])),
+        Ok(Mode::Serve(Options {
+            machine: Some("x".into()),
+            ..opts(PORT, Some("127.0.0.1:1".parse().unwrap()))
+        }))
+    );
+    assert_eq!(
+        cli::parse(&args(&["--port", "1", "--version"])),
+        Ok(Mode::Version)
+    );
+    assert_eq!(cli::parse(&args(&["-h"])), Ok(Mode::Help));
+    assert!(cli::parse(&args(&["--api"])).is_err());
+    assert_eq!(cli::api_of("off"), Ok(None));
+    let o = opts(PORT, api());
+    let a = o.api().unwrap();
+    assert_eq!((a.addr, a.machine), (api().unwrap(), None));
+    assert_eq!(opts(PORT, None).api(), None);
 }
 
 #[test]
 fn dmdns_s_command_line_hands_service_on_and_only_as_its_first_word() {
     assert_eq!(
         cli::parse(&args(&["service", "install", "--port", "4000"])),
-        Ok(Mode::Service(Command::Install { port: 4000 }))
+        Ok(Mode::Service(Command::Install(opts(4000, api()))))
     );
     assert_eq!(
         cli::parse(&args(&["service", "status"])),
@@ -79,30 +152,68 @@ fn off_windows_the_service_is_refused_with_exit_2() {
     assert!(text.contains("tools/linux/dmdns.service"), "{text}");
     #[cfg(not(windows))]
     assert_eq!(
-        cli::main(&args(&["service", "status"])),
+        cli::main(&args(&["service", "status"]), no_api),
         std::process::ExitCode::from(2)
     );
 }
 
+/// A starter that serves nothing (the command line's test off Windows).
+#[cfg(not(windows))]
+fn no_api(_: &cli::Api, _: super::super::hub::Watch) -> Result<SocketAddr, String> {
+    Err("no API in this test".into())
+}
+
 #[test]
-fn the_scm_starts_service_run_and_names_only_another_port() {
-    assert_eq!(launch_args(PORT), ["service", "run"]);
-    assert_eq!(launch_args(4000), ["service", "run", "--port", "4000"]);
+fn the_scm_starts_service_run_with_the_api_and_names_only_another_port() {
+    assert_eq!(launch_args(&opts(PORT, None)), ["service", "run"]);
     assert_eq!(
-        parse(&launch_args(4000)[1..]),
-        Ok(Command::Run { port: 4000 })
+        launch_args(&opts(4000, None)),
+        ["service", "run", "--port", "4000"]
+    );
+    // The install's command line carries the API (dstack #612).
+    let installed = match parse(&args(&["install"])) {
+        Ok(Command::Install(o)) => o,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        launch_args(&installed),
+        ["service", "run", "--api", "0.0.0.0:8712"]
+    );
+    let named = Options {
+        machine: Some("pc 1".into()),
+        ..opts(4000, api())
+    };
+    assert_eq!(
+        launch_args(&named),
+        [
+            "service",
+            "run",
+            "--port",
+            "4000",
+            "--api",
+            "0.0.0.0:8712",
+            "--machine",
+            "pc 1"
+        ]
+    );
+    // What the SCM starts reads back as the options installed.
+    assert_eq!(parse(&launch_args(&named)[1..]), Ok(Command::Run(named)));
+    assert_eq!(
+        parse(&launch_args(&installed)[1..]),
+        Ok(Command::Run(installed))
     );
 }
 
 #[test]
 fn the_service_runs_as_local_service_at_boot_and_restarts_after_1_10_and_60_s() {
-    let c = config(4000);
+    let o = opts(4000, api());
+    let c = config(&o);
     assert_eq!(c.name, "dmdns");
     assert_eq!(c.display_name, "dstack mDNS hub (dmdns)");
     assert!(c.description.contains("dstack #612"), "{}", c.description);
     assert_eq!(c.account, r"NT AUTHORITY\LocalService");
     assert!(c.auto_start);
-    assert_eq!(c.launch, launch_args(4000));
+    assert_eq!(c.launch, launch_args(&o));
     assert_eq!(
         c.restarts,
         [
@@ -114,7 +225,10 @@ fn the_service_runs_as_local_service_at_boot_and_restarts_after_1_10_and_60_s() 
     assert_eq!(c.reset_after, Duration::from_secs(86_400));
     assert!(c.on_error_exit);
     assert!(c.unrestricted_sid);
-    assert_eq!(config(PORT).launch, ["service", "run"]);
+    assert_eq!(
+        config(&opts(PORT, api())).launch,
+        ["service", "run", "--api", "0.0.0.0:8712"]
+    );
 }
 
 #[test]

@@ -59,8 +59,9 @@ filter = 'test(/^announce::mdns::tests::a_(daemon_bound_to_its_address|bound_dae
 test-group = 'mdns-bound'
 
 # The mDNS hub's tests (dstack #612) run the process's daemon on
-# 127.0.0.1 (`announce::link::tests::{hub,link,relay}`; the relay's also
+# 127.0.0.1 (`announce::link::tests::{hub,link,relay}`, and the status's
+# watch test, which links and relays; the relay's also
 # its query socket and a process link on 127.0.0.1): the same group.
 [[profile.mutants.overrides]]
-filter = 'test(/^announce::link::tests::(hub|link|relay)::/)'
+filter = 'test(/^announce::link::tests::(hub|link|relay)::/) | test(/^announce::link::tests::status::a_running_hub/)'
 test-group = 'mdns-bound'

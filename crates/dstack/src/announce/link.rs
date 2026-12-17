@@ -61,6 +61,7 @@ pub mod client;
 pub mod hub;
 pub mod relay;
 pub mod service;
+pub mod status;
 pub mod wire;
 
 pub use client::Link;
@@ -70,6 +71,15 @@ pub use client::Link;
 pub const PORT: u16 = 18699;
 /// The hub's address on the PC.
 pub const HUB: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, PORT);
+/// The TCP port of the hub's rig-service contract API (`GET /api/status`,
+/// dstack #612): beside dlisten's 8711, above the Dante info ports
+/// (8700-8708). Served by the Windows service and the systemd unit on
+/// every address ([`API`]); the foreground `dmdns` serves it only with
+/// `--api`. dtray reads it on 127.0.0.1.
+pub const API_PORT: u16 = 8712;
+/// Where the service serves its API: every address, as dsync's and
+/// dlisten's (the Dante-leg filter keeps TCP in off the Dante leg).
+pub const API: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, API_PORT);
 /// A link with no frame for this long is withdrawn: the `info::share`
 /// members' lease (3 s).
 pub const LEASE: Duration = Duration::from_nanos(crate::info::share::LEASE_NS);

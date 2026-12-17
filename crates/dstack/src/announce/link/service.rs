@@ -38,8 +38,11 @@ use std::time::Duration;
 
 use tracing::{error, info};
 
-use super::PORT;
+use std::net::SocketAddr;
+
+use super::cli::{Options, options};
 use super::hub::Hub;
+use super::{API, PORT};
 
 #[cfg(windows)]
 pub mod windows;
@@ -85,19 +88,23 @@ pub const EXE_NAME: &str = "dmdns.exe";
 pub enum Command {
     /// Create the service, or update an existing one's config, and start
     /// it when it is not running.
-    Install { port: u16 },
+    /// Its options: the API on [`super::API`] unless `--api` says
+    /// otherwise (dstack #612: the service serves its status).
+    Install(Options),
     /// Stop and remove it (nothing to remove is no error).
     Uninstall,
     /// Read its state and config.
     Status,
-    /// The SCM's start of the service (never from a console).
-    Run { port: u16 },
+    /// The SCM's start of the service (never from a console): what its
+    /// command line says, no API without `--api` (an older install's).
+    Run(Options),
 }
 
 /// The usage text.
-pub const USAGE: &str = "dmdns service install [--port <port>] | uninstall | status | run \
-     [--port <port>]: dmdns as the Windows service `dmdns` (install, uninstall: an elevated \
-     prompt; run: started by the Service Control Manager)";
+pub const USAGE: &str = "dmdns service install [--port <port>] [--api <ip:port>|off] \
+     [--machine <name>] | uninstall | status | run [...]: dmdns as the Windows service `dmdns` \
+     (install, uninstall: an elevated prompt; its status API on 0.0.0.0:8712 unless --api says \
+     otherwise; run: started by the Service Control Manager)";
 
 /// `dmdns service`'s arguments (the words after `service`) read.
 pub fn parse(args: &[String]) -> Result<Command, String> {
@@ -105,12 +112,8 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         .split_first()
         .ok_or_else(|| "service needs install, uninstall, status or run".to_string())?;
     match word.as_str() {
-        "install" => Ok(Command::Install {
-            port: port_only(rest)?,
-        }),
-        "run" => Ok(Command::Run {
-            port: port_only(rest)?,
-        }),
+        "install" => options(rest, Some(SocketAddr::V4(API))).map(Command::Install),
+        "run" => options(rest, None).map(Command::Run),
         "uninstall" | "status" if !rest.is_empty() => {
             Err(format!("service {word} takes no argument, got {rest:?}"))
         }
@@ -120,22 +123,22 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     }
 }
 
-/// The port of `[--port <port>]`, [`PORT`] without it.
-fn port_only(args: &[String]) -> Result<u16, String> {
-    match args {
-        [] => Ok(PORT),
-        [flag, v] if flag == "--port" => super::cli::port_of(v),
-        _ => Err(format!("expected [--port <port>], got {args:?}")),
-    }
-}
-
 /// The arguments the SCM starts `dmdns` with (after its quoted path): the
-/// port only when it is not [`PORT`].
-pub fn launch_args(port: u16) -> Vec<String> {
+/// port only when it is not [`PORT`], the API (`--api`, so `sc qc` shows
+/// where the status is served) and the machine's name when set.
+pub fn launch_args(o: &Options) -> Vec<String> {
     let mut args = vec!["service".to_string(), "run".to_string()];
-    if port != PORT {
+    if o.port != PORT {
         args.push("--port".to_string());
-        args.push(port.to_string());
+        args.push(o.port.to_string());
+    }
+    if let Some(api) = o.api {
+        args.push("--api".to_string());
+        args.push(api.to_string());
+    }
+    if let Some(m) = &o.machine {
+        args.push("--machine".to_string());
+        args.push(m.clone());
     }
     args
 }
@@ -163,15 +166,15 @@ pub struct Config {
     pub unrestricted_sid: bool,
 }
 
-/// The config of a service serving links on `port`.
-pub fn config(port: u16) -> Config {
+/// The config of a service run with the options `o`.
+pub fn config(o: &Options) -> Config {
     Config {
         name: NAME,
         display_name: DISPLAY_NAME,
         description: DESCRIPTION,
         account: ACCOUNT,
         auto_start: true,
-        launch: launch_args(port),
+        launch: launch_args(o),
         restarts: RESTARTS.to_vec(),
         reset_after: RESET_AFTER,
         on_error_exit: true,
