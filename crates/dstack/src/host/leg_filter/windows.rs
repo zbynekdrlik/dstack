@@ -163,3 +163,5 @@ fn read(bufs: &mut Buffers, group: &str) -> Result<Read, ReadError> {
     Ok(Read { rules, profiles })
 }
 
+#[cfg(test)]
+mod tests;
