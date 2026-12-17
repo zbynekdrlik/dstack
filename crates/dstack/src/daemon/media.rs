@@ -670,10 +670,11 @@ pub struct Driver {
     leg: crate::host::leg_load::LegWatch,
     /// The leg's read ([`crate::host::leg_load::read`]; tests: their own).
     leg_read: fn(Ipv4Addr) -> Option<crate::host::leg_load::Reading>,
-    /// The leg's filter check (dstack #609) and its probe
-    /// ([`crate::host::leg_filter::probe`]; tests: their own).
+    /// The leg's filter watch (dstack #609) and its check
+    /// ([`crate::host::leg_filter::check`]: Linux's probe, Windows' read of
+    /// the firewall's store; tests: their own).
     filter: crate::host::leg_filter::FilterWatch,
-    filter_probe: fn(Ipv4Addr) -> crate::host::leg_filter::Probed,
+    filter_check: fn(Ipv4Addr) -> crate::host::leg_filter::Look,
     /// The once-a-minute warning while the device's mDNS is not the PC's
     /// hub (dstack #612).
     via: crate::announce::link::ViaWatch,
@@ -739,7 +740,7 @@ impl Driver {
                 leg: crate::host::leg_load::LegWatch::new(),
                 leg_read: crate::host::leg_load::read,
                 filter: crate::host::leg_filter::FilterWatch::new(),
-                filter_probe: crate::host::leg_filter::probe,
+                filter_check: crate::host::leg_filter::check,
                 via: crate::announce::link::ViaWatch::new(),
                 neighbours: crate::traffic::neighbours::Neighbours::default(),
                 nic: crate::traffic::nic_sent_bytes,
@@ -805,9 +806,9 @@ impl Driver {
         self.record(now, window.as_ref(), ours);
         let leg_read = self.leg_read;
         self.leg.watch(now, || leg_read(ip), &self.media.leg_load);
-        let filter_probe = self.filter_probe;
+        let filter_check = self.filter_check;
         self.filter
-            .watch(now, || filter_probe(ip), &self.media.leg_filter);
+            .watch(now, || filter_check(ip), &self.media.leg_filter);
         self.via.watch(self.media.mdns_via.now());
         self.pins.watch(
             crate::media::repin::pin_resets(),

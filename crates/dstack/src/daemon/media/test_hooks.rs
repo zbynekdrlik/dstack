@@ -32,13 +32,13 @@ impl Driver {
         self.leg_read = read;
     }
 
-    /// The leg filter check's probe (dstack #609; tests: a fake one, the
-    /// same on every OS).
-    pub(crate) fn set_filter_probe(
+    /// The leg filter's check (dstack #609; tests: a fake one, the same on
+    /// every OS: a Linux probe's look or a Windows store's).
+    pub(crate) fn set_filter_check(
         &mut self,
-        probe: fn(Ipv4Addr) -> crate::host::leg_filter::Probed,
+        check: fn(Ipv4Addr) -> crate::host::leg_filter::Look,
     ) {
-        self.filter_probe = probe;
+        self.filter_check = check;
         // The first look only arms the watch; a test's tick probes at once.
         #[cfg(test)]
         {
