@@ -168,6 +168,9 @@ pub struct Status {
     pub health: String,
     /// The hub's own line (its links and its first problem).
     pub line: String,
+    /// The linked addresses (`addresses`, v0.6.308; an entry that is no
+    /// IPv4 address is left out).
+    pub addresses: Vec<Ipv4Addr>,
 }
 
 /// The status's JSON text read; why not, when it is no object with an
@@ -181,7 +184,31 @@ pub fn status_of(text: &str) -> Result<Status, String> {
         version: word("version").unwrap_or_else(|| "?".to_string()),
         health: word("health").unwrap_or_else(|| "bad".to_string()),
         line: word("line").unwrap_or_default(),
+        addresses: v
+            .get("addresses")
+            .and_then(Value::as_array)
+            .map(|all| {
+                all.iter()
+                    .filter_map(|a| a.as_str()?.parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
+}
+
+/// The addresses the hub serves this PC's devices on, from the status read
+/// `status` (dstack #612): dtray's discovery goes through the hub there
+/// ([`crate::discover::Scanner`]). None when the status is not the hub's
+/// (`app` `dmdns`) or names none (no device linked, a hub before
+/// v0.6.308).
+pub fn linked(status: &Result<String, String>) -> Vec<Ipv4Addr> {
+    status
+        .as_deref()
+        .ok()
+        .and_then(|text| status_of(text).ok())
+        .filter(|s| s.app == "dmdns")
+        .map(|s| s.addresses)
+        .unwrap_or_default()
 }
 
 /// The hub's line, its colour and whether the install is offered, from

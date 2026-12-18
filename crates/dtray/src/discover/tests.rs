@@ -7,7 +7,7 @@ use dstack::announce::STATUS_PORT_KEY;
 use dstack::daemon::IfAddr;
 use dstack::discover::Device;
 
-use super::{Local, Remote, local_devices, own_addresses, plan, read, remote};
+use super::{Local, Remote, hub_wanted, local_devices, own_addresses, plan, read, remote, to_hub};
 use crate::probe;
 
 // Documentation addresses (RFC 5737) only.
@@ -169,4 +169,28 @@ fn a_remote_device_is_found_by_name_with_the_address_that_found_it() {
         );
     }
     assert!(remote(&[], "Here").is_err());
+}
+
+/// A discovery on sockets of its own moves to the PC's mDNS hub once the
+/// hub serves devices on its address (dstack #612); a linked one stays,
+/// whatever the hub's read says (its link reconnects by itself), and
+/// nothing moves on an address the hub does not list.
+#[test]
+fn a_discovery_moves_to_the_hub_only_from_its_own_sockets_while_the_hub_serves() {
+    assert!(to_hub(false, true));
+    assert!(!to_hub(true, true));
+    assert!(!to_hub(true, false));
+    assert!(!to_hub(false, false));
+}
+
+/// The hub is read while no discovery runs yet or one is on sockets of
+/// its own; never once every discovery is linked.
+#[test]
+fn the_hub_is_read_only_while_a_discovery_is_not_on_it() {
+    assert!(hub_wanted(&[]));
+    assert!(hub_wanted(&[false]));
+    assert!(hub_wanted(&[true, false]));
+    assert!(hub_wanted(&[false, true]));
+    assert!(!hub_wanted(&[true]));
+    assert!(!hub_wanted(&[true, true]));
 }

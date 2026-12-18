@@ -20,7 +20,7 @@
 //!   ours, too fast, the relay busy, not sent), a link refused at its
 //!   Hello, or a connection not accepted.
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -55,6 +55,10 @@ pub struct Facts {
     pub links: usize,
     /// The linked apps, oldest link first.
     pub apps: Vec<String>,
+    /// The linked addresses, each once, in order: where this PC's devices
+    /// announce through the hub (dtray's discovery goes through it there,
+    /// `dtray::discover`).
+    pub addresses: Vec<Ipv4Addr>,
     /// Queries relayed since the start.
     pub relayed: u64,
     /// A link's address got no mDNS daemon (5353 not bound).
@@ -161,6 +165,7 @@ pub fn fields(f: &Facts) -> Map<String, Value> {
     m.insert("uptime_s".into(), json!(f.up_ns / 1_000_000_000));
     m.insert("links".into(), json!(f.links));
     m.insert("apps".into(), json!(f.apps));
+    m.insert("addresses".into(), json!(f.addresses));
     m.insert(
         "counts".into(),
         json!({
