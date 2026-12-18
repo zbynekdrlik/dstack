@@ -27,7 +27,7 @@
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
-use super::{Bound, Filter, List, Read, compare, gate, parse_list, plan};
+use super::{Bound, Filter, List, Read, compare, gate, held_by_trial, parse_list, plan};
 
 /// What a command needs from the PC.
 pub trait Os {
@@ -221,6 +221,12 @@ fn run(
                 return Err(format!("not installed on {on}"));
             }
             let mut problems = compare(&p, &read);
+            let trial = held_by_trial(&read);
+            if trial > 0 {
+                problems.push(format!(
+                    "{trial} filters held by a running trial, not kept across reboots"
+                ));
+            }
             problems.extend(
                 cut.unknown
                     .iter()
@@ -274,14 +280,30 @@ fn install(
         Mode::Trial(secs) => Some(secs),
         _ => None,
     };
-    if secs.is_some() && !os.read()?.is_empty() {
+    let before = os.read()?;
+    if secs.is_some() && !before.is_empty() {
         return Err(
             "refused: our filters are installed already (`dleg check`, or `dleg remove` first)"
                 .to_string(),
         );
     }
+    let trial = held_by_trial(&before);
+    if trial > 0 {
+        return Err(format!(
+            "refused: a dleg trial holds {trial} of our filters now; wait for it to end"
+        ));
+    }
     os.install(p, secs.is_none())?;
-    let problems = compare(p, &os.read()?);
+    let read = match os.read() {
+        Ok(read) => read,
+        Err(e) => {
+            if secs.is_some() {
+                os.end();
+            }
+            return Err(e);
+        }
+    };
+    let problems = compare(p, &read);
     if !problems.is_empty() {
         if secs.is_some() {
             os.end();

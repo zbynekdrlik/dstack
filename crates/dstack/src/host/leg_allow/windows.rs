@@ -224,6 +224,7 @@ impl Session {
                             // SAFETY: WFP's NUL-terminated description, or null.
                             description: unsafe { text(f.displayData.description) },
                             disabled: f.flags & FWPM_FILTER_FLAG_DISABLED != 0,
+                            persistent: f.flags & FWPM_FILTER_FLAG_PERSISTENT != 0,
                         },
                     ));
                 }
@@ -273,16 +274,24 @@ impl Session {
         match work() {
             Ok(v) => {
                 // SAFETY: as above.
-                check("FwpmTransactionCommit0", unsafe {
-                    FwpmTransactionCommit0(self.0)
-                })?;
+                let rc = unsafe { FwpmTransactionCommit0(self.0) };
+                if let Err(e) = check("FwpmTransactionCommit0", rc) {
+                    return Err(format!("{e}{}", self.abort()));
+                }
                 Ok(v)
             }
-            Err(e) => {
-                // SAFETY: as above.
-                unsafe { FwpmTransactionAbort0(self.0) };
-                Err(e)
-            }
+            Err(e) => Err(format!("{e}{}", self.abort())),
+        }
+    }
+
+    /// Aborts the open transaction: empty when WFP took the abort, else the
+    /// error to append (the changes may then outlive this session).
+    fn abort(&self) -> String {
+        // SAFETY: our engine handle, inside the transaction begun above.
+        let rc = unsafe { FwpmTransactionAbort0(self.0) };
+        match check("FwpmTransactionAbort0", rc) {
+            Ok(()) => String::new(),
+            Err(e) => format!("; and the abort failed: {e}"),
         }
     }
 

@@ -184,15 +184,18 @@ pub struct List {
 
 /// The list from a list file's text: one absolute Windows path to an
 /// `.exe` per line (a drive letter or a `\\` share), approved; the same
-/// with a leading `!`, refused on purpose. `#` starts a comment, blank lines
-/// are skipped. Paths are lower-cased (WFP compares application ids so) and
+/// with a leading `!`, refused on purpose. `#` starts a comment at a line's
+/// start or after whitespace that follows the `.exe` (a `#` inside a path
+/// stays: [`strip_comment`]); blank lines and a leading byte-order mark
+/// (PowerShell 5.1's `-Encoding UTF8`) are skipped. Paths are lower-cased (WFP compares application ids so) and
 /// each kept once. A list approving nothing, a relative path, a path that is
 /// not an `.exe`, one with a character no Windows path holds, or one both
 /// approved and refused is refused, naming the line.
 pub fn parse_list(text: &str) -> Result<List, String> {
     let mut list = List::default();
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for (n, raw) in text.lines().enumerate() {
-        let line = raw.split('#').next().unwrap_or("").trim();
+        let line = strip_comment(raw).trim();
         if line.is_empty() {
             continue;
         }
@@ -237,12 +240,42 @@ pub fn parse_list(text: &str) -> Result<List, String> {
     Ok(list)
 }
 
-/// One of our filters as read back: its description and whether WFP holds
-/// it disabled (`FWPM_FILTER_FLAG_DISABLED`).
+/// A list line without its comment: all of it when the line starts with
+/// `#`, the part before a `#` that follows whitespace after the `.exe`
+/// (`C:\\x\\a.exe  # why`), else the line whole (`C:\\Tools #1\\a.exe`
+/// is a path).
+pub fn strip_comment(raw: &str) -> &str {
+    if raw.trim_start().starts_with('#') {
+        return "";
+    }
+    for (i, c) in raw.char_indices() {
+        if c != '#' {
+            continue;
+        }
+        let before = &raw[..i];
+        if before.ends_with(char::is_whitespace)
+            && before.trim_end().to_lowercase().ends_with(".exe")
+        {
+            return before;
+        }
+    }
+    raw
+}
+
+/// One of our filters as read back: its description, whether WFP holds it
+/// disabled (`FWPM_FILTER_FLAG_DISABLED`) and whether it is kept across
+/// reboots (`FWPM_FILTER_FLAG_PERSISTENT`; a trial's are not).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Read {
     pub description: String,
     pub disabled: bool,
+    pub persistent: bool,
+}
+
+/// How many of `read` a running trial holds (not kept across reboots): a
+/// trial of another dleg process, which an install would end unasked.
+pub fn held_by_trial(read: &[Read]) -> usize {
+    read.iter().filter(|r| !r.persistent).count()
 }
 
 /// The problems of `read` (our provider's filters on the PC) against the

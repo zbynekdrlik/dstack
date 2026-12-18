@@ -16,7 +16,7 @@ use std::process::Command;
 
 use dstack::host::leg_allow::cli::Os;
 use dstack::host::leg_allow::windows::Wfp;
-use dstack::host::leg_allow::{compare, plan};
+use dstack::host::leg_allow::{compare, held_by_trial, plan};
 
 const LO: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
@@ -90,8 +90,14 @@ fn wfp_refuses_a_foreign_program_only_while_our_filters_hold() {
 
     // A trial: the filters hold while the session does.
     wfp.install(&p, false).expect("the trial's install");
-    let problems = compare(&p, &wfp.read().expect("the trial read back"));
+    let read = wfp.read().expect("the trial read back");
+    let problems = compare(&p, &read);
     assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(
+        held_by_trial(&read),
+        p.len(),
+        "a trial's filters are not persistent"
+    );
     UdpSocket::bind((LO, 0)).expect("an approved program binds on the leg");
     assert_eq!(foreign_binds(port), "refused 10013", "during the trial");
     wfp.end();
@@ -100,8 +106,14 @@ fn wfp_refuses_a_foreign_program_only_while_our_filters_hold() {
 
     // A persistent install: read back, refused, removed whole.
     wfp.install(&p, true).expect("the persistent install");
-    let problems = compare(&p, &wfp.read().expect("the install read back"));
+    let read = wfp.read().expect("the install read back");
+    let problems = compare(&p, &read);
     assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(
+        held_by_trial(&read),
+        0,
+        "an install's filters are persistent"
+    );
     assert_eq!(foreign_binds(port), "refused 10013", "while installed");
     // An install over an install replaces it.
     wfp.install(&p, true).expect("the install again");

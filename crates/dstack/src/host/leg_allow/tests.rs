@@ -158,11 +158,51 @@ fn the_list_refuses_what_is_no_program_path_and_an_empty_list() {
     );
 }
 
+/// A list saved with a byte-order mark, a `#` inside a path, a comment
+/// after the `.exe` with and without whitespace before it.
+#[test]
+fn the_list_reads_a_bom_and_a_hash_in_a_path() {
+    let text = "\u{feff}C:\\Tools #1\\a.exe\n\
+                C:\\x\\b.exe\t# tab comment\n\
+                # C:\\never\\c.exe\n\
+                \t# indented comment\n";
+    assert_eq!(
+        parse_list(text).unwrap().approved,
+        vec![r"c:\tools #1\a.exe".to_string(), r"c:\x\b.exe".to_string()]
+    );
+    // No whitespace before the `#`: part of the path, which is no `.exe`.
+    assert_eq!(
+        parse_list(r"C:\x\b.exe#c").unwrap_err(),
+        r"line 1: not a program (.exe): C:\x\b.exe#c"
+    );
+    assert_eq!(strip_comment("  # all"), "");
+    assert_eq!(strip_comment(r"C:\a #b\c.exe"), r"C:\a #b\c.exe");
+    assert_eq!(strip_comment(r"C:\a.EXE # b"), r"C:\a.EXE ");
+    // Only the first `#` after the `.exe` cuts.
+    assert_eq!(
+        strip_comment(r"C:\x #1\a.exe # one # two"),
+        r"C:\x #1\a.exe "
+    );
+}
+
+/// A trial's filters (not persistent) are counted; an install's are not.
+#[test]
+fn a_running_trial_s_filters_are_counted() {
+    let p = plan(IP, LUID, &progs());
+    let mut r = read_of(&p);
+    assert_eq!(held_by_trial(&r), 0);
+    r[0].persistent = false;
+    r[3].persistent = false;
+    assert_eq!(held_by_trial(&r), 2);
+    assert_eq!(held_by_trial(&[]), 0);
+}
+
 fn read_of(p: &[Filter]) -> Vec<Read> {
     p.iter()
         .map(|f| Read {
             description: f.describe(),
             disabled: false,
+            persistent: true,
         })
         .collect()
 }
@@ -193,6 +233,7 @@ fn a_read_back_names_each_difference() {
     r.push(Read {
         description: stale.describe(),
         disabled: false,
+        persistent: true,
     });
     let problems = compare(&p, &r);
     assert_eq!(problems.len(), 4, "{problems:?}");

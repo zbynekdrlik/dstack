@@ -25,6 +25,9 @@ struct Fake {
     lose_one: bool,
     /// End and remove leave the filters there.
     stuck: bool,
+    /// Every read after an install fails.
+    read_back_fails: bool,
+    reads_broken: bool,
     calls: Vec<String>,
 }
 
@@ -37,16 +40,23 @@ impl Fake {
             installed: Vec::new(),
             lose_one: false,
             stuck: false,
+            read_back_fails: false,
+            reads_broken: false,
             calls: Vec::new(),
         }
     }
 }
 
 fn reads(p: &[Filter]) -> Vec<Read> {
+    reads_kept(p, true)
+}
+
+fn reads_kept(p: &[Filter], persistent: bool) -> Vec<Read> {
     p.iter()
         .map(|f| Read {
             description: f.describe(),
             disabled: false,
+            persistent,
         })
         .collect()
 }
@@ -81,7 +91,8 @@ impl Os for Fake {
     fn install(&mut self, plan: &[Filter], persistent: bool) -> Result<(), String> {
         self.calls
             .push(format!("install {} persistent={persistent}", plan.len()));
-        self.installed = reads(plan);
+        self.installed = reads_kept(plan, persistent);
+        self.reads_broken = self.read_back_fails;
         if self.lose_one {
             self.installed.remove(0);
         }
@@ -89,6 +100,9 @@ impl Os for Fake {
     }
     fn read(&mut self) -> Result<Vec<Read>, String> {
         self.calls.push("read".to_string());
+        if self.reads_broken {
+            return Err("the read was refused".to_string());
+        }
         Ok(self.installed.clone())
     }
     fn hold(&mut self, secs: u64) {
@@ -216,6 +230,7 @@ fn an_install_writes_the_plan_kept_and_reads_it_back() {
             format!("read_list {DEFAULT}"),
             "luid 192.0.2.7".to_string(),
             "bound 192.0.2.7".to_string(),
+            "read".to_string(),
             "install 19 persistent=true".to_string(),
             "read".to_string(),
         ]
@@ -441,6 +456,66 @@ fn a_trial_is_refused_over_an_install_and_ends_on_a_bad_read_back() {
         said[1],
         "dleg trial: 19 of the trial's filters are still there"
     );
+}
+
+/// A trial whose read-back fails ends at once; nothing is held.
+#[test]
+fn a_trial_whose_read_back_fails_ends() {
+    let mut os = Fake::new();
+    os.read_back_fails = true;
+    let (code, said) = on(&mut os, "trial --ip 192.0.2.7 --secs 30");
+    assert_eq!(code, 1);
+    assert_eq!(said, ["dleg trial: the read was refused"]);
+    assert_eq!(
+        os.calls[4..],
+        [
+            "install 19 persistent=false".to_string(),
+            "read".to_string(),
+            "end".to_string(),
+        ]
+    );
+    assert!(os.installed.is_empty());
+
+    // An install's failed read-back has no session to end.
+    let mut os = Fake::new();
+    os.read_back_fails = true;
+    let (code, _) = on(&mut os, "install --ip 192.0.2.7");
+    assert_eq!(code, 1);
+    assert!(!os.calls.contains(&"end".to_string()), "{:?}", os.calls);
+}
+
+/// Another dleg's running trial is never ended by an install, and a check
+/// names it.
+#[test]
+fn an_install_is_refused_while_a_trial_runs_and_a_check_names_it() {
+    let mut os = Fake::new();
+    os.installed = reads_kept(&the_plan(), false);
+    let (code, said) = on(&mut os, "install --ip 192.0.2.7");
+    assert_eq!(code, 1);
+    assert_eq!(
+        said,
+        ["dleg install: refused: a dleg trial holds 19 of our filters now; wait for it to end"]
+    );
+    assert!(!os.calls.iter().any(|c| c.starts_with("install")));
+    assert_eq!(os.installed, reads_kept(&the_plan(), false));
+
+    let (code, said) = on(&mut os, "check --ip 192.0.2.7");
+    assert_eq!(code, 1);
+    assert_eq!(
+        said,
+        [
+            "19 filters held by a running trial, not kept across reboots".to_string(),
+            "dleg check: 1 problems".to_string(),
+        ]
+    );
+
+    // One trial filter among installed ones is counted too.
+    let mut os = Fake::new();
+    os.installed = reads(&the_plan());
+    os.installed[2].persistent = false;
+    let (code, said) = on(&mut os, "install --ip 192.0.2.7");
+    assert_eq!(code, 1);
+    assert!(said[0].contains("holds 1 of our filters"), "{said:?}");
 }
 
 #[test]
