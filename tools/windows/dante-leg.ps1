@@ -418,13 +418,15 @@ function Assert-Adapter {
 }
 
 # The LAN's IPv4 default route: the one Windows takes, the lowest route plus
-# interface metric, on an adapter other than the Dante leg (#627). Throws
+# interface metric, on an adapter other than the Dante leg (#627). Ties sort by
+# interface index and gateway, so the order is the same on every run
+# (Sort-Object is not stable in Windows PowerShell 5.1). Throws
 # when there is none: a host route via the router needs the LAN's gateway.
 function Get-LanRoute {
     param([string]$Interface = '')
     $routes = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
             Where-Object { $_.InterfaceAlias -ne $Interface -and $_.NextHop -ne '0.0.0.0' } |
-            Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric })
+            Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric }, InterfaceIndex, NextHop)
     if ($routes.Count -eq 0) { throw "no IPv4 default route outside '$Interface': -ViaRouter needs the LAN's gateway" }
     $total = { param($r) [int]$r.RouteMetric + [int]$r.InterfaceMetric }
     if ($routes.Count -gt 1 -and (& $total $routes[0]) -eq (& $total $routes[1]) -and
