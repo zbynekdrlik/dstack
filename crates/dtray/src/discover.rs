@@ -21,6 +21,11 @@
 //!   the Dante leg's 5353 rule refuses to every program but the hub. Other
 //!   addresses (a LAN, a VPN's) keep sockets of their own: the hub opens
 //!   no daemon there for dtray.
+//! - [`steps`] and [`retire`] (pure): what a refresh starts, stops and
+//!   moves to the hub, and when a discovery a move replaced ends (once
+//!   the new one lists every device it listed, or after a sweep's
+//!   longest wait), so the PC's devices never drop out of the list while
+//!   the new one's first answers come.
 //!
 //! Logs carry counts, never a name or an address.
 
@@ -32,7 +37,7 @@ use std::time::Instant;
 use dstack::announce::link::{self, Link, relay::Retry};
 use dstack::announce::mdns::Heard;
 use dstack::daemon::IfAddr;
-use dstack::discover::{Device, Discovery};
+use dstack::discover::{Device, Discovery, SWEEP, SWEEP_JITTER};
 use tracing::{debug, info, warn};
 
 use crate::{hub, probe};
@@ -146,6 +151,52 @@ pub fn hub_wanted(linked: &[bool]) -> bool {
     linked.is_empty() || linked.contains(&false)
 }
 
+/// What one refresh does (dstack #612): stop the discoveries of gone
+/// addresses, start one on each new address (through the hub first where
+/// the hub serves devices: `true`), and move to the hub each one on
+/// sockets of its own whose address the hub now serves.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Steps {
+    pub stop: Vec<Ipv4Addr>,
+    pub start: Vec<(Ipv4Addr, bool)>,
+    pub to_hub: Vec<Ipv4Addr>,
+}
+
+/// The [`Steps`] for discoveries `running` (each address with whether it
+/// is linked to the hub), the PC's addresses `own` and the addresses the
+/// hub serves devices on (`hub`).
+pub fn steps(running: &[(Ipv4Addr, bool)], own: &[Ipv4Addr], hub: &[Ipv4Addr]) -> Steps {
+    let ips: Vec<Ipv4Addr> = running.iter().map(|(ip, _)| *ip).collect();
+    let (start, stop) = plan(&ips, own);
+    Steps {
+        to_hub: running
+            .iter()
+            .filter(|(ip, linked)| own.contains(ip) && to_hub(*linked, hub.contains(ip)))
+            .map(|(ip, _)| *ip)
+            .collect(),
+        start: start
+            .into_iter()
+            .map(|ip| (ip, hub.contains(&ip)))
+            .collect(),
+        stop,
+    }
+}
+
+/// The longest a discovery a move to the hub replaced stays: the new one
+/// sweeps at its start, and again within [`SWEEP`] + [`SWEEP_JITTER`];
+/// 5 s more for the answers.
+pub const RETIRE_MAX_NS: u64 = (SWEEP.as_secs() + SWEEP_JITTER.as_secs() + 5) * 1_000_000_000;
+
+/// Whether a discovery a move replaced, listing `old` (device names), ends
+/// now: the new one lists every one of them (case aside, as Dante names
+/// compare), or it has stayed `age_ns` of [`RETIRE_MAX_NS`].
+pub fn retire(old: &[String], new: &[String], age_ns: u64) -> bool {
+    age_ns >= RETIRE_MAX_NS
+        || old
+            .iter()
+            .all(|o| new.iter().any(|n| n.eq_ignore_ascii_case(o)))
+}
+
 /// A discovery on one address and, when its lookups and group reads go
 /// through the PC's mDNS hub, the link that keeps them there.
 struct Running {
@@ -154,6 +205,15 @@ struct Running {
 }
 
 impl Running {
+    /// The names its discovery lists now.
+    fn names(&self) -> Vec<String> {
+        self.discovery
+            .devices()
+            .into_iter()
+            .map(|d| d.name)
+            .collect()
+    }
+
     /// The discovery stopped, then its link dropped.
     fn end(self) {
         if let Err(e) = self.discovery.stop() {
@@ -167,9 +227,10 @@ impl Running {
 #[derive(Default)]
 pub struct Scanner {
     running: BTreeMap<Ipv4Addr, Running>,
-    /// The discoveries a move to the hub replaced at the last refresh,
-    /// still listed until the next (the new one's list is empty at first).
-    retiring: Vec<Running>,
+    /// Each address's discovery a move to the hub replaced, and when: still
+    /// listed until [`retire`] says it ends (the new one's list is empty at
+    /// first).
+    retiring: BTreeMap<Ipv4Addr, (Running, u64)>,
     /// Each address's tries to link to the hub (1 s, doubling, at most 60 s).
     tries: BTreeMap<Ipv4Addr, Retry>,
     /// The time base of the tries.
@@ -212,9 +273,7 @@ impl Scanner {
     /// interfaces could not be read, or a discovery did not start (tried
     /// again on the next refresh).
     pub fn refresh_with(&mut self, hub: &[Ipv4Addr]) -> Vec<String> {
-        for r in self.retiring.drain(..) {
-            r.end();
-        }
+        let now = self.now_ns();
         let ifs = match dstack::host::interfaces() {
             Ok(ifs) => ifs,
             Err(e) => {
@@ -223,23 +282,40 @@ impl Scanner {
             }
         };
         let own = own_addresses(&ifs);
-        let running: Vec<Ipv4Addr> = self.running.keys().copied().collect();
-        let (start, stop) = plan(&running, &own);
-        for ip in stop {
+        let running: Vec<(Ipv4Addr, bool)> = self
+            .running
+            .iter()
+            .map(|(ip, r)| (*ip, r.link.is_some()))
+            .collect();
+        let steps = steps(&running, &own, hub);
+        for ip in steps.stop {
             self.tries.remove(&ip);
+            if let Some((r, _)) = self.retiring.remove(&ip) {
+                r.end();
+            }
             if let Some(r) = self.running.remove(&ip) {
                 info!("dtray: an address went away; its discovery stops");
                 r.end();
             }
         }
+        let done: Vec<Ipv4Addr> = self
+            .retiring
+            .iter()
+            .filter(|(ip, (old, since))| {
+                let new = self.running.get(ip).map(Running::names).unwrap_or_default();
+                retire(&old.names(), &new, now.saturating_sub(*since))
+            })
+            .map(|(ip, _)| *ip)
+            .collect();
+        for ip in done {
+            if let Some((r, _)) = self.retiring.remove(&ip) {
+                debug!("dtray: the discovery a move to the hub replaced ends");
+                r.end();
+            }
+        }
         let mut failed = Vec::new();
-        for ip in start {
-            let linked = if hub.contains(&ip) {
-                self.link_on(ip)
-            } else {
-                None
-            };
-            if let Some(r) = linked {
+        for (ip, through_hub) in steps.start {
+            if let Some(r) = through_hub.then(|| self.link_on(ip, now)).flatten() {
                 info!("dtray: discovery started on an address, through the PC's mDNS hub");
                 self.running.insert(ip, r);
                 continue;
@@ -261,33 +337,39 @@ impl Scanner {
                 }
             }
         }
-        let moving: Vec<Ipv4Addr> = self
-            .running
-            .iter()
-            .filter(|(ip, r)| to_hub(r.link.is_some(), hub.contains(ip)))
-            .map(|(ip, _)| *ip)
-            .collect();
-        for ip in moving {
-            if let Some(r) = self.link_on(ip) {
+        for ip in steps.to_hub {
+            if let Some(r) = self.link_on(ip, now) {
                 info!("dtray: discovery on an address moved to the PC's mDNS hub");
-                self.retiring.extend(self.running.insert(ip, r));
+                if let Some(old) = self.running.insert(ip, r)
+                    && let Some((older, _)) = self.retiring.insert(ip, (old, now))
+                {
+                    older.end();
+                }
             }
         }
         debug!(addresses = self.running.len(), "dtray: discovery running");
         failed
     }
 
-    /// A discovery on `ip` through the PC's mDNS hub, when a link may be
-    /// tried now ([`Retry`]) and is made; a failed link is warned at the
-    /// 1st, 2nd, 4th, ... failure in a row.
-    fn link_on(&mut self, ip: Ipv4Addr) -> Option<Running> {
-        let now = u64::try_from(
+    /// Nanoseconds since this scanner's first refresh (the time base of
+    /// the tries and the retiring discoveries).
+    fn now_ns(&mut self) -> u64 {
+        u64::try_from(
             self.origin
                 .get_or_insert_with(Instant::now)
                 .elapsed()
                 .as_nanos(),
         )
-        .unwrap_or(u64::MAX);
+        .unwrap_or(u64::MAX)
+    }
+
+    /// A discovery on `ip` through the PC's mDNS hub, when a link may be
+    /// tried now ([`Retry`]) and is made; a failed link is warned at the
+    /// 1st, 2nd, 4th, ... failure in a row. It runs on the tray's thread: a
+    /// hub that accepts but never welcomes holds it up to the link's
+    /// connect and welcome waits (about 1.2 s) a try, the tries doubling to
+    /// 60 s apart.
+    fn link_on(&mut self, ip: Ipv4Addr, now: u64) -> Option<Running> {
         let tries = self.tries.entry(ip).or_default();
         if !tries.due(now) {
             return None;
@@ -326,18 +408,19 @@ impl Scanner {
         let found: Vec<Device> = self
             .running
             .values()
-            .chain(&self.retiring)
+            .chain(self.retiring.values().map(|(r, _)| r))
             .flat_map(|r| r.discovery.devices())
             .collect();
         local_devices(&found, &own)
     }
 
     /// The device named `name` anywhere on the networks of the PC's
-    /// addresses ([`remote`]).
+    /// addresses ([`remote`]), a discovery a move replaced included.
     pub fn remote(&self, name: &str) -> Result<Remote, String> {
         let found: Vec<(Ipv4Addr, Vec<Device>)> = self
             .running
             .iter()
+            .chain(self.retiring.iter().map(|(ip, (r, _))| (ip, r)))
             .map(|(ip, r)| (*ip, r.discovery.devices()))
             .collect();
         remote(&found, name)

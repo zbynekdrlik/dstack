@@ -215,10 +215,11 @@ exclude_re = [
   # dtray's discovery on the PC's real interfaces (mDNS on port 5353, which
   # a unit test may not hold per mutant) and its link to the PC's mDNS hub
   # (dstack #612, a real dmdns on 127.0.0.1:18699); its rules
-  # (own_addresses, local_devices, plan, to_hub, hub_wanted, hub::serves)
-  # and the probe are tested.
-  "dtray/src/discover.rs.*Scanner::(new|refresh|link_on|devices|readings|remote)",
-  "dtray/src/discover.rs.*Running::end",
+  # (own_addresses, local_devices, plan, steps, retire, to_hub, hub_wanted,
+  # hub::linked) and the probe are tested. Each name ends at a word
+  # boundary, so a new tested helper (`refresh_...`) is never swallowed.
+  "dtray/src/discover.rs.*Scanner::(new|refresh|refresh_with|now_ns|link_on|devices|readings|remote)\\b",
+  "dtray/src/discover.rs.*Running::(end|names)\\b",
   # A switch's receiver reached through the real discovery and its ARC
   # (dstack #210), and this PC's switch file (the process environment, as
   # devices_dir); their decisions (remote, path_for, parse, current, set,

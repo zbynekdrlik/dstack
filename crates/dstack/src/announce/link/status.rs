@@ -55,9 +55,10 @@ pub struct Facts {
     pub links: usize,
     /// The linked apps, oldest link first.
     pub apps: Vec<String>,
-    /// The linked addresses, each once, in order: where this PC's devices
-    /// announce through the hub (dtray's discovery goes through it there,
-    /// `dtray::discover`).
+    /// The linked addresses, each once, in order: where some process of
+    /// this PC links to the hub, its devices (which announce through it
+    /// there) and dtray's discovery (`dtray::discover`, which has no
+    /// records and keeps its link while it runs) alike.
     pub addresses: Vec<Ipv4Addr>,
     /// Queries relayed since the start.
     pub relayed: u64,

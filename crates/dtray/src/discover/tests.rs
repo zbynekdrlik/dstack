@@ -7,7 +7,10 @@ use dstack::announce::STATUS_PORT_KEY;
 use dstack::daemon::IfAddr;
 use dstack::discover::Device;
 
-use super::{Local, Remote, hub_wanted, local_devices, own_addresses, plan, read, remote, to_hub};
+use super::{
+    Local, RETIRE_MAX_NS, Remote, Steps, hub_wanted, local_devices, own_addresses, plan, read,
+    remote, retire, steps, to_hub,
+};
 use crate::probe;
 
 // Documentation addresses (RFC 5737) only.
@@ -193,4 +196,64 @@ fn the_hub_is_read_only_while_a_discovery_is_not_on_it() {
     assert!(hub_wanted(&[false, true]));
     assert!(!hub_wanted(&[true]));
     assert!(!hub_wanted(&[true, true]));
+}
+
+const A: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 7);
+const B: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 4);
+const C: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 9);
+
+/// A refresh stops a gone address's discovery, starts a new address's
+/// (through the hub where it serves devices), and moves to the hub only a
+/// discovery on sockets of its own whose address the hub serves and the
+/// PC still has (dstack #612).
+#[test]
+fn a_refresh_stops_starts_and_moves_by_address() {
+    let got = steps(
+        &[(A, false), (B, true), (C, false)],
+        &[A, B, Ipv4Addr::new(192, 0, 2, 99)],
+        &[A, C, Ipv4Addr::new(192, 0, 2, 99)],
+    );
+    assert_eq!(
+        got,
+        Steps {
+            stop: vec![C],
+            start: vec![(Ipv4Addr::new(192, 0, 2, 99), true)],
+            to_hub: vec![A],
+        }
+    );
+    let none = steps(&[(A, false)], &[A, B], &[]);
+    assert_eq!(
+        none,
+        Steps {
+            stop: vec![],
+            start: vec![(B, false)],
+            to_hub: vec![],
+        }
+    );
+    // A linked discovery stays linked, whatever the hub's read says.
+    assert_eq!(steps(&[(A, true)], &[A], &[]), Steps::default());
+}
+
+fn names(n: &[&str]) -> Vec<String> {
+    n.iter().map(|s| s.to_string()).collect()
+}
+
+/// A replaced discovery ends once the new one lists every device it
+/// listed (case aside), or after a sweep's longest wait and 5 s, never
+/// before: the PC's devices never drop out while the new one's first
+/// answers come (dstack #612's review).
+#[test]
+fn a_replaced_discovery_ends_once_the_new_one_lists_all_it_listed() {
+    let old = names(&["mixer", "songplayer-snv"]);
+    assert!(!retire(&old, &[], 0));
+    assert!(!retire(&old, &names(&["mixer"]), 1_000_000_000));
+    assert!(retire(
+        &old,
+        &names(&["Mixer", "SONGPLAYER-snv", "other"]),
+        0
+    ));
+    assert!(retire(&[], &[], 0));
+    assert!(!retire(&old, &names(&["mixer"]), RETIRE_MAX_NS - 1));
+    assert!(retire(&old, &names(&["mixer"]), RETIRE_MAX_NS));
+    assert_eq!(RETIRE_MAX_NS, 65_000_000_000);
 }
