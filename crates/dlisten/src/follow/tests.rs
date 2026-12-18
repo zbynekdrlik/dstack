@@ -273,3 +273,91 @@ fn the_output_playing_read_busy_is_kept_without_a_reopen() {
         }
     );
 }
+
+/// intercom#85, strih-pp 18.12.2026: NVIDIA's HDMI PCMs follow the
+/// monitors (their ELD), and alsa-lib names each PCM by the monitor it
+/// drives now. An OBS output start can move the vestibule's Blackmagic
+/// from DEV=7 to DEV=8: a run named by the monitor follows it, and the
+/// PCM it played on, now another monitor's or none, is no longer the
+/// named output.
+#[test]
+fn a_named_alsa_run_follows_its_monitor_to_another_pcm() {
+    let pcm = |dev: u32, monitor: &str| Output {
+        name: format!("HDA NVidia, {monitor}"),
+        id: Some(format!("alsa:hw:CARD=NVidia,DEV={dev}")),
+        default: false,
+        config: "48000 Hz, 2 ch, i32".into(),
+    };
+    let want = Want::of(Some("Blackmagic"));
+    let before = [pcm(3, "BenQ LCD"), pcm(7, "Blackmagic"), pcm(8, "HDMI 2")];
+    assert_eq!(start(&before, &want, None), Ok((Some(1), None)));
+    // The map moved: DEV=7 drives no Blackmagic now, DEV=8 does.
+    let moved = [pcm(3, "BenQ LCD"), pcm(7, "HDMI 1"), pcm(8, "Blackmagic")];
+    assert_eq!(next(&want, Some(&before[1]), &moved), Step::Open(2));
+    // The monitor on no PCM (the TV off, or one ELD read between two
+    // monitors): DEV=7 is kept, so a read without the name is no gap.
+    let gone = [pcm(3, "BenQ LCD"), pcm(7, "HDMI 1"), pcm(8, "HDMI 2")];
+    assert_eq!(
+        next(&want, Some(&before[1]), &gone),
+        Step::Keep {
+            index: 1,
+            reopen: false
+        }
+    );
+    // The name back on DEV=7 on the next read: still kept, no reopen.
+    assert_eq!(
+        next(&want, Some(&gone[1]), &before),
+        Step::Keep {
+            index: 1,
+            reopen: false
+        }
+    );
+    // Kept without the name, then the monitor on DEV=8: followed.
+    assert_eq!(next(&want, Some(&gone[1]), &moved), Step::Open(2));
+    // Another monitor on DEV=7 and the Blackmagic on none: nothing plays,
+    // never another screen; back on its PCM, opened again.
+    let other = [pcm(3, "BenQ LCD"), pcm(7, "LG TV"), pcm(8, "HDMI 2")];
+    assert_eq!(next(&want, Some(&before[1]), &other), Step::Wait);
+    assert_eq!(next(&want, Some(&gone[1]), &other), Step::Wait);
+    assert_eq!(next(&want, None, &before), Step::Open(1));
+    // A monitor whose own name starts like the card's (`HDMI Capture`)
+    // is a monitor, not an empty connector.
+    let capture = [pcm(3, "BenQ LCD"), pcm(7, "HDMI Capture"), pcm(8, "HDMI 2")];
+    assert_eq!(next(&want, Some(&before[1]), &capture), Step::Wait);
+    // A run pinned by the card's own connector name (`HDMI 2`) pins the
+    // slot: a monitor plugged in there keeps it, as a pin by the id does.
+    let slot = Want::of(Some("HDMI 2"));
+    let plugged = [pcm(3, "BenQ LCD"), pcm(7, "Blackmagic"), pcm(8, "LG TV")];
+    assert_eq!(
+        next(&slot, Some(&before[2]), &plugged),
+        Step::Keep {
+            index: 2,
+            reopen: false
+        }
+    );
+    // In any case, as the pin's matching is.
+    assert_eq!(
+        next(&Want::of(Some("hdmi 2")), Some(&before[2]), &plugged),
+        Step::Keep {
+            index: 2,
+            reopen: false
+        }
+    );
+    // The monitor still on DEV=7: kept, no reopen.
+    assert_eq!(
+        next(&want, Some(&before[1]), &before),
+        Step::Keep {
+            index: 1,
+            reopen: false
+        }
+    );
+    // A run pinned by the PCM's id keeps the PCM, whatever it drives.
+    let by_id = Want::of(Some("hw:CARD=NVidia,DEV=7"));
+    assert_eq!(
+        next(&by_id, Some(&before[1]), &moved),
+        Step::Keep {
+            index: 1,
+            reopen: false
+        }
+    );
+}

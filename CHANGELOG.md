@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.310
+
+- docs: dsg is no layout-B exception any more (#632, owner 18.12.2026 on dasio#296: every Dante VLAN 70, the LAN untagged); dsg is a Dante-only PC like the FOH PC and mbc. Realtek's NDIS driver (`rt640x64`) under an existing Realtek VLAN adapter keeps layout A on a one-NIC PC (dasio, songs-snv).
+- dsync-ptp v1.35.26 -> v1.35.27 (#633; dsync#237, dsync#239): the in-process follower stays on the device's leg (#239's grandmaster-subnet re-join refuses a pinned receive path, and the follower does not call it).
+- dlisten on Linux: a run named by text (`--output Blackmagic`) follows its HDMI monitor to another PCM (#539, intercom#85). NVIDIA's HDMI PCMs follow the monitors' ELD and alsa-lib names each PCM by the monitor it drives now, so an OBS output start can move the monitor off the PCM playing; the run leaves a PCM that no longer carries the text and opens the one that does; while no output carries it the PCM is kept if it drives no monitor (`HDMI <n>`: the TV off, an ELD read between two monitors, no gap), and left if it drives another screen (silence until the name is back). A run pinned by a connector name (`--output "HDMI 2"`) or the PCM's id keeps the PCM. A run pinned by the PCM's id keeps it; Windows keeps an endpoint through a rename as before.
+- dlisten on Linux: alsa-lib's own messages while the output list is read (`unable to open slave`, `Found no matching channel map`, every 5 s) stay out of stderr and the unit's journal (#539; strih-pp ~12 lines every 5 s). A stream's own ALSA messages still reach stderr. API: `dstack_endpoint::alsa_quiet` (new: `quiet`).
+- No latency change.
+
 ## 0.6.309
 
 - **`dleg`: only approved programs on the Dante leg of a Windows PC** (#629, owner 18.12.2026: "no other than an approved app binds to the Dante VLAN"). A new release binary (Windows) that installs WFP filters under Windows Firewall: in a sublayer of ours, a Block on the leg (a bind on its address, a send on its address and its interface, a receive on its interface; UDP and TCP, IPv4 and IPv6) and a Permit per program of the PC's approved list (`%ProgramData%\dstack\leg-allow.txt`, one `.exe` path a line; `!<path>` for a program refused on purpose). Windows Firewall's `dstack Dante leg` group still holds for the approved programs; every other program is refused on the leg whatever the firewall allows, also one started before the PC had its LAN address.

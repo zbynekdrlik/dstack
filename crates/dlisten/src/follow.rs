@@ -71,6 +71,41 @@ pub fn matching(list: &[Output], text: &str) -> Option<usize> {
     outputs::matching(list, text)
 }
 
+/// The prefix cpal's ALSA host gives an output's id (`alsa:hw:CARD=..`).
+const ALSA: &str = "alsa:";
+
+/// Whether `output`, the one playing found again by its id, is still the
+/// one `text` names. A Windows endpoint keeps a rename (its id is the
+/// endpoint, #543). An ALSA id is a PCM slot, and its name says what it
+/// drives now: NVIDIA's HDMI PCMs follow the monitors' ELD (intercom#85,
+/// strih-pp: `HDA NVidia, Blackmagic` moves from DEV=7 when an OBS output
+/// starts), so such a PCM must still match the text, or [`next`] follows
+/// the output that does. A text that is the card's own connector name
+/// (`HDMI 2`) pins the slot, as the PCM's id does: kept whatever it drives.
+fn still_named(output: &Output, text: &str) -> bool {
+    !output.id.as_deref().is_some_and(|id| id.starts_with(ALSA))
+        || connector(text)
+        || matching(std::slice::from_ref(output), text).is_some()
+}
+
+/// Whether an ALSA PCM drives no monitor: its name is the card's own for
+/// the connector, no ELD on it. Such a PCM plays into nothing; one that
+/// names a monitor drives that screen.
+fn no_monitor(output: &Output) -> bool {
+    connector(&output.name)
+}
+
+/// Whether `name` is the card's own name for a connector, with no monitor
+/// named (`HDA NVidia, HDMI 2`, or the bare `HDMI 2`).
+fn connector(name: &str) -> bool {
+    let tail = name.rsplit(", ").next().unwrap_or(name);
+    // In any case, as `matching` reads a pin.
+    tail.get(..5)
+        .is_some_and(|head| head.eq_ignore_ascii_case("HDMI "))
+        .then(|| &tail[5..])
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// What to do with the new list `now`, `playing` the output that plays
 /// (the last one played, for a [`Want::Free`] run).
 pub fn next(want: &Want, playing: Option<&Output>, now: &[Output]) -> Step {
@@ -78,9 +113,21 @@ pub fn next(want: &Want, playing: Option<&Output>, now: &[Output]) -> Step {
         // The output playing, while it is listed: by its endpoint id (a
         // rename in Sound settings keeps it), else by its exact name (a run
         // re-named by dtray's menu names it whole, so it still matches).
+        // An ALSA PCM that lost the name goes to the output holding it
+        // now; while none does it is kept if it drives no monitor (the TV
+        // off, one ELD read between two monitors: no gap), never when it
+        // drives another screen.
         if let Some(p) = playing
             && let Some(index) = outputs::position_of(p, now)
         {
+            if !still_named(&now[index], text) {
+                if let Some(other) = matching(now, text) {
+                    return Step::Open(other);
+                }
+                if !no_monitor(&now[index]) {
+                    return Step::Wait;
+                }
+            }
             // A config that cannot be read now (an ALSA PCM held by this
             // stream reads busy, #539) is no other format.
             return Step::Keep {

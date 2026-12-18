@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "dlink"
-version = "0.6.309"
+version = "0.6.310"
 dependencies = [
  "assert_no_alloc",
  "dstack",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "dlisten"
-version = "0.6.309"
+version = "0.6.310"
 dependencies = [
  "cpal",
  "dlink",
@@ -423,7 +423,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "dsend"
-version = "0.6.309"
+version = "0.6.310"
 dependencies = [
  "cpal",
  "dlink",
@@ -438,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "dstack"
-version = "0.6.309"
+version = "0.6.310"
 dependencies = [
  "assert_no_alloc",
  "dstack-audio-io",
@@ -463,7 +463,7 @@ dependencies = [
 
 [[package]]
 name = "dstack-asio"
-version = "0.6.309"
+version = "0.6.310"
 dependencies = [
  "assert_no_alloc",
  "azo",
@@ -479,12 +479,13 @@ dependencies = [
 
 [[package]]
 name = "dstack-audio-io"
-version = "0.6.309"
+version = "0.6.310"
 
 [[package]]
 name = "dstack-endpoint"
-version = "0.6.309"
+version = "0.6.310"
 dependencies = [
+ "alsa-sys",
  "axum",
  "cpal",
  "dlink",
@@ -503,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "dstack-far"
-version = "0.6.309"
+version = "0.6.310"
 dependencies = [
  "dlink",
  "dstack",
@@ -515,15 +516,15 @@ dependencies = [
 
 [[package]]
 name = "dstack-resample"
-version = "0.6.309"
+version = "0.6.310"
 dependencies = [
  "rubato",
 ]
 
 [[package]]
 name = "dsync-ptp"
-version = "1.35.26"
-source = "git+https://github.com/zbynekdrlik/dsync?tag=v1.35.26#394567613b55eff1e7af00a136a9a4a9aba68dfd"
+version = "1.35.27"
+source = "git+https://github.com/zbynekdrlik/dsync?tag=v1.35.27#e23433164950bf2423c8abdf2572fab3160caf8d"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -538,7 +539,7 @@ dependencies = [
 
 [[package]]
 name = "dtray"
-version = "0.6.309"
+version = "0.6.310"
 dependencies = [
  "dlink",
  "dstack",

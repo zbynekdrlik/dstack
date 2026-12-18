@@ -32,11 +32,14 @@
 //! - [`alert`]: where a failure the user must see goes (Windows).
 //! - [`logfile`] (dstack's, through dlink): the run's log file, the run
 //!   before kept as `<name>.log.1` (dstack #470).
+//! - [`alsa_quiet`]: alsa-lib's own messages dropped while the output
+//!   list is read (Linux).
 //! - [`endpoints`], [`host`] and `win` (Windows only): thin glue (cpal's
 //!   device list, the PC's name and routed address, the log, Ctrl+C, the
 //!   console and the error box), run by the binaries.
 
 pub mod alert;
+pub mod alsa_quiet;
 pub mod cli;
 pub mod contract;
 pub mod dmdns;

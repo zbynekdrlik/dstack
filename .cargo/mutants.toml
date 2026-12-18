@@ -103,6 +103,9 @@ exclude_globs = [
   # name and routed address, the log, Ctrl+C, the Windows console and box;
   # run by dlisten's and dsend's binaries, by hand.
   "crates/dstack-endpoint/src/endpoints.rs",
+  # alsa-lib's thread-local handler around the list read (dstack #539):
+  # FFI glue; its install and put-back are unit tested on Linux.
+  "crates/dstack-endpoint/src/alsa_quiet.rs",
   "crates/dstack-endpoint/src/host.rs",
   "crates/dstack-endpoint/src/win.rs",
   # dsend's binary glue (dstack #164): the loopback capture and keep-alive
