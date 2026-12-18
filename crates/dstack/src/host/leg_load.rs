@@ -13,7 +13,11 @@
 //! ([`HEAVY`]) while the other traffic is over [`OTHER_BAR_BITS_PER_S`]
 //! either way. It reads only counters the OS keeps anyway: never
 //! `ethtool -S` (on r8152 each read is a USB control transfer on the same
-//! NIC), and it changes no latency, timing or packet.
+//! NIC), and it changes no latency, timing or packet. A NIC whose driver
+//! never fills the missed count it reads (r8152's sysfs `rx_missed_errors`
+//! stays 0, dstack #408; [`MISSED_UNFILLED_BY`]) reads it as
+//! [`Missed::Unknown`]: the line says `in_missed=unknown` and names the
+//! driver (`nic_driver`), never 0.
 //!
 //! - [`judge`] (pure): two readings' rates, the other traffic and the NIC's
 //!   drops in between.
@@ -50,6 +54,59 @@ pub const HEAVY: &str = "the Dante leg's NIC carries other traffic in the last m
 /// Where Linux lists its interfaces.
 pub const SYS_NET: &str = "/sys/class/net";
 
+/// Linux drivers that never fill sysfs `rx_missed_errors`: it stays 0
+/// while the NIC misses packets (dstack #408, stream-pp 18.12.2026: r8152,
+/// the USB RTL8156/8153, counts them only in `ethtool -S`'s `rx_missed`,
+/// which this watch never reads).
+pub const MISSED_UNFILLED_BY: &[&str] = &["r8152"];
+
+/// Received packets the NIC missed or got in error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missed {
+    /// The OS's count (Linux `rx_missed_errors`, Windows `InErrors`).
+    Count(u64),
+    /// Unknown: the NIC's `driver` never fills the count
+    /// ([`MISSED_UNFILLED_BY`]), so its 0 means nothing.
+    Unknown { driver: &'static str },
+}
+
+impl Default for Missed {
+    fn default() -> Self {
+        Missed::Count(0)
+    }
+}
+
+impl Missed {
+    /// The rise from `before`; unknown when either is; `None` when the
+    /// count went back.
+    fn since(self, before: Missed) -> Option<Missed> {
+        match (self, before) {
+            (Missed::Count(now), Missed::Count(then)) => now.checked_sub(then).map(Missed::Count),
+            (Missed::Unknown { driver }, _) | (_, Missed::Unknown { driver }) => {
+                Some(Missed::Unknown { driver })
+            }
+        }
+    }
+
+    /// The driver that leaves the count unknown; `None` for a count.
+    pub fn unknown_by(self) -> Option<&'static str> {
+        match self {
+            Missed::Count(_) => None,
+            Missed::Unknown { driver } => Some(driver),
+        }
+    }
+}
+
+/// The count, or `unknown` (the log line's `in_missed`).
+impl std::fmt::Display for Missed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Missed::Count(n) => write!(f, "{n}"),
+            Missed::Unknown { .. } => f.write_str("unknown"),
+        }
+    }
+}
+
 /// One interface's counters, as the OS keeps them since it came up.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counters {
@@ -60,8 +117,9 @@ pub struct Counters {
     /// `InDiscards`).
     pub in_dropped: u64,
     /// Received packets the NIC missed or got in error (Linux
-    /// `rx_missed_errors`, Windows `InErrors`).
-    pub in_missed: u64,
+    /// `rx_missed_errors`, unknown on a driver that never fills it;
+    /// Windows `InErrors`).
+    pub in_missed: Missed,
 }
 
 impl Counters {
@@ -73,7 +131,7 @@ impl Counters {
             out_bytes: self.out_bytes.checked_sub(before.out_bytes)?,
             in_packets: self.in_packets.checked_sub(before.in_packets)?,
             in_dropped: self.in_dropped.checked_sub(before.in_dropped)?,
-            in_missed: self.in_missed.checked_sub(before.in_missed)?,
+            in_missed: self.in_missed.since(before.in_missed)?,
         })
     }
 }
@@ -115,9 +173,10 @@ pub struct Load {
     /// Packets the NIC received, per second.
     pub nic_in_packets: u64,
     /// The NIC's dropped and missed received packets in the window (the
-    /// leg's when it is the NIC).
+    /// leg's when it is the NIC); missed is unknown on a driver that never
+    /// counts it ([`Missed::Unknown`]).
     pub in_dropped: u64,
-    pub in_missed: u64,
+    pub in_missed: Missed,
 }
 
 impl Load {
@@ -184,8 +243,19 @@ pub fn mbit(bits_per_s: u64) -> f64 {
     (bits_per_s / 100_000) as f64 / 10.0
 }
 
+/// The driver of the interface folder `dir` that never fills
+/// `rx_missed_errors` ([`MISSED_UNFILLED_BY`]), read from its
+/// `device/driver` symlink's last component (no `ethtool`); `None` for
+/// another driver or none (a VLAN, a bridge, `lo`).
+fn missed_unfilled_by(dir: &Path) -> Option<&'static str> {
+    let link = std::fs::read_link(dir.join("device").join("driver")).ok()?;
+    let name = link.file_name()?.to_str()?;
+    MISSED_UNFILLED_BY.iter().copied().find(|d| *d == name)
+}
+
 /// The counters under `dir` (an interface's folder in [`SYS_NET`]);
-/// `None` when one cannot be read.
+/// `None` when one cannot be read. The missed count is unknown on a
+/// driver that never fills it ([`missed_unfilled_by`]).
 fn counters_at(dir: &Path) -> Option<Counters> {
     let stats = dir.join("statistics");
     let n = |f: &str| -> Option<u64> {
@@ -195,12 +265,16 @@ fn counters_at(dir: &Path) -> Option<Counters> {
             .parse()
             .ok()
     };
+    let in_missed = match missed_unfilled_by(dir) {
+        Some(driver) => Missed::Unknown { driver },
+        None => Missed::Count(n("rx_missed_errors")?),
+    };
     Some(Counters {
         in_bytes: n("rx_bytes")?,
         out_bytes: n("tx_bytes")?,
         in_packets: n("rx_packets")?,
         in_dropped: n("rx_dropped")?,
-        in_missed: n("rx_missed_errors")?,
+        in_missed,
     })
 }
 
@@ -463,7 +537,8 @@ impl LegWatch {
                 dante_out_mbit = mbit(load.dante.out_bits),
                 nic_in_packets_per_s = load.nic_in_packets,
                 in_dropped = load.in_dropped,
-                in_missed = load.in_missed,
+                in_missed = %load.in_missed,
+                nic_driver = load.in_missed.unknown_by(),
                 "{HEAVY}"
             );
         }
