@@ -79,7 +79,8 @@ const ALSA: &str = "alsa:";
 /// endpoint, #543). An ALSA id is a PCM slot, and its name says what it
 /// drives now: NVIDIA's HDMI PCMs follow the monitors' ELD (intercom#85,
 /// strih-pp: `HDA NVidia, Blackmagic` moves from DEV=7 when an OBS output
-/// starts), so such a PCM must still match the text.
+/// starts), so such a PCM must still match the text, or [`next`] follows
+/// the output that does.
 fn still_named(output: &Output, text: &str) -> bool {
     !output.id.as_deref().is_some_and(|id| id.starts_with(ALSA))
         || matching(std::slice::from_ref(output), text).is_some()
@@ -92,11 +93,17 @@ pub fn next(want: &Want, playing: Option<&Output>, now: &[Output]) -> Step {
         // The output playing, while it is listed: by its endpoint id (a
         // rename in Sound settings keeps it), else by its exact name (a run
         // re-named by dtray's menu names it whole, so it still matches).
-        // An ALSA PCM only while it is still the named output.
+        // An ALSA PCM that lost the name goes to the output holding it
+        // now; while none does (the TV off, one ELD read between two
+        // monitors) it is kept: a read without the name is no gap.
         if let Some(p) = playing
             && let Some(index) = outputs::position_of(p, now)
-            && still_named(&now[index], text)
         {
+            if !still_named(&now[index], text)
+                && let Some(other) = matching(now, text)
+            {
+                return Step::Open(other);
+            }
             // A config that cannot be read now (an ALSA PCM held by this
             // stream reads busy, #539) is no other format.
             return Step::Keep {
