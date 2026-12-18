@@ -320,6 +320,10 @@ fn a_named_alsa_run_follows_its_monitor_to_another_pcm() {
     assert_eq!(next(&want, Some(&before[1]), &other), Step::Wait);
     assert_eq!(next(&want, Some(&gone[1]), &other), Step::Wait);
     assert_eq!(next(&want, None, &before), Step::Open(1));
+    // A monitor whose own name starts like the card's (`HDMI Capture`)
+    // is a monitor, not an empty connector.
+    let capture = [pcm(3, "BenQ LCD"), pcm(7, "HDMI Capture"), pcm(8, "HDMI 2")];
+    assert_eq!(next(&want, Some(&before[1]), &capture), Step::Wait);
     // The monitor still on DEV=7: kept, no reopen.
     assert_eq!(
         next(&want, Some(&before[1]), &before),
