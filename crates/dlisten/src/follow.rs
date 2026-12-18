@@ -71,6 +71,20 @@ pub fn matching(list: &[Output], text: &str) -> Option<usize> {
     outputs::matching(list, text)
 }
 
+/// The prefix cpal's ALSA host gives an output's id (`alsa:hw:CARD=..`).
+const ALSA: &str = "alsa:";
+
+/// Whether `output`, the one playing found again by its id, is still the
+/// one `text` names. A Windows endpoint keeps a rename (its id is the
+/// endpoint, #543). An ALSA id is a PCM slot, and its name says what it
+/// drives now: NVIDIA's HDMI PCMs follow the monitors' ELD (intercom#85,
+/// strih-pp: `HDA NVidia, Blackmagic` moves from DEV=7 when an OBS output
+/// starts), so such a PCM must still match the text.
+fn still_named(output: &Output, text: &str) -> bool {
+    !output.id.as_deref().is_some_and(|id| id.starts_with(ALSA))
+        || matching(std::slice::from_ref(output), text).is_some()
+}
+
 /// What to do with the new list `now`, `playing` the output that plays
 /// (the last one played, for a [`Want::Free`] run).
 pub fn next(want: &Want, playing: Option<&Output>, now: &[Output]) -> Step {
@@ -78,8 +92,10 @@ pub fn next(want: &Want, playing: Option<&Output>, now: &[Output]) -> Step {
         // The output playing, while it is listed: by its endpoint id (a
         // rename in Sound settings keeps it), else by its exact name (a run
         // re-named by dtray's menu names it whole, so it still matches).
+        // An ALSA PCM only while it is still the named output.
         if let Some(p) = playing
             && let Some(index) = outputs::position_of(p, now)
+            && still_named(&now[index], text)
         {
             // A config that cannot be read now (an ALSA PCM held by this
             // stream reads busy, #539) is no other format.
