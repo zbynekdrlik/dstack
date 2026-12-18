@@ -125,6 +125,9 @@ pub struct Tray {
     /// read.
     hub: hub::Shown,
     hub_read: Option<u32>,
+    /// The addresses the last read found the hub serving devices on:
+    /// discovery goes through it there ([`Scanner::refresh_with`]).
+    hub_linked: Vec<std::net::Ipv4Addr>,
     /// The elevated install's result while it runs (Windows, dstack #612).
     #[cfg(windows)]
     hub_job: Option<std::sync::mpsc::Receiver<Result<u32, String>>>,
@@ -137,13 +140,15 @@ impl Tray {
         let mut scanner = Scanner::new();
         let mut tracker = Tracker::default();
         let mut known = Known::default();
-        let now = tick(&mut scanner);
+        // The hub is read first: discovery starts through it where it
+        // serves the PC's devices.
+        let (hub, hub_linked) = read_hub(None);
+        let now = tick(&mut scanner, &hub_linked);
         read_settings(&now.devices, &mut known, 0);
         let first = tracker.update_all(&now.readings, &now.expected, &now.far);
         // The switches are read from the first tick on: discovery has only
         // just started.
         let switch_file = switches::load(&switches::path());
-        let hub = read_hub(None);
         #[cfg(target_os = "linux")]
         let (menu, icon) = {
             let (menu, native) =
@@ -179,6 +184,7 @@ impl Tray {
             retry: Retry::new(far::now_ms()),
             hub,
             hub_read: Some(0),
+            hub_linked,
             #[cfg(windows)]
             hub_job: None,
         };
@@ -251,14 +257,14 @@ impl Tray {
     /// One tick: the devices read again and the icon, tooltip (and on
     /// Linux the menu) set to the new view.
     pub fn tick(&mut self) -> Result<(), String> {
-        self.now = tick(&mut self.scanner);
+        self.now = tick(&mut self.scanner, &self.hub_linked);
         self.ticks = self.ticks.wrapping_add(1);
         read_settings(&self.now.devices, &mut self.known, self.ticks);
         if switches::due(self.switch_read, self.ticks) {
             self.read_switches();
         }
         if hub::due(self.hub_read, self.ticks) {
-            self.hub = read_hub(Some(&self.hub));
+            (self.hub, self.hub_linked) = read_hub(Some(&self.hub));
             self.hub_read = Some(self.ticks);
         }
         let v = self
@@ -489,9 +495,11 @@ fn dasio_names() -> Option<Vec<String>> {
 
 /// The PC's mDNS hub read (dstack #612): its status on 127.0.0.1, on
 /// Windows the service's state when the status did not answer, and the
-/// `dmdns` next to dtray; a changed line (from `was`) is logged.
-fn read_hub(was: Option<&hub::Shown>) -> hub::Shown {
+/// `dmdns` next to dtray; a changed line (from `was`) is logged. With it,
+/// the addresses the hub serves devices on ([`hub::linked`]).
+fn read_hub(was: Option<&hub::Shown>) -> (hub::Shown, Vec<std::net::Ipv4Addr>) {
     let status = hub::read_status(SocketAddr::V4(hub::STATUS_AT), hub::READ_WAIT);
+    let linked = hub::linked(&status);
     let service = service_state(status.is_err());
     let exe = std::env::current_exe().ok();
     let installer = exe.as_deref().and_then(hub::installer_next_to);
@@ -515,7 +523,7 @@ fn read_hub(was: Option<&hub::Shown>) -> hub::Shown {
             "dtray: the mDNS hub"
         );
     }
-    now
+    (now, linked)
 }
 
 /// Whether the `dmdns` next to `dtray` may be run as administrator
@@ -545,10 +553,11 @@ fn service_state(_wanted: bool) -> Option<hub::Service> {
 }
 
 /// Discovery kept in step with the PC's addresses (a failure is tried
-/// again on the next tick), then every local device's reading, the
+/// again on the next tick; through the PC's mDNS hub on the addresses
+/// `hub` it serves devices on), then every local device's reading, the
 /// expected devices and dsend's far senders.
-fn tick(scanner: &mut Scanner) -> Tick {
-    let _failed = scanner.refresh();
+fn tick(scanner: &mut Scanner, hub: &[std::net::Ipv4Addr]) -> Tick {
+    let _failed = scanner.refresh_with(hub);
     let devices = scanner.devices();
     let readings = discover::read(&devices);
     let expected = expected::expected(&expected::devices_dir());

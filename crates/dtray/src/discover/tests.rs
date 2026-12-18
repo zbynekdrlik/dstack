@@ -7,7 +7,10 @@ use dstack::announce::STATUS_PORT_KEY;
 use dstack::daemon::IfAddr;
 use dstack::discover::Device;
 
-use super::{Local, Remote, local_devices, own_addresses, plan, read, remote};
+use super::{
+    Local, RETIRE_MAX_NS, Remote, Steps, hub_wanted, local_devices, own_addresses, plan, read,
+    remote, retire, steps, to_hub,
+};
 use crate::probe;
 
 // Documentation addresses (RFC 5737) only.
@@ -169,4 +172,88 @@ fn a_remote_device_is_found_by_name_with_the_address_that_found_it() {
         );
     }
     assert!(remote(&[], "Here").is_err());
+}
+
+/// A discovery on sockets of its own moves to the PC's mDNS hub once the
+/// hub serves devices on its address (dstack #612); a linked one stays,
+/// whatever the hub's read says (its link reconnects by itself), and
+/// nothing moves on an address the hub does not list.
+#[test]
+fn a_discovery_moves_to_the_hub_only_from_its_own_sockets_while_the_hub_serves() {
+    assert!(to_hub(false, true));
+    assert!(!to_hub(true, true));
+    assert!(!to_hub(true, false));
+    assert!(!to_hub(false, false));
+}
+
+/// The hub is read while no discovery runs yet or one is on sockets of
+/// its own; never once every discovery is linked.
+#[test]
+fn the_hub_is_read_only_while_a_discovery_is_not_on_it() {
+    assert!(hub_wanted(&[]));
+    assert!(hub_wanted(&[false]));
+    assert!(hub_wanted(&[true, false]));
+    assert!(hub_wanted(&[false, true]));
+    assert!(!hub_wanted(&[true]));
+    assert!(!hub_wanted(&[true, true]));
+}
+
+const A: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 7);
+const B: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 4);
+const C: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 9);
+
+/// A refresh stops a gone address's discovery, starts a new address's
+/// (through the hub where it serves devices), and moves to the hub only a
+/// discovery on sockets of its own whose address the hub serves and the
+/// PC still has (dstack #612).
+#[test]
+fn a_refresh_stops_starts_and_moves_by_address() {
+    let got = steps(
+        &[(A, false), (B, true), (C, false)],
+        &[A, B, Ipv4Addr::new(192, 0, 2, 99)],
+        &[A, C, Ipv4Addr::new(192, 0, 2, 99)],
+    );
+    assert_eq!(
+        got,
+        Steps {
+            stop: vec![C],
+            start: vec![(Ipv4Addr::new(192, 0, 2, 99), true)],
+            to_hub: vec![A],
+        }
+    );
+    let none = steps(&[(A, false)], &[A, B], &[]);
+    assert_eq!(
+        none,
+        Steps {
+            stop: vec![],
+            start: vec![(B, false)],
+            to_hub: vec![],
+        }
+    );
+    // A linked discovery stays linked, whatever the hub's read says.
+    assert_eq!(steps(&[(A, true)], &[A], &[]), Steps::default());
+}
+
+fn names(n: &[&str]) -> Vec<String> {
+    n.iter().map(|s| s.to_string()).collect()
+}
+
+/// A replaced discovery ends once the new one lists every device it
+/// listed (case aside), or after a sweep's longest wait and 5 s, never
+/// before: the PC's devices never drop out while the new one's first
+/// answers come (dstack #612's review).
+#[test]
+fn a_replaced_discovery_ends_once_the_new_one_lists_all_it_listed() {
+    let old = names(&["mixer", "songplayer-snv"]);
+    assert!(!retire(&old, &[], 0));
+    assert!(!retire(&old, &names(&["mixer"]), 1_000_000_000));
+    assert!(retire(
+        &old,
+        &names(&["Mixer", "SONGPLAYER-snv", "other"]),
+        0
+    ));
+    assert!(retire(&[], &[], 0));
+    assert!(!retire(&old, &names(&["mixer"]), RETIRE_MAX_NS - 1));
+    assert!(retire(&old, &names(&["mixer"]), RETIRE_MAX_NS));
+    assert_eq!(RETIRE_MAX_NS, 65_000_000_000);
 }

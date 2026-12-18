@@ -87,16 +87,49 @@
 #   dante-leg.ps1 -Mode mdns-cap-remove
 #       removes the cap only (on a PC with the group, use uninstall)
 #
+# The 5353 rule (dstack #612, owner 18.12.2026: only approved programs on
+# the Dante leg). The group above opens UDP 5353 on the leg to every
+# program, and a program that binds the leg's address can announce there
+# (resolume-snv: an NDI runtime started before the LAN's lease). A group of
+# its own, "dstack Dante leg mDNS hub" (the leg group's rule count, read by
+# songplayer's environment gate and dstack's leg check, stays), holds four
+# Block rules on the Dante adapter, UDP to and from port 5353 in and out,
+# each with a LocalUser SDDL that excepts the PC's mDNS hub (the dmdns
+# service, every dstack device's records and lookups since v0.6.301) and
+# Audinate's mDNS service (DanteDiscovery: Dante Controller's and DVS's
+# discovery) by their service SIDs: every other program is refused 5353 on
+# the leg.
+#   dante-leg.ps1 -Mode mdns-hub -InterfaceAlias <Dante adapter>
+#       refuses, changing nothing, unless the dmdns service runs with an
+#       unrestricted service SID (dmdns service install sets it) and
+#       dtray-cli --print (%ProgramFiles%\dstack, or -DtrayCli <path>)
+#       lists at least one device, every device line ending "mDNS via
+#       service" (a device on its own mDNS would be cut off the network);
+#       then it sets each other excepted service's SID type unrestricted
+#       where it is not, and restarts that service (a running service
+#       carries its SID only from its next start; a type set by hand
+#       needs that restart by hand), and the group is removed and
+#       created again, read back
+#   dante-leg.ps1 -Mode mdns-hub-check -InterfaceAlias <Dante adapter>
+#       exit 0 when the group is exactly this script's for the services
+#       installed now, the same conditions hold and every excepted
+#       service's SID type is unrestricted
+#   dante-leg.ps1 -Mode mdns-hub-remove
+#       removes that group only (uninstall removes it too)
+#
 # The sets are read by crates/dstack/tests/dante_leg.rs, which checks them
 # against the ports the code binds: change both together.
 
 [CmdletBinding()]
 param(
-    [ValidateSet('install', 'check', 'uninstall', 'mdns-cap', 'mdns-cap-check', 'mdns-cap-remove')]
+    [ValidateSet('install', 'check', 'uninstall', 'mdns-cap', 'mdns-cap-check', 'mdns-cap-remove',
+        'mdns-hub', 'mdns-hub-check', 'mdns-hub-remove')]
     [string]$Mode = 'install',
     [string]$InterfaceAlias = '',
     [string[]]$RemoveGroup = @(),
-    [string[]]$ViaRouter = @()
+    [string[]]$ViaRouter = @(),
+    # dtray-cli for the 5353 rule's gate, when not in %ProgramFiles%\dstack.
+    [string]$DtrayCli = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -137,6 +170,14 @@ $script:MdnsPrograms = @(
     '%ProgramFiles%\Bonjour\mDNSResponder.exe',
     '%ProgramFiles(x86)%\Bonjour\mDNSResponder.exe'
 )
+# The 5353 rule's group (dstack #612) and the services it excepts by their
+# service SIDs: the PC's mDNS hub, which must run, and Audinate's mDNS
+# service, excepted when installed.
+$script:HubGroup = 'dstack Dante leg mDNS hub'
+$script:HubService = 'dmdns'
+$script:MdnsServices = @('dmdns', 'DanteDiscovery')
+# dtray's console twin: each device line ends with how its mDNS runs.
+$script:DtrayCli = "$env:ProgramFiles\dstack\dtray-cli.exe"
 
 # ---------------------------------------------------------------- pure layer
 
@@ -653,6 +694,7 @@ function Uninstall-DanteLeg {
     $rules = @(Get-NetFirewallRule -Group $script:Group -ErrorAction SilentlyContinue)
     if ($rules.Count -gt 0) { $rules | Remove-NetFirewallRule }
     "removed group '$($script:Group)' ($($rules.Count) rules)"
+    Remove-HubGroup
     Remove-MdnsCap
     Remove-ViaRouter -Interface $Interface -Addresses $Via
     0
@@ -680,10 +722,254 @@ function Uninstall-MdnsCapOnly {
     0
 }
 
+# ------------------------------------------- the 5353 rule (dstack #612)
+
+# The 5353 rules' LocalUser SDDL: a deny ACE per excepted service SID first
+# (an access check stops at the first ACE that matches), then Everyone. A
+# Block rule applies to a socket whose owner the SDDL grants: every program
+# but those services.
+function Get-HubSddl {
+    param([string[]]$Sids = @())
+    'O:LSD:' + ((@($Sids) | ForEach-Object { "(D;;CC;;;$_)" }) -join '') + '(A;;CC;;;WD)'
+}
+
+# The 5353 rules (New-NetFirewallRule's parameters but the LocalUser): UDP
+# to and from port 5353, in and out.
+function Get-HubRules {
+    $port = @("$($script:MdnsPort)")
+    @(
+        [ordered]@{ DisplayName = "$($script:HubGroup): UDP out to 5353"; Direction = 'Outbound'; Protocol = 'UDP'; RemotePort = $port },
+        [ordered]@{ DisplayName = "$($script:HubGroup): UDP out from 5353"; Direction = 'Outbound'; Protocol = 'UDP'; LocalPort = $port },
+        [ordered]@{ DisplayName = "$($script:HubGroup): UDP in to 5353"; Direction = 'Inbound'; Protocol = 'UDP'; LocalPort = $port },
+        [ordered]@{ DisplayName = "$($script:HubGroup): UDP in from 5353"; Direction = 'Inbound'; Protocol = 'UDP'; RemotePort = $port }
+    )
+}
+
+# Problems with dtray's view of the PC's devices (dtray-cli --print's
+# lines), one line each: none listed, or one whose mDNS does not go through
+# the hub (on its own mDNS it would be cut off the network), whose status
+# is unreadable or that is expected and not running (how its mDNS will run
+# is not known).
+function Get-DtrayViewProblems {
+    param([string[]]$Lines = @())
+    $all = @($Lines | Where-Object { $null -ne $_ } | ForEach-Object { "$_".TrimEnd() })
+    $problems = New-Object System.Collections.ArrayList
+    $devices = @($all | Where-Object { $_ -match '^[^:]+: clock ' })
+    foreach ($line in $devices) {
+        $name = ($line -split ':', 2)[0]
+        if ($line -match '; mDNS via (\S+)$') {
+            if ($Matches[1] -ne 'service') {
+                [void]$problems.Add("the device '$name' has its mDNS '$($Matches[1])', not through the hub: restart it once dmdns runs")
+            }
+        } else {
+            [void]$problems.Add("the device '$name' does not say how its mDNS runs (a dstack before v0.6.299): update it")
+        }
+    }
+    foreach ($line in @($all | Where-Object { $_ -match '^[^:]+: (status unreadable|expected, not running)' })) {
+        [void]$problems.Add("'$line': how its mDNS runs is not known")
+    }
+    if ($devices.Count -eq 0) {
+        [void]$problems.Add('dtray lists no device on this PC: start its Dante apps, so their mDNS is seen going through the hub')
+    }
+    $problems.ToArray()
+}
+
+# The 5353 rule's shape on the PC: Format-RuleShape and its LocalUser.
+function Get-ExpectedHubShape {
+    param([Parameter(Mandatory)]$Rule, [Parameter(Mandatory)][string]$Interface, [Parameter(Mandatory)][string]$Sddl)
+    (Get-ExpectedShape -Rule $Rule -Interface $Interface) + "|lu=$Sddl"
+}
+
+function Get-InstalledHubShape {
+    param([Parameter(Mandatory)]$Installed)
+    $sec = $Installed | Get-NetFirewallSecurityFilter
+    (Get-InstalledShape -Installed $Installed) + "|lu=$($sec.LocalUser)"
+}
+
+# A service's SID (NT SERVICE\<name>).
+function Get-ServiceSid {
+    param([Parameter(Mandatory)][string]$Name)
+    $account = New-Object System.Security.Principal.NTAccount("NT SERVICE\$Name")
+    $account.Translate([System.Security.Principal.SecurityIdentifier]).Value
+}
+
+# The excepted services installed on the PC, in $script:MdnsServices' order.
+function Get-HubServices {
+    @($script:MdnsServices | Where-Object { @(Get-Service -Name $_ -ErrorAction SilentlyContinue).Count -gt 0 })
+}
+
+# Problems with the excepted services, one line each: the hub not installed,
+# not running or without an unrestricted service SID (its sockets would not
+# carry it, so the rule would refuse it too: dmdns service install sets
+# it). Another excepted service without one is a problem for the check
+# only (-ForInstall leaves it out): the install sets it and restarts the
+# service (Update-ExceptedServices).
+function Get-HubServiceProblems {
+    param([switch]$ForInstall)
+    $problems = New-Object System.Collections.ArrayList
+    $hub = @(Get-Service -Name $script:HubService -ErrorAction SilentlyContinue)
+    if ($hub.Count -eq 0) {
+        [void]$problems.Add("the mDNS hub service '$($script:HubService)' is not installed (dmdns service install)")
+    } elseif ("$($hub[0].Status)" -ne 'Running') {
+        [void]$problems.Add("the mDNS hub service '$($script:HubService)' is $($hub[0].Status), not Running")
+    }
+    foreach ($name in @(Get-HubServices)) {
+        if ($ForInstall -and $name -ne $script:HubService) { continue }
+        if (-not (Test-SidUnrestricted -Name $name)) {
+            if ($name -eq $script:HubService) {
+                [void]$problems.Add("the mDNS hub service '$name' has no unrestricted service SID: run dmdns service install again")
+            } else {
+                [void]$problems.Add("the service '$name' has no unrestricted service SID: run -Mode mdns-hub again (it sets it and restarts $name)")
+            }
+        }
+    }
+    $problems.ToArray()
+}
+
+# Whether a service's SID type is unrestricted (1) in its configuration.
+function Test-SidUnrestricted {
+    param([Parameter(Mandatory)][string]$Name)
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$Name"
+    $type = Get-ItemProperty -Path $key -Name ServiceSidType -ErrorAction SilentlyContinue
+    $null -ne $type -and [int]$type.ServiceSidType -eq 1
+}
+
+# sc.exe sidtype <name> unrestricted (its exit code checked).
+function Invoke-ScSidType {
+    param([Parameter(Mandatory)][string]$Name)
+    $out = & sc.exe sidtype $Name unrestricted 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "sc.exe sidtype $Name unrestricted failed ($LASTEXITCODE): $out" }
+}
+
+# Each excepted service but the hub whose SID type is not unrestricted: set
+# it, then restart the service (a running service's token carries its
+# service SID only from its next start; without the restart the rule would
+# refuse it too). One already unrestricted is left running: a restart of
+# DanteDiscovery drops DVS's and Dante Controller's mDNS for its seconds.
+# A type set by hand needs that restart by hand. One report line each.
+function Update-ExceptedServices {
+    foreach ($name in @(Get-HubServices | Where-Object { $_ -ne $script:HubService })) {
+        if (Test-SidUnrestricted -Name $name) { continue }
+        Invoke-ScSidType -Name $name
+        Restart-Service -Name $name -Force
+        "set the service '$name' SID type unrestricted and restarted it"
+    }
+}
+
+# dtray-cli --print's stdout lines. Its log lines go to stderr, dropped:
+# under 'Stop' Windows PowerShell 5.1 would end the script at the first
+# one (a redirected native stderr line is an error record there).
+function Get-DtrayLines {
+    $ErrorActionPreference = 'Continue'
+    @(& $script:DtrayCli --print 2>$null | ForEach-Object { "$_" })
+}
+
+# The gate's dtray part: dtray-cli installed, and its view's problems.
+function Get-DtrayProblems {
+    if (-not (Test-Path -LiteralPath $script:DtrayCli)) {
+        return @("dtray-cli is not at '$($script:DtrayCli)': install dtray with it, or pass -DtrayCli <path>")
+    }
+    @(Get-DtrayViewProblems -Lines @(Get-DtrayLines))
+}
+
+# Problems with the 5353 rule's group on the PC against Get-HubRules for
+# $Sddl, one line each.
+function Get-HubGroupProblems {
+    param([Parameter(Mandatory)][string]$Interface, [Parameter(Mandatory)][string]$Sddl, [string]$Enabled = 'True')
+    $problems = New-Object System.Collections.ArrayList
+    $installed = @(Get-NetFirewallRule -Group $script:HubGroup -ErrorAction SilentlyContinue)
+    $wanted = @(Get-HubRules)
+    if ($installed.Count -ne $wanted.Count) {
+        [void]$problems.Add("the group '$($script:HubGroup)' holds $($installed.Count) rules, not $($wanted.Count)")
+    }
+    foreach ($rule in $wanted) {
+        $found = @($installed | Where-Object { $_.DisplayName -eq $rule.DisplayName })
+        if ($found.Count -ne 1) {
+            [void]$problems.Add("'$($rule.DisplayName)': $($found.Count) rules with that name")
+            continue
+        }
+        $r = $found[0]
+        if ("$($r.Enabled)" -ne $Enabled -or "$($r.Action)" -ne 'Block') {
+            [void]$problems.Add("'$($rule.DisplayName)': enabled $($r.Enabled), action $($r.Action)")
+        }
+        $want = Get-ExpectedHubShape -Rule $rule -Interface $Interface -Sddl $Sddl
+        $have = Get-InstalledHubShape -Installed $r
+        if ($have -ne $want) {
+            [void]$problems.Add("'$($rule.DisplayName)': reads '$have', not '$want'")
+        }
+    }
+    $problems.ToArray()
+}
+
+# Removes the 5353 rule's group (none there is no error): one report line.
+function Remove-HubGroup {
+    $rules = @(Get-NetFirewallRule -Group $script:HubGroup -ErrorAction SilentlyContinue)
+    if ($rules.Count -gt 0) { $rules | Remove-NetFirewallRule }
+    "removed group '$($script:HubGroup)' ($($rules.Count) rules)"
+}
+
+# The 5353 rule: refused (nothing changed) unless the hub runs with its
+# service SID and dtray sees every device through the hub; then the other
+# excepted services set and restarted (Update-ExceptedServices), and the
+# group created again on $Interface and read back. The new rules exist
+# before the old ones go. Output: report lines, the exit code last.
+function Install-MdnsHub {
+    param([string]$Interface = '', [string]$Enabled = 'True')
+    Assert-Adapter -Interface $Interface
+    $gate = @(Get-HubServiceProblems -ForInstall) + @(Get-DtrayProblems)
+    if ($gate.Count -gt 0) {
+        foreach ($p in $gate) { "ERROR $p" }
+        "the 5353 rule was not installed: nothing changed"
+        return 1
+    }
+    Update-ExceptedServices
+    $services = @(Get-HubServices)
+    $sddl = Get-HubSddl -Sids @($services | ForEach-Object { Get-ServiceSid -Name $_ })
+    $before = @(Get-NetFirewallRule -Group $script:HubGroup -ErrorAction SilentlyContinue)
+    $made = New-Object System.Collections.ArrayList
+    try {
+        foreach ($rule in Get-HubRules) {
+            $params = @{}
+            foreach ($k in $rule.Keys) { $params[$k] = $rule[$k] }
+            $new = New-NetFirewallRule @params -Group $script:HubGroup -Action Block -Enabled $Enabled `
+                -Profile Any -InterfaceAlias $Interface -LocalUser $sddl
+            [void]$made.Add($new)
+        }
+    } catch {
+        foreach ($r in $made) { $r | Remove-NetFirewallRule }
+        throw "the group '$($script:HubGroup)' was not created ($($_.Exception.Message)); the PC's rules are as before"
+    }
+    if ($before.Count -gt 0) {
+        $before | Remove-NetFirewallRule
+        "replaced the group's $($before.Count) earlier rules"
+    }
+    $problems = @(Get-HubGroupProblems -Interface $Interface -Sddl $sddl -Enabled $Enabled) + @(Get-ProfileProblems)
+    Write-Outcome -Problems $problems -Done "installed group '$($script:HubGroup)' on '$Interface' ($(@(Get-HubRules).Count) rules): UDP 5353 on the leg for $($services -join ' and ') only, read back"
+}
+
+# Whether the 5353 rule on the PC is exactly the script's for the services
+# installed now, and its conditions still hold: report lines, the exit code
+# last.
+function Test-MdnsHub {
+    param([string]$Interface = '')
+    Assert-Adapter -Interface $Interface
+    $services = @(Get-HubServices)
+    $sddl = Get-HubSddl -Sids @($services | ForEach-Object { Get-ServiceSid -Name $_ })
+    $problems = @(Get-HubGroupProblems -Interface $Interface -Sddl $sddl) + @(Get-HubServiceProblems) +
+    @(Get-DtrayProblems) + @(Get-ProfileProblems)
+    Write-Outcome -Problems $problems -Done "group '$($script:HubGroup)' on '$Interface': UDP 5353 on the leg for $($services -join ' and ') only, as this script installs it"
+}
+
+function Uninstall-MdnsHub {
+    Remove-HubGroup
+    0
+}
+
 # ---------------------------------------------------------------------- main
 
 # Dot-sourced (the tests): define the functions only.
 if ($MyInvocation.InvocationName -ne '.') {
+    if ($DtrayCli -ne '') { $script:DtrayCli = $DtrayCli }
     $out = switch ($Mode) {
         'install' { Install-DanteLeg -Interface $InterfaceAlias -Remove $RemoveGroup -Via $ViaRouter }
         'check' { Test-DanteLeg -Interface $InterfaceAlias -Via $ViaRouter }
@@ -691,6 +977,9 @@ if ($MyInvocation.InvocationName -ne '.') {
         'mdns-cap' { Install-MdnsCapOnly -Interface $InterfaceAlias }
         'mdns-cap-check' { Test-MdnsCapOnly -Interface $InterfaceAlias }
         'mdns-cap-remove' { Uninstall-MdnsCapOnly }
+        'mdns-hub' { Install-MdnsHub -Interface $InterfaceAlias }
+        'mdns-hub-check' { Test-MdnsHub -Interface $InterfaceAlias }
+        'mdns-hub-remove' { Uninstall-MdnsHub }
     }
     # Only the last value is the exit code; the lines before it are the report.
     $lines = @($out)

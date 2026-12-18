@@ -230,6 +230,7 @@ fn another_app_or_an_unreadable_status_on_the_port_is_said() {
             version: "?".into(),
             health: "bad".into(),
             line: String::new(),
+            addresses: Vec::new(),
         })
     );
 }
@@ -361,4 +362,36 @@ fn the_status_is_read_over_loopback_and_a_closed_port_says_why() {
         .unwrap();
     assert!(read_status(closed, Duration::from_millis(500)).is_err());
     assert_eq!(STATUS_AT.to_string(), "127.0.0.1:8712");
+}
+
+/// The hub's status as v0.6.308 serves it, with the linked addresses.
+fn with_addresses(app: &str, health: &str, addresses: Value) -> Result<String, String> {
+    Ok(
+        json!({"app": app, "version": "0.6.308", "health": health, "line": "",
+        "addresses": addresses})
+        .to_string(),
+    )
+}
+
+/// Discovery goes through the hub on the addresses its status names
+/// (`dmdns`, whatever its health), each a real IPv4 address; another
+/// program on the port, a hub that names none (before v0.6.308), a text
+/// that is no status or no answer at all name none.
+#[test]
+fn only_the_hub_s_linked_addresses_take_dtray_s_discovery() {
+    let a = Ipv4Addr::new(192, 0, 2, 10);
+    let b = Ipv4Addr::new(198, 51, 100, 7);
+    let both = json!(["192.0.2.10", "198.51.100.7"]);
+    assert_eq!(linked(&with_addresses("dmdns", "ok", both.clone())), [a, b]);
+    assert_eq!(
+        linked(&with_addresses("dmdns", "bad", json!(["192.0.2.10"]))),
+        [a]
+    );
+    let odd = json!(["192.0.2.10", "fe80::1", 7, "198.51.100.7"]);
+    assert_eq!(linked(&with_addresses("dmdns", "ok", odd)), [a, b]);
+    assert!(linked(&with_addresses("dmdns", "ok", json!("192.0.2.10"))).is_empty());
+    assert!(linked(&with_addresses("dlisten", "ok", both)).is_empty());
+    assert!(linked(&status("dmdns", "0.6.306", "ok", "")).is_empty());
+    assert!(linked(&Ok("not json".to_string())).is_empty());
+    assert!(linked(&Err("connection refused".to_string())).is_empty());
 }

@@ -246,6 +246,9 @@ pub fn wait_for(mut done: impl FnMut() -> bool, within: Duration) -> bool {
     }
 }
 
+/// A linked link's app, address and relay counters.
+type LinkCounts = (String, Ipv4Addr, Arc<Counts>);
+
 /// The hub's state shared by its links.
 struct State {
     /// Held only for a claim or a release, never across a daemon call.
@@ -264,8 +267,8 @@ struct State {
     query_to: SocketAddrV4,
     /// Each address's query relay, while a link of it holds it.
     relays: Mutex<HashMap<Ipv4Addr, Weak<Relay>>>,
-    /// Each admitted link's app and relay counters.
-    counts: Mutex<HashMap<u64, (String, Arc<Counts>)>>,
+    /// Each admitted link's app, address and relay counters.
+    counts: Mutex<HashMap<u64, LinkCounts>>,
     next: AtomicU64,
     stop: AtomicBool,
     /// The hub's failures since its start, for its status ([`Watch`]).
@@ -340,17 +343,22 @@ impl Watch {
     /// The hub's facts now.
     pub fn facts(&self) -> Facts {
         let t = &self.state.totals;
-        let apps = {
+        let (apps, addresses) = {
             let counts = lock(&self.state.counts);
             let mut ids: Vec<&u64> = counts.keys().collect();
             ids.sort();
-            ids.iter().map(|id| counts[*id].0.clone()).collect()
+            let apps = ids.iter().map(|id| counts[*id].0.clone()).collect();
+            let mut addresses: Vec<Ipv4Addr> = counts.values().map(|(_, ip, _)| *ip).collect();
+            addresses.sort();
+            addresses.dedup();
+            (apps, addresses)
         };
         Facts {
             listening: self.addr,
             up_ns: u64::try_from(t.origin.elapsed().as_nanos()).unwrap_or(u64::MAX),
             links: lock(&self.state.links).len(),
             apps,
+            addresses,
             relayed: t.relayed.load(Ordering::Relaxed),
             no_daemon: t.no_daemon.read(),
             no_query_socket: t.no_query_socket.read(),
@@ -429,7 +437,7 @@ impl Hub {
         ids.sort();
         ids.iter()
             .map(|id| {
-                let (app, c) = &counts[*id];
+                let (app, _, c) = &counts[*id];
                 c.read(app)
             })
             .collect()
@@ -648,7 +656,7 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
         "mDNS hub: a device linked"
     );
     let counts = Arc::new(Counts::default());
-    lock(&state.counts).insert(id, (device.app.clone(), Arc::clone(&counts)));
+    lock(&state.counts).insert(id, (device.app.clone(), device.ip, Arc::clone(&counts)));
     let mut link = Link {
         state,
         id,

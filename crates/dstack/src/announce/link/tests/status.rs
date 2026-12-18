@@ -27,6 +27,7 @@ fn quiet(up_s: u64) -> Facts {
         up_ns: up_s * S,
         links: 0,
         apps: Vec::new(),
+        addresses: Vec::new(),
         relayed: 0,
         no_daemon: Tally::default(),
         no_query_socket: Tally::default(),
@@ -58,6 +59,7 @@ fn a_hub_with_nothing_wrong_is_ok_and_says_who_is_linked() {
     let two = Facts {
         links: 2,
         apps: vec!["obs".into(), "songplayer".into()],
+        addresses: vec![Ipv4Addr::new(192, 0, 2, 7)],
         ..quiet(100)
     };
     assert_eq!(line(&two, &[]), "2 device links (obs, songplayer)");
@@ -69,6 +71,7 @@ fn a_hub_with_nothing_wrong_is_ok_and_says_who_is_linked() {
     assert_eq!(m["listening"], "127.0.0.1:18699");
     assert_eq!(m["links"], 2);
     assert_eq!(m["apps"], json!(["obs", "songplayer"]));
+    assert_eq!(m["addresses"], json!(["192.0.2.7"]));
     assert_eq!(m["uptime_s"], 100);
 }
 
@@ -230,12 +233,15 @@ fn a_running_hub_s_watch_counts_its_links_refusals_and_relayed_queries() {
     assert!(within(Duration::from_secs(2), || watch.facts().links == 1));
     let f = watch.facts();
     assert_eq!(f.apps, ["songplayer"]);
+    // The refused link's address is no linked one; the linked link's is.
+    assert_eq!(f.addresses, [LO]);
     assert_eq!(f.relayed, 1);
     assert_eq!(f.queries_refused.count, 1);
     assert_eq!(judge(&f).0, Health::Warn);
     assert_eq!(fields(&f)["counts"]["links_refused"], 1);
     r.close();
     assert!(within(Duration::from_secs(5), || watch.facts().links == 0));
+    assert!(watch.facts().addresses.is_empty());
     drop(hub);
     // The watch outlives the hub: no link.
     assert_eq!(watch.facts().links, 0);
