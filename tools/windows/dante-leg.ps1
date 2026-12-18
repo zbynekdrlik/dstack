@@ -238,8 +238,8 @@ function Get-DanteLegRules {
     # Dante's; from a Dante port, also an asker's ephemeral port
     # (32768-65535, both OSes' ranges: our devices' answers) passes. To a
     # remote 37000 (Bome Network's MIDI, owner 17.12.2026) passes from any
-    # local port: the first rule leaves it out, and the second already does
-    # (37000 lies in the asker range).
+    # local port: the first rule leaves it out of its remote ports, and the
+    # second blocks only below the asker range, where 37000 is not.
     [void]$rules.Add([ordered]@{
             DisplayName = "$($script:Group): UDP out"
             Direction   = 'Outbound'; Protocol = 'UDP'

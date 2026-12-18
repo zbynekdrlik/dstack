@@ -28,11 +28,11 @@ pub(crate) const STORE_0_6_300: [&str; 12] = [
     "v2.33|Action=Block|Active=TRUE|Dir=Out|Protocol=17|IF={00000000-1111-2222-3333-444444444444}|App=%ProgramFiles(x86)%\\Bonjour\\mDNSResponder.exe|Name=dstack Dante leg: mDNSResponder.exe (x86) UDP outbound|EmbedCtxt=dstack Dante leg|",
 ];
 
-/// The group as dante-leg.ps1 v0.6.306 installs it: [`STORE_0_6_300`]
-/// with the four rules that leave out Bome Network's 37000 (TCP in, TCP
-/// out, UDP in, UDP out) split around it, in the form that read gives a
-/// range (`LPort2_10=`/`RPort2_10=`, in port order). Written before a PC
-/// had the new group: replace it with a real read once one has.
+/// The group as read on a PC with dante-leg.ps1 v0.6.306 installed
+/// (18.12.2026, `Get-ItemProperty` of the rules' key; its adapter's GUID
+/// replaced by [`ADAPTER`], nothing else changed). Against
+/// [`STORE_0_6_300`], the four rules that leave out Bome Network's 37000
+/// (TCP in, TCP out, UDP in, UDP out) are split around it.
 pub(crate) const STORE: [&str; 12] = [
     "v2.33|Action=Block|Active=TRUE|Dir=In|Protocol=6|LPort2_10=1-21|LPort2_10=23-8091|LPort2_10=8093-8897|LPort2_10=8899-36999|LPort2_10=37001-65535|IF={00000000-1111-2222-3333-444444444444}|Name=dstack Dante leg: TCP in|EmbedCtxt=dstack Dante leg|",
     "v2.33|Action=Block|Active=TRUE|Dir=Out|Protocol=6|RPort2_10=1-21|RPort2_10=23-8091|RPort2_10=8093-36999|RPort2_10=37001-65535|IF={00000000-1111-2222-3333-444444444444}|Name=dstack Dante leg: TCP out|EmbedCtxt=dstack Dante leg|",
