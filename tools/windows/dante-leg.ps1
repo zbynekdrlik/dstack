@@ -29,6 +29,18 @@
 #     Dante leg. The Dante leg's address is static (docs/two-networks.md).
 # IGMP and ICMP are not filtered (no rule names them).
 #
+# The leg carries only Dante, with no per-protocol exception (owner,
+# 18.12.2026, #627). Everything else between this PC and a Dante-only PC (one
+# whose only address is on the Dante VLAN: the FOH PC, mbc, dsg) goes through
+# the router. A Dante-only PC's address is on-link on the Dante leg, so what
+# this PC starts toward it (MIDI, OSC, a web UI) would leave by the leg and be
+# dropped there. -ViaRouter names those PCs' addresses (site data, never in
+# this file): install keeps one host route to each, <address>/32 via the
+# LAN's gateway, in the active and the persistent store, before the group is
+# made; check fails when one is missing, or when an unbound connection to the
+# address would still leave by the leg. A socket bound to the Dante address
+# keeps the leg (strong host send): Dante itself never takes these routes.
+#
 # The host's own mDNS out is capped (dstack #288): Windows Firewall cannot
 # limit a rate, so a QoS policy, "dstack Dante leg mDNS cap", throttles UDP to
 # 224.0.0.251:5353 to 200 kbit/s, so no program on the PC floods the Dante
@@ -52,8 +64,11 @@
 #   dante-leg.ps1 -Mode check -InterfaceAlias <Dante adapter>
 #       exit 0 when the group and the cap on the PC are exactly this script's,
 #       else 1
-#   dante-leg.ps1 -Mode uninstall
-#       removes the group and the cap
+#   dante-leg.ps1 -Mode uninstall [-ViaRouter <address>,...]
+#       removes the group and the cap, and the host routes to the addresses
+#   -ViaRouter <address>,... (install and check): the Dante-only PCs'
+#       addresses on the Dante leg's subnet; their host routes via the LAN
+#       are installed (first) and checked with the group
 # The script never changes the firewall profiles; a profile that is off is
 # reported (exit 1): the group does nothing there.
 #
@@ -78,7 +93,8 @@ param(
     [ValidateSet('install', 'check', 'uninstall', 'mdns-cap', 'mdns-cap-check', 'mdns-cap-remove')]
     [string]$Mode = 'install',
     [string]$InterfaceAlias = '',
-    [string[]]$RemoveGroup = @()
+    [string[]]$RemoveGroup = @(),
+    [string[]]$ViaRouter = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -399,6 +415,102 @@ function Assert-Adapter {
     if ($adapter.Count -ne 1) { throw "no network adapter named '$Interface'" }
 }
 
+# The LAN's IPv4 default route: the one with the lowest metric on an adapter
+# other than the Dante leg (#627). Throws when there is none: a host route
+# via the router needs the LAN's gateway.
+function Get-LanRoute {
+    param([Parameter(Mandatory)][string]$Interface)
+    $routes = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
+            Where-Object { $_.InterfaceAlias -ne $Interface -and $_.NextHop -ne '0.0.0.0' } |
+            Sort-Object RouteMetric)
+    if ($routes.Count -eq 0) { throw "no IPv4 default route outside '$Interface': -ViaRouter needs the LAN's gateway" }
+    $routes[0]
+}
+
+# Refuses -ViaRouter addresses that are not dotted IPv4, are the leg's own,
+# or lie outside the Dante leg's subnet (a route to them would change
+# nothing there). Nothing is changed before this passes.
+function Assert-ViaRouter {
+    param([Parameter(Mandatory)][string]$Interface, [string[]]$Addresses = @())
+    if (@($Addresses).Count -eq 0) { return }
+    $legs = @(Get-NetIPAddress -InterfaceAlias $Interface -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+    foreach ($a in @($Addresses)) {
+        if ($a -notmatch '^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$' -or
+            @($Matches[1..4] | Where-Object { [int]$_ -gt 255 }).Count -gt 0) {
+            throw "-ViaRouter: not an IPv4 address: '$a'"
+        }
+        $n = ConvertTo-IPv4Number -Text $a
+        $on = $false
+        foreach ($leg in $legs) {
+            if ($leg.IPAddress -eq $a) { throw "-ViaRouter: '$a' is the Dante leg's own address" }
+            $size = [math]::Pow(2, 32 - [int]$leg.PrefixLength)
+            $net = [math]::Floor((ConvertTo-IPv4Number -Text $leg.IPAddress) / $size) * $size
+            if ($n -ge $net -and $n -lt $net + $size) { $on = $true }
+        }
+        if (-not $on) { throw "-ViaRouter: '$a' is not on the subnet of '$Interface'" }
+    }
+}
+
+# Keeps one host route <address>/32 via the LAN's gateway in the active and
+# the persistent store for each address; a route of that prefix elsewhere
+# (another adapter or gateway) is replaced. Output: report lines.
+function Install-ViaRouter {
+    param([Parameter(Mandatory)][string]$Interface, [string[]]$Addresses = @())
+    if (@($Addresses).Count -eq 0) { return }
+    $lan = Get-LanRoute -Interface $Interface
+    foreach ($a in @($Addresses)) {
+        foreach ($store in 'ActiveStore', 'PersistentStore') {
+            $have = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix "$a/32" -PolicyStore $store -ErrorAction SilentlyContinue)
+            $ours = @($have | Where-Object { $_.InterfaceIndex -eq $lan.InterfaceIndex -and $_.NextHop -eq $lan.NextHop })
+            $other = @($have | Where-Object { -not ($_.InterfaceIndex -eq $lan.InterfaceIndex -and $_.NextHop -eq $lan.NextHop) })
+            foreach ($r in $other) { $r | Remove-NetRoute -Confirm:$false }
+            if ($ours.Count -eq 0) {
+                [void](New-NetRoute -AddressFamily IPv4 -DestinationPrefix "$a/32" -InterfaceIndex $lan.InterfaceIndex `
+                        -NextHop $lan.NextHop -PolicyStore $store)
+                "host route $a/32 via $($lan.NextHop) on '$($lan.InterfaceAlias)' ($store)"
+            }
+        }
+    }
+}
+
+# What differs from one host route per address via the LAN's gateway in both
+# stores, and whether an unbound connection to each would leave by the LAN:
+# one line per problem, none when all hold.
+function Get-ViaRouterProblems {
+    param([Parameter(Mandatory)][string]$Interface, [string[]]$Addresses = @())
+    if (@($Addresses).Count -eq 0) { return }
+    $lan = Get-LanRoute -Interface $Interface
+    foreach ($a in @($Addresses)) {
+        foreach ($store in 'ActiveStore', 'PersistentStore') {
+            $have = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix "$a/32" -PolicyStore $store -ErrorAction SilentlyContinue)
+            $ours = @($have | Where-Object { $_.InterfaceIndex -eq $lan.InterfaceIndex -and $_.NextHop -eq $lan.NextHop })
+            if ($have.Count -ne 1 -or $ours.Count -ne 1) {
+                "host route $a/32 ($store): $($have.Count) routes, $($ours.Count) via $($lan.NextHop) on '$($lan.InterfaceAlias)'; not exactly one via the LAN"
+            }
+        }
+        $chosen = @(Find-NetRoute -RemoteIPAddress $a -ErrorAction SilentlyContinue |
+                Where-Object { $_.PSObject.Properties['DestinationPrefix'] })
+        $by = if ($chosen.Count -gt 0) { $chosen[0].InterfaceAlias } else { '(no route)' }
+        if ($by -ne $lan.InterfaceAlias) {
+            "an unbound connection to $a leaves by '$by', not the LAN's '$($lan.InterfaceAlias)'"
+        }
+    }
+}
+
+# Removes the host routes to the addresses via the LAN's gateway from both
+# stores (none there is no error). Output: one report line.
+function Remove-ViaRouter {
+    param([string[]]$Addresses = @())
+    $n = 0
+    foreach ($a in @($Addresses)) {
+        foreach ($store in 'ActiveStore', 'PersistentStore') {
+            $have = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix "$a/32" -PolicyStore $store -ErrorAction SilentlyContinue)
+            foreach ($r in $have) { $r | Remove-NetRoute -Confirm:$false; $n++ }
+        }
+    }
+    if (@($Addresses).Count -gt 0) { "removed $n host routes to $(@($Addresses) -join ', ')" }
+}
+
 # The report lines of $Problems and the exit code last: 0 when there are none.
 function Write-Outcome {
     param([object[]]$Problems, [Parameter(Mandatory)][string]$Done)
@@ -415,8 +527,12 @@ function Write-Outcome {
 # made so far are removed again). Output: report lines, the exit code last.
 function Install-DanteLeg {
     # Not Mandatory: an empty name reaches Assert-Adapter, which names the switch.
-    param([string]$Interface = '', [string[]]$Remove = @(), [string]$Enabled = 'True')
+    param([string]$Interface = '', [string[]]$Remove = @(), [string]$Enabled = 'True', [string[]]$Via = @())
     Assert-Adapter -Interface $Interface
+    Assert-ViaRouter -Interface $Interface -Addresses $Via
+    # The routes first (#627): what this PC starts toward a Dante-only PC
+    # leaves by the LAN before the group blocks it on the leg.
+    Install-ViaRouter -Interface $Interface -Addresses $Via
     # The cap first: a refused cap leaves the firewall group as it was.
     Install-MdnsCap
     $before = @(Get-NetFirewallRule -Group $script:Group -ErrorAction SilentlyContinue)
@@ -445,18 +561,21 @@ function Install-DanteLeg {
         }
     }
     $problems = @(Get-GroupProblems -Interface $Interface -Enabled $Enabled) + @(Get-MdnsCapProblems) +
-    @(Get-PacerProblems -Interface $Interface) + @(Get-ProfileProblems)
-    Write-Outcome -Problems $problems -Done "installed group '$($script:Group)' on '$Interface' ($(@(Get-DanteLegRules).Count) rules) and the mDNS cap, read back"
+    @(Get-PacerProblems -Interface $Interface) + @(Get-ProfileProblems) +
+    @(Get-ViaRouterProblems -Interface $Interface -Addresses $Via)
+    Write-Outcome -Problems $problems -Done "installed group '$($script:Group)' on '$Interface' ($(@(Get-DanteLegRules).Count) rules), the mDNS cap and $(@($Via).Count) host routes via the LAN, read back"
 }
 
 # Whether the group on the PC is exactly the script's: report lines, the
 # exit code last.
 function Test-DanteLeg {
-    param([string]$Interface = '')
+    param([string]$Interface = '', [string[]]$Via = @())
     Assert-Adapter -Interface $Interface
+    Assert-ViaRouter -Interface $Interface -Addresses $Via
     $problems = @(Get-GroupProblems -Interface $Interface) + @(Get-MdnsCapProblems) +
-    @(Get-PacerProblems -Interface $Interface) + @(Get-ProfileProblems)
-    Write-Outcome -Problems $problems -Done "group '$($script:Group)' on '$Interface' and the mDNS cap: as this script installs them"
+    @(Get-PacerProblems -Interface $Interface) + @(Get-ProfileProblems) +
+    @(Get-ViaRouterProblems -Interface $Interface -Addresses $Via)
+    Write-Outcome -Problems $problems -Done "group '$($script:Group)' on '$Interface', the mDNS cap and $(@($Via).Count) host routes via the LAN: as this script installs them"
 }
 
 # Removes the mDNS cap (none there is no error): one report line.
@@ -467,10 +586,12 @@ function Remove-MdnsCap {
 }
 
 function Uninstall-DanteLeg {
+    param([string[]]$Via = @())
     $rules = @(Get-NetFirewallRule -Group $script:Group -ErrorAction SilentlyContinue)
     if ($rules.Count -gt 0) { $rules | Remove-NetFirewallRule }
     "removed group '$($script:Group)' ($($rules.Count) rules)"
     Remove-MdnsCap
+    Remove-ViaRouter -Addresses $Via
     0
 }
 
@@ -501,9 +622,9 @@ function Uninstall-MdnsCapOnly {
 # Dot-sourced (the tests): define the functions only.
 if ($MyInvocation.InvocationName -ne '.') {
     $out = switch ($Mode) {
-        'install' { Install-DanteLeg -Interface $InterfaceAlias -Remove $RemoveGroup }
-        'check' { Test-DanteLeg -Interface $InterfaceAlias }
-        'uninstall' { Uninstall-DanteLeg }
+        'install' { Install-DanteLeg -Interface $InterfaceAlias -Remove $RemoveGroup -Via $ViaRouter }
+        'check' { Test-DanteLeg -Interface $InterfaceAlias -Via $ViaRouter }
+        'uninstall' { Uninstall-DanteLeg -Via $ViaRouter }
         'mdns-cap' { Install-MdnsCapOnly -Interface $InterfaceAlias }
         'mdns-cap-check' { Test-MdnsCapOnly -Interface $InterfaceAlias }
         'mdns-cap-remove' { Uninstall-MdnsCapOnly }

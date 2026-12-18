@@ -127,6 +127,63 @@ function Reset-Fake {
     $script:NoPacer = @()
     $script:QosRefused = $false
     $script:NoFirewall = $false
+    # Routes (#627): the Dante leg 192.0.2.26/24 on-link, the LAN's default
+    # route via 198.51.100.1 (documentation addresses, no site data).
+    $script:Routes = New-Object System.Collections.ArrayList
+    foreach ($store in 'ActiveStore', 'PersistentStore') {
+        if ($store -eq 'ActiveStore') {
+            [void]$script:Routes.Add((Fake-Route '192.0.2.0/24' 7 'Dante70' '0.0.0.0' $store))
+        }
+        [void]$script:Routes.Add((Fake-Route '0.0.0.0/0' 4 'LAN' '198.51.100.1' $store))
+    }
+    $script:Order = New-Object System.Collections.ArrayList
+}
+function Fake-Route {
+    param($Prefix, $Index, $Alias, $NextHop, $Store)
+    [pscustomobject]@{
+        DestinationPrefix = $Prefix; InterfaceIndex = $Index; InterfaceAlias = $Alias
+        NextHop = $NextHop; RouteMetric = 0; Store = $Store
+    }
+}
+function Get-NetRoute {
+    param($AddressFamily, [string]$DestinationPrefix, [string]$PolicyStore, $ErrorAction)
+    @($script:Routes | Where-Object { $_.DestinationPrefix -eq $DestinationPrefix -and $_.Store -eq $PolicyStore })
+}
+function New-NetRoute {
+    param($AddressFamily, $DestinationPrefix, $InterfaceIndex, $NextHop, $PolicyStore)
+    $alias = @($script:Routes | Where-Object { $_.InterfaceIndex -eq $InterfaceIndex })[0].InterfaceAlias
+    [void]$script:Order.Add("route $DestinationPrefix $PolicyStore")
+    $r = Fake-Route $DestinationPrefix $InterfaceIndex $alias $NextHop $PolicyStore
+    [void]$script:Routes.Add($r)
+    $r
+}
+function Remove-NetRoute {
+    param([Parameter(ValueFromPipeline)]$InputObject, [bool]$Confirm)
+    process {
+        if ($Confirm) { throw 'Remove-NetRoute would ask' }
+        $script:Routes.Remove($InputObject)
+    }
+}
+# The active store's longest prefix match, as Windows picks for an unbound
+# socket: the IP address object first, then the route.
+function Find-NetRoute {
+    param([string]$RemoteIPAddress, $ErrorAction)
+    $n = ConvertTo-IPv4Number -Text $RemoteIPAddress
+    $best = $null
+    foreach ($r in @($script:Routes | Where-Object { $_.Store -eq 'ActiveStore' })) {
+        $net, $len = $r.DestinationPrefix -split '/'
+        $size = [math]::Pow(2, 32 - [int]$len)
+        $lo = [math]::Floor((ConvertTo-IPv4Number -Text $net) / $size) * $size
+        if ($n -ge $lo -and $n -lt $lo + $size) {
+            if ($null -eq $best -or [int]$len -gt [int](($best.DestinationPrefix -split '/')[1])) { $best = $r }
+        }
+    }
+    [pscustomobject]@{ IPAddress = '192.0.2.26'; InterfaceAlias = 'Dante70' }
+    if ($null -ne $best) { $best }
+}
+function Get-NetIPAddress {
+    param([string]$InterfaceAlias, $AddressFamily, $ErrorAction)
+    if ($InterfaceAlias -eq 'Dante70') { [pscustomobject]@{ IPAddress = '192.0.2.26'; PrefixLength = 24 } }
 }
 # The one-leg modes (#288) must call no firewall cmdlet: with the flag set,
 # every fake firewall cmdlet throws.
@@ -178,6 +235,7 @@ function New-NetFirewallRule {
     param($DisplayName, $Direction, $Protocol, $LocalPort, $RemotePort, $LocalAddress, $RemoteAddress, $Program,
         $Group, $Action, $Enabled, $Profile, $InterfaceAlias)
     Assert-FirewallAllowed
+    if ($null -ne $script:Order) { [void]$script:Order.Add("rule $DisplayName") }
     if ($script:FailAt -gt 0 -and $script:Made + 1 -eq $script:FailAt) { throw 'refused by the fake' }
     $script:Made++
     $or = { param($v) if ($null -eq $v) { 'Any' } else { $v } }
@@ -347,6 +405,75 @@ Check 'uninstall removes only the group and the mDNS cap' {
     ((@($script:Qos | ForEach-Object { $_.Name }) -join ',') -eq 'someone else''s policy')
 }
 
+# ------------------------- host routes to the Dante-only PCs (#627)
+# The owner's ruling of 18.12.2026: the leg carries only Dante; what this PC
+# starts toward a Dante-only PC goes through the router.
+function Routes-To {
+    param([string]$Address, [string]$Store)
+    @($script:Routes | Where-Object { $_.DestinationPrefix -eq "$Address/32" -and $_.Store -eq $Store })
+}
+Check 'install -Via: one host route per address via the LAN gateway in both stores, made before the group' {
+    Reset-Fake
+    $out = Install-DanteLeg -Interface 'Dante70' -Via @('192.0.2.30', '192.0.2.32')
+    $ok = (Last $out) -eq 0
+    foreach ($a in '192.0.2.30', '192.0.2.32') {
+        foreach ($st in 'ActiveStore', 'PersistentStore') {
+            $r = Routes-To $a $st
+            $ok = $ok -and $r.Count -eq 1 -and $r[0].InterfaceAlias -eq 'LAN' -and $r[0].NextHop -eq '198.51.100.1'
+        }
+    }
+    $firstRule = [array]::IndexOf(@($script:Order), @($script:Order | Where-Object { $_ -like 'rule *' })[0])
+    $lastRoute = [array]::LastIndexOf(@($script:Order), @($script:Order | Where-Object { $_ -like 'route *' })[-1])
+    $ok -and $lastRoute -lt $firstRule -and (@($out) -join "`n") -match '2 host routes via the LAN'
+}
+Check 'a second install -Via adds nothing, and check -Via passes' {
+    $out = Install-DanteLeg -Interface 'Dante70' -Via @('192.0.2.30', '192.0.2.32')
+    (Last $out) -eq 0 -and $script:Routes.Count -eq 7 -and
+    (Last (Test-DanteLeg -Interface 'Dante70' -Via @('192.0.2.30', '192.0.2.32'))) -eq 0
+}
+Check 'check -Via fails on a missing persistent route, naming it, and on an address with no route' {
+    $script:Routes.Remove((Routes-To '192.0.2.32' 'PersistentStore')[0])
+    $missing = Test-DanteLeg -Interface 'Dante70' -Via @('192.0.2.30', '192.0.2.32')
+    $none = Test-DanteLeg -Interface 'Dante70' -Via @('192.0.2.50')
+    (Last $missing) -eq 1 -and (@($missing) -join "`n") -match 'host route 192\.0\.2\.32/32 \(PersistentStore\): 0 routes' -and
+    (Last $none) -eq 1 -and (@($none) -join "`n") -match "an unbound connection to 192\.0\.2\.50 leaves by 'Dante70', not the LAN's 'LAN'"
+}
+Check 'install -Via replaces a host route by another adapter or gateway' {
+    Reset-Fake
+    [void]$script:Routes.Add((Fake-Route '192.0.2.30/32' 7 'Dante70' '0.0.0.0' 'ActiveStore'))
+    [void]$script:Routes.Add((Fake-Route '192.0.2.30/32' 4 'LAN' '198.51.100.9' 'PersistentStore'))
+    $out = Install-DanteLeg -Interface 'Dante70' -Via @('192.0.2.30')
+    $a = Routes-To '192.0.2.30' 'ActiveStore'
+    $p = Routes-To '192.0.2.30' 'PersistentStore'
+    (Last $out) -eq 0 -and $a.Count -eq 1 -and $a[0].InterfaceAlias -eq 'LAN' -and
+    $p.Count -eq 1 -and $p[0].NextHop -eq '198.51.100.1'
+}
+Check 'a bad, foreign-subnet or own -Via address is refused before any route or rule changes' {
+    Reset-Fake
+    $bad = Throws { Install-DanteLeg -Interface 'Dante70' -Via @('192.0.2.300') } "*not an IPv4 address*"
+    $short = Throws { Install-DanteLeg -Interface 'Dante70' -Via @('3') } "*not an IPv4 address*"
+    $off = Throws { Install-DanteLeg -Interface 'Dante70' -Via @('198.51.100.20') } "*not on the subnet of 'Dante70'*"
+    $own = Throws { Test-DanteLeg -Interface 'Dante70' -Via @('192.0.2.26') } "*the Dante leg's own address*"
+    $bad -and $short -and $off -and $own -and $script:Routes.Count -eq 3 -and $script:Store.Count -eq 0
+}
+Check 'install -Via with no LAN default route throws naming -ViaRouter, before the group' {
+    Reset-Fake
+    @($script:Routes | Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' }) | ForEach-Object { $script:Routes.Remove($_) }
+    (Throws { Install-DanteLeg -Interface 'Dante70' -Via @('192.0.2.30') } "*no IPv4 default route outside 'Dante70': -ViaRouter*") -and
+    $script:Store.Count -eq 0
+}
+Check 'no -Via: install and check touch no route' {
+    Reset-Fake
+    $out = Install-DanteLeg -Interface 'Dante70'
+    (Last $out) -eq 0 -and $script:Routes.Count -eq 3 -and (Last (Test-DanteLeg -Interface 'Dante70')) -eq 0
+}
+Check 'uninstall -Via removes the host routes from both stores, and leaves the others' {
+    Reset-Fake
+    [void](Install-DanteLeg -Interface 'Dante70' -Via @('192.0.2.30'))
+    $out = Uninstall-DanteLeg -Via @('192.0.2.30')
+    (Last $out) -eq 0 -and $script:Routes.Count -eq 3 -and (@($out) -join "`n") -match 'removed 2 host routes to 192\.0\.2\.30'
+}
+
 # ------------------------------- the one-leg PC's cap alone (#288)
 Check 'mdns-cap: the cap alone, twice gives one, no firewall cmdlet called' {
     Reset-Fake
@@ -420,7 +547,8 @@ Check 'the fake firewall refuses a call while the one-leg flag is set (the guard
 foreach ($f in 'Get-NetAdapter', 'Get-NetFirewallProfile', 'New-NetFirewallRule', 'Get-NetFirewallRule',
     'Remove-NetFirewallRule', 'Get-NetFirewallPortFilter', 'Get-NetFirewallAddressFilter',
     'Get-NetFirewallApplicationFilter', 'Get-NetFirewallInterfaceFilter', 'Get-NetQosPolicy',
-    'New-NetQosPolicy', 'Remove-NetQosPolicy', 'Get-NetAdapterBinding') {
+    'New-NetQosPolicy', 'Remove-NetQosPolicy', 'Get-NetAdapterBinding', 'Get-NetRoute', 'New-NetRoute',
+    'Remove-NetRoute', 'Find-NetRoute', 'Get-NetIPAddress') {
     Remove-Item -Path "Function:\$f"
 }
 $script:Group = "dstack-test-dante-leg-$PID"
@@ -446,6 +574,22 @@ try {
         $problems.Count -eq 0 -and @(Get-NetFirewallRule -Group $script:Group).Count -eq 12 -and
         @(Get-NetQosPolicy -Name $script:MdnsCap).Count -eq 1 -and
         @(Get-NetFirewallRule -Group $script:Group | Where-Object { "$($_.Enabled)" -ne 'False' }).Count -eq 0
+    }
+    Check 'the real route store: a host route via the LAN gateway in both stores, checked, then removed (#627)' {
+        # 192.0.2.77 (documentation range): the runner has no Dante leg, so
+        # an adapter name that is none puts every default route on the LAN.
+        $lan = Get-LanRoute -Interface 'no-such-dante-leg'
+        try {
+            $made = @(Install-ViaRouter -Interface 'no-such-dante-leg' -Addresses @('192.0.2.77'))
+            $problems = @(Get-ViaRouterProblems -Interface 'no-such-dante-leg' -Addresses @('192.0.2.77'))
+            foreach ($line in $made + $problems) { Write-Host "     $line" }
+            $again = @(Install-ViaRouter -Interface 'no-such-dante-leg' -Addresses @('192.0.2.77'))
+        } finally {
+            $gone = Remove-ViaRouter -Addresses @('192.0.2.77')
+        }
+        $lan.NextHop -match '^\d+\.\d+\.\d+\.\d+$' -and $made.Count -eq 2 -and $problems.Count -eq 0 -and
+        $again.Count -eq 0 -and $gone -eq 'removed 2 host routes to 192.0.2.77' -and
+        @(Get-NetRoute -DestinationPrefix '192.0.2.77/32' -ErrorAction SilentlyContinue).Count -eq 0
     }
     Check 'the real QoS store: a changed cap is found, uninstall removes the cap' {
         Set-NetQosPolicy -Name $script:MdnsCap -ThrottleRateActionBitsPerSecond 400000 -Confirm:$false
