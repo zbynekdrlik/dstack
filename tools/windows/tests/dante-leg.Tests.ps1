@@ -417,9 +417,11 @@ Check 'uninstall removes only the group and the mDNS cap' {
 # ------------------------- host routes to the Dante-only PCs (#627)
 # The owner's ruling of 18.12.2026: the leg carries only Dante; what this PC
 # starts toward a Dante-only PC goes through the router.
+# Always an array (the comma keeps one route from unrolling to a scalar,
+# whose .Count Windows PowerShell 5.1 refuses under StrictMode).
 function Routes-To {
     param([string]$Address, [string]$Store)
-    @($script:Routes | Where-Object { $_.DestinationPrefix -eq "$Address/32" -and $_.Store -eq $Store })
+    , @($script:Routes | Where-Object { $_.DestinationPrefix -eq "$Address/32" -and $_.Store -eq $Store })
 }
 Check 'install -Via: one host route per address via the LAN gateway in both stores, made before the group' {
     Reset-Fake
