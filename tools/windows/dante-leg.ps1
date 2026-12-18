@@ -100,16 +100,20 @@
 # discovery) by their service SIDs: every other program is refused 5353 on
 # the leg.
 #   dante-leg.ps1 -Mode mdns-hub -InterfaceAlias <Dante adapter>
-#       refuses, changing nothing, unless the dmdns service runs, each
-#       excepted service has an unrestricted service SID (sc.exe sidtype
-#       <name> unrestricted, then restart it), and dtray-cli --print
-#       (%ProgramFiles%\dstack) lists at least one device, every device
-#       line ending "mDNS via service" (a device on its own mDNS would be
-#       cut off the network); then the group removed and created again,
-#       read back
+#       refuses, changing nothing, unless the dmdns service runs with an
+#       unrestricted service SID (dmdns service install sets it) and
+#       dtray-cli --print (%ProgramFiles%\dstack, or -DtrayCli <path>)
+#       lists at least one device, every device line ending "mDNS via
+#       service" (a device on its own mDNS would be cut off the network);
+#       then it sets each other excepted service's SID type unrestricted
+#       where it is not, and restarts that service (a running service
+#       carries its SID only from its next start; a type set by hand
+#       needs that restart by hand), and the group is removed and
+#       created again, read back
 #   dante-leg.ps1 -Mode mdns-hub-check -InterfaceAlias <Dante adapter>
 #       exit 0 when the group is exactly this script's for the services
-#       installed now and the same conditions hold
+#       installed now, the same conditions hold and every excepted
+#       service's SID type is unrestricted
 #   dante-leg.ps1 -Mode mdns-hub-remove
 #       removes that group only (uninstall removes it too)
 #
@@ -123,7 +127,9 @@ param(
     [string]$Mode = 'install',
     [string]$InterfaceAlias = '',
     [string[]]$RemoveGroup = @(),
-    [string[]]$ViaRouter = @()
+    [string[]]$ViaRouter = @(),
+    # dtray-cli for the 5353 rule's gate, when not in %ProgramFiles%\dstack.
+    [string]$DtrayCli = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -792,10 +798,14 @@ function Get-HubServices {
     @($script:MdnsServices | Where-Object { @(Get-Service -Name $_ -ErrorAction SilentlyContinue).Count -gt 0 })
 }
 
-# Problems with the excepted services, one line each: the hub not installed
-# or not running, a service without an unrestricted service SID (its
-# sockets would not carry it, so the rule would refuse it too).
+# Problems with the excepted services, one line each: the hub not installed,
+# not running or without an unrestricted service SID (its sockets would not
+# carry it, so the rule would refuse it too: dmdns service install sets
+# it). Another excepted service without one is a problem for the check
+# only (-ForInstall leaves it out): the install sets it and restarts the
+# service (Update-ExceptedServices).
 function Get-HubServiceProblems {
+    param([switch]$ForInstall)
     $problems = New-Object System.Collections.ArrayList
     $hub = @(Get-Service -Name $script:HubService -ErrorAction SilentlyContinue)
     if ($hub.Count -eq 0) {
@@ -804,13 +814,46 @@ function Get-HubServiceProblems {
         [void]$problems.Add("the mDNS hub service '$($script:HubService)' is $($hub[0].Status), not Running")
     }
     foreach ($name in @(Get-HubServices)) {
-        $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$name"
-        $type = Get-ItemProperty -Path $key -Name ServiceSidType -ErrorAction SilentlyContinue
-        if ($null -eq $type -or [int]$type.ServiceSidType -ne 1) {
-            [void]$problems.Add("the service '$name' has no unrestricted service SID: sc.exe sidtype $name unrestricted, then restart it")
+        if ($ForInstall -and $name -ne $script:HubService) { continue }
+        if (-not (Test-SidUnrestricted -Name $name)) {
+            if ($name -eq $script:HubService) {
+                [void]$problems.Add("the mDNS hub service '$name' has no unrestricted service SID: run dmdns service install again")
+            } else {
+                [void]$problems.Add("the service '$name' has no unrestricted service SID: run -Mode mdns-hub again (it sets it and restarts $name)")
+            }
         }
     }
     $problems.ToArray()
+}
+
+# Whether a service's SID type is unrestricted (1) in its configuration.
+function Test-SidUnrestricted {
+    param([Parameter(Mandatory)][string]$Name)
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$Name"
+    $type = Get-ItemProperty -Path $key -Name ServiceSidType -ErrorAction SilentlyContinue
+    $null -ne $type -and [int]$type.ServiceSidType -eq 1
+}
+
+# sc.exe sidtype <name> unrestricted (its exit code checked).
+function Invoke-ScSidType {
+    param([Parameter(Mandatory)][string]$Name)
+    $out = & sc.exe sidtype $Name unrestricted 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "sc.exe sidtype $Name unrestricted failed ($LASTEXITCODE): $out" }
+}
+
+# Each excepted service but the hub whose SID type is not unrestricted: set
+# it, then restart the service (a running service's token carries its
+# service SID only from its next start; without the restart the rule would
+# refuse it too). One already unrestricted is left running: a restart of
+# DanteDiscovery drops DVS's and Dante Controller's mDNS for its seconds.
+# A type set by hand needs that restart by hand. One report line each.
+function Update-ExceptedServices {
+    foreach ($name in @(Get-HubServices | Where-Object { $_ -ne $script:HubService })) {
+        if (Test-SidUnrestricted -Name $name) { continue }
+        Invoke-ScSidType -Name $name
+        Restart-Service -Name $name -Force
+        "set the service '$name' SID type unrestricted and restarted it"
+    }
 }
 
 # dtray-cli --print's stdout lines. Its log lines go to stderr, dropped:
@@ -824,7 +867,7 @@ function Get-DtrayLines {
 # The gate's dtray part: dtray-cli installed, and its view's problems.
 function Get-DtrayProblems {
     if (-not (Test-Path -LiteralPath $script:DtrayCli)) {
-        return @("dtray-cli is not at '$($script:DtrayCli)': install dtray with it")
+        return @("dtray-cli is not at '$($script:DtrayCli)': install dtray with it, or pass -DtrayCli <path>")
     }
     @(Get-DtrayViewProblems -Lines @(Get-DtrayLines))
 }
@@ -865,19 +908,21 @@ function Remove-HubGroup {
     "removed group '$($script:HubGroup)' ($($rules.Count) rules)"
 }
 
-# The 5353 rule: refused (nothing changed) unless the hub runs, the services
-# can be excepted and dtray sees every device through the hub; then the
+# The 5353 rule: refused (nothing changed) unless the hub runs with its
+# service SID and dtray sees every device through the hub; then the other
+# excepted services set and restarted (Update-ExceptedServices), and the
 # group created again on $Interface and read back. The new rules exist
 # before the old ones go. Output: report lines, the exit code last.
 function Install-MdnsHub {
     param([string]$Interface = '', [string]$Enabled = 'True')
     Assert-Adapter -Interface $Interface
-    $gate = @(Get-HubServiceProblems) + @(Get-DtrayProblems)
+    $gate = @(Get-HubServiceProblems -ForInstall) + @(Get-DtrayProblems)
     if ($gate.Count -gt 0) {
         foreach ($p in $gate) { "ERROR $p" }
         "the 5353 rule was not installed: nothing changed"
         return 1
     }
+    Update-ExceptedServices
     $services = @(Get-HubServices)
     $sddl = Get-HubSddl -Sids @($services | ForEach-Object { Get-ServiceSid -Name $_ })
     $before = @(Get-NetFirewallRule -Group $script:HubGroup -ErrorAction SilentlyContinue)
@@ -924,6 +969,7 @@ function Uninstall-MdnsHub {
 
 # Dot-sourced (the tests): define the functions only.
 if ($MyInvocation.InvocationName -ne '.') {
+    if ($DtrayCli -ne '') { $script:DtrayCli = $DtrayCli }
     $out = switch ($Mode) {
         'install' { Install-DanteLeg -Interface $InterfaceAlias -Remove $RemoveGroup -Via $ViaRouter }
         'check' { Test-DanteLeg -Interface $InterfaceAlias -Via $ViaRouter }

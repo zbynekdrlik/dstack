@@ -644,9 +644,11 @@ Check 'the fake firewall refuses a call while the one-leg flag is set (the guard
 # ------------------------------------------- the 5353 rule (dstack #612)
 # The services, their SID types and dtray's view are fakes too: functions
 # of the cmdlets' names (Get-Service, Get-ItemProperty) and of the tool's
-# PC reads (Get-ServiceSid, Get-DtrayLines); $script:DtrayCli points at a
-# file that exists (this script).
+# PC reads and writes (Get-ServiceSid, Get-DtrayLines, Invoke-ScSidType,
+# Restart-Service: each write recorded in $script:SvcCalls);
+# $script:DtrayCli points at a file that exists (this script).
 function Reset-Hub {
+    $script:SvcCalls = New-Object System.Collections.ArrayList
     $script:Services = @{ dmdns = 'Running'; DanteDiscovery = 'Running' }
     $script:SidTypes = @{ dmdns = 1; DanteDiscovery = 1 }
     $script:DtrayOut = @('dtray 0.6.308', 'dstack: 2 devices, ok',
@@ -669,6 +671,15 @@ function Get-ServiceSid {
     @{ dmdns = 'S-1-5-80-11'; DanteDiscovery = 'S-1-5-80-22' }[$Name]
 }
 function Get-DtrayLines { $script:DtrayOut }
+function Invoke-ScSidType {
+    param([string]$Name)
+    [void]$script:SvcCalls.Add("sidtype $Name")
+    $script:SidTypes[$Name] = 1
+}
+function Restart-Service {
+    param([string]$Name, [switch]$Force)
+    [void]$script:SvcCalls.Add("restart $Name")
+}
 function Hub-Rules { @($script:Store | Where-Object { $_.Group -eq $script:HubGroup }) }
 $script:BothSddl = 'O:LSD:(D;;CC;;;S-1-5-80-11)(D;;CC;;;S-1-5-80-22)(A;;CC;;;WD)'
 
@@ -721,7 +732,27 @@ Check 'mdns-hub: four Block rules on the Dante adapter, each excepting dmdns and
     (Last $out) -eq 0 -and $hub.Count -eq 4 -and $script:Store.Count -eq 4 -and
     @($hub | Where-Object { $_.LocalUser -ne $script:BothSddl -or $_.Action -ne 'Block' -or
             (@($_.InterfaceAlias) -join ',') -ne 'Dante70' -or $_.Enabled -ne 'True' }).Count -eq 0 -and
-    (@($out) -join "`n") -match 'for dmdns and DanteDiscovery only' -and (Last (Test-MdnsHub -Interface 'Dante70')) -eq 0
+    (@($out) -join "`n") -match 'for dmdns and DanteDiscovery only' -and (Last (Test-MdnsHub -Interface 'Dante70')) -eq 0 -and
+    $script:SvcCalls.Count -eq 0
+}
+Check 'mdns-hub sets DanteDiscovery''s SID type and restarts it, before any rule; check fails until then' {
+    Reset-Fake; Reset-Hub
+    $script:SidTypes['DanteDiscovery'] = 0
+    $pre = Test-MdnsHub -Interface 'Dante70'
+    $script:SidTypes.Remove('DanteDiscovery')
+    $out = Install-MdnsHub -Interface 'Dante70'
+    $again = Install-MdnsHub -Interface 'Dante70'
+    (Last $pre) -eq 1 -and (@($pre) -join "`n") -match "'DanteDiscovery' has no unrestricted service SID: run -Mode mdns-hub again" -and
+    (Last $out) -eq 0 -and (Same @($script:SvcCalls) @('sidtype DanteDiscovery', 'restart DanteDiscovery')) -and
+    (@($out) -join "`n") -match "set the service 'DanteDiscovery' SID type unrestricted and restarted it" -and
+    (Last $again) -eq 0 -and $script:SvcCalls.Count -eq 2 -and (Last (Test-MdnsHub -Interface 'Dante70')) -eq 0
+}
+Check 'mdns-hub: a failed SID type set stops it before any rule, and restarts nothing' {
+    Reset-Fake; Reset-Hub
+    $script:SidTypes['DanteDiscovery'] = 0
+    function Invoke-ScSidType { param([string]$Name) throw "sc.exe sidtype $Name unrestricted failed (5): Access is denied." }
+    (Throws { Install-MdnsHub -Interface 'Dante70' } '*sidtype DanteDiscovery unrestricted failed (5)*') -and
+    $script:Store.Count -eq 0 -and $script:SvcCalls.Count -eq 0
 }
 Check 'mdns-hub beside the leg group: the leg group stays twelve rules and its check passes' {
     Reset-Fake; Reset-Hub
@@ -739,12 +770,11 @@ Check 'mdns-hub without DanteDiscovery excepts dmdns alone' {
     (Last $out) -eq 0 -and @(Hub-Rules | Where-Object { $_.LocalUser -ne 'O:LSD:(D;;CC;;;S-1-5-80-11)(A;;CC;;;WD)' }).Count -eq 0 -and
     (@($out) -join "`n") -match 'for dmdns only'
 }
-Check 'mdns-hub refuses, changing nothing: hub not installed, stopped, a service SID not unrestricted' {
+Check 'mdns-hub refuses, changing nothing: hub not installed, stopped, without its service SID' {
     $cases = @(
         @{ Set = { $script:Services.Remove('dmdns') }; Like = "*the mDNS hub service 'dmdns' is not installed*" },
         @{ Set = { $script:Services['dmdns'] = 'Stopped' }; Like = "*the mDNS hub service 'dmdns' is Stopped, not Running*" },
-        @{ Set = { $script:SidTypes['DanteDiscovery'] = 0 }; Like = "*'DanteDiscovery' has no unrestricted service SID: sc.exe sidtype DanteDiscovery unrestricted*" },
-        @{ Set = { $script:SidTypes.Remove('dmdns') }; Like = "*'dmdns' has no unrestricted service SID*" }
+        @{ Set = { $script:SidTypes.Remove('dmdns'); $script:SidTypes['DanteDiscovery'] = 0 }; Like = "*'dmdns' has no unrestricted service SID: run dmdns service install again*" }
     )
     $ok = $true
     foreach ($c in $cases) {
@@ -754,7 +784,7 @@ Check 'mdns-hub refuses, changing nothing: hub not installed, stopped, a service
         $out = Install-MdnsHub -Interface 'Dante70'
         $text = @($out) -join "`n"
         $ok = $ok -and (Last $out) -eq 1 -and $text -like $c.Like -and $text -match 'not installed: nothing changed' -and
-        $script:Store.Count -eq 1 -and $script:Store[0].DisplayName -eq 'an earlier hub rule'
+        $script:Store.Count -eq 1 -and $script:Store[0].DisplayName -eq 'an earlier hub rule' -and $script:SvcCalls.Count -eq 0
     }
     $ok
 }
@@ -762,14 +792,15 @@ Check 'mdns-hub refuses, changing nothing: a device on its own mDNS, no device, 
     $cases = @(
         @{ Set = { $script:DtrayOut[3] = 'app-b: clock dsync ready; RX 0/0 connected; late +0; mDNS via process' }; Like = "*'app-b' has its mDNS 'process'*" },
         @{ Set = { $script:DtrayOut = @('dtray 0.6.308', 'dstack: no devices on this PC') }; Like = '*dtray lists no device on this PC*' },
-        @{ Set = { $script:DtrayCli = Join-Path $PSScriptRoot 'no-such-dtray-cli.exe' }; Like = '*dtray-cli is not at*no-such-dtray-cli.exe*' }
+        @{ Set = { $script:DtrayCli = Join-Path $PSScriptRoot 'no-such-dtray-cli.exe' }; Like = '*dtray-cli is not at*no-such-dtray-cli.exe*pass -DtrayCli <path>*' }
     )
     $ok = $true
     foreach ($c in $cases) {
         Reset-Fake; Reset-Hub
         & $c.Set
         $out = Install-MdnsHub -Interface 'Dante70'
-        $ok = $ok -and (Last $out) -eq 1 -and (@($out) -join "`n") -like $c.Like -and $script:Store.Count -eq 0
+        $ok = $ok -and (Last $out) -eq 1 -and (@($out) -join "`n") -like $c.Like -and $script:Store.Count -eq 0 -and
+        $script:SvcCalls.Count -eq 0
     }
     $ok
 }
@@ -822,10 +853,11 @@ foreach ($f in 'Get-NetAdapter', 'Get-NetFirewallProfile', 'New-NetFirewallRule'
     'Get-NetFirewallApplicationFilter', 'Get-NetFirewallInterfaceFilter', 'Get-NetQosPolicy',
     'New-NetQosPolicy', 'Remove-NetQosPolicy', 'Get-NetAdapterBinding', 'Get-NetRoute', 'New-NetRoute',
     'Remove-NetRoute', 'Find-NetRoute', 'Get-NetIPAddress', 'Get-NetFirewallSecurityFilter', 'Get-Service',
-    'Get-ItemProperty', 'Get-ServiceSid', 'Get-DtrayLines') {
+    'Get-ItemProperty', 'Get-ServiceSid', 'Get-DtrayLines', 'Invoke-ScSidType', 'Restart-Service') {
     Remove-Item -Path "Function:\$f"
 }
-# The tool's own Get-ServiceSid again (the fake above replaced it).
+# The tool's own Get-ServiceSid and Invoke-ScSidType again (the fakes above
+# replaced them).
 . (Join-Path $PSScriptRoot '..\dante-leg.ps1')
 $script:Group = "dstack-test-dante-leg-$PID"
 $script:MdnsCap = "dstack-test-mdns-cap-$PID"
@@ -859,6 +891,7 @@ try {
         # replaced, the SID is TrustedInstaller's (every Windows has it).
         function Get-HubServiceProblems { @() }
         function Get-DtrayProblems { @() }
+        function Update-ExceptedServices { }
         function Get-HubServices { @('TrustedInstaller') }
         $sid = Get-ServiceSid -Name 'TrustedInstaller'
         $sddl = Get-HubSddl -Sids @($sid)
