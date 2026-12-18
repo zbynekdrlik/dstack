@@ -64,8 +64,9 @@
 #   dante-leg.ps1 -Mode check -InterfaceAlias <Dante adapter>
 #       exit 0 when the group and the cap on the PC are exactly this script's,
 #       else 1
-#   dante-leg.ps1 -Mode uninstall [-ViaRouter <address>,...]
+#   dante-leg.ps1 -Mode uninstall [-InterfaceAlias <Dante adapter> -ViaRouter <address>,...]
 #       removes the group and the cap, and the host routes to the addresses
+#       via the LAN's gateway (one by another gateway stays, named)
 #   -ViaRouter <address>,... (install and check): the Dante-only PCs'
 #       addresses on the Dante leg's subnet; their host routes via the LAN
 #       are installed (first) and checked with the group
@@ -415,16 +416,27 @@ function Assert-Adapter {
     if ($adapter.Count -ne 1) { throw "no network adapter named '$Interface'" }
 }
 
-# The LAN's IPv4 default route: the one with the lowest metric on an adapter
-# other than the Dante leg (#627). Throws when there is none: a host route
-# via the router needs the LAN's gateway.
+# The LAN's IPv4 default route: the one Windows takes, the lowest route plus
+# interface metric, on an adapter other than the Dante leg (#627). Throws
+# when there is none: a host route via the router needs the LAN's gateway.
 function Get-LanRoute {
-    param([Parameter(Mandatory)][string]$Interface)
+    param([string]$Interface = '')
     $routes = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
             Where-Object { $_.InterfaceAlias -ne $Interface -and $_.NextHop -ne '0.0.0.0' } |
-            Sort-Object RouteMetric)
+            Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric })
     if ($routes.Count -eq 0) { throw "no IPv4 default route outside '$Interface': -ViaRouter needs the LAN's gateway" }
     $routes[0]
+}
+
+# Refuses a -ViaRouter token that is not a dotted IPv4 address (four
+# numbers 0-255), before anything is changed or removed.
+function Assert-IPv4Text {
+    param([string[]]$Addresses = @())
+    foreach ($a in @($Addresses)) {
+        $parts = @("$a" -split '\.')
+        $bad = $parts.Count -ne 4 -or @($parts | Where-Object { $_ -notmatch '^\d{1,3}$' -or [int]$_ -gt 255 }).Count -gt 0
+        if ($bad) { throw "-ViaRouter: not an IPv4 address: '$a'" }
+    }
 }
 
 # Refuses -ViaRouter addresses that are not dotted IPv4, are the leg's own,
@@ -433,12 +445,9 @@ function Get-LanRoute {
 function Assert-ViaRouter {
     param([Parameter(Mandatory)][string]$Interface, [string[]]$Addresses = @())
     if (@($Addresses).Count -eq 0) { return }
+    Assert-IPv4Text -Addresses $Addresses
     $legs = @(Get-NetIPAddress -InterfaceAlias $Interface -AddressFamily IPv4 -ErrorAction SilentlyContinue)
     foreach ($a in @($Addresses)) {
-        if ($a -notmatch '^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$' -or
-            @($Matches[1..4] | Where-Object { [int]$_ -gt 255 }).Count -gt 0) {
-            throw "-ViaRouter: not an IPv4 address: '$a'"
-        }
         $n = ConvertTo-IPv4Number -Text $a
         $on = $false
         foreach ($leg in $legs) {
@@ -451,24 +460,54 @@ function Assert-ViaRouter {
     }
 }
 
+# The host routes <address>/32 of one store, split into ours (via the LAN's
+# gateway on its adapter) and the others.
+function Get-HostRoutes {
+    param([Parameter(Mandatory)][string]$Address, [Parameter(Mandatory)][string]$Store, [Parameter(Mandatory)]$Lan)
+    $have = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix "$Address/32" -PolicyStore $Store -ErrorAction SilentlyContinue)
+    $isOurs = { param($r) $r.InterfaceIndex -eq $Lan.InterfaceIndex -and $r.NextHop -eq $Lan.NextHop }
+    [pscustomobject]@{
+        All    = $have
+        Ours   = @($have | Where-Object { & $isOurs $_ })
+        Others = @($have | Where-Object { -not (& $isOurs $_) })
+    }
+}
+
 # Keeps one host route <address>/32 via the LAN's gateway in the active and
-# the persistent store for each address; a route of that prefix elsewhere
-# (another adapter or gateway) is replaced. Output: report lines.
+# the persistent store for each address. Ours is made first, then a route of
+# that prefix by another adapter or gateway is removed, so a refused route
+# changes nothing. Windows makes a persistent route only together with the
+# active one (New-NetRoute without -PolicyStore; `-PolicyStore
+# PersistentStore` alone is "Invalid parameter", read on Windows 11
+# 18.12.2026), so a missing persistent one is made again with both.
+# Output: report lines.
 function Install-ViaRouter {
     param([Parameter(Mandatory)][string]$Interface, [string[]]$Addresses = @())
     if (@($Addresses).Count -eq 0) { return }
     $lan = Get-LanRoute -Interface $Interface
     foreach ($a in @($Addresses)) {
-        foreach ($store in 'ActiveStore', 'PersistentStore') {
-            $have = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix "$a/32" -PolicyStore $store -ErrorAction SilentlyContinue)
-            $ours = @($have | Where-Object { $_.InterfaceIndex -eq $lan.InterfaceIndex -and $_.NextHop -eq $lan.NextHop })
-            $other = @($have | Where-Object { -not ($_.InterfaceIndex -eq $lan.InterfaceIndex -and $_.NextHop -eq $lan.NextHop) })
-            foreach ($r in $other) { $r | Remove-NetRoute -Confirm:$false }
-            if ($ours.Count -eq 0) {
-                [void](New-NetRoute -AddressFamily IPv4 -DestinationPrefix "$a/32" -InterfaceIndex $lan.InterfaceIndex `
-                        -NextHop $lan.NextHop -PolicyStore $store)
-                "host route $a/32 via $($lan.NextHop) on '$($lan.InterfaceAlias)' ($store)"
+        $act = Get-HostRoutes -Address $a -Store 'ActiveStore' -Lan $lan
+        $per = Get-HostRoutes -Address $a -Store 'PersistentStore' -Lan $lan
+        $how = @{ AddressFamily = 'IPv4'; DestinationPrefix = "$a/32"; InterfaceIndex = $lan.InterfaceIndex; NextHop = $lan.NextHop }
+        if ($per.Ours.Count -eq 0) {
+            if ($act.Ours.Count -gt 0) {
+                $act.Ours | Remove-NetRoute -Confirm:$false
+                try { [void](New-NetRoute @how) }
+                catch {
+                    [void](New-NetRoute @how -PolicyStore ActiveStore)
+                    throw "the host route to $a was not made persistent ($($_.Exception.Message)); the active one is back"
+                }
+            } else {
+                [void](New-NetRoute @how)
             }
+            "host route $a/32 via $($lan.NextHop) on '$($lan.InterfaceAlias)' (active and persistent)"
+        } elseif ($act.Ours.Count -eq 0) {
+            [void](New-NetRoute @how -PolicyStore ActiveStore)
+            "host route $a/32 via $($lan.NextHop) on '$($lan.InterfaceAlias)' (active; persistent was there)"
+        }
+        foreach ($r in @($act.Others) + @($per.Others)) {
+            $r | Remove-NetRoute -Confirm:$false
+            "removed a host route $a/32 via $($r.NextHop) on '$($r.InterfaceAlias)'"
         }
     }
 }
@@ -482,10 +521,9 @@ function Get-ViaRouterProblems {
     $lan = Get-LanRoute -Interface $Interface
     foreach ($a in @($Addresses)) {
         foreach ($store in 'ActiveStore', 'PersistentStore') {
-            $have = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix "$a/32" -PolicyStore $store -ErrorAction SilentlyContinue)
-            $ours = @($have | Where-Object { $_.InterfaceIndex -eq $lan.InterfaceIndex -and $_.NextHop -eq $lan.NextHop })
-            if ($have.Count -ne 1 -or $ours.Count -ne 1) {
-                "host route $a/32 ($store): $($have.Count) routes, $($ours.Count) via $($lan.NextHop) on '$($lan.InterfaceAlias)'; not exactly one via the LAN"
+            $h = Get-HostRoutes -Address $a -Store $store -Lan $lan
+            if ($h.All.Count -ne 1 -or $h.Ours.Count -ne 1) {
+                "host route $a/32 ($store): $($h.All.Count) routes, $($h.Ours.Count) via $($lan.NextHop) on '$($lan.InterfaceAlias)'; not exactly one via the LAN"
             }
         }
         $chosen = @(Find-NetRoute -RemoteIPAddress $a -ErrorAction SilentlyContinue |
@@ -498,17 +536,22 @@ function Get-ViaRouterProblems {
 }
 
 # Removes the host routes to the addresses via the LAN's gateway from both
-# stores (none there is no error). Output: one report line.
+# stores (none there is no error); a route of that prefix by another adapter
+# or gateway is not ours and stays, named. Output: report lines.
 function Remove-ViaRouter {
-    param([string[]]$Addresses = @())
+    param([string]$Interface = '', [string[]]$Addresses = @())
+    if (@($Addresses).Count -eq 0) { return }
+    Assert-IPv4Text -Addresses $Addresses
+    $lan = Get-LanRoute -Interface $Interface
     $n = 0
     foreach ($a in @($Addresses)) {
         foreach ($store in 'ActiveStore', 'PersistentStore') {
-            $have = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix "$a/32" -PolicyStore $store -ErrorAction SilentlyContinue)
-            foreach ($r in $have) { $r | Remove-NetRoute -Confirm:$false; $n++ }
+            $h = Get-HostRoutes -Address $a -Store $store -Lan $lan
+            foreach ($r in $h.Ours) { $r | Remove-NetRoute -Confirm:$false; $n++ }
+            foreach ($r in $h.Others) { "left a host route $a/32 via $($r.NextHop) on '$($r.InterfaceAlias)' ($store): not via the LAN's gateway" }
         }
     }
-    if (@($Addresses).Count -gt 0) { "removed $n host routes to $(@($Addresses) -join ', ')" }
+    "removed $n host routes to $(@($Addresses) -join ', ')"
 }
 
 # The report lines of $Problems and the exit code last: 0 when there are none.
@@ -586,12 +629,14 @@ function Remove-MdnsCap {
 }
 
 function Uninstall-DanteLeg {
-    param([string[]]$Via = @())
+    param([string]$Interface = '', [string[]]$Via = @())
+    # Checked first: a bad token removes nothing.
+    Assert-IPv4Text -Addresses $Via
     $rules = @(Get-NetFirewallRule -Group $script:Group -ErrorAction SilentlyContinue)
     if ($rules.Count -gt 0) { $rules | Remove-NetFirewallRule }
     "removed group '$($script:Group)' ($($rules.Count) rules)"
     Remove-MdnsCap
-    Remove-ViaRouter -Addresses $Via
+    Remove-ViaRouter -Interface $Interface -Addresses $Via
     0
 }
 
@@ -624,7 +669,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     $out = switch ($Mode) {
         'install' { Install-DanteLeg -Interface $InterfaceAlias -Remove $RemoveGroup -Via $ViaRouter }
         'check' { Test-DanteLeg -Interface $InterfaceAlias -Via $ViaRouter }
-        'uninstall' { Uninstall-DanteLeg -Via $ViaRouter }
+        'uninstall' { Uninstall-DanteLeg -Interface $InterfaceAlias -Via $ViaRouter }
         'mdns-cap' { Install-MdnsCapOnly -Interface $InterfaceAlias }
         'mdns-cap-check' { Test-MdnsCapOnly -Interface $InterfaceAlias }
         'mdns-cap-remove' { Uninstall-MdnsCapOnly }
