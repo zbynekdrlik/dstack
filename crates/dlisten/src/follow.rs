@@ -99,7 +99,10 @@ fn no_monitor(output: &Output) -> bool {
 /// named (`HDA NVidia, HDMI 2`, or the bare `HDMI 2`).
 fn connector(name: &str) -> bool {
     let tail = name.rsplit(", ").next().unwrap_or(name);
-    tail.strip_prefix("HDMI ")
+    // In any case, as `matching` reads a pin.
+    tail.get(..5)
+        .is_some_and(|head| head.eq_ignore_ascii_case("HDMI "))
+        .then(|| &tail[5..])
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
