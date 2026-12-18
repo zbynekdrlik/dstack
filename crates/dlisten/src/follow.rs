@@ -80,17 +80,25 @@ const ALSA: &str = "alsa:";
 /// drives now: NVIDIA's HDMI PCMs follow the monitors' ELD (intercom#85,
 /// strih-pp: `HDA NVidia, Blackmagic` moves from DEV=7 when an OBS output
 /// starts), so such a PCM must still match the text, or [`next`] follows
-/// the output that does.
+/// the output that does. A text that is the card's own connector name
+/// (`HDMI 2`) pins the slot, as the PCM's id does: kept whatever it drives.
 fn still_named(output: &Output, text: &str) -> bool {
     !output.id.as_deref().is_some_and(|id| id.starts_with(ALSA))
+        || connector(text)
         || matching(std::slice::from_ref(output), text).is_some()
 }
 
 /// Whether an ALSA PCM drives no monitor: its name is the card's own for
-/// the connector (`HDA NVidia, HDMI 2`), no ELD on it. Such a PCM plays
-/// into nothing; one that names a monitor drives that screen.
+/// the connector, no ELD on it. Such a PCM plays into nothing; one that
+/// names a monitor drives that screen.
 fn no_monitor(output: &Output) -> bool {
-    let tail = output.name.rsplit(", ").next().unwrap_or(&output.name);
+    connector(&output.name)
+}
+
+/// Whether `name` is the card's own name for a connector, with no monitor
+/// named (`HDA NVidia, HDMI 2`, or the bare `HDMI 2`).
+fn connector(name: &str) -> bool {
+    let tail = name.rsplit(", ").next().unwrap_or(name);
     tail.strip_prefix("HDMI ")
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
