@@ -305,6 +305,79 @@ fn the_sys_reader_reads_nothing_without_counters() {
     assert_eq!(read_sys(r, "eth1"), None, "a counter that is no number");
 }
 
+/// The interface `name`'s driver, as sysfs links it: `device/driver`, a
+/// symlink whose last component is the driver's name.
+#[cfg(unix)]
+fn driver(root: &Path, name: &str, drv: &str) {
+    let target = root.join("bus").join("drivers").join(drv);
+    std::fs::create_dir_all(&target).unwrap();
+    let device = root.join(name).join("device");
+    std::fs::create_dir_all(&device).unwrap();
+    std::os::unix::fs::symlink(&target, device.join("driver")).unwrap();
+}
+
+/// stream-pp, 18.12.2026 (dstack #408): the card lost audio at 09:05:43,
+/// and the line at 09:05:48 said `in_missed=0`. The Dante VLAN rides a USB
+/// NIC (r8152), whose driver never fills sysfs `rx_missed_errors` (it stays
+/// 0 while `ethtool -S`'s `rx_missed` counts). On such a NIC the count is
+/// unknown, and the line says so with the driver, never 0.
+#[cfg(unix)]
+#[test]
+fn an_r8152_nic_s_missed_count_is_unknown_never_0() {
+    let root = tempfile::tempdir().unwrap();
+    let r = root.path();
+    iface(r, "eth0", [0; 5]);
+    driver(r, "eth0", "r8152");
+    iface(r, "eth0.70", [0; 5]);
+    lower(r, "eth0.70", "eth0");
+    let first = read_sys(r, "eth0.70").unwrap();
+    assert_eq!(first.nic.unwrap().in_missed.to_string(), "unknown");
+    assert_eq!(
+        first.leg.in_missed.to_string(),
+        "0",
+        "the VLAN (no driver of its own) keeps its count"
+    );
+    assert_eq!(
+        read_sys(r, "eth0").unwrap().leg.in_missed.to_string(),
+        "unknown",
+        "the r8152 NIC as the leg itself"
+    );
+    // A minute of program video beside Dante, the sysfs counter still 0.
+    iface(
+        r,
+        "eth0",
+        [bytes_min(216), bytes_min(16), 60 * 20_000, 7, 0],
+    );
+    iface(r, "eth0.70", [bytes_min(6), bytes_min(6), 60 * 3000, 0, 0]);
+    let mut w = LegWatch::new();
+    let shown = Shown::default();
+    let logs = crate::test_log::capture_warnings(|| {
+        w.watch(0, || Some(first.clone()), &shown);
+        w.watch(MINUTE, || read_sys(r, "eth0.70"), &shown);
+    });
+    assert_eq!(logs.matches(HEAVY).count(), 1, "{logs}");
+    assert!(logs.contains("in_missed=unknown"), "{logs}");
+    assert!(logs.contains("nic_driver=\"r8152\""), "{logs}");
+    assert!(logs.contains("in_dropped=7"), "{logs}");
+    assert!(!logs.contains("in_missed=0"), "{logs}");
+    // Another driver's count is read as it is, and its line names no
+    // driver.
+    iface(r, "eth1", [0, 0, 0, 0, 4]);
+    driver(r, "eth1", "igc");
+    iface(r, "eth1.70", [0; 5]);
+    lower(r, "eth1.70", "eth1");
+    let before = read_sys(r, "eth1.70").unwrap();
+    assert_eq!(before.nic.unwrap().in_missed.to_string(), "4");
+    iface(r, "eth1", [bytes_min(216), 0, 0, 0, 9]);
+    let mut w = LegWatch::new();
+    let logs = crate::test_log::capture_warnings(|| {
+        w.watch(0, || Some(before.clone()), &shown);
+        w.watch(MINUTE, || read_sys(r, "eth1.70"), &shown);
+    });
+    assert!(logs.contains("in_missed=5"), "{logs}");
+    assert!(!logs.contains("nic_driver"), "{logs}");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn the_linux_read_finds_the_leg_holding_the_address() {
