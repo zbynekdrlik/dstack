@@ -335,6 +335,14 @@ fn a_named_alsa_run_follows_its_monitor_to_another_pcm() {
             reopen: false
         }
     );
+    // In any case, as the pin's matching is.
+    assert_eq!(
+        next(&Want::of(Some("hdmi 2")), Some(&before[2]), &plugged),
+        Step::Keep {
+            index: 2,
+            reopen: false
+        }
+    );
     // The monitor still on DEV=7: kept, no reopen.
     assert_eq!(
         next(&want, Some(&before[1]), &before),
