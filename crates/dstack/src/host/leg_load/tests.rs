@@ -51,7 +51,7 @@ fn a_vlan_leg_on_a_busy_nic_is_heavy_with_the_other_traffic_apart() {
     let mut nic = c(bytes_min(16), bytes_min(216));
     nic.in_packets = 60 * 20_000;
     nic.in_dropped = 7;
-    nic.in_missed = 3;
+    nic.in_missed = Missed::Count(3);
     let load = judge(&before, &vlan(leg, nic), MINUTE).unwrap();
     assert_eq!(
         load,
@@ -70,7 +70,7 @@ fn a_vlan_leg_on_a_busy_nic_is_heavy_with_the_other_traffic_apart() {
             }),
             nic_in_packets: 20_000,
             in_dropped: 7,
-            in_missed: 3,
+            in_missed: Missed::Count(3),
         }
     );
     assert!(load.heavy());
@@ -98,7 +98,7 @@ fn heavy_either_way_only_above_the_bar() {
 fn a_leg_that_is_the_nic_has_no_other_traffic_and_shows_the_nic_s_rate() {
     let mut now = c(bytes_min(500), bytes_min(600));
     now.in_dropped = 4;
-    now.in_missed = 2;
+    now.in_missed = Missed::Count(2);
     now.in_packets = 60;
     let load = judge(&bare(c(0, 0)), &bare(now), MINUTE).unwrap();
     assert_eq!(load.other, None);
@@ -112,7 +112,7 @@ fn a_leg_that_is_the_nic_has_no_other_traffic_and_shows_the_nic_s_rate() {
     assert_eq!(load.shown(), nic);
     assert_eq!(
         (load.in_dropped, load.in_missed, load.nic_in_packets),
-        (4, 2, 1)
+        (4, Missed::Count(2), 1)
     );
 }
 
@@ -123,14 +123,14 @@ fn a_counter_that_went_back_starts_the_window_again() {
         out_bytes: 10,
         in_packets: 10,
         in_dropped: 10,
-        in_missed: 10,
+        in_missed: Missed::Count(10),
     };
     let fields: [fn(&mut Counters); 5] = [
         |c| c.in_bytes = 9,
         |c| c.out_bytes = 9,
         |c| c.in_packets = 9,
         |c| c.in_dropped = 9,
-        |c| c.in_missed = 9,
+        |c| c.in_missed = Missed::Count(9),
     ];
     for (i, back) in fields.iter().enumerate() {
         let mut lower = full;
@@ -250,14 +250,14 @@ fn the_sys_reader_maps_a_vlan_to_its_one_lower_nic() {
                 out_bytes: 7,
                 in_packets: 8,
                 in_dropped: 9,
-                in_missed: 10
+                in_missed: Missed::Count(10)
             },
             nic: Some(Counters {
                 in_bytes: 1,
                 out_bytes: 2,
                 in_packets: 3,
                 in_dropped: 4,
-                in_missed: 5
+                in_missed: Missed::Count(5)
             }),
         }
     );
@@ -265,7 +265,7 @@ fn the_sys_reader_maps_a_vlan_to_its_one_lower_nic() {
     let nic = read_sys(r, "eth0").unwrap();
     assert_eq!(nic.mapping.nic, None);
     assert_eq!(nic.nic, None);
-    assert_eq!(nic.leg.in_missed, 5);
+    assert_eq!(nic.leg.in_missed, Missed::Count(5));
 }
 
 #[test]
@@ -303,6 +303,79 @@ fn the_sys_reader_reads_nothing_without_counters() {
     iface(r, "eth1", [1; 5]);
     std::fs::write(r.join("eth1/statistics/rx_missed_errors"), "x").unwrap();
     assert_eq!(read_sys(r, "eth1"), None, "a counter that is no number");
+}
+
+/// The interface `name`'s driver, as sysfs links it: `device/driver`, a
+/// symlink whose last component is the driver's name.
+#[cfg(unix)]
+fn driver(root: &Path, name: &str, drv: &str) {
+    let target = root.join("bus").join("drivers").join(drv);
+    std::fs::create_dir_all(&target).unwrap();
+    let device = root.join(name).join("device");
+    std::fs::create_dir_all(&device).unwrap();
+    std::os::unix::fs::symlink(&target, device.join("driver")).unwrap();
+}
+
+/// stream-pp, 18.12.2026 (dstack #408): the card lost audio at 09:05:43,
+/// and the line at 09:05:48 said `in_missed=0`. The Dante VLAN rides a USB
+/// NIC (r8152), whose driver never fills sysfs `rx_missed_errors` (it stays
+/// 0 while `ethtool -S`'s `rx_missed` counts). On such a NIC the count is
+/// unknown, and the line says so with the driver, never 0.
+#[cfg(unix)]
+#[test]
+fn an_r8152_nic_s_missed_count_is_unknown_never_0() {
+    let root = tempfile::tempdir().unwrap();
+    let r = root.path();
+    iface(r, "eth0", [0; 5]);
+    driver(r, "eth0", "r8152");
+    iface(r, "eth0.70", [0; 5]);
+    lower(r, "eth0.70", "eth0");
+    let first = read_sys(r, "eth0.70").unwrap();
+    assert_eq!(first.nic.unwrap().in_missed.to_string(), "unknown");
+    assert_eq!(
+        first.leg.in_missed.to_string(),
+        "0",
+        "the VLAN (no driver of its own) keeps its count"
+    );
+    assert_eq!(
+        read_sys(r, "eth0").unwrap().leg.in_missed.to_string(),
+        "unknown",
+        "the r8152 NIC as the leg itself"
+    );
+    // A minute of program video beside Dante, the sysfs counter still 0.
+    iface(
+        r,
+        "eth0",
+        [bytes_min(216), bytes_min(16), 60 * 20_000, 7, 0],
+    );
+    iface(r, "eth0.70", [bytes_min(6), bytes_min(6), 60 * 3000, 0, 0]);
+    let mut w = LegWatch::new();
+    let shown = Shown::default();
+    let logs = crate::test_log::capture_warnings(|| {
+        w.watch(0, || Some(first.clone()), &shown);
+        w.watch(MINUTE, || read_sys(r, "eth0.70"), &shown);
+    });
+    assert_eq!(logs.matches(HEAVY).count(), 1, "{logs}");
+    assert!(logs.contains("in_missed=unknown"), "{logs}");
+    assert!(logs.contains("nic_driver=\"r8152\""), "{logs}");
+    assert!(logs.contains("in_dropped=7"), "{logs}");
+    assert!(!logs.contains("in_missed=0"), "{logs}");
+    // Another driver's count is read as it is, and its line names no
+    // driver.
+    iface(r, "eth1", [0, 0, 0, 0, 4]);
+    driver(r, "eth1", "igc");
+    iface(r, "eth1.70", [0; 5]);
+    lower(r, "eth1.70", "eth1");
+    let before = read_sys(r, "eth1.70").unwrap();
+    assert_eq!(before.nic.unwrap().in_missed.to_string(), "4");
+    iface(r, "eth1", [bytes_min(216), 0, 0, 0, 9]);
+    let mut w = LegWatch::new();
+    let logs = crate::test_log::capture_warnings(|| {
+        w.watch(0, || Some(before.clone()), &shown);
+        w.watch(MINUTE, || read_sys(r, "eth1.70"), &shown);
+    });
+    assert!(logs.contains("in_missed=5"), "{logs}");
+    assert!(!logs.contains("nic_driver"), "{logs}");
 }
 
 #[cfg(target_os = "linux")]
@@ -490,7 +563,7 @@ fn the_watch_warns_while_heavy_with_the_numbers() {
     let shown = Shown::default();
     let mut nic = c(bytes_min(216), bytes_min(16));
     nic.in_dropped = 7;
-    nic.in_missed = 3;
+    nic.in_missed = Missed::Count(3);
     nic.in_packets = 60 * 20_000;
     let logs = crate::test_log::capture_warnings(|| {
         w.watch(0, || Some(vlan(c(0, 0), c(0, 0))), &shown);

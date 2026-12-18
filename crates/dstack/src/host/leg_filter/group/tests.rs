@@ -10,10 +10,8 @@ pub(crate) const ADAPTER: &str = "{00000000-1111-2222-3333-444444444444}";
 
 /// The group as read on a PC with dante-leg.ps1 v0.6.300 installed
 /// (17.12.2026, `Get-ItemProperty` of the rules' key; its adapter's GUID
-/// replaced by [`ADAPTER`], nothing else changed). Older than v0.6.306
-/// (Bome Network's MIDI, 37000): its TCP in, TCP out, UDP in and UDP out
-/// rules block 37000, so the check reads it `open`.
-pub(crate) const STORE_0_6_300: [&str; 12] = [
+/// replaced by [`ADAPTER`], nothing else changed).
+pub(crate) const STORE: [&str; 12] = [
     "v2.33|Action=Block|Active=TRUE|Dir=In|Protocol=6|LPort2_10=1-21|LPort2_10=23-8091|LPort2_10=8093-8897|LPort2_10=8899-65535|IF={00000000-1111-2222-3333-444444444444}|Name=dstack Dante leg: TCP in|EmbedCtxt=dstack Dante leg|",
     "v2.33|Action=Block|Active=TRUE|Dir=Out|Protocol=6|RPort2_10=1-21|RPort2_10=23-8091|RPort2_10=8093-65535|IF={00000000-1111-2222-3333-444444444444}|Name=dstack Dante leg: TCP out|EmbedCtxt=dstack Dante leg|",
     "v2.33|Action=Block|Active=TRUE|Dir=In|Protocol=17|LPort2_10=1-318|LPort2_10=321-4320|LPort2_10=4322-4439|LPort2_10=4487-5352|LPort2_10=5354-8699|LPort2_10=8709-8799|LPort2_10=8832-14335|LPort2_10=14592-29799|LPort2_10=31880-49151|LA4=0.0.0.0-223.255.255.255|LA4=224.0.1.0-224.0.1.128|LA4=224.0.1.133-238.255.255.255|LA4=240.0.0.0-255.255.255.255|IF={00000000-1111-2222-3333-444444444444}|Name=dstack Dante leg: UDP in|EmbedCtxt=dstack Dante leg|",
@@ -28,12 +26,14 @@ pub(crate) const STORE_0_6_300: [&str; 12] = [
     "v2.33|Action=Block|Active=TRUE|Dir=Out|Protocol=17|IF={00000000-1111-2222-3333-444444444444}|App=%ProgramFiles(x86)%\\Bonjour\\mDNSResponder.exe|Name=dstack Dante leg: mDNSResponder.exe (x86) UDP outbound|EmbedCtxt=dstack Dante leg|",
 ];
 
-/// The group as dante-leg.ps1 v0.6.306 installs it: [`STORE_0_6_300`]
-/// with the four rules that leave out Bome Network's 37000 (TCP in, TCP
-/// out, UDP in, UDP out) split around it, in the form that read gives a
-/// range (`LPort2_10=`/`RPort2_10=`, in port order). Written before a PC
-/// had the new group: replace it with a real read once one has.
-pub(crate) const STORE: [&str; 12] = [
+/// The group as read on a PC with dante-leg.ps1 v0.6.306 installed
+/// (18.12.2026, `Get-ItemProperty` of the rules' key; its adapter's GUID
+/// replaced by [`ADAPTER`], nothing else changed). Against [`STORE`], the
+/// four rules that left out Bome Network's 37000 (TCP in, TCP out, UDP in,
+/// UDP out) are split around it: the owner's 18.12.2026 ruling (#627) took
+/// that hole out again, so a PC still holding this group reads open until
+/// it re-installs.
+pub(crate) const STORE_0_6_306: [&str; 12] = [
     "v2.33|Action=Block|Active=TRUE|Dir=In|Protocol=6|LPort2_10=1-21|LPort2_10=23-8091|LPort2_10=8093-8897|LPort2_10=8899-36999|LPort2_10=37001-65535|IF={00000000-1111-2222-3333-444444444444}|Name=dstack Dante leg: TCP in|EmbedCtxt=dstack Dante leg|",
     "v2.33|Action=Block|Active=TRUE|Dir=Out|Protocol=6|RPort2_10=1-21|RPort2_10=23-8091|RPort2_10=8093-36999|RPort2_10=37001-65535|IF={00000000-1111-2222-3333-444444444444}|Name=dstack Dante leg: TCP out|EmbedCtxt=dstack Dante leg|",
     "v2.33|Action=Block|Active=TRUE|Dir=In|Protocol=17|LPort2_10=1-318|LPort2_10=321-4320|LPort2_10=4322-4439|LPort2_10=4487-5352|LPort2_10=5354-8699|LPort2_10=8709-8799|LPort2_10=8832-14335|LPort2_10=14592-29799|LPort2_10=31880-36999|LPort2_10=37001-49151|LA4=0.0.0.0-223.255.255.255|LA4=224.0.1.0-224.0.1.128|LA4=224.0.1.133-238.255.255.255|LA4=240.0.0.0-255.255.255.255|IF={00000000-1111-2222-3333-444444444444}|Name=dstack Dante leg: UDP in|EmbedCtxt=dstack Dante leg|",
@@ -173,71 +173,54 @@ fn the_rules_dante_leg_ps1_installs_read_back_as_expected() {
     }
 }
 
-/// Bome Network's MIDI (owner 17.12.2026, #609): 37000 passes TCP in and
-/// out and UDP in and out, its neighbours do not, and no other rule moved.
+/// The owner's ruling of 18.12.2026 (#627): the Dante leg carries only
+/// Dante, no per-protocol hole. A PC still holding v0.6.306's group (Bome
+/// Network's 37000 left out of TCP in, TCP out, UDP in and UDP out) reads
+/// `open` until it re-installs: those four rules, and no other.
 #[test]
-fn bome_network_s_37000_passes_both_ways_and_its_neighbours_do_not() {
+fn a_v0_6_306_group_with_bome_network_s_hole_is_open() {
     let wanted = expected();
-    let blocks = |name: &str, inbound: bool, local: bool, p: u16| {
+    for name in ["TCP in", "TCP out", "UDP in", "UDP out"] {
         let r = wanted
             .iter()
             .find(|r| r.name == format!("{GROUP}: {name}"))
             .unwrap_or_else(|| panic!("no rule {name}"));
-        assert_eq!(r.shape.inbound, inbound, "{name}");
-        let set = if local {
+        let set = if r.shape.inbound {
             &r.shape.local_ports
         } else {
             &r.shape.remote_ports
         };
-        set.iter().any(|s| s.contains(&p))
-    };
-    for (name, inbound, local) in [
-        ("TCP in", true, true),
-        ("TCP out", false, false),
-        ("UDP in", true, true),
-        ("UDP out", false, false),
-    ] {
-        assert!(!blocks(name, inbound, local, 37000), "{name} blocks 37000");
-        for p in [36999, 37001] {
-            assert!(blocks(name, inbound, local, p), "{name} lets {p} through");
-        }
+        assert!(
+            set.iter().any(|s| s.contains(&37000)),
+            "{name} lets 37000 through"
+        );
     }
-    assert_eq!(MIDI_PORTS, ["37000"]);
-    // Not a Dante port: no pass from it as a local port.
-    assert!(!ports(DANTE_UDP_PORTS).iter().any(|s| s.contains(&37000)));
-    // The rules that do not name it are v0.6.300's, as read on a PC.
-    let old: Vec<Stored> = STORE_0_6_300.iter().map(|s| parse(s).unwrap()).collect();
-    for (i, (o, w)) in old.iter().zip(&wanted).enumerate() {
-        let moved = o.shape.as_ref().unwrap() != &w.shape;
-        assert_eq!(moved, [0, 1, 2, 4].contains(&i), "{}", w.name);
-    }
-}
-
-/// A PC still on a group older than v0.6.306 reads `open` until it
-/// reinstalls: the four rules that now leave out 37000, and no other.
-#[test]
-fn a_group_older_than_bome_network_s_port_is_open() {
-    let read = read_with(STORE_0_6_300.iter().map(|s| s.to_string()).collect());
+    let read = read_with(STORE_0_6_306.iter().map(|s| s.to_string()).collect());
     let l = look(&read, ADAPTER);
     assert_eq!(l.verdict, Verdict::Open);
     assert!(l.confirm);
-    assert!(
-        l.why
-            .starts_with("'dstack Dante leg: TCP in' matches other ports"),
-        "{}",
-        l.why
-    );
-    assert!(l.why.ends_with("; and 1 more"), "{}", l.why);
     let problems = rule_problems(read.as_ref().unwrap(), ADAPTER, GROUP);
-    let want: Vec<String> = ["TCP in", "TCP out", "UDP in", "UDP out"]
+    let moved: Vec<bool> = STORE_0_6_306
         .iter()
-        .map(|name| {
-            format!(
-                "'dstack Dante leg: {name}' matches other ports, addresses or programs than dante-leg.ps1's"
-            )
-        })
+        .map(|s| parse(s).unwrap())
+        .zip(&wanted)
+        .map(|(o, w)| o.shape.as_ref().unwrap() != &w.shape)
         .collect();
-    assert_eq!(problems, want);
+    assert_eq!(
+        moved,
+        [
+            true, true, true, false, true, false, false, false, false, false, false, false
+        ]
+    );
+    assert_eq!(problems.len(), 4, "{problems:?}");
+    for name in ["TCP in", "TCP out", "UDP in", "UDP out"] {
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.starts_with(&format!("'{GROUP}: {name}'"))),
+            "{name}: {problems:?}"
+        );
+    }
 }
 
 #[test]
@@ -319,7 +302,6 @@ fn the_sets_are_dante_leg_ps1_s() {
         ("EphemeralPorts", EPHEMERAL_PORTS),
         ("MdnsSourcePorts", MDNS_SOURCE_PORTS),
         ("AskerPorts", ASKER_PORTS),
-        ("MidiPorts", MIDI_PORTS),
     ] {
         assert_eq!(ps1_list(name), ours, "$script:{name}");
     }
@@ -409,7 +391,7 @@ fn a_partial_group_is_open() {
     assert!(l.why.contains("TCP in': 2 rules"), "{}", l.why);
     // A rule's ports narrowed (an old group, or edited by hand).
     let narrowed = store_with(4, |s| {
-        s.replace("RPort2_10=37001-65535", "RPort2_10=37001-60000")
+        s.replace("RPort2_10=31880-65535", "RPort2_10=31880-60000")
     });
     let l = look(&narrowed, ADAPTER);
     assert_eq!(l.verdict, Verdict::Open);

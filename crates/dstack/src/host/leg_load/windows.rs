@@ -16,7 +16,7 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
     MIB_IFSTACK_TABLE,
 };
 
-use super::{Counters, IfRow, Reading};
+use super::{Counters, IfRow, Missed, Reading};
 
 /// `InterfaceAndOperStatusFlags` bits (`MIB_IF_ROW2`).
 const HARDWARE: u8 = 1 << 0;
@@ -44,7 +44,7 @@ fn row_of(r: &MIB_IF_ROW2) -> IfRow {
             out_bytes: r.OutOctets,
             in_packets: r.InUcastPkts.saturating_add(r.InNUcastPkts),
             in_dropped: r.InDiscards,
-            in_missed: r.InErrors,
+            in_missed: Missed::Count(r.InErrors),
         },
     }
 }

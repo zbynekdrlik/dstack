@@ -18,8 +18,6 @@
 # dev1 reads on every node (dsync#179, dstack #264; in only: the reply is
 # the inbound connection's, established). TCP out: 22 and 8092 only. UDP out:
 # Dante's ports and groups only (dstack #609), plus replies and DHCP.
-# Bome Network's MIDI, TCP and UDP 37000, both directions (owner 17.12.2026,
-# dstack #609: MIDI belongs to the Dante VLAN): set midi_ports.
 #
 # The port sets are read by crates/dstack/tests/dante_leg.rs, which checks
 # them against the ports the code binds: change both together.
@@ -64,17 +62,6 @@ table inet dstack_dante_leg {
 		elements = { 8898 }
 	}
 
-	# Bome Network's MIDI (owner 17.12.2026, dstack #609: MIDI belongs to
-	# the Dante VLAN's function): its listener's port, TCP and UDP, in to
-	# this PC's listener and out to another PC's, whatever the address. Its
-	# discovery rides mDNS 5353 (dante_udp). Not a Dante port: no answer
-	# from it is a pass (chain out's `sport @dante_udp`), the replies to a
-	# connection or datagram are `established`.
-	set midi_ports {
-		type inet_service
-		elements = { 37000 }
-	}
-
 	chain in {
 		type filter hook input priority filter; policy accept;
 		iifname != $dante_leg accept
@@ -91,9 +78,6 @@ table inet dstack_dante_leg {
 		udp sport 67 udp dport 68 accept
 		tcp dport @remote_tcp accept
 		tcp dport @inbound_tcp accept
-		# Bome Network's MIDI to this PC's listener.
-		tcp dport @midi_ports accept
-		udp dport @midi_ports accept
 		counter drop
 	}
 
@@ -122,16 +106,12 @@ table inet dstack_dante_leg {
 		# port only to an asker's ephemeral port (32768-65535: Linux's and
 		# Windows' ranges): our devices' answers leave even when conntrack
 		# forgot the request, and nothing else uses a Dante port as a pass.
-		# DHCP's request. Any other UDP out on the leg (but Bome Network's
-		# MIDI, below) is dropped, counted.
+		# DHCP's request. Any other UDP out on the leg is dropped, counted.
 		udp dport @dante_udp accept
 		udp sport @dante_udp udp dport 32768-65535 accept
 		udp sport 68 udp dport 67 accept
 		# An admin host reaching another PC on its Dante address.
 		tcp dport @remote_tcp accept
-		# Bome Network's MIDI to another PC's listener.
-		tcp dport @midi_ports accept
-		udp dport @midi_ports accept
 		counter drop
 	}
 }
