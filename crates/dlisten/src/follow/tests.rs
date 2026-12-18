@@ -314,6 +314,12 @@ fn a_named_alsa_run_follows_its_monitor_to_another_pcm() {
     );
     // Kept without the name, then the monitor on DEV=8: followed.
     assert_eq!(next(&want, Some(&gone[1]), &moved), Step::Open(2));
+    // Another monitor on DEV=7 and the Blackmagic on none: nothing plays,
+    // never another screen; back on its PCM, opened again.
+    let other = [pcm(3, "BenQ LCD"), pcm(7, "LG TV"), pcm(8, "HDMI 2")];
+    assert_eq!(next(&want, Some(&before[1]), &other), Step::Wait);
+    assert_eq!(next(&want, Some(&gone[1]), &other), Step::Wait);
+    assert_eq!(next(&want, None, &before), Step::Open(1));
     // The monitor still on DEV=7: kept, no reopen.
     assert_eq!(
         next(&want, Some(&before[1]), &before),
