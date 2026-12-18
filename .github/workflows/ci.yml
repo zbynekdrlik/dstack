@@ -194,13 +194,24 @@ jobs:
           path: dsend-audio-package/
           if-no-files-found: error
 
-  coverage:
+  # Line coverage in three jobs (dstack #635): the soak's ten-minute gate
+  # cases under llvm-cov took 550-780 s on a usual runner and 1270-1340 s on
+  # a slow one, after every other test in the same job, and the one job ran
+  # past its 40 minutes (18.12.2026: PR #628's run, v0.6.310's main run
+  # twice). The soak now runs beside the other tests; the coverage job
+  # merges both jobs' raw profiles (LLVM matches them by function name and
+  # structural hash, so another job's build of the same commit counts) and
+  # checks the floor over every line either covers.
+  coverage-tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
       # The tests the coverage job runs alone (a libtest filter, see the
       # steps below).
       SERIAL_TESTS: "media::tx::tests::socket_stall::"
+      # The soak's gate cases: the coverage-soak job's (only the 14 soak
+      # gates carry this name).
+      SOAK_TESTS: "gate_ten_minutes"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -236,7 +247,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo llvm-cov clean --workspace
-          cargo llvm-cov --no-report --workspace --locked -- --skip "$SERIAL_TESTS"
+          cargo llvm-cov --no-report --workspace --locked -- --skip "$SERIAL_TESTS" --skip "$SOAK_TESTS"
       - name: Coverage of the timing tests, alone on one test thread
         # A filter that matches nothing (a renamed test) fails here, never
         # leaves the test out of both runs unseen.
@@ -244,6 +255,102 @@ jobs:
           set -euo pipefail
           cargo llvm-cov --no-report --workspace --locked -- "$SERIAL_TESTS" --test-threads=1 2>&1 | tee serial-tests.log
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' serial-tests.log || { echo "::error::no test matched SERIAL_TESTS=$SERIAL_TESTS"; exit 1; }
+      - name: The raw profiles, for the coverage job's report
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: coverage-profraw-tests
+          path: target/llvm-cov-target/*.profraw
+          if-no-files-found: error
+          retention-days: 3
+
+  coverage-soak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      SOAK_TESTS: "gate_ten_minutes"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: taiki-e/install-action@7623a79cdfecb99d681017af368ca353d9f49bb5 # v2.87.19
+        # Authenticated downloads: the mutation gate starts one job per
+        # 14 mutants (#568), and that many unauthenticated release
+        # downloads at once were refused with 403 (PR #566, 8.12.2026).
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          tool: cargo-llvm-cov@0.9.1
+      - name: The runner image (the apt package cache's key)
+        id: image
+        run: echo "id=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
+        shell: bash
+      - name: The apt packages of the last good install (no mirror needed on a hit)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ci-apt-debs
+          key: ci-apt-debs-${{ steps.image.outputs.id }}-${{ hashFiles('scripts/ci-apt-deps.sh') }}
+      - name: GTK, AppIndicator and ALSA headers (dtray's Linux tray, dlisten's output)
+        run: scripts/ci-apt-deps.sh
+      - name: Coverage of the soak's gate cases (dlink/tests/soak.rs)
+        # A filter that matches fewer cases than the soak's 14 gates (a
+        # renamed case) fails here, never leaves it out of both jobs unseen.
+        run: |
+          set -euo pipefail
+          cargo llvm-cov clean --workspace
+          cargo llvm-cov --no-report -p dlink --test soak --locked -- "$SOAK_TESTS" 2>&1 | tee soak-tests.log
+          grep -Eq 'test result: ok\. 14 passed' soak-tests.log || { echo "::error::the soak gate filter SOAK_TESTS=$SOAK_TESTS did not run the 14 gates"; exit 1; }
+      - name: The raw profiles, for the coverage job's report
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: coverage-profraw-soak
+          path: target/llvm-cov-target/*.profraw
+          if-no-files-found: error
+          retention-days: 3
+
+  coverage:
+    needs: [coverage-tests, coverage-soak]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: taiki-e/install-action@7623a79cdfecb99d681017af368ca353d9f49bb5 # v2.87.19
+        # Authenticated downloads: the mutation gate starts one job per
+        # 14 mutants (#568), and that many unauthenticated release
+        # downloads at once were refused with 403 (PR #566, 8.12.2026).
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          tool: cargo-llvm-cov@0.9.1
+      - name: The runner image (the apt package cache's key)
+        id: image
+        run: echo "id=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
+        shell: bash
+      - name: The apt packages of the last good install (no mirror needed on a hit)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ci-apt-debs
+          key: ci-apt-debs-${{ steps.image.outputs.id }}-${{ hashFiles('scripts/ci-apt-deps.sh') }}
+      - name: GTK, AppIndicator and ALSA headers (dtray's Linux tray, dlisten's output)
+        run: scripts/ci-apt-deps.sh
+      - name: The instrumented test binaries (built, listed, no test run)
+        run: |
+          set -euo pipefail
+          cargo llvm-cov clean --workspace
+          cargo llvm-cov --no-report --workspace --locked -- --list > /dev/null
+      - name: The tests' raw profiles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-profraw-tests
+          path: target/llvm-cov-target
+      - name: The soak's raw profiles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-profraw-soak
+          path: target/llvm-cov-target
       - name: Line coverage against the floor (.github/coverage-floor)
         run: |
           set -euo pipefail
