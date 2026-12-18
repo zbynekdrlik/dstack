@@ -324,6 +324,17 @@ fn a_named_alsa_run_follows_its_monitor_to_another_pcm() {
     // is a monitor, not an empty connector.
     let capture = [pcm(3, "BenQ LCD"), pcm(7, "HDMI Capture"), pcm(8, "HDMI 2")];
     assert_eq!(next(&want, Some(&before[1]), &capture), Step::Wait);
+    // A run pinned by the card's own connector name (`HDMI 2`) pins the
+    // slot: a monitor plugged in there keeps it, as a pin by the id does.
+    let slot = Want::of(Some("HDMI 2"));
+    let plugged = [pcm(3, "BenQ LCD"), pcm(7, "Blackmagic"), pcm(8, "LG TV")];
+    assert_eq!(
+        next(&slot, Some(&before[2]), &plugged),
+        Step::Keep {
+            index: 2,
+            reopen: false
+        }
+    );
     // The monitor still on DEV=7: kept, no reopen.
     assert_eq!(
         next(&want, Some(&before[1]), &before),
