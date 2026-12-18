@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.310
+
+- docs: dsg is no layout-B exception any more (#632, owner 18.12.2026 on dasio#296: every Dante VLAN 70, the LAN untagged); dsg is a Dante-only PC like the FOH PC and mbc. Realtek's NDIS driver (`rt640x64`) under an existing Realtek VLAN adapter keeps layout A on a one-NIC PC (dasio, songs-snv).
+- No code change, no latency change.
+
 ## 0.6.309
 
 - **`dleg`: only approved programs on the Dante leg of a Windows PC** (#629, owner 18.12.2026: "no other than an approved app binds to the Dante VLAN"). A new release binary (Windows) that installs WFP filters under Windows Firewall: in a sublayer of ours, a Block on the leg (a bind on its address, a send on its address and its interface, a receive on its interface; UDP and TCP, IPv4 and IPv6) and a Permit per program of the PC's approved list (`%ProgramData%\dstack\leg-allow.txt`, one `.exe` path a line; `!<path>` for a program refused on purpose). Windows Firewall's `dstack Dante leg` group still holds for the approved programs; every other program is refused on the leg whatever the firewall allows, also one started before the PC had its LAN address.
