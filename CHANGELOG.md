@@ -1,11 +1,14 @@
 # Changelog
 
-## 0.6.310
+## 0.6.311
+
+- 0.6.310 was merged to main but never tagged: its main CI ran past the coverage job's 40 minutes on both attempts (#635). Its changes below ship in 0.6.311.
 
 - docs: dsg is no layout-B exception any more (#632, owner 18.12.2026 on dasio#296: every Dante VLAN 70, the LAN untagged); dsg is a Dante-only PC like the FOH PC and mbc. Realtek's NDIS driver (`rt640x64`) under an existing Realtek VLAN adapter keeps layout A on a one-NIC PC (dasio, songs-snv).
 - dsync-ptp v1.35.26 -> v1.35.27 (#633; dsync#237, dsync#239): the in-process follower stays on the device's leg (#239's grandmaster-subnet re-join refuses a pinned receive path, and the follower does not call it).
 - dlisten on Linux: a run named by text (`--output Blackmagic`) follows its HDMI monitor to another PCM (#539, intercom#85). NVIDIA's HDMI PCMs follow the monitors' ELD and alsa-lib names each PCM by the monitor it drives now, so an OBS output start can move the monitor off the PCM playing; the run leaves a PCM that no longer carries the text and opens the one that does; while no output carries it the PCM is kept if it drives no monitor (`HDMI <n>`: the TV off, an ELD read between two monitors, no gap), and left if it drives another screen (silence until the name is back). A run pinned by a connector name (`--output "HDMI 2"`) or the PCM's id keeps the PCM. A run pinned by the PCM's id keeps it; Windows keeps an endpoint through a rename as before.
 - dlisten on Linux: alsa-lib's own messages while the output list is read (`unable to open slave`, `Found no matching channel map`, every 5 s) stay out of stderr and the unit's journal (#539; strih-pp ~12 lines every 5 s). A stream's own ALSA messages still reach stderr. API: `dstack_endpoint::alsa_quiet` (new: `quiet`).
+- CI: line coverage in three jobs (#635): the soak's 14 gate cases under llvm-cov run beside the other tests (`coverage-soak`, `coverage-tests`), and `coverage` merges both jobs' raw profiles before the floor check; the one job ran past its 40 minutes on slow runners (v0.6.310's main run, twice).
 - No latency change.
 
 ## 0.6.309
