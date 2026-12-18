@@ -32,6 +32,11 @@ exclude_globs = [
   # the parent pick and the reading are leg_load::parent_row and
   # reading_of (tested on every OS).
   "crates/dstack/src/host/leg_load/windows.rs",
+  # dleg's WFP calls (dstack #629): engine, transaction, provider,
+  # sublayer and filter glue; what to install, the gate and the read-back
+  # are host::leg_allow's (plan, unapproved, compare, cli::exit_code over a
+  # fake Os: each tested on every OS).
+  "crates/dstack/src/host/leg_allow/windows.rs",
   # The leg filter's Windows read (dstack #609): the registry and the
   # adapter's GUID; the parse and the verdict are leg_filter::group's
   # (parse, look, expected: tested on every OS).
@@ -183,6 +188,8 @@ exclude_re = [
   # A binary's main only calls the library (`daemon::cli::main`), and a
   # unit test cannot run it.
   "src/bin/dstack-dev.rs.*replace main",
+  # dleg's binary only calls host::leg_allow::cli::exit_code (dstack #629).
+  "src/bin/dleg.rs.*replace main",
   # dmdns's binary and its wait for a stop signal (dstack #612): the
   # command line's decisions are `link::cli::parse` and `main`'s exits
   # (tested); dstack-endpoint's tests/mdns_service.rs runs the binary (not

@@ -207,6 +207,7 @@ pub fn interface_info(ifa: &IfAddr) -> Result<NetInfo, HostError> {
     daemon::net_info(ifa, &mac, speed.as_deref(), routes.as_deref()).map_err(setup)
 }
 
+pub mod leg_allow;
 pub mod leg_filter;
 pub mod leg_load;
 mod signals;

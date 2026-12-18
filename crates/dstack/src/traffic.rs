@@ -393,7 +393,7 @@ pub fn nic_sent_bytes(ip: Ipv4Addr) -> Option<u64> {
 }
 
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 #[cfg(windows)]
 pub use windows::nic_sent_bytes;
 
