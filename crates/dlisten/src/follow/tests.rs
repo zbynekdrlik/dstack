@@ -294,9 +294,26 @@ fn a_named_alsa_run_follows_its_monitor_to_another_pcm() {
     // The map moved: DEV=7 drives no Blackmagic now, DEV=8 does.
     let moved = [pcm(3, "BenQ LCD"), pcm(7, "HDMI 1"), pcm(8, "Blackmagic")];
     assert_eq!(next(&want, Some(&before[1]), &moved), Step::Open(2));
-    // The monitor on no PCM: nothing plays, never DEV=7.
+    // The monitor on no PCM (the TV off, or one ELD read between two
+    // monitors): DEV=7 is kept, so a read without the name is no gap.
     let gone = [pcm(3, "BenQ LCD"), pcm(7, "HDMI 1"), pcm(8, "HDMI 2")];
-    assert_eq!(next(&want, Some(&before[1]), &gone), Step::Wait);
+    assert_eq!(
+        next(&want, Some(&before[1]), &gone),
+        Step::Keep {
+            index: 1,
+            reopen: false
+        }
+    );
+    // The name back on DEV=7 on the next read: still kept, no reopen.
+    assert_eq!(
+        next(&want, Some(&gone[1]), &before),
+        Step::Keep {
+            index: 1,
+            reopen: false
+        }
+    );
+    // Kept without the name, then the monitor on DEV=8: followed.
+    assert_eq!(next(&want, Some(&gone[1]), &moved), Step::Open(2));
     // The monitor still on DEV=7: kept, no reopen.
     assert_eq!(
         next(&want, Some(&before[1]), &before),
