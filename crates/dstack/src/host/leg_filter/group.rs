@@ -66,10 +66,6 @@ pub const REMOTE_TCP_PORTS: &[&str] = &["22", "8092"];
 /// Served on the PC only, TCP in (`$script:InboundTcpPorts`).
 pub const INBOUND_TCP_PORTS: &[&str] = &["8898"];
 
-/// Bome Network's MIDI, TCP and UDP, both directions (`$script:MidiPorts`;
-/// owner 17.12.2026, #609: MIDI belongs to the Dante VLAN's function).
-pub const MIDI_PORTS: &[&str] = &["37000"];
-
 /// The OS's ephemeral ports (`$script:EphemeralPorts`).
 pub const EPHEMERAL_PORTS: &[&str] = &["49152-65535"];
 
@@ -254,9 +250,7 @@ pub fn expected_in(group: &str) -> Vec<Rule> {
             "TCP in",
             true,
             6,
-            port_complement(&ports(
-                &[REMOTE_TCP_PORTS, INBOUND_TCP_PORTS, MIDI_PORTS].concat(),
-            )),
+            port_complement(&with(REMOTE_TCP_PORTS, INBOUND_TCP_PORTS)),
             Vec::new(),
             Vec::new(),
         ),
@@ -265,16 +259,14 @@ pub fn expected_in(group: &str) -> Vec<Rule> {
             false,
             6,
             Vec::new(),
-            port_complement(&with(REMOTE_TCP_PORTS, MIDI_PORTS)),
+            port_complement(&ports(REMOTE_TCP_PORTS)),
             Vec::new(),
         ),
         rule(
             "UDP in",
             true,
             17,
-            port_complement(&ports(
-                &[DANTE_UDP_PORTS, EPHEMERAL_PORTS, MIDI_PORTS].concat(),
-            )),
+            port_complement(&with(DANTE_UDP_PORTS, EPHEMERAL_PORTS)),
             Vec::new(),
             groups_off.clone(),
         ),
@@ -291,7 +283,7 @@ pub fn expected_in(group: &str) -> Vec<Rule> {
             false,
             17,
             port_complement(&dante),
-            port_complement(&with(DANTE_UDP_PORTS, MIDI_PORTS)),
+            port_complement(&dante),
             Vec::new(),
         ),
         rule(

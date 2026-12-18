@@ -180,11 +180,6 @@ fn both_rulesets_carry_the_same_sets() {
     );
     assert_eq!(nft_set("remote_tcp"), ["22", "8092"]);
     assert_eq!(
-        nft_set("midi_ports"),
-        ps1_list("MidiPorts"),
-        "Bome Network's MIDI"
-    );
-    assert_eq!(
         addresses(&nft_set("dante_groups")),
         addresses(&ps1_list("DanteGroups")),
         "the Dante groups"
@@ -222,79 +217,6 @@ fn both_rulesets_open_dsync_s_status_port_inbound_only() {
         !NFT[chain_out..].contains("@inbound_tcp"),
         "chain out names the inbound set"
     );
-}
-
-/// The statements of dante-leg.nft's chain `name`, comments and blank
-/// lines dropped, up to the chain's own closing line (its statements hold
-/// braces: `ip protocol { icmp, igmp }`).
-fn nft_rules(name: &str) -> Vec<String> {
-    let head = format!("chain {name} {{");
-    NFT.lines()
-        .map(str::trim)
-        .skip_while(|l| *l != head)
-        .skip(1)
-        .take_while(|l| *l != "}")
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(String::from)
-        .collect()
-}
-
-/// Bome Network's MIDI (owner 17.12.2026, #609: MIDI belongs to the
-/// Dante VLAN): TCP and UDP 37000 pass the leg both ways, in to this PC's
-/// listener and out to another PC's, in a set of its own in both files.
-/// Not a Dante port and no remote-access port: on Linux it is no pass from
-/// a local port (chain out's `sport @dante_udp`), and it is not in the
-/// sets other rules read.
-#[test]
-fn both_rulesets_pass_bome_network_s_midi_both_ways() {
-    assert_eq!(nft_set("midi_ports"), ["37000"]);
-    assert_eq!(ps1_list("MidiPorts"), ["37000"]);
-    for (file, set) in [
-        ("nft dante_udp", nft_set("dante_udp")),
-        ("nft remote_tcp", nft_set("remote_tcp")),
-        ("nft inbound_tcp", nft_set("inbound_tcp")),
-        ("ps1 DanteUdpPorts", ps1_list("DanteUdpPorts")),
-        ("ps1 RemoteTcpPorts", ps1_list("RemoteTcpPorts")),
-        ("ps1 InboundTcpPorts", ps1_list("InboundTcpPorts")),
-    ] {
-        assert!(!accepts(&ports(&set), &37000), "{file} holds 37000");
-    }
-    let midi = [
-        "tcp dport @midi_ports accept".to_string(),
-        "udp dport @midi_ports accept".to_string(),
-    ];
-    for chain in ["in", "out"] {
-        let rules = nft_rules(chain);
-        let at = |rule: &str| rules.iter().position(|l| l == rule);
-        for rule in &midi {
-            let i = at(rule).unwrap_or_else(|| panic!("chain {chain} lacks {rule}"));
-            assert!(
-                i < at("counter drop").expect("the chain's drop"),
-                "chain {chain}: {rule} after the drop"
-            );
-        }
-        // Only dport: never a source port as a pass.
-        assert_eq!(
-            rules.iter().filter(|l| l.contains("@midi_ports")).count(),
-            2,
-            "chain {chain}: {rules:?}"
-        );
-    }
-    // Windows: the four Block rules that would cover 37000 leave it out
-    // (no rule of its own: the group stays 12 rules).
-    for line in [
-        "LocalPort   = Get-PortComplement -Ports (@($script:RemoteTcpPorts) + @($script:InboundTcpPorts) + @($script:MidiPorts))",
-        "RemotePort  = Get-PortComplement -Ports (@($script:RemoteTcpPorts) + @($script:MidiPorts))",
-        "LocalPort    = Get-PortComplement -Ports (@($script:DanteUdpPorts) + @($script:EphemeralPorts) + @($script:MidiPorts))",
-        "RemotePort  = Get-PortComplement -Ports (@($script:DanteUdpPorts) + @($script:MidiPorts))",
-    ] {
-        assert_eq!(
-            PS1.lines().filter(|l| l.trim() == line).count(),
-            1,
-            "dante-leg.ps1 lacks {line}"
-        );
-    }
-    assert_eq!(PS1.matches("@($script:MidiPorts)").count(), 4);
 }
 
 #[test]

@@ -11,23 +11,18 @@
 # rules for everything that is not Dante on the Dante adapter (the complement
 # of the sets below), never Allow rules:
 #   - TCP in, except local 22 (ssh) and 8092 (the remoteos MCP) (owner,
-#     13.11.2026, #239), 8898 (dsync's status, read by dsync's node watch
-#     on dev1 from every node: dsync#179, #264) and 37000 (Bome Network's
-#     MIDI listener); TCP out, except to remote 22 and 8092 (an admin host
-#     reaching another PC) and 37000 (another PC's Bome Network listener),
-#     never to 8898 (served here, never asked of another PC). A reply on an
-#     accepted connection is not filtered: the firewall is stateful.
+#     13.11.2026, #239) and 8898 (dsync's status, read by dsync's node watch
+#     on dev1 from every node: dsync#179, #264); TCP out, except to remote 22
+#     and 8092 (an admin host reaching another PC), never to 8898 (served
+#     here, never asked of another PC). A reply on an accepted connection is
+#     not filtered: the firewall is stateful.
 #   - UDP in, except to Dante's ports (Audinate's published ones and the
-#     dstack flow range), to Bome Network's 37000 and to Dante's multicast
-#     groups; on the OS's ephemeral ports (49152-65535) only from remote
-#     port 5353 (the unicast mDNS answers to a query sent to the group).
-#   - UDP out, except to Dante's ports and Bome Network's 37000; from a
-#     Dante port also to an asker's ephemeral port 32768-65535 (our devices'
-#     answers). Two rules (dstack #609: only Dante traffic on the Dante VLAN,
-#     both directions).
-#   - Bome Network's MIDI, TCP and UDP 37000, passes both ways (owner,
-#     17.12.2026, #609: MIDI belongs to the Dante VLAN's function): left out
-#     of the four rules above, no rule of its own (the group stays 12 rules).
+#     dstack flow range) and to Dante's multicast groups; on the OS's
+#     ephemeral ports (49152-65535) only from remote port 5353 (the unicast
+#     mDNS answers to a query sent to the group).
+#   - UDP out, except to Dante's ports; from a Dante port also to an
+#     asker's ephemeral port 32768-65535 (our devices' answers). Two rules
+#     (dstack #609: only Dante traffic on the Dante VLAN, both directions).
 #   - UDP in and out of Windows' own services' host and Bonjour's mDNS host
 #     (svchost.exe: mDNS, LLMNR, SSDP, WS-Discovery, the DHCP client;
 #     mDNSResponder.exe), so no non-Dante service announces or answers on the
@@ -111,11 +106,6 @@ $script:RemoteTcpPorts = @('22', '8092')
 # Served on this PC, never asked of another (TCP in only, #264): dsync's
 # status, read by dsync's node watch on dev1 (dsync#179).
 $script:InboundTcpPorts = @('8898')
-# Bome Network's MIDI (owner, 17.12.2026, #609: MIDI belongs to the Dante
-# VLAN's function): its listener's port, TCP and UDP, in to this PC's
-# listener and out to another PC's. Its discovery rides mDNS 5353. Not a
-# Dante port: it is no pass from a local port ("UDP out, from Dante's ports").
-$script:MidiPorts = @('37000')
 # The OS's ephemeral ports, and the remote port whose UDP may reach them
 # unasked: a device's unicast mDNS answer to a query sent to the group.
 $script:EphemeralPorts = @('49152-65535')
@@ -201,12 +191,12 @@ function Get-DanteLegRules {
     [void]$rules.Add([ordered]@{
             DisplayName = "$($script:Group): TCP in"
             Direction   = 'Inbound'; Protocol = 'TCP'
-            LocalPort   = Get-PortComplement -Ports (@($script:RemoteTcpPorts) + @($script:InboundTcpPorts) + @($script:MidiPorts))
+            LocalPort   = Get-PortComplement -Ports (@($script:RemoteTcpPorts) + @($script:InboundTcpPorts))
         })
     [void]$rules.Add([ordered]@{
             DisplayName = "$($script:Group): TCP out"
             Direction   = 'Outbound'; Protocol = 'TCP'
-            RemotePort  = Get-PortComplement -Ports (@($script:RemoteTcpPorts) + @($script:MidiPorts))
+            RemotePort  = Get-PortComplement -Ports $script:RemoteTcpPorts
         })
     # The rules' conditions are ANDed, so two: every port but Dante's and
     # the ephemeral ones from anywhere, the ephemeral ones from anything but
@@ -214,7 +204,7 @@ function Get-DanteLegRules {
     [void]$rules.Add([ordered]@{
             DisplayName  = "$($script:Group): UDP in"
             Direction    = 'Inbound'; Protocol = 'UDP'
-            LocalPort    = Get-PortComplement -Ports (@($script:DanteUdpPorts) + @($script:EphemeralPorts) + @($script:MidiPorts))
+            LocalPort    = Get-PortComplement -Ports (@($script:DanteUdpPorts) + @($script:EphemeralPorts))
             LocalAddress = Get-AddressComplement -Ranges $script:DanteGroups
         })
     [void]$rules.Add([ordered]@{
@@ -236,15 +226,12 @@ function Get-DanteLegRules {
     # Two rules, as Linux's `dport @dante_udp` or `sport @dante_udp dport
     # 32768-65535`: from a non-Dante local port, every remote port but
     # Dante's; from a Dante port, also an asker's ephemeral port
-    # (32768-65535, both OSes' ranges: our devices' answers) passes. To a
-    # remote 37000 (Bome Network's MIDI, owner 17.12.2026) passes from any
-    # local port: the first rule leaves it out of its remote ports, and the
-    # second blocks only below the asker range, where 37000 is not.
+    # (32768-65535, both OSes' ranges: our devices' answers) passes.
     [void]$rules.Add([ordered]@{
             DisplayName = "$($script:Group): UDP out"
             Direction   = 'Outbound'; Protocol = 'UDP'
             LocalPort   = Get-PortComplement -Ports $script:DanteUdpPorts
-            RemotePort  = Get-PortComplement -Ports (@($script:DanteUdpPorts) + @($script:MidiPorts))
+            RemotePort  = Get-PortComplement -Ports $script:DanteUdpPorts
         })
     [void]$rules.Add([ordered]@{
             DisplayName = "$($script:Group): UDP out, from Dante's ports"
