@@ -65,6 +65,7 @@
 #       exit 0 when the group and the cap on the PC are exactly this script's,
 #       else 1
 #   dante-leg.ps1 -Mode uninstall [-InterfaceAlias <Dante adapter> -ViaRouter <address>,...]
+#       (-InterfaceAlias is required with -ViaRouter)
 #       removes the group and the cap, and the host routes to the addresses
 #       via the LAN's gateway (one by another gateway stays, named)
 #   -ViaRouter <address>,... (install and check): the Dante-only PCs'
@@ -425,6 +426,11 @@ function Get-LanRoute {
             Where-Object { $_.InterfaceAlias -ne $Interface -and $_.NextHop -ne '0.0.0.0' } |
             Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric })
     if ($routes.Count -eq 0) { throw "no IPv4 default route outside '$Interface': -ViaRouter needs the LAN's gateway" }
+    $total = { param($r) [int]$r.RouteMetric + [int]$r.InterfaceMetric }
+    if ($routes.Count -gt 1 -and (& $total $routes[0]) -eq (& $total $routes[1]) -and
+        ($routes[0].InterfaceIndex -ne $routes[1].InterfaceIndex -or $routes[0].NextHop -ne $routes[1].NextHop)) {
+        throw "two IPv4 default routes outside '$Interface' have the same metric ($($routes[0].NextHop) on '$($routes[0].InterfaceAlias)', $($routes[1].NextHop) on '$($routes[1].InterfaceAlias)'): -ViaRouter cannot tell which one Windows takes"
+    }
     $routes[0]
 }
 
@@ -490,15 +496,21 @@ function Install-ViaRouter {
         $per = Get-HostRoutes -Address $a -Store 'PersistentStore' -Lan $lan
         $how = @{ AddressFamily = 'IPv4'; DestinationPrefix = "$a/32"; InterfaceIndex = $lan.InterfaceIndex; NextHop = $lan.NextHop }
         if ($per.Ours.Count -eq 0) {
-            if ($act.Ours.Count -gt 0) {
-                $act.Ours | Remove-NetRoute -Confirm:$false
-                try { [void](New-NetRoute @how) }
-                catch {
-                    [void](New-NetRoute @how -PolicyStore ActiveStore)
-                    throw "the host route to $a was not made persistent ($($_.Exception.Message)); the active one is back"
+            $hadActive = $act.Ours.Count -gt 0
+            if ($hadActive) { $act.Ours | Remove-NetRoute -Confirm:$false }
+            try { [void](New-NetRoute @how) }
+            catch {
+                # A refused call may have made one store's route: none of it
+                # stays, and an active route that was there comes back.
+                $why = $_.Exception.Message
+                foreach ($store in 'ActiveStore', 'PersistentStore') {
+                    (Get-HostRoutes -Address $a -Store $store -Lan $lan).Ours | Remove-NetRoute -Confirm:$false
                 }
-            } else {
-                [void](New-NetRoute @how)
+                if ($hadActive) {
+                    [void](New-NetRoute @how -PolicyStore ActiveStore)
+                    throw "the host route to $a was not made persistent ($why); the active one is as before"
+                }
+                throw "the host route to $a was not made ($why); no route of ours is left"
             }
             "host route $a/32 via $($lan.NextHop) on '$($lan.InterfaceAlias)' (active and persistent)"
         } elseif ($act.Ours.Count -eq 0) {
@@ -542,7 +554,9 @@ function Remove-ViaRouter {
     param([string]$Interface = '', [string[]]$Addresses = @())
     if (@($Addresses).Count -eq 0) { return }
     Assert-IPv4Text -Addresses $Addresses
-    $lan = Get-LanRoute -Interface $Interface
+    # No LAN gateway: no route can be told ours, so none is removed.
+    try { $lan = Get-LanRoute -Interface $Interface }
+    catch { return "left the host routes to $(@($Addresses) -join ', '): $($_.Exception.Message)" }
     $n = 0
     foreach ($a in @($Addresses)) {
         foreach ($store in 'ActiveStore', 'PersistentStore') {
@@ -630,8 +644,10 @@ function Remove-MdnsCap {
 
 function Uninstall-DanteLeg {
     param([string]$Interface = '', [string[]]$Via = @())
-    # Checked first: a bad token removes nothing.
+    # Checked first: a bad token or a missing adapter name removes nothing
+    # (without it the LAN's route could be the Dante leg's own).
     Assert-IPv4Text -Addresses $Via
+    if (@($Via).Count -gt 0 -and $Interface -eq '') { throw '-InterfaceAlias <Dante adapter> is required with -ViaRouter' }
     $rules = @(Get-NetFirewallRule -Group $script:Group -ErrorAction SilentlyContinue)
     if ($rules.Count -gt 0) { $rules | Remove-NetFirewallRule }
     "removed group '$($script:Group)' ($($rules.Count) rules)"
