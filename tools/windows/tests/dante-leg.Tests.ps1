@@ -249,7 +249,7 @@ function Get-NetFirewallProfile {
 }
 function New-NetFirewallRule {
     param($DisplayName, $Direction, $Protocol, $LocalPort, $RemotePort, $LocalAddress, $RemoteAddress, $Program,
-        $Group, $Action, $Enabled, $Profile, $InterfaceAlias)
+        $Group, $Action, $Enabled, $Profile, $InterfaceAlias, $LocalUser)
     Assert-FirewallAllowed
     if ($null -ne $script:Order) { [void]$script:Order.Add("rule $DisplayName") }
     if ($script:FailAt -gt 0 -and $script:Made + 1 -eq $script:FailAt) { throw 'refused by the fake' }
@@ -260,7 +260,7 @@ function New-NetFirewallRule {
         Direction = $Direction; Action = $Action; Enabled = "$Enabled"; Protocol = $Protocol
         LocalPort = (& $or $LocalPort); RemotePort = (& $or $RemotePort)
         LocalAddress = (& $or $LocalAddress); RemoteAddress = (& $or $RemoteAddress)
-        Program = (& $or $Program); InterfaceAlias = @($InterfaceAlias)
+        Program = (& $or $Program); InterfaceAlias = @($InterfaceAlias); LocalUser = (& $or $LocalUser)
     }
     [void]$script:Store.Add($rule)
     $rule
@@ -289,6 +289,15 @@ function Get-NetFirewallApplicationFilter {
 function Get-NetFirewallInterfaceFilter {
     param([Parameter(ValueFromPipeline)]$InputObject)
     process { Assert-FirewallAllowed; [pscustomobject]@{ InterfaceAlias = $InputObject.InterfaceAlias } }
+}
+# The rule's LocalUser SDDL, 'Any' when it has none (as the real cmdlet).
+function Get-NetFirewallSecurityFilter {
+    param([Parameter(ValueFromPipeline)]$InputObject)
+    process {
+        Assert-FirewallAllowed
+        $lu = $InputObject.PSObject.Properties['LocalUser']
+        [pscustomobject]@{ LocalUser = if ($null -eq $lu) { 'Any' } else { $lu.Value } }
+    }
 }
 function Old-Rule {
     param([string]$Group, [string]$Name)
@@ -632,16 +641,195 @@ Check 'the fake firewall refuses a call while the one-leg flag is set (the guard
     $threw
 }
 
+# ------------------------------------------- the 5353 rule (dstack #612)
+# The services, their SID types and dtray's view are fakes too: functions
+# of the cmdlets' names (Get-Service, Get-ItemProperty) and of the tool's
+# PC reads (Get-ServiceSid, Get-DtrayLines); $script:DtrayCli points at a
+# file that exists (this script).
+function Reset-Hub {
+    $script:Services = @{ dmdns = 'Running'; DanteDiscovery = 'Running' }
+    $script:SidTypes = @{ dmdns = 1; DanteDiscovery = 1 }
+    $script:DtrayOut = @('dtray 0.6.308', 'dstack: 2 devices, ok',
+        'app-a: clock dsync ready; RX 2/2 connected; late +0; mDNS via service',
+        'app-b: clock dsync ready; RX 0/0 connected; late +0; app ok; mDNS via service')
+    $script:DtrayCli = $PSCommandPath
+}
+function Get-Service {
+    param([string]$Name, $ErrorAction)
+    if ($script:Services.ContainsKey($Name)) { [pscustomobject]@{ Name = $Name; Status = $script:Services[$Name] } }
+}
+function Get-ItemProperty {
+    param([string]$Path, [string]$Name, $ErrorAction)
+    $svc = Split-Path -Leaf $Path
+    if ($Name -ne 'ServiceSidType') { throw "property '$Name' asked, not ServiceSidType" }
+    if ($script:SidTypes.ContainsKey($svc)) { [pscustomobject]@{ ServiceSidType = $script:SidTypes[$svc] } }
+}
+function Get-ServiceSid {
+    param([string]$Name)
+    @{ dmdns = 'S-1-5-80-11'; DanteDiscovery = 'S-1-5-80-22' }[$Name]
+}
+function Get-DtrayLines { $script:DtrayOut }
+function Hub-Rules { @($script:Store | Where-Object { $_.Group -eq $script:HubGroup }) }
+$script:BothSddl = 'O:LSD:(D;;CC;;;S-1-5-80-11)(D;;CC;;;S-1-5-80-22)(A;;CC;;;WD)'
+
+Check 'the 5353 rules'' SDDL: a deny ACE per excepted service first, then Everyone' {
+    ((Get-HubSddl -Sids @('S-1-5-80-11', 'S-1-5-80-22')) -eq $script:BothSddl) -and
+    ((Get-HubSddl -Sids @('S-1-5-80-11')) -eq 'O:LSD:(D;;CC;;;S-1-5-80-11)(A;;CC;;;WD)') -and
+    ((Get-HubSddl -Sids @()) -eq 'O:LSD:(A;;CC;;;WD)')
+}
+Check 'the 5353 group is four UDP rules: to and from port 5353, in and out' {
+    $rules = @(Get-HubRules)
+    $shape = @($rules | ForEach-Object {
+            $lp = if ($_.Contains('LocalPort')) { "lp=$(@($_.LocalPort) -join ',')" } else { '' }
+            $rp = if ($_.Contains('RemotePort')) { "rp=$(@($_.RemotePort) -join ',')" } else { '' }
+            "$($_.Direction) $($_.Protocol) $lp$rp"
+        })
+    $rules.Count -eq 4 -and @($rules | ForEach-Object { $_.DisplayName } | Select-Object -Unique).Count -eq 4 -and
+    (Same $shape @('Outbound UDP rp=5353', 'Outbound UDP lp=5353', 'Inbound UDP lp=5353', 'Inbound UDP rp=5353')) -and
+    @($rules | Where-Object { $_.DisplayName -notlike "$($script:HubGroup): *" }).Count -eq 0
+}
+Check 'dtray''s view: every device through the hub passes; a far sender''s line is no device' {
+    Reset-Hub
+    $far = @($script:DtrayOut) + @('app-c: far sender stopped (5 s ago)')
+    @(Get-DtrayViewProblems -Lines $script:DtrayOut).Count -eq 0 -and @(Get-DtrayViewProblems -Lines $far).Count -eq 0
+}
+Check 'dtray''s view: a device on its own mDNS, or one going back to the hub, is named; the other passes' {
+    Reset-Hub
+    $process = @($script:DtrayOut[0..2]) + @('app-b: clock dsync ready; RX 0/0 connected; late +0; mDNS via process')
+    $down = @($script:DtrayOut[0..2]) + @('app-b: clock dsync ready; RX 0/0 connected; late +0; mDNS via service_down')
+    $p = @(Get-DtrayViewProblems -Lines $process)
+    $d = @(Get-DtrayViewProblems -Lines $down)
+    $p.Count -eq 1 -and $p[0] -match "^the device 'app-b' has its mDNS 'process', not through the hub" -and
+    $d.Count -eq 1 -and $d[0] -match "'app-b' has its mDNS 'service_down'"
+}
+Check 'dtray''s view: a device that does not say, an unreadable one, an expected one not running, none at all' {
+    $old = @(Get-DtrayViewProblems -Lines @('dstack: 1 device, ok', 'app-a: clock dsync ready; RX 0/0 connected; late +0'))
+    $unread = @(Get-DtrayViewProblems -Lines @('dstack: 2 devices, x',
+            'app-a: clock dsync ready; RX 0/0 connected; late +0; mDNS via service', 'app-b: status unreadable (timed out)'))
+    $gone = @(Get-DtrayViewProblems -Lines @('dstack: 2 devices, x',
+            'app-a: clock dsync ready; RX 0/0 connected; late +0; mDNS via service', 'app-b: expected, not running'))
+    $none = @(Get-DtrayViewProblems -Lines @('dtray 0.6.308', 'dstack: no devices on this PC'))
+    $old.Count -eq 1 -and $old[0] -match "'app-a' does not say how its mDNS runs" -and
+    $unread.Count -eq 1 -and $unread[0] -match "app-b: status unreadable.*how its mDNS runs is not known" -and
+    $gone.Count -eq 1 -and $gone[0] -match "app-b: expected, not running.*not known" -and
+    $none.Count -eq 1 -and $none[0] -match 'dtray lists no device on this PC'
+}
+Check 'mdns-hub: four Block rules on the Dante adapter, each excepting dmdns and DanteDiscovery; check passes' {
+    Reset-Fake; Reset-Hub
+    $out = Install-MdnsHub -Interface 'Dante70'
+    $hub = Hub-Rules
+    (Last $out) -eq 0 -and $hub.Count -eq 4 -and $script:Store.Count -eq 4 -and
+    @($hub | Where-Object { $_.LocalUser -ne $script:BothSddl -or $_.Action -ne 'Block' -or
+            (@($_.InterfaceAlias) -join ',') -ne 'Dante70' -or $_.Enabled -ne 'True' }).Count -eq 0 -and
+    (@($out) -join "`n") -match 'for dmdns and DanteDiscovery only' -and (Last (Test-MdnsHub -Interface 'Dante70')) -eq 0
+}
+Check 'mdns-hub beside the leg group: the leg group stays twelve rules and its check passes' {
+    Reset-Fake; Reset-Hub
+    [void](Install-DanteLeg -Interface 'Dante70')
+    $out = Install-MdnsHub -Interface 'Dante70'
+    $again = Install-MdnsHub -Interface 'Dante70'
+    (Last $out) -eq 0 -and (Last $again) -eq 0 -and (Hub-Rules).Count -eq 4 -and
+    @($script:Store | Where-Object { $_.Group -eq $script:Group }).Count -eq 12 -and
+    (Last (Test-DanteLeg -Interface 'Dante70')) -eq 0 -and (@($again) -join "`n") -match "replaced the group's 4 earlier rules"
+}
+Check 'mdns-hub without DanteDiscovery excepts dmdns alone' {
+    Reset-Fake; Reset-Hub
+    $script:Services.Remove('DanteDiscovery')
+    $out = Install-MdnsHub -Interface 'Dante70'
+    (Last $out) -eq 0 -and @(Hub-Rules | Where-Object { $_.LocalUser -ne 'O:LSD:(D;;CC;;;S-1-5-80-11)(A;;CC;;;WD)' }).Count -eq 0 -and
+    (@($out) -join "`n") -match 'for dmdns only'
+}
+Check 'mdns-hub refuses, changing nothing: hub not installed, stopped, a service SID not unrestricted' {
+    $cases = @(
+        @{ Set = { $script:Services.Remove('dmdns') }; Like = "*the mDNS hub service 'dmdns' is not installed*" },
+        @{ Set = { $script:Services['dmdns'] = 'Stopped' }; Like = "*the mDNS hub service 'dmdns' is Stopped, not Running*" },
+        @{ Set = { $script:SidTypes['DanteDiscovery'] = 0 }; Like = "*'DanteDiscovery' has no unrestricted service SID: sc.exe sidtype DanteDiscovery unrestricted*" },
+        @{ Set = { $script:SidTypes.Remove('dmdns') }; Like = "*'dmdns' has no unrestricted service SID*" }
+    )
+    $ok = $true
+    foreach ($c in $cases) {
+        Reset-Fake; Reset-Hub
+        Old-Rule -Group $script:HubGroup -Name 'an earlier hub rule'
+        & $c.Set
+        $out = Install-MdnsHub -Interface 'Dante70'
+        $text = @($out) -join "`n"
+        $ok = $ok -and (Last $out) -eq 1 -and $text -like $c.Like -and $text -match 'not installed: nothing changed' -and
+        $script:Store.Count -eq 1 -and $script:Store[0].DisplayName -eq 'an earlier hub rule'
+    }
+    $ok
+}
+Check 'mdns-hub refuses, changing nothing: a device on its own mDNS, no device, no dtray-cli' {
+    $cases = @(
+        @{ Set = { $script:DtrayOut[3] = 'app-b: clock dsync ready; RX 0/0 connected; late +0; mDNS via process' }; Like = "*'app-b' has its mDNS 'process'*" },
+        @{ Set = { $script:DtrayOut = @('dtray 0.6.308', 'dstack: no devices on this PC') }; Like = '*dtray lists no device on this PC*' },
+        @{ Set = { $script:DtrayCli = Join-Path $PSScriptRoot 'no-such-dtray-cli.exe' }; Like = '*dtray-cli is not at*no-such-dtray-cli.exe*' }
+    )
+    $ok = $true
+    foreach ($c in $cases) {
+        Reset-Fake; Reset-Hub
+        & $c.Set
+        $out = Install-MdnsHub -Interface 'Dante70'
+        $ok = $ok -and (Last $out) -eq 1 -and (@($out) -join "`n") -like $c.Like -and $script:Store.Count -eq 0
+    }
+    $ok
+}
+Check 'mdns-hub: no adapter, one not there or a wildcard is refused before anything is read' {
+    Reset-Fake; Reset-Hub
+    (Throws { Install-MdnsHub -Interface '' } '*-InterfaceAlias <the Dante adapter> is required*') -and
+    (Throws { Test-MdnsHub -Interface 'Nope' } "*no network adapter named 'Nope'*") -and
+    (Throws { Install-MdnsHub -Interface 'Dante*' } '*wildcard*') -and $script:Store.Count -eq 0
+}
+Check 'mdns-hub-check fails on a rule without the exception, a missing rule, and a device gone back to its own mDNS' {
+    Reset-Fake; Reset-Hub
+    [void](Install-MdnsHub -Interface 'Dante70')
+    (Hub-Rules | Where-Object { $_.DisplayName -like '*UDP in to 5353' }).LocalUser = 'Any'
+    $lu = Test-MdnsHub -Interface 'Dante70'
+    [void](Install-MdnsHub -Interface 'Dante70')
+    $script:Store.Remove(@(Hub-Rules | Where-Object { $_.DisplayName -like '*UDP out from 5353' })[0])
+    $missing = Test-MdnsHub -Interface 'Dante70'
+    [void](Install-MdnsHub -Interface 'Dante70')
+    $script:DtrayOut[2] = 'app-a: clock dsync ready; RX 2/2 connected; late +0; mDNS via process'
+    $back = Test-MdnsHub -Interface 'Dante70'
+    (Last $lu) -eq 1 -and (@($lu) -join "`n") -match "UDP in to 5353': reads '.*\|lu=Any'" -and
+    (Last $missing) -eq 1 -and (@($missing) -join "`n") -match "holds 3 rules, not 4" -and
+    (Last $back) -eq 1 -and (@($back) -join "`n") -match "'app-a' has its mDNS 'process'"
+}
+Check 'mdns-hub-check fails when DanteDiscovery came after the install (its exception is missing)' {
+    Reset-Fake; Reset-Hub
+    $script:Services.Remove('DanteDiscovery')
+    [void](Install-MdnsHub -Interface 'Dante70')
+    $script:Services['DanteDiscovery'] = 'Running'
+    $out = Test-MdnsHub -Interface 'Dante70'
+    (Last $out) -eq 1 -and (@($out) -join "`n") -match [regex]::Escape("not '") -and (@($out) -join "`n") -match 'S-1-5-80-22'
+}
+Check 'mdns-hub-remove removes only the 5353 group; uninstall removes it with the leg group' {
+    Reset-Fake; Reset-Hub
+    [void](Install-DanteLeg -Interface 'Dante70')
+    [void](Install-MdnsHub -Interface 'Dante70')
+    Old-Rule -Group 'someone else' -Name 'theirs'
+    $out = Uninstall-MdnsHub
+    $legLeft = @($script:Store | Where-Object { $_.Group -eq $script:Group }).Count
+    [void](Install-MdnsHub -Interface 'Dante70')
+    $all = Uninstall-DanteLeg
+    (Last $out) -eq 0 -and (@($out) -join "`n") -match "removed group 'dstack Dante leg mDNS hub' \(4 rules\)" -and
+    $legLeft -eq 12 -and (Last $all) -eq 0 -and $script:Store.Count -eq 1 -and $script:Store[0].DisplayName -eq 'theirs' -and
+    (@($all) -join "`n") -match "removed group 'dstack Dante leg mDNS hub' \(4 rules\)"
+}
+
 # ------------------------------------------- the real firewall, disabled
 foreach ($f in 'Get-NetAdapter', 'Get-NetFirewallProfile', 'New-NetFirewallRule', 'Get-NetFirewallRule',
     'Remove-NetFirewallRule', 'Get-NetFirewallPortFilter', 'Get-NetFirewallAddressFilter',
     'Get-NetFirewallApplicationFilter', 'Get-NetFirewallInterfaceFilter', 'Get-NetQosPolicy',
     'New-NetQosPolicy', 'Remove-NetQosPolicy', 'Get-NetAdapterBinding', 'Get-NetRoute', 'New-NetRoute',
-    'Remove-NetRoute', 'Find-NetRoute', 'Get-NetIPAddress') {
+    'Remove-NetRoute', 'Find-NetRoute', 'Get-NetIPAddress', 'Get-NetFirewallSecurityFilter', 'Get-Service',
+    'Get-ItemProperty', 'Get-ServiceSid', 'Get-DtrayLines') {
     Remove-Item -Path "Function:\$f"
 }
+# The tool's own Get-ServiceSid again (the fake above replaced it).
+. (Join-Path $PSScriptRoot '..\dante-leg.ps1')
 $script:Group = "dstack-test-dante-leg-$PID"
 $script:MdnsCap = "dstack-test-mdns-cap-$PID"
+$script:HubGroup = "dstack-test-mdns-hub-$PID"
 # Set by the first real check once it found the runner's adapter.
 $script:RunnerAlias = ''
 try {
@@ -663,6 +851,27 @@ try {
         $problems.Count -eq 0 -and @(Get-NetFirewallRule -Group $script:Group).Count -eq 12 -and
         @(Get-NetQosPolicy -Name $script:MdnsCap).Count -eq 1 -and
         @(Get-NetFirewallRule -Group $script:Group | Where-Object { "$($_.Enabled)" -ne 'False' }).Count -eq 0
+    }
+    Check 'the real firewall reads the 5353 rules back with their LocalUser SDDL (disabled, a real service SID) (#612)' {
+        $alias = $script:RunnerAlias
+        if ($alias -eq '') { throw 'no runner adapter: the first real check did not find one' }
+        # The runner has no dmdns and no dtray: the gate's reads are
+        # replaced, the SID is TrustedInstaller's (every Windows has it).
+        function Get-HubServiceProblems { @() }
+        function Get-DtrayProblems { @() }
+        function Get-HubServices { @('TrustedInstaller') }
+        $sid = Get-ServiceSid -Name 'TrustedInstaller'
+        $sddl = Get-HubSddl -Sids @($sid)
+        $out = Install-MdnsHub -Interface $alias -Enabled 'False'
+        $problems = @(Get-HubGroupProblems -Interface $alias -Sddl $sddl -Enabled 'False')
+        $read = @(Get-NetFirewallRule -Group $script:HubGroup | Get-NetFirewallSecurityFilter | ForEach-Object { "$($_.LocalUser)" })
+        foreach ($line in @($out) + $problems) { Write-Host "     $line" }
+        $gone = Remove-HubGroup
+        # Not the exit code: it also reads the runner's firewall profiles.
+        $sid -match '^S-1-5-80-' -and $problems.Count -eq 0 -and
+        $read.Count -eq 4 -and @($read | Where-Object { $_ -ne $sddl }).Count -eq 0 -and
+        $gone -eq "removed group '$($script:HubGroup)' (4 rules)" -and
+        @(Get-NetFirewallRule -Group $script:HubGroup -ErrorAction SilentlyContinue).Count -eq 0
     }
     Check 'the real route store: a host route via the LAN gateway in both stores, checked, then removed (#627)' {
         # 192.0.2.77 (documentation range): the runner has no Dante leg, so
@@ -708,12 +917,14 @@ try {
     }
 } finally {
     Get-NetFirewallRule -Group $script:Group -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    Get-NetFirewallRule -Group $script:HubGroup -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     if (@(Get-NetQosPolicy -Name $script:MdnsCap -ErrorAction SilentlyContinue).Count -gt 0) {
         Remove-NetQosPolicy -Name $script:MdnsCap -Confirm:$false
     }
 }
 Check 'the test group and the test cap are gone from the runner' {
     @(Get-NetFirewallRule -Group $script:Group -ErrorAction SilentlyContinue).Count -eq 0 -and
+    @(Get-NetFirewallRule -Group $script:HubGroup -ErrorAction SilentlyContinue).Count -eq 0 -and
     @(Get-NetQosPolicy -Name $script:MdnsCap -ErrorAction SilentlyContinue).Count -eq 0
 }
 
