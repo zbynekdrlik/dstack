@@ -19,10 +19,11 @@ pub fn outputs() -> Result<(Vec<cpal::Device>, Vec<Output>), String> {
     // output was ever marked default on Windows (dstack #543). Its `id()`
     // resolves the current default endpoint's id.
     let id_of = |d: &cpal::Device| d.id().ok().map(|id| id.to_string());
-    let default = host.default_output_device().as_ref().and_then(id_of);
     // alsa-lib prints every PCM it cannot open while the list probes
-    // them (dstack #539): dropped for the read, `crate::alsa_quiet`.
+    // them (dstack #539): dropped for the read, the default's too,
+    // `crate::alsa_quiet`.
     crate::alsa_quiet::quiet(|| {
+        let default = host.default_output_device().as_ref().and_then(id_of);
         let devices: Vec<cpal::Device> = host
             .output_devices()
             .map_err(|e| {
