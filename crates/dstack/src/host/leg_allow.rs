@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) 2026 dstack contributors.
+
+//! Only approved programs on the Dante leg (dstack #629, owner 18.12.2026:
+//! "no other than an approved app binds to the Dante VLAN").
+//!
+//! Windows Firewall cannot except programs run by the same user from a
+//! Block rule (its only exception is a user or service SID), so this is a
+//! set of WFP filters of our own, under Windows Firewall: in our sublayer
+//! a Block (weight [`BLOCK_WEIGHT`]) on the leg and, per approved program,
+//! a soft Permit (weight [`PERMIT_WEIGHT`]) keyed on its application id.
+//! WFP evaluates every sublayer and a Block anywhere wins, so the port
+//! rules of `dstack Dante leg` (#264) still hold for the approved programs,
+//! and our Block refuses every other program whatever Windows Firewall
+//! allows. Never a hard permit (`FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT`): it
+//! would override those port Blocks.
+//!
+//! Where each Block keys (the trial of 18.12.2026 on a non-production PC,
+//! `examples/wfp_spike.rs`, #629):
+//! - a bind ([`Layer::BindV4`]): on the leg's address; refused with
+//!   WSAEACCES (10013);
+//! - a send ([`Layer::ConnectV4`]): on the leg's address, and again on its
+//!   interface (a socket on 0.0.0.0 that sends by the leg); dropped
+//!   silently (the program's send returns success);
+//! - a receive ([`Layer::RecvV4`]): on the interface only, since a
+//!   multicast datagram's local address is its group, so a Block on the
+//!   address lets it through;
+//! - the IPv6 layers the same (a dual-mode socket's IPv4 traffic is
+//!   classified there, with the IPv4-mapped address).
+//!
+//! The Blocks name UDP and TCP only, so ICMP (a ping on the leg) and IGMP
+//! (the joins Dante needs) are never ours to refuse.
+//!
+//! Pure: the approved list ([`parse_list`]), the filters ([`plan`]) and the
+//! read-back comparison ([`compare`]); the WFP calls are `dleg`'s.
+
+use std::collections::BTreeSet;
+use std::net::Ipv4Addr;
+
+/// Our WFP provider's key (`{629d57ac-0e1f-4c2a-9b3e-5d1a2f7c6290}`).
+pub const PROVIDER: u128 = 0x629d_57ac_0e1f_4c2a_9b3e_5d1a_2f7c_6290;
+/// Our sublayer's key (`{629d57ac-0e1f-4c2a-9b3e-5d1a2f7c6291}`).
+pub const SUBLAYER: u128 = 0x629d_57ac_0e1f_4c2a_9b3e_5d1a_2f7c_6291;
+/// Our sublayer's weight: the highest, as Mullvad's and WireGuard's.
+pub const SUBLAYER_WEIGHT: u16 = u16::MAX;
+/// A Block's weight in our sublayer: the lowest, so any Permit outranks it.
+pub const BLOCK_WEIGHT: u8 = 0;
+/// An approved program's Permit's weight in our sublayer.
+pub const PERMIT_WEIGHT: u8 = 15;
+/// The start of every filter's description: what [`compare`] reads back.
+pub const TAG: &str = "dstack leg-allow:";
+
+const _: () = assert!(PROVIDER != SUBLAYER);
+const _: () = assert!(BLOCK_WEIGHT < PERMIT_WEIGHT);
+
+/// A WFP layer a filter sits in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Layer {
+    /// `FWPM_LAYER_ALE_RESOURCE_ASSIGNMENT_V4`: a bind.
+    BindV4,
+    /// `FWPM_LAYER_ALE_AUTH_CONNECT_V4`: a send or a connect.
+    ConnectV4,
+    /// `FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4`: a receive or an accept.
+    RecvV4,
+    /// `FWPM_LAYER_ALE_RESOURCE_ASSIGNMENT_V6`.
+    BindV6,
+    /// `FWPM_LAYER_ALE_AUTH_CONNECT_V6`.
+    ConnectV6,
+    /// `FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6`.
+    RecvV6,
+}
+
+impl Layer {
+    /// Every layer, in order.
+    pub const ALL: [Layer; 6] = [
+        Layer::BindV4,
+        Layer::ConnectV4,
+        Layer::RecvV4,
+        Layer::BindV6,
+        Layer::ConnectV6,
+        Layer::RecvV6,
+    ];
+
+    /// The layer's word in a description.
+    pub fn word(self) -> &'static str {
+        match self {
+            Layer::BindV4 => "bind_v4",
+            Layer::ConnectV4 => "connect_v4",
+            Layer::RecvV4 => "recv_v4",
+            Layer::BindV6 => "bind_v6",
+            Layer::ConnectV6 => "connect_v6",
+            Layer::RecvV6 => "recv_v6",
+        }
+    }
+}
+
+/// What a Block keys on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum On {
+    /// `FWPM_CONDITION_IP_LOCAL_ADDRESS`: the leg's address (on an IPv6
+    /// layer its IPv4-mapped form, `::ffff:a.b.c.d`).
+    Address(Ipv4Addr),
+    /// `FWPM_CONDITION_IP_LOCAL_INTERFACE`: the leg's interface LUID.
+    Interface(u64),
+}
+
+/// A filter's action: a Block on the leg, or an approved program's Permit
+/// (its path, lower case as WFP's application ids are).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Action {
+    Block(On),
+    Permit(String),
+}
+
+/// One filter of the plan.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Filter {
+    pub layer: Layer,
+    pub action: Action,
+}
+
+impl Filter {
+    /// Its description, unique in the plan: [`TAG`], the layer, the action
+    /// and what it keys on. The glue writes it into the filter and reads it
+    /// back for [`compare`].
+    pub fn describe(&self) -> String {
+        let what = match &self.action {
+            Action::Block(On::Address(a)) => format!("block udp,tcp on address {a}"),
+            Action::Block(On::Interface(l)) => format!("block udp,tcp on interface {l}"),
+            Action::Permit(p) => format!("permit {p}"),
+        };
+        format!("{TAG} {} {what}", self.layer.word())
+    }
+
+    /// The weight in our sublayer.
+    pub fn weight(&self) -> u8 {
+        match self.action {
+            Action::Block(_) => BLOCK_WEIGHT,
+            Action::Permit(_) => PERMIT_WEIGHT,
+        }
+    }
+}
+
+/// The Blocks a layer gets on the leg `ip` (interface `luid`): see the
+/// module.
+pub fn blocks(layer: Layer, ip: Ipv4Addr, luid: u64) -> Vec<On> {
+    match layer {
+        Layer::BindV4 | Layer::BindV6 => vec![On::Address(ip)],
+        Layer::ConnectV4 => vec![On::Address(ip), On::Interface(luid)],
+        Layer::RecvV4 | Layer::ConnectV6 | Layer::RecvV6 => vec![On::Interface(luid)],
+    }
+}
+
+/// Every filter for the leg `ip` (interface `luid`) and the approved
+/// `programs` (from [`parse_list`]): per layer its Blocks, then one Permit
+/// per program, in order.
+pub fn plan(ip: Ipv4Addr, luid: u64, programs: &[String]) -> Vec<Filter> {
+    let mut out = Vec::new();
+    for layer in Layer::ALL {
+        for on in blocks(layer, ip, luid) {
+            out.push(Filter {
+                layer,
+                action: Action::Block(on),
+            });
+        }
+        for p in programs {
+            out.push(Filter {
+                layer,
+                action: Action::Permit(p.clone()),
+            });
+        }
+    }
+    out
+}
+
+/// The approved programs from a list file's text: one absolute Windows path
+/// to an `.exe` per line (a drive letter or a `\\` share), `#` starts a
+/// comment, blank lines are skipped. Paths are lower-cased (WFP compares
+/// application ids so) and each kept once. An empty list, a relative path,
+/// a path that is not an `.exe`, or one with a character no Windows path
+/// holds is refused, naming the line.
+pub fn parse_list(text: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for (n, raw) in text.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let at = n + 1;
+        let b = line.as_bytes();
+        let drive = b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+        let share = line.starts_with("\\\\");
+        if !drive && !share {
+            return Err(format!("line {at}: not an absolute Windows path: {line}"));
+        }
+        if line
+            .chars()
+            .any(|c| matches!(c, '"' | '<' | '>' | '|' | '*' | '?'))
+        {
+            return Err(format!(
+                "line {at}: a character no Windows path holds: {line}"
+            ));
+        }
+        let lower = line.to_lowercase();
+        if !lower.ends_with(".exe") {
+            return Err(format!("line {at}: not a program (.exe): {line}"));
+        }
+        if !out.contains(&lower) {
+            out.push(lower);
+        }
+    }
+    if out.is_empty() {
+        return Err("the list approves no program: the leg would carry nothing".to_string());
+    }
+    Ok(out)
+}
+
+/// One of our filters as read back: its description and whether WFP holds
+/// it disabled (`FWPM_FILTER_FLAG_DISABLED`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Read {
+    pub description: String,
+    pub disabled: bool,
+}
+
+/// The problems of `read` (our provider's filters on the PC) against the
+/// `expected` plan, one line each, empty when they match: a filter missing,
+/// one not ours to expect (a program no longer approved, the leg's address
+/// or interface changed: run the install again), one held twice, one
+/// disabled.
+pub fn compare(expected: &[Filter], read: &[Read]) -> Vec<String> {
+    let want: BTreeSet<String> = expected.iter().map(Filter::describe).collect();
+    let mut seen = BTreeSet::new();
+    let mut problems = Vec::new();
+    for r in read {
+        if !seen.insert(r.description.clone()) {
+            problems.push(format!("held twice: {}", r.description));
+        }
+        if !want.contains(&r.description) {
+            problems.push(format!(
+                "not expected (run the install again): {}",
+                r.description
+            ));
+        }
+        if r.disabled {
+            problems.push(format!("disabled: {}", r.description));
+        }
+    }
+    for w in &want {
+        if !seen.contains(w) {
+            problems.push(format!("missing: {w}"));
+        }
+    }
+    problems
+}
+
+/// Windows' own process (pid 4): its kernel sockets on the leg (NetBIOS,
+/// SMB) are refused like any program's and never approved.
+pub const SYSTEM_PID: u32 = 4;
+
+/// A process with a TCP or UDP endpoint on the leg's address now: its
+/// executable's full path, `None` when it cannot be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bound {
+    pub pid: u32,
+    pub path: Option<String>,
+}
+
+/// The install's gate: one line per process bound to the leg now that the
+/// filters would cut, empty when none. A process whose path cannot be read
+/// is named too (fail closed: it cannot be told approved); Windows' own
+/// process ([`SYSTEM_PID`]) never is, its kernel sockets have no program
+/// to approve. Each process once, by pid.
+pub fn unapproved(bound: &[Bound], programs: &[String]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for b in bound {
+        if b.pid == SYSTEM_PID || !seen.insert(b.pid) {
+            continue;
+        }
+        match &b.path {
+            Some(p) if programs.contains(&p.to_lowercase()) => {}
+            Some(p) => out.push(format!("pid {} {p}", b.pid)),
+            None => out.push(format!("pid {} (its path cannot be read)", b.pid)),
+        }
+    }
+    out
+}
+
+pub mod cli;
+#[cfg(windows)]
+pub mod windows;
+
+#[cfg(test)]
+mod tests;

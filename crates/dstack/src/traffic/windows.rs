@@ -89,7 +89,7 @@ fn table(mut call: impl FnMut(*mut core::ffi::c_void, &mut u32) -> u32) -> Optio
 /// The owner pids of the IPv4 TCP and UDP endpoints whose local address
 /// is `ip` (IP Helper's owner-pid tables; wildcard listeners are not on
 /// the NIC's address and do not count).
-fn owners_on(ip: Ipv4Addr) -> Vec<u32> {
+pub(crate) fn owners_on(ip: Ipv4Addr) -> Vec<u32> {
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCPROW_OWNER_PID, MIB_UDPROW_OWNER_PID,
         TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,

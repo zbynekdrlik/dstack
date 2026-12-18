@@ -59,7 +59,7 @@ jobs:
         run: |
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag \
-                 --title "$TAG" --notes "dstack $TAG. CHANGELOG.md has the changes. Prebuilt dstack-dev, dmdns (the PC's mDNS hub), dtray, dtray-cli, dlisten and dstack-far-trial (Linux and Windows) and dsend (Windows) binaries, dmdns.service (dmdns's systemd unit), the dsend audio driver zip (Windows) and dsend-far-setup.ps1 (the one-step far-notebook setup) with their sha256 below."
+                 --title "$TAG" --notes "dstack $TAG. CHANGELOG.md has the changes. Prebuilt dstack-dev, dmdns (the PC's mDNS hub), dtray, dtray-cli, dlisten and dstack-far-trial (Linux and Windows) dsend and dleg (the Dante leg's approved programs) (Windows) binaries, dmdns.service (dmdns's systemd unit), the dsend audio driver zip (Windows) and dsend-far-setup.ps1 (the one-step far-notebook setup) with their sha256 below."
 
   binaries:
     needs: release
@@ -74,7 +74,7 @@ jobs:
           - os: windows-2025
             suffix: windows-x86_64
             exe: ".exe"
-            bins: dstack-dev dmdns dtray dtray-cli dlisten dsend asio-probe dstack-far-trial
+            bins: dstack-dev dmdns dtray dtray-cli dlisten dsend asio-probe dstack-far-trial dleg
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -95,7 +95,7 @@ jobs:
       - name: GTK, AppIndicator and ALSA headers (dtray's Linux tray, dlisten's output)
         if: runner.os == 'Linux'
         run: scripts/ci-apt-deps.sh
-      - run: cargo build --release --locked -p dstack --bin dstack-dev -p dstack-endpoint --bin dmdns -p dtray --bin dtray --bin dtray-cli -p dlisten --bin dlisten -p dsend --bin dsend -p dstack-asio --bin asio-probe -p dstack-far --bin dstack-far-trial
+      - run: cargo build --release --locked -p dstack --bin dstack-dev --bin dleg -p dstack-endpoint --bin dmdns -p dtray --bin dtray --bin dtray-cli -p dlisten --bin dlisten -p dsend --bin dsend -p dstack-asio --bin asio-probe -p dstack-far --bin dstack-far-trial
       - name: Name, hash and upload the binaries
         shell: bash
         env:

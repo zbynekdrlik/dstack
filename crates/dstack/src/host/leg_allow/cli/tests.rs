@@ -1,0 +1,432 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+
+use super::*;
+use crate::host::leg_allow::{Bound, Filter, Read, plan};
+
+const IP: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 7);
+const LUID: u64 = 1_689_399_733_518_336;
+const LIST: &str = "# approved\nC:\\Program Files\\dstack\\dmdns.exe\nC:\\Program Files\\SongPlayer\\SongPlayer.exe\n";
+const DEFAULT: &str = r"C:\ProgramData\dstack\leg-allow.txt";
+
+fn args(s: &str) -> Vec<String> {
+    s.split_whitespace().map(str::to_string).collect()
+}
+
+/// The PC as the commands see it, recording each call.
+struct Fake {
+    list: Result<String, String>,
+    luid: Result<u64, String>,
+    bound: Vec<Bound>,
+    installed: Vec<Read>,
+    /// Install leaves the plan's first filter out.
+    lose_one: bool,
+    /// End and remove leave the filters there.
+    stuck: bool,
+    calls: Vec<String>,
+}
+
+impl Fake {
+    fn new() -> Fake {
+        Fake {
+            list: Ok(LIST.to_string()),
+            luid: Ok(LUID),
+            bound: Vec::new(),
+            installed: Vec::new(),
+            lose_one: false,
+            stuck: false,
+            calls: Vec::new(),
+        }
+    }
+}
+
+fn reads(p: &[Filter]) -> Vec<Read> {
+    p.iter()
+        .map(|f| Read {
+            description: f.describe(),
+            disabled: false,
+        })
+        .collect()
+}
+
+fn the_plan() -> Vec<Filter> {
+    plan(
+        IP,
+        LUID,
+        &[
+            r"c:\program files\dstack\dmdns.exe".to_string(),
+            r"c:\program files\songplayer\songplayer.exe".to_string(),
+        ],
+    )
+}
+
+impl Os for Fake {
+    fn read_list(&mut self, path: &Path) -> Result<String, String> {
+        self.calls.push(format!("read_list {}", path.display()));
+        self.list.clone()
+    }
+    fn default_list(&self) -> PathBuf {
+        PathBuf::from(DEFAULT)
+    }
+    fn luid(&mut self, ip: Ipv4Addr) -> Result<u64, String> {
+        self.calls.push(format!("luid {ip}"));
+        self.luid.clone()
+    }
+    fn bound(&mut self, ip: Ipv4Addr) -> Result<Vec<Bound>, String> {
+        self.calls.push(format!("bound {ip}"));
+        Ok(self.bound.clone())
+    }
+    fn install(&mut self, plan: &[Filter], persistent: bool) -> Result<(), String> {
+        self.calls
+            .push(format!("install {} persistent={persistent}", plan.len()));
+        self.installed = reads(plan);
+        if self.lose_one {
+            self.installed.remove(0);
+        }
+        Ok(())
+    }
+    fn read(&mut self) -> Result<Vec<Read>, String> {
+        self.calls.push("read".to_string());
+        Ok(self.installed.clone())
+    }
+    fn hold(&mut self, secs: u64) {
+        self.calls.push(format!("hold {secs}"));
+    }
+    fn end(&mut self) {
+        self.calls.push("end".to_string());
+        if !self.stuck {
+            self.installed.clear();
+        }
+    }
+    fn remove(&mut self) -> Result<usize, String> {
+        self.calls.push("remove".to_string());
+        let n = self.installed.len();
+        if !self.stuck {
+            self.installed.clear();
+        }
+        Ok(n)
+    }
+}
+
+/// Runs `line` on `os`: the exit code and what it said.
+fn on(os: &mut Fake, line: &str) -> (u8, Vec<String>) {
+    let mut said = Vec::new();
+    let code = exit_code(&args(line), Some(os), &mut |l: &str| {
+        said.push(l.to_string())
+    });
+    (code, said)
+}
+
+#[test]
+fn the_command_line_parses() {
+    let p = |s: &str| parse(&args(s));
+    assert_eq!(p("--version"), Ok(Parsed::Version));
+    assert_eq!(p("-V"), Ok(Parsed::Version));
+    assert_eq!(p("remove"), Ok(Parsed::Remove));
+    assert_eq!(
+        p("install --ip 192.0.2.7"),
+        Ok(Parsed::Run {
+            mode: Mode::Install,
+            ip: IP,
+            list: None
+        })
+    );
+    assert_eq!(
+        p(r"check --list C:\x\l.txt --ip 192.0.2.7"),
+        Ok(Parsed::Run {
+            mode: Mode::Check,
+            ip: IP,
+            list: Some(PathBuf::from(r"C:\x\l.txt"))
+        })
+    );
+    for (secs, mode) in [("1", Mode::Trial(1)), ("3600", Mode::Trial(3600))] {
+        assert_eq!(
+            p(&format!("trial --ip 192.0.2.7 --secs {secs}")),
+            Ok(Parsed::Run {
+                mode,
+                ip: IP,
+                list: None
+            })
+        );
+    }
+}
+
+#[test]
+fn a_wrong_command_line_says_why() {
+    let e = |s: &str| parse(&args(s)).unwrap_err();
+    assert_eq!(e(""), "no command");
+    assert_eq!(e("start --ip 192.0.2.7"), "unknown command start");
+    assert_eq!(e("install --ip"), "--ip takes a value");
+    assert_eq!(
+        e("install --ip 192.0.2"),
+        "--ip 192.0.2: not an IPv4 address"
+    );
+    assert_eq!(
+        e("install --ip 192.0.2.7 --port 5"),
+        "unknown option --port"
+    );
+    assert_eq!(e("trial --ip 192.0.2.7 --secs 0"), "--secs 0: 1 to 3600");
+    assert_eq!(
+        e("trial --ip 192.0.2.7 --secs 3601"),
+        "--secs 3601: 1 to 3600"
+    );
+    assert_eq!(e("trial --ip 192.0.2.7 --secs x"), "--secs x: not a number");
+    assert_eq!(e("trial --ip 192.0.2.7"), "trial needs --secs");
+    assert_eq!(
+        e("install --ip 192.0.2.7 --secs 5"),
+        "--secs is a trial's only"
+    );
+    assert_eq!(
+        e("check --secs 5 --ip 192.0.2.7"),
+        "--secs is a trial's only"
+    );
+    assert_eq!(e("remove --ip 192.0.2.7"), "remove takes no option");
+    assert_eq!(e("check"), "check needs --ip <the leg's address>");
+    assert_eq!(
+        e(r"install --list C:\l.txt"),
+        "install needs --ip <the leg's address>"
+    );
+}
+
+#[test]
+fn version_usage_and_another_os_say_so() {
+    let mut said = Vec::new();
+    let mut say = |l: &str| said.push(l.to_string());
+    assert_eq!(exit_code(&args("--version"), None, &mut say), 0);
+    assert_eq!(exit_code(&args("bogus"), None, &mut say), 2);
+    assert_eq!(exit_code(&args("remove"), None, &mut say), 2);
+    assert_eq!(exit_code(&args("check --ip 192.0.2.7"), None, &mut say), 2);
+    assert_eq!(said[0], format!("dleg {}", env!("CARGO_PKG_VERSION")));
+    assert_eq!(said[1], format!("dleg: unknown command bogus\n{USAGE}"));
+    assert_eq!(said[2], ELSEWHERE);
+    assert_eq!(said[3], ELSEWHERE);
+    assert_eq!(said.len(), 4);
+}
+
+#[test]
+fn an_install_writes_the_plan_kept_and_reads_it_back() {
+    let mut os = Fake::new();
+    let (code, said) = on(&mut os, "install --ip 192.0.2.7");
+    assert_eq!(code, 0, "{said:?}");
+    assert_eq!(
+        os.calls,
+        [
+            format!("read_list {DEFAULT}"),
+            "luid 192.0.2.7".to_string(),
+            "bound 192.0.2.7".to_string(),
+            "install 19 persistent=true".to_string(),
+            "read".to_string(),
+        ]
+    );
+    assert_eq!(
+        said,
+        [format!(
+            "installed: 19 filters on 192.0.2.7 (interface {LUID}), 2 programs approved, kept across reboots"
+        )]
+    );
+    assert_eq!(os.installed, reads(&the_plan()));
+}
+
+/// A program on the leg that is not approved: nothing installed.
+#[test]
+fn an_install_is_refused_while_an_unapproved_program_is_on_the_leg() {
+    for line in ["install --ip 192.0.2.7", "trial --ip 192.0.2.7 --secs 5"] {
+        let mut os = Fake::new();
+        os.bound = vec![
+            Bound {
+                pid: 9,
+                path: Some(r"C:\Program Files\dstack\dmdns.exe".to_string()),
+            },
+            Bound {
+                pid: 77,
+                path: Some(r"C:\NDI\Tool.exe".to_string()),
+            },
+        ];
+        let (code, said) = on(&mut os, &format!("{line} --list C:\\l.txt"));
+        assert_eq!(code, 1);
+        let word = line.split(' ').next().unwrap();
+        assert_eq!(
+            said,
+            [format!(
+                "dleg {word}: refused, nothing changed: bound to the leg now and not approved in C:\\l.txt: pid 77 C:\\NDI\\Tool.exe"
+            )]
+        );
+        assert!(
+            !os.calls.iter().any(|c| c.starts_with("install")),
+            "{:?}",
+            os.calls
+        );
+        assert!(os.installed.is_empty());
+    }
+}
+
+#[test]
+fn an_install_whose_read_back_differs_fails() {
+    let mut os = Fake::new();
+    os.lose_one = true;
+    let (code, said) = on(&mut os, "install --ip 192.0.2.7");
+    assert_eq!(code, 1);
+    assert_eq!(
+        said,
+        [format!(
+            "dleg install: installed, but the read-back differs: missing: {}",
+            the_plan()[0].describe()
+        )]
+    );
+}
+
+#[test]
+fn a_list_or_os_error_names_its_cause() {
+    let mut os = Fake::new();
+    os.list = Err("the file cannot be read".to_string());
+    let (code, said) = on(&mut os, r"check --ip 192.0.2.7 --list C:\l.txt");
+    assert_eq!(
+        (code, said),
+        (
+            1,
+            vec![r"dleg check: C:\l.txt: the file cannot be read".to_string()]
+        )
+    );
+    let mut os = Fake::new();
+    os.list = Ok("# none\n".to_string());
+    let (code, said) = on(&mut os, "install --ip 192.0.2.7");
+    assert_eq!(code, 1);
+    assert_eq!(
+        said,
+        [format!(
+            "dleg install: {DEFAULT}: the list approves no program: the leg would carry nothing"
+        )]
+    );
+    let mut os = Fake::new();
+    os.luid = Err("no interface holds 192.0.2.7".to_string());
+    let (code, said) = on(&mut os, "install --ip 192.0.2.7");
+    assert_eq!(
+        (code, said),
+        (
+            1,
+            vec!["dleg install: no interface holds 192.0.2.7".to_string()]
+        )
+    );
+    assert!(os.installed.is_empty());
+}
+
+/// A trial: none of ours there first, the filters in a session of its own,
+/// read back, held, ended, gone.
+#[test]
+fn a_trial_holds_the_filters_for_its_seconds_then_they_are_gone() {
+    let mut os = Fake::new();
+    let (code, said) = on(&mut os, "trial --ip 192.0.2.7 --secs 30");
+    assert_eq!(code, 0, "{said:?}");
+    assert_eq!(
+        os.calls[3..],
+        [
+            "read".to_string(),
+            "install 19 persistent=false".to_string(),
+            "read".to_string(),
+            "hold 30".to_string(),
+            "end".to_string(),
+            "read".to_string(),
+        ]
+    );
+    assert_eq!(
+        said,
+        [
+            format!(
+                "trial: 19 filters on 192.0.2.7 (interface {LUID}), 2 programs approved, for 30 s (gone when dleg ends)"
+            ),
+            "trial ended: its filters are gone".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn a_trial_is_refused_over_an_install_and_ends_on_a_bad_read_back() {
+    let mut os = Fake::new();
+    os.installed = reads(&the_plan());
+    let (code, said) = on(&mut os, "trial --ip 192.0.2.7 --secs 30");
+    assert_eq!(code, 1);
+    assert_eq!(
+        said,
+        [
+            "dleg trial: refused: our filters are installed already (`dleg check`, or `dleg remove` first)"
+        ]
+    );
+    assert!(!os.calls.iter().any(|c| c.starts_with("install")));
+
+    let mut os = Fake::new();
+    os.lose_one = true;
+    let (code, said) = on(&mut os, "trial --ip 192.0.2.7 --secs 30");
+    assert_eq!(code, 1);
+    assert!(said[0].starts_with("dleg trial: installed, but the read-back differs: missing:"));
+    assert_eq!(os.calls.last().map(String::as_str), Some("end"));
+    assert!(!os.calls.contains(&"hold 30".to_string()));
+
+    let mut os = Fake::new();
+    os.stuck = true;
+    let (code, said) = on(&mut os, "trial --ip 192.0.2.7 --secs 30");
+    assert_eq!(code, 1);
+    assert_eq!(
+        said[1],
+        "dleg trial: 19 of the trial's filters are still there"
+    );
+}
+
+#[test]
+fn a_check_compares_the_pc_with_the_plan_and_the_programs_on_the_leg() {
+    let mut os = Fake::new();
+    os.installed = reads(&the_plan());
+    let (code, said) = on(&mut os, "check --ip 192.0.2.7");
+    assert_eq!(code, 0);
+    assert_eq!(
+        said,
+        [format!(
+            "ok: 19 filters as planned on 192.0.2.7 (interface {LUID}), 2 programs approved"
+        )]
+    );
+    assert!(!os.calls.iter().any(|c| c.starts_with("install")));
+
+    os.installed[0].disabled = true;
+    os.bound = vec![Bound {
+        pid: 77,
+        path: None,
+    }];
+    let (code, said) = on(&mut os, "check --ip 192.0.2.7");
+    assert_eq!(code, 1);
+    assert_eq!(
+        said,
+        [
+            format!("disabled: {}", the_plan()[0].describe()),
+            "bound to the leg, not approved: pid 77 (its path cannot be read)".to_string(),
+            "dleg check: 2 problems".to_string(),
+        ]
+    );
+
+    let mut os = Fake::new();
+    let (code, said) = on(&mut os, "check --ip 192.0.2.7");
+    assert_eq!(code, 1);
+    assert_eq!(
+        said,
+        [format!(
+            "dleg check: not installed on 192.0.2.7 (interface {LUID})"
+        )]
+    );
+}
+
+#[test]
+fn a_remove_leaves_none_of_ours() {
+    let mut os = Fake::new();
+    os.installed = reads(&the_plan());
+    let (code, said) = on(&mut os, "remove");
+    assert_eq!(code, 0);
+    assert_eq!(said, ["removed: 19 filters, the sublayer and the provider"]);
+    assert_eq!(os.calls, ["remove", "read"]);
+
+    let mut os = Fake::new();
+    os.installed = reads(&the_plan());
+    os.stuck = true;
+    let (code, said) = on(&mut os, "remove");
+    assert_eq!(code, 1);
+    assert_eq!(said, ["dleg remove: 19 of our filters are still there"]);
+}
