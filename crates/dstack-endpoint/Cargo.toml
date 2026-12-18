@@ -43,6 +43,11 @@ http-body-util = "0.1"
 # Settings files in tests (already in the lockfile).
 tempfile = "3"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# alsa-lib's thread-local error handler while the output list is read
+# (dstack #539); already in the lockfile through cpal.
+alsa-sys = "0.4"
+
 [target.'cfg(windows)'.dependencies]
 # The parent console for the command line's output (a GUI-subsystem
 # program has none) and the error box (the version dstack uses).

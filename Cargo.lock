@@ -485,6 +485,7 @@ version = "0.6.310"
 name = "dstack-endpoint"
 version = "0.6.310"
 dependencies = [
+ "alsa-sys",
  "axum",
  "cpal",
  "dlink",
