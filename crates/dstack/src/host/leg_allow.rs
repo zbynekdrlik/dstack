@@ -173,20 +173,34 @@ pub fn plan(ip: Ipv4Addr, luid: u64, programs: &[String]) -> Vec<Filter> {
     out
 }
 
-/// The approved programs from a list file's text: one absolute Windows path
-/// to an `.exe` per line (a drive letter or a `\\` share), `#` starts a
-/// comment, blank lines are skipped. Paths are lower-cased (WFP compares
-/// application ids so) and each kept once. An empty list, a relative path,
-/// a path that is not an `.exe`, or one with a character no Windows path
-/// holds is refused, naming the line.
-pub fn parse_list(text: &str) -> Result<Vec<String>, String> {
-    let mut out: Vec<String> = Vec::new();
+/// A PC's list: the programs approved on the leg, and the ones known on
+/// the PC and refused there on purpose (the install's gate names every
+/// other program it would cut, [`gate`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct List {
+    pub approved: Vec<String>,
+    pub refused: Vec<String>,
+}
+
+/// The list from a list file's text: one absolute Windows path to an
+/// `.exe` per line (a drive letter or a `\\` share), approved; the same
+/// with a leading `!`, refused on purpose. `#` starts a comment, blank lines
+/// are skipped. Paths are lower-cased (WFP compares application ids so) and
+/// each kept once. A list approving nothing, a relative path, a path that is
+/// not an `.exe`, one with a character no Windows path holds, or one both
+/// approved and refused is refused, naming the line.
+pub fn parse_list(text: &str) -> Result<List, String> {
+    let mut list = List::default();
     for (n, raw) in text.lines().enumerate() {
         let line = raw.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
             continue;
         }
         let at = n + 1;
+        let (refuse, line) = match line.strip_prefix('!') {
+            Some(rest) => (true, rest.trim()),
+            None => (false, line),
+        };
         let b = line.as_bytes();
         let drive = b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
         let share = line.starts_with("\\\\");
@@ -205,14 +219,22 @@ pub fn parse_list(text: &str) -> Result<Vec<String>, String> {
         if !lower.ends_with(".exe") {
             return Err(format!("line {at}: not a program (.exe): {line}"));
         }
-        if !out.contains(&lower) {
-            out.push(lower);
+        let (mine, other) = if refuse {
+            (&mut list.refused, &list.approved)
+        } else {
+            (&mut list.approved, &list.refused)
+        };
+        if other.contains(&lower) {
+            return Err(format!("line {at}: approved and refused both: {line}"));
+        }
+        if !mine.contains(&lower) {
+            mine.push(lower);
         }
     }
-    if out.is_empty() {
+    if list.approved.is_empty() {
         return Err("the list approves no program: the leg would carry nothing".to_string());
     }
-    Ok(out)
+    Ok(list)
 }
 
 /// One of our filters as read back: its description and whether WFP holds
@@ -266,25 +288,44 @@ pub struct Bound {
     pub path: Option<String>,
 }
 
-/// The install's gate: one line per process bound to the leg now that the
-/// filters would cut, empty when none. A process whose path cannot be read
-/// is named too (fail closed: it cannot be told approved); Windows' own
-/// process ([`SYSTEM_PID`]) never is, its kernel sockets have no program
-/// to approve. Each process once, by pid.
-pub fn unapproved(bound: &[Bound], programs: &[String]) -> Vec<String> {
+/// The install's gate over the processes bound to the leg now: the ones
+/// the filters would cut that the list does not name ([`Gate::unknown`]: the
+/// install is refused) and the ones it refuses on purpose
+/// ([`Gate::refused`]: cut, and said so). A process whose path cannot be
+/// read is unknown (fail closed: it cannot be told approved); Windows' own
+/// process ([`SYSTEM_PID`]) is never named, its kernel sockets have no
+/// program to approve. Each process once, by pid, as `pid N <path>`.
+pub fn gate(bound: &[Bound], list: &List) -> Gate {
     let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
+    let mut out = Gate::default();
     for b in bound {
         if b.pid == SYSTEM_PID || !seen.insert(b.pid) {
             continue;
         }
-        match &b.path {
-            Some(p) if programs.contains(&p.to_lowercase()) => {}
-            Some(p) => out.push(format!("pid {} {p}", b.pid)),
-            None => out.push(format!("pid {} (its path cannot be read)", b.pid)),
+        let Some(p) = &b.path else {
+            out.unknown
+                .push(format!("pid {} (its path cannot be read)", b.pid));
+            continue;
+        };
+        let lower = p.to_lowercase();
+        if list.approved.contains(&lower) {
+            continue;
+        }
+        let line = format!("pid {} {p}", b.pid);
+        if list.refused.contains(&lower) {
+            out.refused.push(line);
+        } else {
+            out.unknown.push(line);
         }
     }
     out
+}
+
+/// What [`gate`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Gate {
+    pub unknown: Vec<String>,
+    pub refused: Vec<String>,
 }
 
 pub mod cli;

@@ -9,8 +9,9 @@
 //! - `dleg install --ip <leg address> [--list <file>]`: replaces our
 //!   filters with the plan of the list, kept across reboots (persistent),
 //!   and reads them back. Refused, nothing changed, when a program bound
-//!   to the leg now is not approved ([`super::unapproved`]): the filters
-//!   would cut it.
+//!   to the leg now is neither approved nor refused on purpose in the list
+//!   ([`super::gate`]): the filters would cut it unasked. A program the
+//!   list refuses on purpose is cut, and named.
 //! - `dleg trial --ip <leg address> --secs <n> [--list <file>]`: the same
 //!   filters in a session of this process only, for `<n>` seconds: WFP
 //!   drops them when the process ends, a crash or a kill included. The way
@@ -26,7 +27,7 @@
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
-use super::{Bound, Filter, Read, compare, parse_list, plan, unapproved};
+use super::{Bound, Filter, List, Read, compare, gate, parse_list, plan};
 
 /// What a command needs from the PC.
 pub trait Os {
@@ -189,15 +190,14 @@ fn remove(os: &mut dyn Os, say: &mut dyn FnMut(&str)) -> Result<(), String> {
     Ok(())
 }
 
-/// The approved programs of the list at `list` (or the default one), its
-/// path named in an error.
-fn programs(os: &mut dyn Os, list: Option<&Path>) -> Result<(Vec<String>, PathBuf), String> {
+/// The list at `list` (or the default one), its path named in an error.
+fn list_at(os: &mut dyn Os, list: Option<&Path>) -> Result<(List, PathBuf), String> {
     let path = list.map_or_else(|| os.default_list(), Path::to_path_buf);
     let text = os
         .read_list(&path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    let programs = parse_list(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok((programs, path))
+    let list = parse_list(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((list, path))
 }
 
 /// One command on the leg `ip`.
@@ -208,10 +208,11 @@ fn run(
     os: &mut dyn Os,
     say: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
-    let (programs, path) = programs(os, list)?;
+    let (list, path) = list_at(os, list)?;
+    let programs = &list.approved;
     let luid = os.luid(ip)?;
-    let cut = unapproved(&os.bound(ip)?, &programs);
-    let p = plan(ip, luid, &programs);
+    let cut = gate(&os.bound(ip)?, &list);
+    let p = plan(ip, luid, programs);
     let on = format!("{ip} (interface {luid})");
     match mode {
         Mode::Check => {
@@ -221,9 +222,15 @@ fn run(
             }
             let mut problems = compare(&p, &read);
             problems.extend(
-                cut.iter()
-                    .map(|c| format!("bound to the leg, not approved: {c}")),
+                cut.unknown
+                    .iter()
+                    .map(|c| format!("bound to the leg, not in the list: {c}")),
             );
+            for c in &cut.refused {
+                say(&format!(
+                    "refused on purpose, a socket older than the filters (its traffic is cut): {c}"
+                ));
+            }
             if problems.is_empty() {
                 say(&format!(
                     "ok: {} filters as planned on {on}, {} programs approved",
@@ -238,12 +245,15 @@ fn run(
             Err(format!("{} problems", problems.len()))
         }
         Mode::Install | Mode::Trial(_) => {
-            if !cut.is_empty() {
+            if !cut.unknown.is_empty() {
                 return Err(format!(
-                    "refused, nothing changed: bound to the leg now and not approved in {}: {}",
+                    "refused, nothing changed: bound to the leg now and not in {} (approve it, or refuse it with a `!` line): {}",
                     path.display(),
-                    cut.join("; ")
+                    cut.unknown.join("; ")
                 ));
+            }
+            for c in &cut.refused {
+                say(&format!("cut on purpose (a `!` line): {c}"));
             }
             install(mode, &p, &on, programs.len(), os, say)
         }

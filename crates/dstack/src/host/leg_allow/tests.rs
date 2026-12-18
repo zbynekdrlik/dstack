@@ -118,13 +118,18 @@ fn the_list_takes_absolute_exe_paths_once() {
                 C:\\Program Files\\dstack\\dmdns.exe\n\
                 \n\
                 c:\\program files\\dstack\\DMDNS.EXE   # again\n\
-                \\\\server\\share\\tool.exe\n";
+                \\\\server\\share\\tool.exe\n\
+                ! C:\\NDI\\Tool.exe  # refused on purpose\n\
+                !c:\\ndi\\tool.EXE\n";
     assert_eq!(
         parse_list(text).unwrap(),
-        vec![
-            r"c:\program files\dstack\dmdns.exe".to_string(),
-            r"\\server\share\tool.exe".to_string()
-        ]
+        List {
+            approved: vec![
+                r"c:\program files\dstack\dmdns.exe".to_string(),
+                r"\\server\share\tool.exe".to_string()
+            ],
+            refused: vec![r"c:\ndi\tool.exe".to_string()],
+        }
     );
 }
 
@@ -138,6 +143,19 @@ fn the_list_refuses_what_is_no_program_path_and_an_empty_list() {
     assert!(e(r#"C:\x\"a.exe"#).starts_with("line 1: a character"));
     assert!(e("# nothing\n\n").contains("approves no program"));
     assert!(e(r"C:\").starts_with("line 1: not an absolute"));
+    assert!(e(r"!C:\x\a.dll").starts_with("line 1: not a program"));
+    assert!(e(r"!a.exe").starts_with("line 1: not an absolute"));
+    // Refusing alone approves nothing.
+    assert!(e(r"!C:\x\a.exe").contains("approves no program"));
+    // Both ways, either order, named at the second line.
+    assert_eq!(
+        e("C:\\x\\a.exe\n!c:\\X\\A.exe"),
+        r"line 2: approved and refused both: c:\X\A.exe"
+    );
+    assert_eq!(
+        e("!C:\\x\\a.exe\nC:\\y\\b.exe\nc:\\x\\A.EXE"),
+        r"line 3: approved and refused both: c:\x\A.EXE"
+    );
 }
 
 fn read_of(p: &[Filter]) -> Vec<Read> {
@@ -198,6 +216,10 @@ fn bound(pid: u32, path: Option<&str>) -> Bound {
 /// unreadable path are named, each pid once; Windows' own process never.
 #[test]
 fn the_gate_names_each_process_the_filters_would_cut() {
+    let list = List {
+        approved: progs(),
+        refused: vec![r"c:\ndi\cut.exe".to_string()],
+    };
     let now = [
         bound(100, Some(r"C:\Program Files\dstack\DMDNS.exe")),
         bound(200, Some(r"C:\Tools\ndi-tool.exe")),
@@ -205,15 +227,20 @@ fn the_gate_names_each_process_the_filters_would_cut() {
         bound(300, None),
         bound(SYSTEM_PID, None),
         bound(SYSTEM_PID + 1, Some("System")),
+        bound(400, Some(r"C:\NDI\Cut.exe")),
+        bound(400, Some(r"C:\NDI\Cut.exe")),
     ];
     assert_eq!(
-        unapproved(&now, &progs()),
-        vec![
-            r"pid 200 C:\Tools\ndi-tool.exe".to_string(),
-            "pid 300 (its path cannot be read)".to_string(),
-            "pid 5 System".to_string(),
-        ]
+        gate(&now, &list),
+        Gate {
+            unknown: vec![
+                r"pid 200 C:\Tools\ndi-tool.exe".to_string(),
+                "pid 300 (its path cannot be read)".to_string(),
+                "pid 5 System".to_string(),
+            ],
+            refused: vec![r"pid 400 C:\NDI\Cut.exe".to_string()],
+        }
     );
-    assert!(unapproved(&now[..1], &progs()).is_empty());
-    assert!(unapproved(&[], &progs()).is_empty());
+    assert_eq!(gate(&now[..1], &list), Gate::default());
+    assert_eq!(gate(&[], &list), Gate::default());
 }

@@ -250,7 +250,7 @@ fn an_install_is_refused_while_an_unapproved_program_is_on_the_leg() {
         assert_eq!(
             said,
             [format!(
-                "dleg {word}: refused, nothing changed: bound to the leg now and not approved in C:\\l.txt: pid 77 C:\\NDI\\Tool.exe"
+                "dleg {word}: refused, nothing changed: bound to the leg now and not in C:\\l.txt (approve it, or refuse it with a `!` line): pid 77 C:\\NDI\\Tool.exe"
             )]
         );
         assert!(
@@ -260,6 +260,76 @@ fn an_install_is_refused_while_an_unapproved_program_is_on_the_leg() {
         );
         assert!(os.installed.is_empty());
     }
+}
+
+/// A program the list refuses on purpose (`!`) is cut and named, by an
+/// install, a trial and a check alike; one the list does not name still
+/// refuses the install.
+#[test]
+fn a_program_refused_on_purpose_is_cut_and_named() {
+    let refused = format!("{LIST}!C:\\NDI\\Tool.exe\n");
+    let ndi = Bound {
+        pid: 77,
+        path: Some(r"C:\NDI\TOOL.exe".to_string()),
+    };
+    let mut os = Fake::new();
+    os.list = Ok(refused.clone());
+    os.bound = vec![ndi.clone()];
+    let (code, said) = on(&mut os, "install --ip 192.0.2.7");
+    assert_eq!(code, 0, "{said:?}");
+    assert_eq!(
+        said,
+        [
+            r"cut on purpose (a `!` line): pid 77 C:\NDI\TOOL.exe".to_string(),
+            format!(
+                "installed: 19 filters on 192.0.2.7 (interface {LUID}), 2 programs approved, kept across reboots"
+            ),
+        ]
+    );
+    assert_eq!(os.installed, reads(&the_plan()));
+
+    let mut os = Fake::new();
+    os.list = Ok(refused.clone());
+    os.bound = vec![ndi.clone()];
+    let (code, said) = on(&mut os, "trial --ip 192.0.2.7 --secs 3");
+    assert_eq!(code, 0, "{said:?}");
+    assert_eq!(
+        said[0],
+        r"cut on purpose (a `!` line): pid 77 C:\NDI\TOOL.exe"
+    );
+
+    let mut os = Fake::new();
+    os.list = Ok(refused.clone());
+    os.bound = vec![ndi.clone()];
+    os.installed = reads(&the_plan());
+    let (code, said) = on(&mut os, "check --ip 192.0.2.7");
+    assert_eq!(code, 0, "{said:?}");
+    assert_eq!(
+        said,
+        [
+            r"refused on purpose, a socket older than the filters (its traffic is cut): pid 77 C:\NDI\TOOL.exe".to_string(),
+            format!(
+                "ok: 19 filters as planned on 192.0.2.7 (interface {LUID}), 2 programs approved"
+            ),
+        ]
+    );
+
+    let mut os = Fake::new();
+    os.list = Ok(refused);
+    os.bound = vec![
+        ndi,
+        Bound {
+            pid: 78,
+            path: Some(r"C:\Other\x.exe".to_string()),
+        },
+    ];
+    let (code, said) = on(&mut os, "install --ip 192.0.2.7");
+    assert_eq!(code, 1);
+    assert!(
+        said[0].ends_with(r"line): pid 78 C:\Other\x.exe"),
+        "{said:?}"
+    );
+    assert!(os.installed.is_empty());
 }
 
 #[test]
@@ -398,7 +468,7 @@ fn a_check_compares_the_pc_with_the_plan_and_the_programs_on_the_leg() {
         said,
         [
             format!("disabled: {}", the_plan()[0].describe()),
-            "bound to the leg, not approved: pid 77 (its path cannot be read)".to_string(),
+            "bound to the leg, not in the list: pid 77 (its path cannot be read)".to_string(),
             "dleg check: 2 problems".to_string(),
         ]
     );
