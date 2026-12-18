@@ -3,7 +3,8 @@
 ## 0.6.310
 
 - docs: dsg is no layout-B exception any more (#632, owner 18.12.2026 on dasio#296: every Dante VLAN 70, the LAN untagged); dsg is a Dante-only PC like the FOH PC and mbc. Realtek's NDIS driver (`rt640x64`) under an existing Realtek VLAN adapter keeps layout A on a one-NIC PC (dasio, songs-snv).
-- No code change, no latency change.
+- dsync-ptp v1.35.26 -> v1.35.27 (#633; dsync#237, dsync#239): the in-process follower stays on the device's leg (#239's grandmaster-subnet re-join refuses a pinned receive path, and the follower does not call it).
+- No latency change.
 
 ## 0.6.309
 
