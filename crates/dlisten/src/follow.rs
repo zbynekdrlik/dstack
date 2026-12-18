@@ -86,6 +86,15 @@ fn still_named(output: &Output, text: &str) -> bool {
         || matching(std::slice::from_ref(output), text).is_some()
 }
 
+/// Whether an ALSA PCM drives no monitor: its name is the card's own for
+/// the connector (`HDA NVidia, HDMI 2`), no ELD on it. Such a PCM plays
+/// into nothing; one that names a monitor drives that screen.
+fn no_monitor(output: &Output) -> bool {
+    let tail = output.name.rsplit(", ").next().unwrap_or(&output.name);
+    tail.strip_prefix("HDMI ")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// What to do with the new list `now`, `playing` the output that plays
 /// (the last one played, for a [`Want::Free`] run).
 pub fn next(want: &Want, playing: Option<&Output>, now: &[Output]) -> Step {
@@ -94,15 +103,19 @@ pub fn next(want: &Want, playing: Option<&Output>, now: &[Output]) -> Step {
         // rename in Sound settings keeps it), else by its exact name (a run
         // re-named by dtray's menu names it whole, so it still matches).
         // An ALSA PCM that lost the name goes to the output holding it
-        // now; while none does (the TV off, one ELD read between two
-        // monitors) it is kept: a read without the name is no gap.
+        // now; while none does it is kept if it drives no monitor (the TV
+        // off, one ELD read between two monitors: no gap), never when it
+        // drives another screen.
         if let Some(p) = playing
             && let Some(index) = outputs::position_of(p, now)
         {
-            if !still_named(&now[index], text)
-                && let Some(other) = matching(now, text)
-            {
-                return Step::Open(other);
+            if !still_named(&now[index], text) {
+                if let Some(other) = matching(now, text) {
+                    return Step::Open(other);
+                }
+                if !no_monitor(&now[index]) {
+                    return Step::Wait;
+                }
             }
             // A config that cannot be read now (an ALSA PCM held by this
             // stream reads busy, #539) is no other format.
