@@ -273,3 +273,45 @@ fn the_output_playing_read_busy_is_kept_without_a_reopen() {
         }
     );
 }
+
+/// intercom#85, strih-pp 18.12.2026: NVIDIA's HDMI PCMs follow the
+/// monitors (their ELD), and alsa-lib names each PCM by the monitor it
+/// drives now. An OBS output start can move the vestibule's Blackmagic
+/// from DEV=7 to DEV=8: a run named by the monitor follows it, and the
+/// PCM it played on, now another monitor's or none, is no longer the
+/// named output.
+#[test]
+fn a_named_alsa_run_follows_its_monitor_to_another_pcm() {
+    let pcm = |dev: u32, monitor: &str| Output {
+        name: format!("HDA NVidia, {monitor}"),
+        id: Some(format!("alsa:hw:CARD=NVidia,DEV={dev}")),
+        default: false,
+        config: "48000 Hz, 2 ch, i32".into(),
+    };
+    let want = Want::of(Some("Blackmagic"));
+    let before = [pcm(3, "BenQ LCD"), pcm(7, "Blackmagic"), pcm(8, "HDMI 2")];
+    assert_eq!(start(&before, &want, None), Ok((Some(1), None)));
+    // The map moved: DEV=7 drives no Blackmagic now, DEV=8 does.
+    let moved = [pcm(3, "BenQ LCD"), pcm(7, "HDMI 1"), pcm(8, "Blackmagic")];
+    assert_eq!(next(&want, Some(&before[1]), &moved), Step::Open(2));
+    // The monitor on no PCM: nothing plays, never DEV=7.
+    let gone = [pcm(3, "BenQ LCD"), pcm(7, "HDMI 1"), pcm(8, "HDMI 2")];
+    assert_eq!(next(&want, Some(&before[1]), &gone), Step::Wait);
+    // The monitor still on DEV=7: kept, no reopen.
+    assert_eq!(
+        next(&want, Some(&before[1]), &before),
+        Step::Keep {
+            index: 1,
+            reopen: false
+        }
+    );
+    // A run pinned by the PCM's id keeps the PCM, whatever it drives.
+    let by_id = Want::of(Some("hw:CARD=NVidia,DEV=7"));
+    assert_eq!(
+        next(&by_id, Some(&before[1]), &moved),
+        Step::Keep {
+            index: 1,
+            reopen: false
+        }
+    );
+}
