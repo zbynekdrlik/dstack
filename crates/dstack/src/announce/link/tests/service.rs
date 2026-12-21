@@ -36,16 +36,87 @@ fn opts(port: u16, api: Option<SocketAddr>) -> Options {
     }
 }
 
+/// The options `dmdns service install <a>` runs the service with, the
+/// installed service's command line being `held`.
+fn install(a: &[&str], held: Option<&str>) -> Result<Options, String> {
+    match parse(&args(&[&["install"], a].concat())) {
+        Ok(Command::Install(asked)) => install_options(&asked, held),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// An installed service's command line, as the SCM gives it back.
+const HELD: &str = r#""C:\Program Files\dstack\dmdns.exe" service run --port 4000 --api 127.0.0.1:9000 --machine "pc 1""#;
+
+#[test]
+fn an_install_keeps_what_the_installed_service_has_and_the_call_does_not_name() {
+    let held = Options {
+        port: 4000,
+        api: Some("127.0.0.1:9000".parse().unwrap()),
+        machine: Some("pc 1".into()),
+    };
+    assert_eq!(install(&[], Some(HELD)), Ok(held.clone()));
+    assert_eq!(
+        install(&["--machine", "other"], Some(HELD)),
+        Ok(Options {
+            machine: Some("other".into()),
+            ..held.clone()
+        })
+    );
+    assert_eq!(
+        install(&["--port", "18699"], Some(HELD)),
+        Ok(Options {
+            port: PORT,
+            ..held.clone()
+        })
+    );
+    assert_eq!(
+        install(&["--api", "off"], Some(HELD)),
+        Ok(Options { api: None, ..held })
+    );
+    // No API chosen stays so; an older install's command names none.
+    let exe = r#""C:\Program Files\dstack\dmdns.exe""#;
+    assert_eq!(
+        install(&[], Some(&format!("{exe} service run --api off"))),
+        Ok(opts(PORT, None))
+    );
+    assert_eq!(
+        install(&[], Some(&format!("{exe} service run --port 4001"))),
+        Ok(opts(4001, api()))
+    );
+    // An unquoted path, and a quote in a name.
+    assert_eq!(
+        install(
+            &[],
+            Some(r#"C:\d\dmdns.exe  service run --machine "a \"b\"" "#)
+        ),
+        Ok(Options {
+            machine: Some(r#"a "b""#.into()),
+            ..opts(PORT, api())
+        })
+    );
+}
+
+#[test]
+fn an_installed_command_that_cannot_be_read_stops_the_install() {
+    for bad in [
+        "",
+        "dmdns.exe",
+        "dmdns.exe run --port 1",
+        "dmdns.exe service status",
+        "dmdns.exe service run --new 1",
+        "dmdns.exe service run --port 0",
+        r#""dmdns.exe service run"#,
+    ] {
+        let e = install(&[], Some(bad)).unwrap_err();
+        assert!(e.contains("dmdns service uninstall"), "{bad:?}: {e}");
+    }
+}
+
 #[test]
 fn the_service_commands_are_read_with_their_port() {
-    assert_eq!(
-        parse(&args(&["install"])),
-        Ok(Command::Install(opts(PORT, api())))
-    );
-    assert_eq!(
-        parse(&args(&["install", "--port", "4000"])),
-        Ok(Command::Install(opts(4000, api())))
-    );
+    assert_eq!(install(&[], None), Ok(opts(PORT, api())));
+    assert_eq!(install(&["--port", "4000"], None), Ok(opts(4000, api())));
     assert_eq!(parse(&args(&["run"])), Ok(Command::Run(opts(PORT, None))));
     assert_eq!(
         parse(&args(&["run", "--port", "4001"])),
@@ -80,22 +151,16 @@ fn the_service_commands_are_read_with_their_port() {
 #[test]
 fn install_serves_the_status_api_on_8712_unless_told_otherwise() {
     assert_eq!(
-        parse(&args(&["install", "--api", "127.0.0.1:9000"])),
-        Ok(Command::Install(opts(
-            PORT,
-            Some("127.0.0.1:9000".parse().unwrap())
-        )))
+        install(&["--api", "127.0.0.1:9000"], None),
+        Ok(opts(PORT, Some("127.0.0.1:9000".parse().unwrap())))
     );
+    assert_eq!(install(&["--api", "off"], None), Ok(opts(PORT, None)));
     assert_eq!(
-        parse(&args(&["install", "--api", "off"])),
-        Ok(Command::Install(opts(PORT, None)))
-    );
-    assert_eq!(
-        parse(&args(&["install", "--machine", " mbc-snv "])),
-        Ok(Command::Install(Options {
+        install(&["--machine", " mbc-snv "], None),
+        Ok(Options {
             machine: Some("mbc-snv".into()),
             ..opts(PORT, api())
-        }))
+        })
     );
     assert_eq!(super::super::API_PORT, 8712);
     assert_eq!(super::super::API.to_string(), "0.0.0.0:8712");
@@ -132,7 +197,10 @@ fn the_foreground_hub_serves_no_api_unless_asked() {
 fn dmdns_s_command_line_hands_service_on_and_only_as_its_first_word() {
     assert_eq!(
         cli::parse(&args(&["service", "install", "--port", "4000"])),
-        Ok(Mode::Service(Command::Install(opts(4000, api()))))
+        Ok(Mode::Service(Command::Install(cli::Asked {
+            port: Some(4000),
+            ..cli::Asked::default()
+        })))
     );
     assert_eq!(
         cli::parse(&args(&["service", "status"])),
@@ -165,16 +233,16 @@ fn no_api(_: &cli::Api, _: super::super::hub::Watch) -> Result<SocketAddr, Strin
 
 #[test]
 fn the_scm_starts_service_run_with_the_api_and_names_only_another_port() {
-    assert_eq!(launch_args(&opts(PORT, None)), ["service", "run"]);
+    assert_eq!(
+        launch_args(&opts(PORT, None)),
+        ["service", "run", "--api", "off"]
+    );
     assert_eq!(
         launch_args(&opts(4000, None)),
-        ["service", "run", "--port", "4000"]
+        ["service", "run", "--port", "4000", "--api", "off"]
     );
     // The install's command line carries the API (dstack #612).
-    let installed = match parse(&args(&["install"])) {
-        Ok(Command::Install(o)) => o,
-        other => panic!("{other:?}"),
-    };
+    let installed = install(&[], None).unwrap();
     assert_eq!(
         launch_args(&installed),
         ["service", "run", "--api", "0.0.0.0:8712"]

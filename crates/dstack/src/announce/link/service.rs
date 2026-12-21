@@ -40,7 +40,7 @@ use tracing::{error, info};
 
 use std::net::SocketAddr;
 
-use super::cli::{Options, options};
+use super::cli::{Asked, Options, asked, options};
 use super::hub::Hub;
 use super::{API, PORT};
 
@@ -88,9 +88,8 @@ pub const EXE_NAME: &str = "dmdns.exe";
 pub enum Command {
     /// Create the service, or update an existing one's config, and start
     /// it when it is not running.
-    /// Its options: the API on [`super::API`] unless `--api` says
-    /// otherwise (dstack #612: the service serves its status).
-    Install(Options),
+    /// The options it names; [`install_options`] fills in the rest.
+    Install(Asked),
     /// Stop and remove it (nothing to remove is no error).
     Uninstall,
     /// Read its state and config.
@@ -104,7 +103,8 @@ pub enum Command {
 pub const USAGE: &str = "dmdns service install [--port <port>] [--api <ip:port>|off] \
      [--machine <name>] | uninstall | status | run [...]: dmdns as the Windows service `dmdns` \
      (install, uninstall: an elevated prompt; its status API on 0.0.0.0:8712 unless --api says \
-     otherwise; run: started by the Service Control Manager)";
+     otherwise, an update keeps the installed options it does not name; run: started by the \
+     Service Control Manager)";
 
 /// `dmdns service`'s arguments (the words after `service`) read.
 pub fn parse(args: &[String]) -> Result<Command, String> {
@@ -112,7 +112,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         .split_first()
         .ok_or_else(|| "service needs install, uninstall, status or run".to_string())?;
     match word.as_str() {
-        "install" => options(rest, Some(SocketAddr::V4(API))).map(Command::Install),
+        "install" => asked(rest).map(Command::Install),
         "run" => options(rest, None).map(Command::Run),
         "uninstall" | "status" if !rest.is_empty() => {
             Err(format!("service {word} takes no argument, got {rest:?}"))
@@ -121,6 +121,16 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "status" => Ok(Command::Status),
         other => Err(format!("unknown service command {other:?}")),
     }
+}
+
+/// The options an install that names `asked` runs the service with: the
+/// ones it does not name keep the installed service's (dstack #612: an
+/// update that forgot `--machine` lost the PC's name). `held` is that
+/// service's command line, as the SCM gives it, `None` for a first install.
+/// A first install, and an older one's command with no `--api`, get the API
+/// on [`super::API`]. A command that cannot be read is an error.
+pub fn install_options(asked: &Asked, _held: Option<&str>) -> Result<Options, String> {
+    Ok(asked.over(Options::with_api(Some(SocketAddr::V4(API)))))
 }
 
 /// The arguments the SCM starts `dmdns` with (after its quoted path): the
