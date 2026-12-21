@@ -57,7 +57,8 @@
 //!   withdrawal too.
 //!
 //! The subscriptions' direct queries (`subscribe::instance`) read their
-//! legacy unicast answers on a port of their own, never on 5353. A
+//! legacy unicast answers on a port of their own, and the answers a source
+//! multicasts from here ([`Heard::Answers`], dstack #637). A
 //! [`crate::discover::Discovery`] in a device process (its
 //! `traffic::neighbours` starts one only while its NIC is loud past our
 //! audio) reads the group from here too

@@ -345,14 +345,17 @@ impl Table {
                 return None;
             }
         }
+        let channel = is_channel(&name);
         let entry = self.entries.entry(name).or_insert_with(|| Entry {
             first: now,
             ..Entry::default()
         });
         // Wanted anew: the quick tries again, never the rest of the last
         // spell's long wait (dstack #637). Its grace is not begun again, so a
-        // source that never answers goes straight to ARC.
-        if now.saturating_sub(entry.wanted) >= PAUSE_NS && !entry.fresh(now) {
+        // source that never answers goes straight to ARC. A channel's only:
+        // the driver looks one up every tick, so a pause is a real one, while
+        // a plain record has readers that come every 30 s.
+        if channel && now.saturating_sub(entry.wanted) >= PAUSE_NS && !entry.fresh(now) {
             entry.asked = None;
             entry.tries = 0;
         }
@@ -437,11 +440,17 @@ impl Table {
             if found.txt.is_some() {
                 e.found.txt = found.txt;
             }
-            e.found.hosts.extend(found.hosts);
-            // Once the target is known only its addresses count: the group's
-            // traffic holds every host's (dstack #637).
+            // Once the target is known only its addresses count (the group's
+            // traffic holds every host's, dstack #637), and this answer's own
+            // replace those heard before it, which carry no time.
             if let Some((_, host)) = &e.found.srv {
+                if found.hosts.iter().any(|(h, _)| h == host) {
+                    e.found.hosts.clear();
+                }
+                e.found.hosts.extend(found.hosts);
                 e.found.hosts.retain(|(h, _)| h == host);
+            } else {
+                e.found.hosts.extend(found.hosts);
             }
             // The latest few addresses only (an answer's own A records).
             let extra = e.found.hosts.len().saturating_sub(MAX_HOSTS);
