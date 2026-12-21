@@ -1,0 +1,49 @@
+#!/usr/sbin/nft -f
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# Only approved programs send on the Dante leg (dstack #629, the owner's
+# rule of 18.12.2026, docs/two-networks.md). Loaded beside dante-leg.nft
+# (which says WHAT may use the leg, by port); this table says WHO. A drop in
+# either wins. It is a table of its own, so a load of it that fails leaves
+# the port filter in place.
+#
+# Approved = a service that runs in a slice named dleg.slice: the system
+# manager's (Slice=dleg.slice in a system unit) or the desktop user's (the
+# same line in a user unit). nft keeps a cgroup's ID from the moment of the
+# load. A service gets a new cgroup, so a new ID, at each start; a slice
+# started on its own keeps its ID over every start and stop inside it. So
+# the rules name the two slices, never a service.
+#
+# Loaded by dstack-leg-allow@<uid>.service, which starts both slices first
+# and loads again when the user's manager restarted. By hand (as root):
+#   nft -D dante_leg=<iface> \
+#     -D 'dleg_user="user.slice/user-<uid>.slice/user@<uid>.service/dleg.slice"' \
+#     -f /etc/dstack/dante-leg-allow.nft
+# A load without both names, or with a slice that does not run, fails and changes
+# nothing. Who was refused: journalctl -k -g 'dleg refused'
+#
+# Out only. A foreign program may still bind the leg's address or listen
+# there (Linux has no refusal of a bind by program, and an incoming
+# multicast packet has no owner yet in the input hook), but nothing it
+# sends leaves on the Dante VLAN.
+
+table inet dstack_dante_allow
+delete table inet dstack_dante_allow
+
+table inet dstack_dante_allow {
+	chain out {
+		type filter hook output priority filter; policy accept;
+		oifname != $dante_leg accept
+		# The kernel's own (IGMP joins, ping), and the answer to what
+		# dante-leg.nft let in: ssh, the remoteos MCP, a status read.
+		ip protocol { icmp, igmp } accept
+		meta l4proto tcp ct state established,related accept
+		# A leg that takes its address by DHCP; an admin's ssh out.
+		udp sport 68 udp dport 67 accept
+		tcp dport { 22, 8092 } accept
+		socket cgroupv2 level 1 "dleg.slice" accept
+		socket cgroupv2 level 4 $dleg_user accept
+		limit rate 6/minute burst 3 packets log prefix "dleg refused: " flags skuid
+		counter drop
+	}
+}

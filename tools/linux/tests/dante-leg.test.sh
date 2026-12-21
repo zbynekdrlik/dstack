@@ -419,3 +419,74 @@ leg_flood="$(send 192.0.2.1 5353 3000 answer)"
 [ "$leg_flood" -le 1000 ] || fail "one-leg: the flood on dl0 passed $leg_flood of 3000: not capped"
 
 echo "dante-mdns-cap.nft: loads with no interface, reloads idempotently, sits beside dante-leg.nft, caps queries ($queries of 240 at 40/s passed) and all mDNS ($flood of 3000 passed) on every interface, other UDP passes"
+
+# Only approved programs send on the leg (dante-leg-allow.nft, dstack #629):
+# a program in one of the two dleg.slice cgroups sends, any other is
+# refused (EPERM) and counted, off the leg nobody is. The cgroups are made
+# by hand under names of this test (systemd's own dleg.slice, if the PC has
+# one, stays as it is), so the file's system slice name is replaced.
+allow="$here/../dante-leg-allow.nft"
+cg=/sys/fs/cgroup
+[ -e "$cg/cgroup.procs" ] || fail "no cgroup v2 hierarchy at $cg"
+sys_slice="dlegtest$$.slice"
+user_slice="dlegtestu$$/a/user@1.service/dleg.slice"
+self="$(cut -d: -f3 /proc/self/cgroup | tail -1)"
+adir="$(mktemp -d)"
+leave() {
+    rmdir "$cg/$sys_slice/svc" "$cg/$sys_slice" "$cg/$user_slice/svc" "$cg/$user_slice" \
+        "$cg/dlegtestu$$/a/user@1.service" "$cg/dlegtestu$$/a" "$cg/dlegtestu$$" 2>/dev/null || true
+    rm -rf "$adir"
+}
+trap leave EXIT
+sed "s/\"dleg.slice\"/\"$sys_slice\"/" "$allow" >"$adir/allow.nft"
+grep -q "level 1 \"$sys_slice\"" "$adir/allow.nft" || fail "the allow table names no system dleg.slice"
+load_allow() { nft -D dante_leg=dl0 -D "dleg_user=\"$user_slice\"" -f "$adir/allow.nft"; }
+if load_allow 2>/dev/null; then
+    fail "the allow table loaded though neither slice runs"
+fi
+mkdir -p "$cg/$sys_slice/svc" "$cg/$user_slice/svc"
+load_allow
+first="$(nft list table inet dstack_dante_allow)"
+load_allow
+[ "$(nft list table inet dstack_dante_allow)" = "$first" ] || fail "a second load changed the allow table"
+[ "$(nft list tables | grep -cx 'table inet dstack_dante_allow')" = "1" ] || fail "expected one allow table"
+if nft -D dante_leg=dl0 -f "$adir/allow.nft" 2>/dev/null; then
+    fail "the allow table loaded without the user's slice named"
+fi
+cat >"$adir/send.py" <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((sys.argv[1], 0))
+s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(sys.argv[1]))
+try:
+    s.sendto(b"x", (sys.argv[2], 4321))
+    print("sent")
+except PermissionError:
+    print("refused")
+PY
+in_cgroup() { # <cgroup> <from> <to>: a program started in that cgroup sends
+    # shellcheck disable=SC2016
+    bash -c 'echo $$ >"$1/cgroup.procs" && exec python3 "$2" "$3" "$4"' _ "$cg/$1" "$adir/send.py" "$2" "$3"
+}
+refused() { nft list chain inet dstack_dante_allow out | sed -n 's/^\t*counter packets \([0-9]*\) .* drop$/\1/p'; }
+for to in 239.69.1.2 192.0.2.9; do
+    [ "$(in_cgroup "$sys_slice/svc" 192.0.2.1 "$to")" = "sent" ] || fail "an approved system service was refused to $to"
+    [ "$(in_cgroup "$user_slice/svc" 192.0.2.1 "$to")" = "sent" ] || fail "an approved user service was refused to $to"
+done
+[ "$(refused)" = "0" ] || fail "the allow table counted a refusal before any foreign send: $(refused)"
+for to in 239.69.1.2 192.0.2.9; do
+    [ "$(in_cgroup "$self" 192.0.2.1 "$to")" = "refused" ] || fail "a program that is not approved sent on the leg to $to"
+done
+[ "$(refused)" = "2" ] || fail "expected 2 counted refusals, got $(refused)"
+[ "$(in_cgroup "$self" 198.51.100.1 239.69.1.2)" = "sent" ] || fail "a program was refused off the leg"
+# A service that ends and starts gets a new cgroup; its slice stays.
+rmdir "$cg/$sys_slice/svc" "$cg/$user_slice/svc"
+mkdir "$cg/$sys_slice/svc" "$cg/$user_slice/svc"
+[ "$(in_cgroup "$sys_slice/svc" 192.0.2.1 239.69.1.2)" = "sent" ] || fail "a restarted system service was refused"
+[ "$(in_cgroup "$user_slice/svc" 192.0.2.1 239.69.1.2)" = "sent" ] || fail "a restarted user service was refused"
+# The port filter is another table: it stays when this one goes.
+nft -D dante_leg=dl0 -f "$rules"
+nft delete table inet dstack_dante_allow
+nft list tables | grep -qx 'table inet dstack_dante_leg' || fail "the allow table's removal took the port filter"
+
+echo "dante-leg-allow.nft: only programs in the two slices send on the leg, over a service's restart; others are refused and counted"
