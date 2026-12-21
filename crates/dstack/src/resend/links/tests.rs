@@ -238,7 +238,7 @@ fn a_switch_is_saved_then_handed_to_the_manager_and_moves_no_latency() {
         device.lock().unwrap().state.resend_off,
         names(&["stream-snd"])
     );
-    assert!(file_of(&device).contains("resend_off = [\"stream-snd\"]"));
+    assert!(file_of(&device).contains("resend_from = [\"!stream-snd\"]"));
     assert!(!manager.lock().unwrap().resend_on("stream-snd"));
     assert_eq!(device.lock().unwrap().cfg.latency_ns, latency);
     assert_eq!(manager.lock().unwrap().latency_ns(), latency);

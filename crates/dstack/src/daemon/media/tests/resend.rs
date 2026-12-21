@@ -265,7 +265,7 @@ async fn a_serving_normal_device_takes_a_link_switched_at_run_time() {
     assert!(!media.manager.lock().unwrap().resend_on("program-sender"));
     let saved = std::fs::read_to_string(dir.path().join("state.toml")).unwrap();
     assert!(
-        saved.contains("resend_off = [\"program-sender\"]"),
+        saved.contains("resend_from = [\"!program-sender\"]"),
         "{saved}"
     );
     assert_eq!(media.manager.lock().unwrap().latency_ns(), latency);

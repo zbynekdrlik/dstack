@@ -2170,8 +2170,9 @@ fn the_resend_keys_default_to_serving_and_check_the_port() {
 }
 
 /// dstack #524: every link is on unless switched off, so the state keeps
-/// the exceptions only (`resend_off`), over a restart; a state with none
-/// writes no key (the file as before).
+/// the exceptions only, over a restart, as `!<source>` under the key an
+/// older dstack accepts (`resend_from`: an unknown key would stop it from
+/// starting after a rollback); a state with none writes no key.
 #[test]
 fn the_links_switched_off_survive_a_restart_and_none_write_no_key() {
     let dir = tempfile::tempdir().unwrap();
@@ -2181,19 +2182,19 @@ fn the_links_switched_off_survive_a_restart_and_none_write_no_key() {
     state.save(&cfg.state_file).unwrap();
     let text = fs::read_to_string(&cfg.state_file).unwrap();
     assert!(!text.contains("resend"), "{text}");
-    let off = "resend_off = [\"program-sender\"]";
+    let off = "resend_from = [\"!program-sender\"]";
     fs::write(&cfg.state_file, format!("{}{off}\n", phase_a_state())).unwrap();
     let state = DeviceState::load_or_default(&cfg).expect("a file with the key loads");
     assert_eq!(state.resend_off, ["program-sender"]);
     state.save(&cfg.state_file).unwrap();
     let text = fs::read_to_string(&cfg.state_file).unwrap();
-    assert!(text.contains(off), "{text}");
+    assert!(text.contains(off) && !text.contains("resend_off"), "{text}");
     assert_eq!(DeviceState::load_or_default(&cfg).unwrap(), state);
 }
 
 /// dstack #524: a file of v0.6.264 to v0.6.312 names the links it had on
-/// (`resend_from`): it still loads, and the key is not written again (what
-/// it named is on anyway).
+/// (`resend_from`): it still loads, and what it named is not written again
+/// (it is on anyway); a mixed file keeps the switched-off names only.
 #[test]
 fn an_old_state_s_resend_from_loads_and_is_not_written_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -2205,4 +2206,11 @@ fn an_old_state_s_resend_from_loads_and_is_not_written_again() {
     state.save(&cfg.state_file).unwrap();
     let text = fs::read_to_string(&cfg.state_file).unwrap();
     assert!(!text.contains("resend"), "{text}");
+    let mixed = format!(
+        "{}resend_from = [\"program-sender\", \"!mixer\"]\n",
+        phase_a_state()
+    );
+    fs::write(&cfg.state_file, mixed).unwrap();
+    let state = DeviceState::load_or_default(&cfg).expect("a mixed file loads");
+    assert_eq!(state.resend_off, ["mixer"]);
 }

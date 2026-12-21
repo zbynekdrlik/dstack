@@ -8,7 +8,7 @@
 //! (`RxShared::drop_flow_packets`). Every dropped packet is asked again
 //! from the receiver's resend port and placed from the RESEND before it
 //! plays: no gap, the tone whole, the raw loss still counted (`lost`). With
-//! the link switched off in the state file (`resend_off`) the same drop is
+//! the link switched off in the state file (`!<source>`) the same drop is
 //! lost (the control: the drop bites), and the receiver makes no resend
 //! state at all.
 //!
@@ -127,7 +127,7 @@ fn run(how: Linking) -> Run {
     if how != Linking::Default {
         std::fs::write(
             &state,
-            format!("name = \"{RX}\"\nrx = [\"In 1\"]\ntx = []\nresend_off = [\"{TX}\"]\n"),
+            format!("name = \"{RX}\"\nrx = [\"In 1\"]\ntx = []\nresend_from = [\"!{TX}\"]\n"),
         )
         .unwrap();
     }
