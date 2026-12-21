@@ -402,3 +402,24 @@ fn the_check_s_tick_warns_once_and_sets_the_arc_state() {
     assert!(log.contains("lease is back"), "{log}");
     assert_eq!(txt(), Vec::<String>::new());
 }
+
+/// dstack #524: the driver's own tick runs the check: what was told of a
+/// flow that is gone ends, and the ARC state with it.
+#[tokio::test]
+async fn the_driver_s_tick_runs_the_link_check() {
+    use crate::resend::standing::{AFTER_NS, Missing, Seen};
+    let dir = tempfile::tempdir().unwrap();
+    let media = media_on(&device_at(dir.path()), Arc::new(Unready));
+    let (mut driver, _answers) = Driver::new(
+        Arc::clone(&media),
+        Client::new(media.ip),
+        Arc::new(Changes::default()),
+    );
+    let silent = Seen::Without(Some(Missing::Silent));
+    driver.resend.look(0, 1, silent, 0);
+    driver.resend.look(0, 1, silent, AFTER_NS);
+    media.resend_missing.set(driver.resend.worst());
+    assert_eq!(media.resend_missing.now(), Some(Missing::Silent));
+    driver.tick(&Source);
+    assert_eq!(media.resend_missing.now(), None);
+}
