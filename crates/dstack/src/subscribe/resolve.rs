@@ -172,7 +172,8 @@ pub trait Resolver {
     /// [`crate::announce::VERSION_KEY`] and lists `src` (the flow's source
     /// address): its slot's ([`crate::device::ports::resend_port`]).
     /// `None` otherwise (Dante hardware, no record yet). The manager asks
-    /// it only for a flow whose link is on; the default knows of none.
+    /// it at every tick for each flow of a device that asks for resends;
+    /// the default knows of none.
     fn resend_port(&self, tx_device: &str, src: Ipv4Addr) -> Option<u16> {
         let _ = (tx_device, src);
         None

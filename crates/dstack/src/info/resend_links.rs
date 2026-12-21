@@ -38,11 +38,12 @@
 //! | 0x1a | u16 | `resend_port` | the device's resend port, 0 = none |
 //! | 0x1c | u8 | `more` | 1 when listed slots past this page's last remain: ask again with `after` = its last slot |
 //! | 0x1d | u8 | `links` | link names below, 0 to [`MAX_LINK_NAMES`] |
-//! | 0x1e | u16 | `links_total` | links on, past [`MAX_LINK_NAMES`] not named |
+//! | 0x1e | u16 | `links_total` | sources linked now, past [`MAX_LINK_NAMES`] not named |
 //! | 0x20 | [`MAX_LINK_NAMES`] names | link names | the source devices, lower case, sorted; unused rooms zero |
 //!
-//! A slot is listed when its flow's source is linked or its counts are not
-//! all 0. Each entry, at `HEAD_LEN + k * ENTRY_LEN`:
+//! A slot is listed when its flow's source is a dstack device (its link on,
+//! or switched off) or its counts are not all 0; Dante hardware is not.
+//! Each entry, at `HEAD_LEN + k * ENTRY_LEN`:
 //!
 //! | offset | type | key | |
 //! |---|---|---|---|
@@ -58,8 +59,9 @@
 //! A version 1 entry is the first [`ENTRY_V1_LEN`] bytes (no `given_up`:
 //! it reads 0, and [`ResendState::version`] says 1).
 //!
-//! **The switch**: one link (receiver <- source device) on or off, stored
-//! by the receiver in its state file ([`crate::resend::links::switch`]).
+//! **The switch**: one link (receiver <- source device) on or off. Every
+//! dstack source is linked by default; the receiver's state file keeps the
+//! links switched off ([`crate::resend::links::switch`]).
 //!
 //! | | opcode | body |
 //! |---|---|---|
@@ -78,7 +80,7 @@
 //! | 0x08 | u32 | `tag` | the request's |
 //! | 0x0c | u8 | `linked` | 1 when the link is on now (read back after the request) |
 //! | 0x0d | u8 | | 0 |
-//! | 0x0e | u16 | `links_total` | links on now |
+//! | 0x0e | u16 | `links_total` | sources linked now |
 //! | 0x10 | name | `source` | lower case, as stored (empty on bad_request) |
 //!
 //! **The bound:** at most [`super::limit::PER_SPAN`] replies of each a

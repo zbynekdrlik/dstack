@@ -254,11 +254,10 @@ pub struct DeviceConfig {
     /// Whether the device serves resends of its unicast TX flows to dstack
     /// receivers that ask (dstack #524, [`crate::resend`]): a thread and a
     /// UDP port of its own that answer only a receiver of ours, and keep a
-    /// flow's packets only while that receiver holds a lease. Left out, a
-    /// device of the `normal` timing profile serves and a `low_latency` one
-    /// does not (a sender there needs its own proof first, the design of
-    /// #524); `true` or `false` decides for either
-    /// ([`ports::resend_serving`]).
+    /// flow's packets only while that receiver holds a lease. On by default
+    /// on every timing profile; `false` serves none
+    /// ([`ports::resend_serving`]). A `normal` device still opens the port
+    /// then, to ask its own sources from it.
     #[serde(default)]
     pub resend_serve: Option<bool>,
     /// The UDP port the resend server reads on: the device's slot's
@@ -850,19 +849,29 @@ pub struct DeviceState {
     /// file written before has none; none are written as no key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub multicast: Vec<SavedMulticast>,
-    /// The source devices whose packets this receiver asks again when lost
-    /// (dstack #524, resend on request): one link each, receiver <- source,
-    /// by the source's name in lower case. Every link is off unless named
-    /// here; a file with none is written as no key. Used on the `normal`
-    /// timing profile only (a `low_latency` device never asks).
+    /// The source devices whose resend link is switched off (dstack #524,
+    /// resend on request), by name in lower case: a `normal` receiver asks
+    /// every dstack source for its lost packets unless the source is named
+    /// here ([`crate::resend::links::switch`] adds and removes). None are
+    /// written as no key. A `low_latency` device never asks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub resend_from: Vec<String>,
+    pub resend_off: Vec<String>,
+    /// The key of v0.6.264 to v0.6.312 that named the links switched ON:
+    /// read, so a file that has it loads, dropped (every link is on now)
+    /// and never written.
+    #[serde(default, deserialize_with = "read_and_drop", skip_serializing)]
+    pub resend_from: (),
     /// The RX channels (from 0) whose subscription is the config's
     /// declared one ([`DeviceState::declare`]), never changed since: a
     /// save leaves them out of the file, so the config keeps declaring
     /// them (intercom's report on v0.5.11).
     #[serde(skip)]
     pub declared: BTreeSet<usize>,
+}
+
+/// Reads any value and keeps nothing (a key no longer used).
+fn read_and_drop<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(d).map(|_| ())
 }
 
 /// What [`DeviceState::fit`] changed: each direction's channel count
@@ -885,7 +894,8 @@ impl DeviceState {
             latency_ns: None,
             config_latency_ns: None,
             multicast: Vec::new(),
-            resend_from: Vec::new(),
+            resend_off: Vec::new(),
+            resend_from: (),
             declared: BTreeSet::new(),
         }
     }

@@ -7,9 +7,10 @@
 //! which saves it to the state file and hands it to the manager). The wire
 //! formats are [`crate::info::resend_links`]'s.
 //!
-//! A link is one receiver and one source device (`stream-obs <- dsg`),
-//! stored by the receiver in its state file (`resend_from`), every link off
-//! by default. The switch never changes a latency: it only turns asking on
+//! A link is one receiver and one source device (`receiver <- source`). A
+//! `normal` receiver links to every dstack source by itself; the receiver's
+//! state file keeps only the links switched off (`resend_off`). The switch
+//! never changes a latency: it only turns asking on
 //! or off for that source's unicast flows, from the next manager tick. It
 //! is refused on a `low_latency` device (its paths never ask) and on a
 //! device whose resend endpoint does not ask ([`Ability::NoEndpoint`]).
@@ -29,9 +30,12 @@ use crate::info::sub_changes::Name;
 use crate::media::rx::{MAX_FLOWS, RxShared};
 use crate::subscribe::Manager;
 
-/// The most links a switch turns on (a state file may name more; only
-/// these many are named on the wire).
+/// The most links named on the wire (a receiver may have more).
 pub const MAX_LINKS: usize = 8;
+
+/// The most links a switch turns off: the request comes from the network,
+/// so the state file's list is bounded.
+pub const MAX_OFF: usize = 64;
 
 /// What a device can do with its links.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,10 +45,8 @@ pub enum Ability {
     Asks,
     /// A `low_latency` device: it never asks, a switch is refused.
     LowLatency,
-    /// A `normal` device with no endpoint that asks (`resend_serve =
-    /// false` and no link at its start, no resend port, or its port could
-    /// not be bound): a switch is refused, a restart with the link in the
-    /// state brings it.
+    /// A `normal` device with no endpoint that asks (no resend port, or
+    /// its port could not be bound): a switch is refused.
     NoEndpoint,
 }
 
@@ -72,12 +74,14 @@ impl Ability {
 /// Where one RX slot's link stands (the design note's state table).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotState {
-    /// The flow's source is not linked (listed for its counts).
+    /// The link to the flow's source is switched off, or the source is not
+    /// linked and the slot is listed for its counts.
     Off,
     /// Linked, but the flow is multicast: version 1 asks unicast only.
     Multicast,
-    /// Linked, but no fresh ARC record with `dstack_vers` at the flow's
-    /// source address: not a dstack device.
+    /// Linked, but the source's ARC record with `dstack_vers` at the
+    /// flow's source address is gone (a source that never had one is no
+    /// dstack device and is not listed).
     NoDstack,
     /// Linked, HELLOs sent, no WELCOME yet.
     Asking,
@@ -133,7 +137,7 @@ pub enum Outcome {
     LowLatency,
     /// Refused: no resend endpoint asks on this device.
     NoEndpoint,
-    /// Refused: [`MAX_LINKS`] links are on.
+    /// Refused: [`MAX_OFF`] links are switched off.
     TooMany,
     /// Refused: `on` past 1, or a source name empty, past 31 bytes or no
     /// UTF-8.
@@ -230,17 +234,17 @@ impl Links {
     }
 }
 
-/// What a switch does to the stored links.
+/// What a switch does to the stored list of links switched off.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
-    /// The links become these (lower case, sorted).
+    /// The links switched off become these (lower case, sorted).
     Change(Vec<String>),
     /// Nothing changes, for this outcome.
     Keep(Outcome),
 }
 
 /// The switch `ask` on a device that can do `ability`, whose state names
-/// the links `stored` (any case).
+/// the links switched off `stored` (any case).
 pub fn decide(ability: Ability, stored: &[String], ask: &SwitchAsk) -> Decision {
     let source = ask.source.filter(|s| !s.as_str().is_empty());
     let on = match ask.on {
@@ -257,22 +261,22 @@ pub fn decide(ability: Ability, stored: &[String], ask: &SwitchAsk) -> Decision 
         Ability::NoEndpoint => return Decision::Keep(Outcome::NoEndpoint),
     }
     let name = source.as_str().to_ascii_lowercase();
-    let mut links: Vec<String> = stored.iter().map(|n| n.to_ascii_lowercase()).collect();
-    links.sort();
-    links.dedup();
-    if links.contains(&name) == on {
+    let mut off: Vec<String> = stored.iter().map(|n| n.to_ascii_lowercase()).collect();
+    off.sort();
+    off.dedup();
+    if off.contains(&name) != on {
         return Decision::Keep(Outcome::Unchanged);
     }
     if on {
-        if links.len() >= MAX_LINKS {
+        off.retain(|n| *n != name);
+    } else {
+        if off.len() >= MAX_OFF {
             return Decision::Keep(Outcome::TooMany);
         }
-        links.push(name);
-        links.sort();
-    } else {
-        links.retain(|n| *n != name);
+        off.push(name);
+        off.sort();
     }
-    Decision::Change(links)
+    Decision::Change(off)
 }
 
 /// Where a slot's link stands: `linked` (its flow's source is), its flow
@@ -310,36 +314,31 @@ fn lease_left_ms(asking: &Asking, slot: usize, now: u64) -> u32 {
 
 /// The device's links and each listed slot's state, target, lease and
 /// counts (the state read, all slots, `sequence` 0): a slot is listed
-/// when its flow's source is linked or its counts are not all 0.
+/// when its flow's source is a dstack device (linked, or switched off) or
+/// its counts are not all 0, so Dante hardware is never shown as a link.
 pub fn state_of(links: &Links, manager: &Manager, rx: &RxShared) -> ResendState {
     let on = manager.resend_links();
     let asking = rx.asking();
     let now = rx.now_ns();
     let mut slots = Vec::new();
     for slot in 0..MAX_FLOWS {
-        let flow = manager.flow(slot);
-        let linked = flow
-            .as_ref()
-            .is_some_and(|f| manager.resend_from(&f.device));
+        let link = manager.resend_link(slot);
         let counts = asking.map_or_else(AskCounts::default, |a| a.counts(slot));
-        if !linked && counts.is_zero() {
+        if link.is_none() && counts.is_zero() {
             continue;
         }
-        let target = manager.resend_target(slot);
-        let multicast = flow.as_ref().is_some_and(|f| f.group.is_some());
+        let target = link.and_then(|l| l.target);
         slots.push(SlotEntry {
             slot: u8::try_from(slot + 1).unwrap_or(u8::MAX),
             state: slot_state(
-                linked,
-                multicast,
+                link.is_some_and(|l| l.on),
+                link.is_some_and(|l| l.multicast),
                 target.is_some(),
                 asking.and_then(|a| a.state(slot)),
             ),
             target,
             lease_left_ms: asking.map_or(0, |a| lease_left_ms(a, slot, now)),
-            source: flow
-                .as_ref()
-                .map_or(Name::new(""), |f| Name::new(&f.device)),
+            source: Name::new(manager.flow_device(slot).unwrap_or("")),
             counts,
         });
     }
@@ -385,22 +384,22 @@ pub fn switch(
     let asker = asker.map_or_else(|| "-".to_string(), |a| a.to_string());
     let source = ask.source.map(|s| s.as_str().to_ascii_lowercase());
     // On and off are read from the links in effect (the manager's, as the
-    // state read): a low_latency device's stored links are none.
+    // state read): a low_latency device has none.
     let in_effect = |m: &Manager| {
-        let on = source.as_deref().is_some_and(|s| m.resend_from(s));
+        let on = source.as_deref().is_some_and(|s| m.resend_on(s));
         (on, m.resend_links().len())
     };
     let (was, _) = in_effect(&manager.lock().unwrap_or_else(PoisonError::into_inner));
-    let outcome = match decide(links.ability(), &d.state.resend_from, ask) {
+    let outcome = match decide(links.ability(), &d.state.resend_off, ask) {
         Decision::Keep(o) => o,
         Decision::Change(new) => {
-            let before = std::mem::replace(&mut d.state.resend_from, new);
+            let before = std::mem::replace(&mut d.state.resend_off, new);
             match d.state.save(&d.cfg.state_file) {
                 Ok(()) => {
                     manager
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .set_resend_from(&d.state.resend_from);
+                        .set_resend_off(&d.state.resend_off);
                     Outcome::Done
                 }
                 Err(e) => {
@@ -412,7 +411,7 @@ pub fn switch(
                         "resend: a link switch could not be saved to the state file: undone and \
                          refused (dstack #524)"
                     );
-                    d.state.resend_from = before;
+                    d.state.resend_off = before;
                     Outcome::NotSaved
                 }
             }
@@ -427,7 +426,7 @@ pub fn switch(
             source = named,
             from = %word(was),
             to = %word(now),
-            links = ?d.state.resend_from,
+            switched_off = ?d.state.resend_off,
             "resend: a link switched over the info port; its flows are checked at the next \
              manager tick, no latency moves (dstack #524)"
         ),

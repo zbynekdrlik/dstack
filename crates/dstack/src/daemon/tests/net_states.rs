@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! dstack #609 (and #612's mDNS state): the serving daemon puts the leg
-//! filter verdict and where its mDNS runs on its ARC record while either is
-//! worth an alarm, announcing again once per change of the record's TXT and
+//! dstack #609 (and #612's mDNS state, #524's resend state): the serving
+//! daemon puts the leg filter verdict, where its mDNS runs and why a resend
+//! link has no lease on its ARC record while each is worth an alarm, announcing again once per change of the record's TXT and
 //! never otherwise.
 
 use super::*;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::announce::{ARC_SERVICE, LEG_FILTER_KEY, MDNS_KEY};
+use crate::announce::{ARC_SERVICE, LEG_FILTER_KEY, MDNS_KEY, RESEND_KEY};
 use crate::host::leg_filter::Verdict;
 
 /// The announced ARC record's entry for `key`, if any.
@@ -136,6 +136,65 @@ async fn the_leg_filter_and_mdns_states_are_announced_once_per_change_of_the_rec
     let calls = log.calls();
     assert_eq!(calls.len(), 19 + 5, "{calls:?}");
     assert!(calls.iter().all(|c| !c.starts_with('-')), "{calls:?}");
+}
+
+/// dstack #524: a resend link without a lease is announced once, its new
+/// reason once, and its end once.
+#[tokio::test]
+async fn a_resend_link_without_a_lease_is_announced_once_per_change() {
+    use crate::resend::standing::{Missing, Shown};
+    let dir = tempfile::tempdir().unwrap();
+    let shared = device_in(dir.path());
+    let log = Log::new(usize::MAX);
+    let mut announcer = Announcer::new(log.clone());
+    let published = announcer.published();
+    let lo = loopback().await;
+    // No flow, so the driver's own check changes nothing and the test's
+    // value stands.
+    let media = media_of(&shared);
+    let watch = log.clone();
+    let states = Arc::clone(&media);
+    let control = async move {
+        until("the first announcement", || arc_registrations(&watch) == 1).await;
+        tokio::time::sleep(TICK * 4).await;
+        assert_eq!(announced(&published, RESEND_KEY), None);
+        assert_eq!(
+            arc_registrations(&watch),
+            1,
+            "nothing while nothing changed"
+        );
+        for (missing, n) in [
+            (Some(Missing::Silent), 2),
+            (Some(Missing::NoFlow), 3),
+            (None, 4),
+        ] {
+            Shown::set(&states.resend_missing, missing);
+            let want = missing.map(|m| format!("dstack_resend={}", m.word()));
+            until("the state announced", || {
+                announced(&published, RESEND_KEY) == want
+            })
+            .await;
+            tokio::time::sleep(TICK * 4).await;
+            assert_eq!(arc_registrations(&watch), n, "once per change");
+        }
+        Err(io::Error::other("the test's end"))
+    };
+    let served = tokio::time::timeout(
+        BOUND * 4,
+        serve(
+            lo.sockets,
+            shared,
+            &mut announcer,
+            net(),
+            lo.multicast,
+            Arc::clone(&media),
+            control,
+            std::future::pending(),
+        ),
+    )
+    .await
+    .expect("within the bound");
+    assert!(matches!(served, Err(ServeError::Control(_))), "{served:?}");
 }
 
 /// A rename announces the records again with the states as they are: the

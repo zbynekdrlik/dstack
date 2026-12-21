@@ -4,6 +4,14 @@
 
 - `dmdns service install` keeps the installed service's `--machine`, `--api` and `--port` when the call does not name them (#612; an update on resolume-snv lost the PC's name, dtray's install button names none of them). `--api off` is now written into the service's command line, so an update keeps that too. An installed command line that cannot be read stops the install before any change.
   - API: `announce::link::cli::Asked` and `cli::asked` (new), `link::service::install_options` (new); `service::Command::Install` holds an `Asked` instead of `Options`.
+- **Resend on request is on by default** (#524). Behaviour change for every consumer:
+  - A device on the `normal` timing profile asks every dstack source of its unicast flows for lost packets by itself; no link is named anywhere. It opens its resend port (31848 + slot) for that even with `resend_serve = false`. A `low_latency` device still never asks.
+  - Every device serves resends unless `resend_serve = false`; up to 0.6.312 a `low_latency` one served only with `true`.
+  - The state file keeps only the links switched off, in the new key `resend_off = ["<source>"]`. `resend_from` of an older file still loads, is ignored and is not written again. An older dstack refuses a state file that has `resend_off`: before a rollback, switch the link on again or remove the key.
+  - A linked unicast flow whose source gives no lease for 60 s is a WARN naming the source and the reason, once per change, and the receiver's ARC record carries the new TXT key `dstack_resend=silent|no_flow|too_wide|no_record|not_asked` (the worst of its links) until the lease is back. Multicast flows and links switched off are no alarm. A source older than 0.6.261, or one behind a filter without the resend ports, now shows as `silent`.
+  - The info port's `d5 b7` and `d5 b9` keep their bytes. `links` names the sources linked now, a flow from Dante hardware is not listed, `too_many` now means 64 links are switched off.
+  - The source's record is read from the ARC directory's table, not the 64-name channel table, so a 64-channel receiver finds it too.
+  - API: `DeviceState::resend_off` (new), `DeviceState::resend_from` is `()`; `Manager::set_resend_asks`, `set_resend_off`, `resend_on`, `resend_link` and `subscribe::ResendLink` (new), `Manager::set_resend_from` and `resend_from` (removed), `Manager::resend_links` names the sources linked now; `device::ports::resend_serving` has no profile argument; `resend::standing` (new), `resend::links::MAX_OFF` (new), `Decision::Change` holds the links switched off; `announce::RESEND_KEY`, `States::with_resend`, `discover::Device::resend_missing`, `Media::resend_missing` (new).
 - No latency change.
 
 ## 0.6.312

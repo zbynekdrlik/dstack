@@ -60,24 +60,24 @@ fn the_codes_are_the_tables() {
 }
 
 #[test]
-fn a_switch_turns_one_link_on_or_off_in_lower_case_and_sorted() {
-    let on = decide(
-        Ability::Asks,
-        &names(&["zeta"]),
-        &ask(1, Some("Stream-SND")),
-    );
-    assert_eq!(on, Decision::Change(names(&["stream-snd", "zeta"])));
+fn a_switch_keeps_the_links_switched_off_in_lower_case_and_sorted() {
     let off = decide(
         Ability::Asks,
-        &names(&["Stream-Snd", "zeta"]),
-        &ask(0, Some("STREAM-snd")),
+        &names(&["zeta"]),
+        &ask(0, Some("Stream-SND")),
     );
-    assert_eq!(off, Decision::Change(names(&["zeta"])));
+    assert_eq!(off, Decision::Change(names(&["stream-snd", "zeta"])));
+    let on = decide(
+        Ability::Asks,
+        &names(&["Stream-Snd", "zeta"]),
+        &ask(1, Some("STREAM-snd")),
+    );
+    assert_eq!(on, Decision::Change(names(&["zeta"])));
     // Already so, in any case: nothing written.
     for (stored, a) in [
-        (names(&["Stream-Snd"]), ask(1, Some("stream-snd"))),
-        (names(&["zeta"]), ask(0, Some("stream-snd"))),
-        (Vec::new(), ask(0, Some("stream-snd"))),
+        (names(&["Stream-Snd"]), ask(0, Some("stream-snd"))),
+        (names(&["zeta"]), ask(1, Some("stream-snd"))),
+        (Vec::new(), ask(1, Some("stream-snd"))),
     ] {
         assert_eq!(
             decide(Ability::Asks, &stored, &a),
@@ -115,25 +115,29 @@ fn a_switch_is_refused_with_its_reason() {
         decide(Ability::LowLatency, &stored, &ask(9, Some("b"))),
         keep(Outcome::BadRequest)
     );
-    let full: Vec<String> = (0..MAX_LINKS).map(|k| format!("s{k}")).collect();
+    let full: Vec<String> = (0..MAX_OFF).map(|k| format!("s{k}")).collect();
     assert_eq!(
-        decide(Ability::Asks, &full, &ask(1, Some("one-more"))),
+        decide(Ability::Asks, &full, &ask(0, Some("one-more"))),
         keep(Outcome::TooMany)
     );
     assert_eq!(
-        decide(Ability::Asks, &full, &ask(1, Some("S3"))),
+        decide(Ability::Asks, &full, &ask(0, Some("S3"))),
         keep(Outcome::Unchanged),
-        "a link already on is no new one"
+        "a link already off is no new one"
     );
+    assert!(matches!(
+        decide(Ability::Asks, &full, &ask(1, Some("s3"))),
+        Decision::Change(v) if v.len() == MAX_OFF - 1
+    ));
     assert_eq!(
-        decide(Ability::Asks, &full[1..], &ask(1, Some("one-more"))),
+        decide(Ability::Asks, &full[1..], &ask(0, Some("one-more"))),
         Decision::Change({
             let mut v = full[1..].to_vec();
             v.push("one-more".to_string());
             v.sort();
             v
         }),
-        "the eighth link goes on"
+        "the last place is taken"
     );
 }
 
@@ -187,15 +191,16 @@ fn the_ability_follows_the_profile_and_the_endpoint() {
     assert_eq!(normal.started_unix_ms(), 6);
 }
 
-/// A device in `dir`, its manager, and links that ask.
+/// A `normal` device in `dir`: its manager and links ask.
 fn rig(dir: &std::path::Path) -> (Mutex<Device>, Mutex<Manager>, Links) {
     let device = device_at(dir);
-    let manager = Manager::new(
+    let mut manager = Manager::new(
         &device.cfg,
         &device.state.name,
         Ipv4Addr::LOCALHOST,
         [0; MAX_FLOWS],
     );
+    manager.set_resend_asks(true);
     let links = Links::new(TimingProfile::Normal, 1);
     links.set_endpoint(31849, true, true);
     (Mutex::new(device), Mutex::new(manager), links)
@@ -215,18 +220,12 @@ fn a_switch_is_saved_then_handed_to_the_manager_and_moves_no_latency() {
     let dir = tempfile::tempdir().unwrap();
     let (device, manager, links) = rig(dir.path());
     let latency = device.lock().unwrap().cfg.latency_ns;
+    let to = |on, source| switch(&links, &device, &manager, &ask(on, Some(source)), asker());
     let log = crate::test_log::capture_at(tracing::Level::INFO, || {
-        let s = switch(
-            &links,
-            &device,
-            &manager,
-            &ask(1, Some("Stream-Snd")),
-            asker(),
-        )
-        .expect("our own name: answered");
+        let s = to(0, "Stream-Snd").expect("our own name: answered");
         assert_eq!(
             (s.outcome, s.on, s.tag, s.linked, s.links_total, s.source),
-            (Outcome::Done, 1, 7, true, 1, Name::new("stream-snd"))
+            (Outcome::Done, 0, 7, false, 0, Name::new("stream-snd"))
         );
     });
     assert!(log.contains("a link switched over the info port"), "{log}");
@@ -234,13 +233,13 @@ fn a_switch_is_saved_then_handed_to_the_manager_and_moves_no_latency() {
         log.contains("127.0.0.9:40000") && log.contains("stream-snd"),
         "{log}"
     );
-    assert!(log.contains("from=off") && log.contains("to=on"), "{log}");
+    assert!(log.contains("from=on") && log.contains("to=off"), "{log}");
     assert_eq!(
-        device.lock().unwrap().state.resend_from,
+        device.lock().unwrap().state.resend_off,
         names(&["stream-snd"])
     );
-    assert!(file_of(&device).contains("resend_from = [\"stream-snd\"]"));
-    assert!(manager.lock().unwrap().resend_from("stream-snd"));
+    assert!(file_of(&device).contains("resend_off = [\"stream-snd\"]"));
+    assert!(!manager.lock().unwrap().resend_on("stream-snd"));
     assert_eq!(device.lock().unwrap().cfg.latency_ns, latency);
     assert_eq!(manager.lock().unwrap().latency_ns(), latency);
 
@@ -248,54 +247,38 @@ fn a_switch_is_saved_then_handed_to_the_manager_and_moves_no_latency() {
     std::fs::remove_file(device.lock().unwrap().cfg.state_file.clone()).unwrap();
     let mut again = None;
     let log = crate::test_log::capture_at(tracing::Level::INFO, || {
-        again = switch(
-            &links,
-            &device,
-            &manager,
-            &ask(1, Some("STREAM-SND")),
-            asker(),
-        );
+        again = to(0, "STREAM-SND");
     });
     let again = again.unwrap();
     assert_eq!(
         (again.outcome, again.linked, again.links_total),
-        (Outcome::Unchanged, true, 1)
+        (Outcome::Unchanged, false, 0)
     );
     assert!(
-        log.contains("changed nothing") && log.contains("state=on"),
+        log.contains("changed nothing") && log.contains("state=off"),
         "{log}"
     );
     assert!(!log.contains("WARN") && !log.contains("refused"), "{log}");
     assert_eq!(file_of(&device), "", "an unchanged link writes no file");
 
-    let off = switch(
-        &links,
-        &device,
-        &manager,
-        &ask(0, Some("stream-snd")),
-        asker(),
-    )
-    .unwrap();
-    assert_eq!(
-        (off.outcome, off.linked, off.links_total),
-        (Outcome::Done, false, 0)
-    );
+    let on = to(1, "stream-snd").unwrap();
+    assert_eq!((on.outcome, on.linked), (Outcome::Done, true));
     let text = file_of(&device);
-    assert!(!text.is_empty() && !text.contains("resend_from"), "{text}");
-    assert!(!manager.lock().unwrap().resend_from("stream-snd"));
+    assert!(!text.is_empty() && !text.contains("resend"), "{text}");
+    assert!(manager.lock().unwrap().resend_on("stream-snd"));
 }
 
 #[test]
 fn a_switch_for_another_device_is_not_answered() {
     let dir = tempfile::tempdir().unwrap();
     let (device, manager, links) = rig(dir.path());
-    let mut other = ask(1, Some("stream-snd"));
+    let mut other = ask(0, Some("stream-snd"));
     other.receiver = Name::new("someone-else");
     assert_eq!(switch(&links, &device, &manager, &other, asker()), None);
-    assert!(device.lock().unwrap().state.resend_from.is_empty());
-    assert!(!manager.lock().unwrap().resend_from("stream-snd"));
+    assert!(device.lock().unwrap().state.resend_off.is_empty());
+    assert!(manager.lock().unwrap().resend_on("stream-snd"));
     // The receiver's name in any case is ours.
-    let mut ours = ask(1, Some("stream-snd"));
+    let mut ours = ask(0, Some("stream-snd"));
     ours.receiver = Name::new("TEST-Device");
     assert_eq!(
         switch(&links, &device, &manager, &ours, asker()).map(|s| s.outcome),
@@ -313,28 +296,26 @@ fn a_switch_that_cannot_be_saved_is_undone_and_refused() {
             &links,
             &device,
             &manager,
-            &ask(1, Some("stream-snd")),
+            &ask(0, Some("stream-snd")),
             asker(),
         )
         .unwrap();
-        assert_eq!(
-            (s.outcome, s.linked, s.links_total),
-            (Outcome::NotSaved, false, 0)
-        );
+        assert_eq!((s.outcome, s.linked), (Outcome::NotSaved, true));
     });
     assert!(log.contains("could not be saved"), "{log}");
     assert!(
         !log.contains("WARN") && !log.contains("switched over"),
         "{log}"
     );
-    assert!(device.lock().unwrap().state.resend_from.is_empty());
-    assert!(!manager.lock().unwrap().resend_from("stream-snd"));
+    assert!(device.lock().unwrap().state.resend_off.is_empty());
+    assert!(manager.lock().unwrap().resend_on("stream-snd"));
 }
 
 #[test]
 fn a_refused_switch_changes_nothing_and_says_why() {
     let dir = tempfile::tempdir().unwrap();
     let (device, manager, _) = rig(dir.path());
+    manager.lock().unwrap().set_resend_asks(false);
     let low = Links::new(TimingProfile::LowLatency, 1);
     let log = crate::test_log::capture_warnings(|| {
         let s = switch(
@@ -375,9 +356,9 @@ fn a_refused_switch_changes_nothing_and_says_why() {
     );
 }
 
-/// A resolver with the peer's TX 1 at 10.0.0.11 that serves resends at
-/// 31849.
-struct Peer;
+/// A resolver with the peer's TX 1 at 10.0.0.11, whose resend port is this
+/// (`None`: Dante hardware).
+struct Peer(Option<u16>);
 
 impl crate::subscribe::resolve::Resolver for Peer {
     fn lookup(&self, tx_device: &str, _: &str) -> Option<crate::subscribe::resolve::Advertised> {
@@ -397,12 +378,12 @@ impl crate::subscribe::resolve::Resolver for Peer {
     }
 
     fn resend_port(&self, _: &str, _: Ipv4Addr) -> Option<u16> {
-        Some(31849)
+        self.0
     }
 }
 
 #[test]
-fn the_state_lists_each_linked_slot_and_each_slot_with_counts() {
+fn the_state_lists_each_dstack_source_s_slot_and_each_slot_with_counts() {
     use crate::daemon::media::tests::{Unready, media_on};
     let dir = tempfile::tempdir().unwrap();
     let media = media_on(&device_at(dir.path()), Arc::new(Unready));
@@ -414,7 +395,7 @@ fn the_state_lists_each_linked_slot_and_each_slot_with_counts() {
     };
     {
         let mut m = media.manager.lock().unwrap();
-        // Before any link, nothing is listed.
+        // Before any flow, nothing is listed.
         let none = state_of(&links, &m, &media.rx);
         assert_eq!(
             (none.slots.len(), none.links_total, none.started_unix_ms),
@@ -424,9 +405,13 @@ fn the_state_lists_each_linked_slot_and_each_slot_with_counts() {
             (none.ability, none.serves, none.resend_port),
             (Ability::Asks, true, 31850)
         );
-        m.set_resend_from(&names(&["peer-device", "b-other"]));
+        m.set_resend_asks(true);
         m.set(0, Some(sub));
-        m.tick(0, &[0; MAX_FLOWS], &Peer);
+        // Dante hardware: no link, not listed.
+        m.tick(0, &[0; MAX_FLOWS], &Peer(None));
+        let hardware = state_of(&links, &m, &media.rx);
+        assert_eq!((hardware.slots.len(), hardware.links_total), (0, 0));
+        m.tick(0, &[0; MAX_FLOWS], &Peer(Some(31849)));
         let target = m.resend_target(0).expect("a target");
         media.rx.publish_resend(|slot| m.resend_target(slot));
         let asking = media.rx.asking().expect("made at the first target");
@@ -438,13 +423,10 @@ fn the_state_lists_each_linked_slot_and_each_slot_with_counts() {
         // Another slot: no flow, counts left from an earlier one.
         AskStats::add(&asking.stats(5).too_late, 4);
     }
-    let m = media.manager.lock().unwrap();
+    let mut m = media.manager.lock().unwrap();
     let s = state_of(&links, &m, &media.rx);
-    assert_eq!(
-        s.links,
-        vec![Name::new("b-other"), Name::new("peer-device")]
-    );
-    assert_eq!(s.links_total, 2);
+    assert_eq!(s.links, vec![Name::new("peer-device")]);
+    assert_eq!(s.links_total, 1);
     assert_eq!(s.slots.len(), 2, "{s:?}");
     let first = &s.slots[0];
     assert_eq!(
@@ -468,6 +450,14 @@ fn the_state_lists_each_linked_slot_and_each_slot_with_counts() {
         (6, SlotState::Off, None, 0)
     );
     assert_eq!((sixth.source, sixth.counts.too_late), (Name::new(""), 4));
+    // The link switched off: no linked source, its slot listed as off.
+    m.set_resend_off(&names(&["peer-device"]));
+    let off = state_of(&links, &m, &media.rx);
+    assert_eq!((off.links.len(), off.links_total), (0, 0));
+    assert_eq!(
+        (off.slots[0].slot, off.slots[0].state, off.slots[0].source),
+        (1, SlotState::Off, Name::new("Peer-Device"))
+    );
 }
 
 #[test]
@@ -494,24 +484,17 @@ fn a_lease_of_another_target_or_ended_reads_no_time_left() {
     assert_eq!(state_of(&links, &m, &media.rx).slots[0].lease_left_ms, 0);
 }
 
-/// The reply's `linked` and `links_total` are the links in effect (the
-/// manager's), as the state read says (the review's finding): a
-/// `low_latency` device whose state file names the source has none on; a
-/// state file naming one source twice counts it once.
+/// The reply's `linked` is the link in effect (the manager's), as the state
+/// read says: a `low_latency` device has none on, whatever its state file
+/// says; a state file naming one source twice counts it once.
 #[test]
 fn a_switch_reads_back_the_links_in_effect() {
     let dir = tempfile::tempdir().unwrap();
     let (device, manager, _) = rig(dir.path());
-    device.lock().unwrap().state.resend_from = names(&["stream-snd"]);
+    manager.lock().unwrap().set_resend_asks(false);
     let low = Links::new(TimingProfile::LowLatency, 1);
-    let s = switch(
-        &low,
-        &device,
-        &manager,
-        &ask(1, Some("stream-snd")),
-        asker(),
-    )
-    .unwrap();
+    let on = ask(1, Some("stream-snd"));
+    let s = switch(&low, &device, &manager, &on, asker()).unwrap();
     assert_eq!(
         (s.outcome, s.linked, s.links_total),
         (Outcome::LowLatency, false, 0)
@@ -519,18 +502,12 @@ fn a_switch_reads_back_the_links_in_effect() {
     let dir = tempfile::tempdir().unwrap();
     let (device, manager, links) = rig(dir.path());
     let twice = names(&["Stream-Snd", "stream-snd"]);
-    device.lock().unwrap().state.resend_from = twice.clone();
-    manager.lock().unwrap().set_resend_from(&twice);
-    let s = switch(
-        &links,
-        &device,
-        &manager,
-        &ask(1, Some("stream-snd")),
-        asker(),
-    )
-    .unwrap();
-    assert_eq!(
-        (s.outcome, s.linked, s.links_total),
-        (Outcome::Unchanged, true, 1)
-    );
+    device.lock().unwrap().state.resend_off = twice.clone();
+    manager.lock().unwrap().set_resend_off(&twice);
+    let off = ask(0, Some("stream-snd"));
+    let s = switch(&links, &device, &manager, &off, asker()).unwrap();
+    assert_eq!((s.outcome, s.linked), (Outcome::Unchanged, false));
+    let s = switch(&links, &device, &manager, &on, asker()).unwrap();
+    assert_eq!((s.outcome, s.linked), (Outcome::Done, true));
+    assert!(device.lock().unwrap().state.resend_off.is_empty());
 }

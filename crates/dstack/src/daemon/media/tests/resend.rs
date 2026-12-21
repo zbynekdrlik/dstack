@@ -207,10 +207,10 @@ fn switch_ask(on: u8, source: &str) -> crate::info::resend_links::SwitchAsk {
     }
 }
 
-/// dstack #524: a serving `normal` device's endpoint asks from its start,
-/// so a link switched on while it runs (the info port's switch through the
-/// running device's beat) is saved, handed to the manager and read back in
-/// the state, with no restart; the switch moves no latency.
+/// dstack #524: a `normal` device's links are on from its start but those
+/// its state switches off; one switched on again while it runs (the info
+/// port's switch through the running device's beat) leaves the state file
+/// and the manager with no restart; the switch moves no latency.
 #[tokio::test]
 async fn a_serving_normal_device_takes_a_link_switched_at_run_time() {
     use crate::info::Beat;
@@ -219,6 +219,7 @@ async fn a_serving_normal_device_takes_a_link_switched_at_run_time() {
     let port = free_port();
     let mut device = device_with(dir.path(), true, port);
     device.cfg.timing = crate::device::TimingProfile::Normal;
+    device.state.resend_off = vec!["Program-Sender".to_string()];
     let latency = device.cfg.latency_ns;
     let started = crate::stream::wake::unix_ms_now();
     let media = media_on(&device, Arc::new(Unready));
@@ -233,6 +234,10 @@ async fn a_serving_normal_device_takes_a_link_switched_at_run_time() {
         (links.ability(), links.serves(), links.port()),
         (Ability::Asks, true, port)
     );
+    {
+        let m = media.manager.lock().unwrap();
+        assert!(!m.resend_on("program-sender") && m.resend_on("another"));
+    }
     let beat = crate::info::Sources {
         device: Some(Arc::new(std::sync::Mutex::new(device))),
         ..media.beat()
@@ -247,48 +252,56 @@ async fn a_serving_normal_device_takes_a_link_switched_at_run_time() {
         .expect("our name");
     assert_eq!(
         (s.outcome, s.linked, s.links_total),
-        (Outcome::Done, true, 1)
+        (Outcome::Done, true, 0),
+        "on; no flow comes from it yet, so it is not among the linked sources"
     );
-    assert!(media.manager.lock().unwrap().resend_from("program-sender"));
-    let after = beat.resend_state().unwrap();
-    assert_eq!(after.links_total, 1);
-    assert_eq!(after.links[0].as_str(), "program-sender");
+    assert!(media.manager.lock().unwrap().resend_on("program-sender"));
+    let saved = std::fs::read_to_string(dir.path().join("state.toml")).unwrap();
+    assert!(!saved.contains("resend"), "{saved}");
+    let s = beat
+        .resend_switch(&switch_ask(0, "Program-Sender"), None)
+        .expect("our name");
+    assert_eq!((s.outcome, s.linked), (Outcome::Done, false));
+    assert!(!media.manager.lock().unwrap().resend_on("program-sender"));
     let saved = std::fs::read_to_string(dir.path().join("state.toml")).unwrap();
     assert!(
-        saved.contains("resend_from = [\"program-sender\"]"),
+        saved.contains("resend_off = [\"program-sender\"]"),
         "{saved}"
     );
     assert_eq!(media.manager.lock().unwrap().latency_ns(), latency);
     assert!(threads.stop(&media, THREADS_WAIT).await);
 }
 
-/// dstack #524: a `normal` device that serves none and had no link at its
-/// start runs no endpoint: a switch is refused `no_endpoint`; a
-/// `low_latency` device refuses it `low_latency`, whatever it serves; the
+/// dstack #524: a `normal` device whose resend port is taken runs no
+/// endpoint: a switch is refused `no_endpoint`; a `low_latency` device refuses it `low_latency`, whatever it serves; the
 /// beat without the device answers no switch.
 #[tokio::test]
 async fn a_device_whose_endpoint_does_not_ask_refuses_a_switch() {
     use crate::info::Beat;
     use crate::resend::links::{Ability, Outcome};
-    for (timing, serve, ability) in [
+    let taken = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let taken = (taken.local_addr().unwrap().port(), taken);
+    for (timing, port, serves, ability) in [
         (
             crate::device::TimingProfile::Normal,
+            taken.0,
             false,
             Ability::NoEndpoint,
         ),
         (
             crate::device::TimingProfile::LowLatency,
+            free_port(),
             true,
             Ability::LowLatency,
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let mut device = device_with(dir.path(), serve, free_port());
+        let mut device = device_with(dir.path(), true, port);
         device.cfg.timing = timing;
         let media = media_on(&device, Arc::new(Unready));
         let threads = media.spawn_threads().unwrap();
         assert_eq!(media.resend_links.ability(), ability);
-        assert_eq!(media.resend_links.serves(), serve);
+        assert_eq!(media.resend_links.serves(), serves);
         assert!(
             media
                 .beat()
@@ -299,14 +312,93 @@ async fn a_device_whose_endpoint_does_not_ask_refuses_a_switch() {
             device: Some(Arc::new(std::sync::Mutex::new(device))),
             ..media.beat()
         };
-        let s = beat.resend_switch(&switch_ask(1, "x"), None).unwrap();
+        let s = beat.resend_switch(&switch_ask(0, "x"), None).unwrap();
         let refused = match ability {
             Ability::NoEndpoint => Outcome::NoEndpoint,
             _ => Outcome::LowLatency,
         };
-        assert_eq!((s.outcome, s.linked), (refused, false));
-        assert!(!media.manager.lock().unwrap().resend_from("x"));
+        let on = timing == crate::device::TimingProfile::Normal;
+        assert_eq!((s.outcome, s.linked), (refused, on), "nothing changed");
+        assert_eq!(media.manager.lock().unwrap().resend_on("x"), on);
         assert_eq!(beat.resend_state().unwrap().ability, ability);
         assert!(threads.stop(&media, THREADS_WAIT).await);
     }
+}
+
+/// dstack #524: only the `normal` profile asks.
+#[test]
+fn only_the_normal_profile_asks() {
+    use crate::device::TimingProfile;
+    assert!(asks(TimingProfile::Normal));
+    assert!(!asks(TimingProfile::LowLatency));
+}
+
+/// A dstack source at 127.0.0.2, its resend port unanswered.
+struct Source;
+
+impl crate::subscribe::resolve::Resolver for Source {
+    fn lookup(&self, _: &str, _: &str) -> Option<Advertised> {
+        Some(Advertised {
+            control: SocketAddrV4::new(OTHER_HOST, 4455),
+            tx_channel_id: 1,
+            nchan: 4,
+            bits: 24,
+            rate: 96_000,
+            dbcp1: 0x1102,
+            fpp_min: 4,
+            fpp_max: 16,
+            latency_ns: 2_000_000,
+        })
+    }
+
+    fn resend_port(&self, _: &str, _: Ipv4Addr) -> Option<u16> {
+        Some(31_849)
+    }
+}
+
+/// dstack #524: the running device's tick reads its links: one without a
+/// lease for a minute is a WARN naming the source and the reason, and the
+/// ARC record's `dstack_resend`; both end with the lease.
+#[test]
+fn the_check_s_tick_warns_once_and_sets_the_arc_state() {
+    use crate::resend::client::State;
+    use crate::resend::standing::Standing;
+    const S: u64 = 1_000_000_000;
+    let dir = tempfile::tempdir().unwrap();
+    let mut device = device_at(dir.path());
+    device.cfg.timing = crate::device::TimingProfile::Normal;
+    let media = media_on(&device, Arc::new(Unready));
+    let mut m = media.manager.lock().unwrap();
+    m.set(
+        0,
+        Some(Subscription {
+            tx_channel: "TX 1".to_string(),
+            tx_device: "program-sender".to_string(),
+        }),
+    );
+    m.tick(0, &[0; MAX_FLOWS], &Source);
+    media.publish(&m);
+    let asking = media.rx.asking().expect("a linked flow");
+    asking.set_state(0, Some(State::Silent));
+    let mut standing = Standing::default();
+    let txt = || crate::daemon::states_of(&media).txt();
+    let mut look = |at: u64| {
+        crate::test_log::undecided();
+        crate::test_log::capture_at(tracing::Level::INFO, || {
+            standing.watch(at, &m, &media.rx, &media.resend_missing)
+        })
+    };
+    assert_eq!(look(S), "");
+    assert_eq!(txt(), Vec::<String>::new());
+    let log = look(61 * S);
+    assert!(
+        log.contains("WARN") && log.contains("program-sender") && log.contains("silent"),
+        "{log}"
+    );
+    assert_eq!(txt(), ["dstack_resend=silent"]);
+    assert_eq!(look(62 * S), "", "once");
+    asking.set_lease(0, m.resend_target(0), 70 * S);
+    let log = look(63 * S);
+    assert!(log.contains("lease is back"), "{log}");
+    assert_eq!(txt(), Vec::<String>::new());
 }

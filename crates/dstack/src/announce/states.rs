@@ -4,7 +4,8 @@
 //! The device's states its ARC record carries beside its names, for a
 //! controller on another PC (dcontroller alarms on them): a local client
 //! below the network floor (dstack #323), a Dante leg without a working
-//! filter (dstack #609) and mDNS outside the PC's hub (dstack #612). Each
+//! filter (dstack #609), mDNS outside the PC's hub (dstack #612) and a
+//! resend link without a lease (dstack #524). Each
 //! key is present only while its state is worth an alarm, so a healthy
 //! device's records are byte for byte as before; [`States`] is that set,
 //! and the daemon announces again only when it changes (`daemon::serve`,
@@ -13,6 +14,7 @@
 use crate::announce::link::Via;
 use crate::host::leg_filter::Verdict;
 use crate::network_floor::Version;
+use crate::resend::standing::Missing;
 
 use super::{ARC_SERVICE, ServiceRecord};
 
@@ -47,6 +49,15 @@ pub const LEG_FILTER_KEY: &str = "dstack_leg_filter";
 /// the key through [`crate::discover::Device::mdns_via`].
 pub const MDNS_KEY: &str = "dstack_mdns";
 
+/// The ARC record's TXT key with why a resend link has had no lease for a
+/// minute (`dstack_resend=silent`, dstack #524): the receiver's lost
+/// packets of that source are not asked again. Of several such links the
+/// worst reason ([`Missing`]'s order); the info port's state read names
+/// each slot. Absent while every linked unicast flow has its lease; a
+/// multicast flow and a link switched off are no alarm. A controller reads
+/// it through [`crate::discover::Device::resend_missing`].
+pub const RESEND_KEY: &str = "dstack_resend";
+
 /// The states the ARC record carries, each kept only while it is worth an
 /// alarm: two values are equal exactly when the record's TXT is the same,
 /// so a change that leaves the TXT as it was (a `filtered` leg checked for
@@ -56,6 +67,7 @@ pub struct States {
     old_client: Option<Version>,
     leg_filter: Option<&'static str>,
     mdns: Option<&'static str>,
+    resend: Option<&'static str>,
 }
 
 impl States {
@@ -71,11 +83,22 @@ impl States {
             old_client,
             leg_filter: leg_filter_word(leg_filter),
             mdns: mdns_word(mdns),
+            resend: None,
+        }
+    }
+
+    /// These states with the worst resend link without a lease (`None`:
+    /// every one has its lease).
+    pub fn with_resend(self, missing: Option<Missing>) -> Self {
+        States {
+            resend: missing.map(Missing::word),
+            ..self
         }
     }
 
     /// The ARC record's TXT entries, in this order: [`OLD_CLIENT_KEY`],
-    /// [`LEG_FILTER_KEY`], [`MDNS_KEY`]; none for a healthy device.
+    /// [`LEG_FILTER_KEY`], [`MDNS_KEY`], [`RESEND_KEY`]; none for a healthy
+    /// device.
     pub fn txt(&self) -> Vec<String> {
         let mut txt = Vec::new();
         if let Some(version) = self.old_client {
@@ -86,6 +109,9 @@ impl States {
         }
         if let Some(word) = self.mdns {
             txt.push(format!("{MDNS_KEY}={word}"));
+        }
+        if let Some(word) = self.resend {
+            txt.push(format!("{RESEND_KEY}={word}"));
         }
         txt
     }

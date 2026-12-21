@@ -2131,13 +2131,13 @@ fn the_stated_minimum_latency_is_one_the_device_accepts() {
     assert!(fixed_min < min);
 }
 
-/// dstack #524: `resend_serve` left out lets the profile decide
+/// dstack #524: `resend_serve` left out serves
 /// (`ports::resend_serving`); a `resend_port` under 1024 or inside the
 /// flow range is refused.
 #[test]
-fn the_resend_keys_default_to_the_profile_and_check_the_port() {
+fn the_resend_keys_default_to_serving_and_check_the_port() {
     let cfg = config();
-    assert_eq!(cfg.resend_serve, None, "the profile decides");
+    assert_eq!(cfg.resend_serve, None, "left out: it serves");
     assert_eq!(cfg.resend_port, None);
     let set = DeviceConfig::from_toml(&format!(
         "resend_serve = false\nresend_port = 40000\n{TEST_DEVICE}"
@@ -2184,6 +2184,7 @@ fn the_links_switched_off_survive_a_restart_and_none_write_no_key() {
     let off = "resend_off = [\"program-sender\"]";
     fs::write(&cfg.state_file, format!("{}{off}\n", phase_a_state())).unwrap();
     let state = DeviceState::load_or_default(&cfg).expect("a file with the key loads");
+    assert_eq!(state.resend_off, ["program-sender"]);
     state.save(&cfg.state_file).unwrap();
     let text = fs::read_to_string(&cfg.state_file).unwrap();
     assert!(text.contains(off), "{text}");
@@ -2200,6 +2201,7 @@ fn an_old_state_s_resend_from_loads_and_is_not_written_again() {
     let old = format!("{}resend_from = [\"program-sender\"]\n", phase_a_state());
     fs::write(&cfg.state_file, old).unwrap();
     let state = DeviceState::load_or_default(&cfg).expect("an old file loads");
+    assert!(state.resend_off.is_empty(), "what it named is on");
     state.save(&cfg.state_file).unwrap();
     let text = fs::read_to_string(&cfg.state_file).unwrap();
     assert!(!text.contains("resend"), "{text}");

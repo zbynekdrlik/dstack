@@ -781,6 +781,27 @@ fn the_leg_filter_and_mdns_states_read_from_the_arc_txt() {
     assert_eq!(swapped.mdns_via(), None);
 }
 
+/// dstack #524: why a device's resend link has no lease, read from its ARC
+/// TXT; no key, or a text that names no reason, is none.
+#[test]
+fn a_resend_link_without_a_lease_reads_from_the_arc_txt() {
+    use crate::resend::standing::Missing;
+    let read = |txt: &[(&str, &str)]| {
+        let mut d = Devices::default();
+        let Some(Change::Added(dev)) =
+            d.set(Service::Arc, "x", Some(&srv([10, 0, 0, 5], 4440, txt)))
+        else {
+            panic!("listed");
+        };
+        dev.resend_missing()
+    };
+    for m in Missing::ALL {
+        assert_eq!(read(&[("dstack_resend", m.word())]), Some(m));
+    }
+    assert_eq!(read(&[("dstack_resend", "granted")]), None);
+    assert_eq!(read(&[("dstack_vers", "0.6.313")]), None);
+}
+
 /// dstack #321: a listed device of ours below the network floor is named
 /// by `below_floor`; a current one and a device that is not ours are not.
 #[test]
