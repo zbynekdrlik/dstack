@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.312
+
+- A receiver takes a source's mDNS answer that comes late or unasked (#637, dcontroller#164). A Dante card that multicasts its answers and spaces them left a renamed channel `Unresolved` for 10 to 45 s, since only an answer sent to the query's own port counted. The direct instance queries now also read the answers the device's mDNS daemon (or the PC's hub link) hears on 224.0.0.251:5353, and a name wanted again after a pause is asked again at once, then after 1, 2 and 4 s, instead of waiting out the 10 s of its last spell. A goodbye (TTL 0) never counts as an answer. A full table of wanted names drops one no lookup wanted for 120 s, so a device that saw 64 names still asks for a new one.
+  - API: `announce::mdns::Heard` has a new variant `Answers` (an exhaustive `match` on it needs an arm).
+- No latency change.
+
 ## 0.6.311
 
 - 0.6.310 was merged to main but never tagged: its main CI ran past the coverage job's 40 minutes on both attempts (#635). Its changes below ship in 0.6.311.

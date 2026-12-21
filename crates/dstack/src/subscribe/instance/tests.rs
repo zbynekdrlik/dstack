@@ -3,6 +3,8 @@ use super::*;
 use simple_dns::ResourceRecord;
 use simple_dns::rdata::{A, SRV, TXT};
 
+use crate::announce::mdns::Heard;
+
 mod send_if;
 
 const S: u64 = 1_000_000_000;
@@ -756,4 +758,186 @@ fn the_thread_hands_each_answer_and_its_source_to_its_reader() {
     assert_eq!(got[0].1, to, "its source");
     assert!(got[0].2, "after the table took it");
     assert!(i.record("card", "_netaudio-arc._udp.local.").is_some());
+}
+
+/// [`answer`] with every record's TTL 0: the source's goodbye.
+fn goodbye() -> Vec<u8> {
+    let bytes = answer(true);
+    let mut p = Packet::parse(&bytes).unwrap();
+    for rr in p.answers.iter_mut().chain(&mut p.additional_records) {
+        rr.ttl = 0;
+    }
+    p.build_bytes_vec().unwrap()
+}
+
+/// The FOH card of 20.12.2026 (dstack #637): it multicasts its answers, so
+/// none reaches the query's own port; the daemon's socket hears them.
+#[test]
+fn an_answer_heard_on_the_group_resolves_a_wanted_name_asked_or_not() {
+    let responder = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let to = match responder.local_addr().unwrap() {
+        std::net::SocketAddr::V4(a) => a,
+        other => panic!("{other}"),
+    };
+    let taps = Arc::new(crate::announce::mdns::Taps::default());
+    let mut i = Instances::new();
+    assert_eq!(i.lookup(DEVICE, CHANNEL), None);
+    i.start_tapped(Ipv4Addr::LOCALHOST, to, Some(taps.listen(Heard::Answers)))
+        .unwrap();
+    // The responder never answers the query; the announcement comes late.
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(i.lookup(DEVICE, CHANNEL), None);
+    taps.feed(&answer(true), "10.0.0.12:5353".parse().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while i.lookup(DEVICE, CHANNEL).is_none() {
+        assert!(Instant::now() < deadline, "never resolved");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn queries_to_the_group_listen_on_the_address_s_running_daemon() {
+    let _one = crate::announce::mdns::tests::ONE_DAEMON
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let mdns = crate::announce::mdns::Mdns::shared(Ipv4Addr::LOCALHOST).unwrap();
+    let before = mdns.listeners();
+    let mut plain = Instances::new();
+    plain.start(Ipv4Addr::LOCALHOST).unwrap();
+    assert_eq!(mdns.listeners(), before + 1);
+    // Discovery hands its own group datagrams on: no second listener.
+    let mut heard = Instances::new();
+    heard
+        .start_heard(Ipv4Addr::LOCALHOST, MDNS, Arc::new(|_, _| {}))
+        .unwrap();
+    assert_eq!(mdns.listeners(), before + 1);
+}
+
+#[test]
+fn a_goodbye_is_no_answer() {
+    assert_eq!(read(&goodbye(), &inst()), Some(Found::default()));
+    let mut t = Table::default();
+    t.lookup(DEVICE, CHANNEL, 0);
+    assert_eq!(t.answer(&goodbye(), 1), 0);
+    assert_eq!(t.lookup(DEVICE, CHANNEL, 2), None);
+    // Nor does it take an answered record away.
+    assert_eq!(t.answer(&answer(true), 3), 1);
+    t.answer(&goodbye(), 4);
+    assert!(t.lookup(DEVICE, CHANNEL, 5).is_some());
+}
+
+#[test]
+fn other_hosts_addresses_never_push_out_the_one_an_answer_waits_for() {
+    let mut t = Table::default();
+    t.lookup(DEVICE, CHANNEL, 0);
+    t.answer(&a_answer(), 1);
+    assert_eq!(t.answer(&answer(false), 2), 1, "its address came before");
+    let mut t = Table::default();
+    t.lookup(DEVICE, CHANNEL, 0);
+    assert_eq!(t.answer(&answer(false), 1), 0);
+    let mut p = Packet::new_reply(0);
+    p.answers.push(host_a());
+    for n in 0..MAX_HOSTS as u32 {
+        p.answers.push(ResourceRecord::new(
+            Name::new_unchecked("another.local"),
+            CLASS::IN,
+            120,
+            RData::A(A { address: n }),
+        ));
+    }
+    assert_eq!(t.answer(&p.build_bytes_vec().unwrap(), 2), 1);
+}
+
+#[test]
+fn a_name_wanted_again_after_a_pause_is_asked_at_once_and_quickly() {
+    let mut t = Table::default();
+    let mut asked = Vec::new();
+    let mut now = 0;
+    // Wanted for 9 s, not for 3 s, then again: a rename tried twice.
+    while now <= 20 * S {
+        if !(9 * S..12 * S).contains(&now) {
+            t.lookup(DEVICE, CHANNEL, now);
+        }
+        if !t.due(now).is_empty() {
+            asked.push(now / (S / 10));
+        }
+        now += S / 10;
+    }
+    assert_eq!(asked, [0, 10, 30, 70, 120, 130, 150, 190]);
+    // Its grace is not begun again: a source that never answers goes
+    // straight to ARC.
+    assert!(!t.young(DEVICE, CHANNEL, 12 * S));
+}
+
+#[test]
+fn a_pause_shorter_than_the_limit_or_a_fresh_record_asks_nothing_new() {
+    let mut t = Table::default();
+    t.lookup(DEVICE, CHANNEL, 0);
+    t.due(0);
+    t.lookup(DEVICE, CHANNEL, PAUSE_NS - 1);
+    t.due(PAUSE_NS - 1);
+    t.lookup(DEVICE, CHANNEL, PAUSE_NS);
+    assert_eq!(t.due(PAUSE_NS), [], "the second query just went out");
+    t.answer(&answer(true), PAUSE_NS);
+    t.lookup(DEVICE, CHANNEL, 20 * S);
+    assert_eq!(t.due(20 * S), [], "its record is fresh");
+}
+
+#[test]
+fn a_full_table_drops_a_name_no_lookup_wants_for_a_new_one() {
+    let mut t = Table::with_max(2);
+    t.lookup(DEVICE, "old", 0);
+    t.lookup(DEVICE, "kept", 1);
+    t.lookup(DEVICE, "new", MAX_AGE_NS - 1);
+    assert_eq!(t.due(1).len(), 2, "none has aged: the new one waits");
+    t.lookup(DEVICE, "new", MAX_AGE_NS);
+    let names: Vec<_> = t.entries.keys().cloned().collect();
+    assert_eq!(
+        names,
+        [
+            key(&instance(DEVICE, "kept")),
+            key(&instance(DEVICE, "new"))
+        ]
+    );
+}
+
+/// An address heard before the device moved, on the group (dstack #637),
+/// is not dated anew by a later answer that carries the device's address.
+#[test]
+fn an_answer_s_own_address_replaces_one_heard_before_it() {
+    let (old, new) = (Ipv4Addr::new(10, 0, 0, 5), Ipv4Addr::new(10, 0, 0, 9));
+    let a_only = |ip: Ipv4Addr| {
+        let mut p = Packet::new_reply(0);
+        p.answers.push(ResourceRecord::new(
+            Name::new_unchecked("card.local"),
+            CLASS::IN,
+            120,
+            RData::A(A {
+                address: u32::from(ip),
+            }),
+        ));
+        p.build_bytes_vec().unwrap()
+    };
+    let mut t = Table::default();
+    t.record(ARC_NAME, 0);
+    assert_eq!(t.answer(&a_only(old), 1), 0);
+    assert_eq!(t.answer(&arc_answer(&[new]), S), 1);
+    assert_eq!(t.record(ARC_NAME, S).unwrap().ips, [new]);
+}
+
+/// A device's plain record is read every 30 s by a reader of our own: a
+/// source that never answers is asked no more often for it.
+#[test]
+fn a_plain_record_wanted_again_after_a_pause_keeps_its_wait() {
+    let mut t = Table::default();
+    let mut asked = Vec::new();
+    for now in 0..=30 {
+        if now % 5 == 0 {
+            t.record(ARC_NAME, now * S);
+        }
+        if !t.due(now * S).is_empty() {
+            asked.push(now);
+        }
+    }
+    assert_eq!(asked, [0, 1, 3, 7, 17, 27]);
 }

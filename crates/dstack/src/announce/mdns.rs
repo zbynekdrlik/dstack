@@ -57,7 +57,8 @@
 //!   withdrawal too.
 //!
 //! The subscriptions' direct queries (`subscribe::instance`) read their
-//! legacy unicast answers on a port of their own, never on 5353. A
+//! legacy unicast answers on a port of their own, and the answers a source
+//! multicasts from here ([`Heard::Answers`], dstack #637). A
 //! [`crate::discover::Discovery`] in a device process (its
 //! `traffic::neighbours` starts one only while its NIC is loud past our
 //! audio) reads the group from here too
@@ -105,6 +106,8 @@ pub enum Heard {
     All,
     /// Queries only: the DNS header's QR bit clear.
     Queries,
+    /// Answers only (announcements included): the QR bit set.
+    Answers,
 }
 
 /// `bytes` is a DNS query: a header whose QR bit (byte 2's top bit) is
@@ -119,6 +122,7 @@ impl Heard {
         match self {
             Heard::All => true,
             Heard::Queries => is_query(bytes),
+            Heard::Answers => bytes.get(2).is_some_and(|b| *b >= 0x80),
         }
     }
 }
