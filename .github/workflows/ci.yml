@@ -557,3 +557,5 @@ jobs:
         run: python3 -m unittest scripts/consumer_pins_test.py
       - name: The live rig version read, its own tests (#616)
         run: python3 -m unittest scripts/rig_versions_test.py
+      - name: The NDI-off-the-Dante-network check, its own tests (#609)
+        run: python3 -m unittest scripts/ndi_leg_check_test.py

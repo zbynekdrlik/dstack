@@ -14,6 +14,7 @@
   - API: `DeviceState::resend_off` (new), `DeviceState::resend_from` is `()`; `Manager::set_resend_asks`, `set_resend_off`, `resend_on`, `resend_link` and `subscribe::ResendLink` (new), `Manager::set_resend_from` and `resend_from` (removed), `Manager::resend_links` names the sources linked now; `device::ports::resend_serving` has no profile argument; `resend::standing` (new), `resend::links::MAX_OFF` (new), `Decision::Change` holds the links switched off; `announce::RESEND_KEY`, `States::with_resend`, `discover::Device::resend_missing`, `Media::resend_missing` (new).
 - **Linux: only approved services send on the Dante leg** (#629, the Linux part of `dleg`). `tools/linux/dante-leg-allow.nft`, `dleg.slice` and `dstack-leg-allow@.service`: approved = a systemd service with `Slice=dleg.slice`; every other program's send on the leg, and a routed container's, is refused and counted. Nothing changes on a PC until the unit is enabled there; docs/two-networks.md has the order. Not release assets, as the other nft files.
 - A loss on a flow read from the kernel RX ring gets a second line, `RX kernel ring at the loss`, with the ring's packets against the sockets' copies now and one and two looks back (#464): a hint whether the ring or the network missed a whole-PC gap. API: `media::late` only (private).
+- `scripts/ndi_leg_check.py` (#609): exits 1 when an NDI source is announced at a Dante address or a PC has an NDI connection on one.
 - No latency change.
 
 ## 0.6.312
