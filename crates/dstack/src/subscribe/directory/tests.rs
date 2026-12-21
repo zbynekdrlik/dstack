@@ -1594,3 +1594,31 @@ fn a_resend_port_needs_dstack_vers_and_the_source_s_address() {
         "no slot"
     );
 }
+
+/// dstack #524: the first check reads the source's record from the ARC
+/// directory's own table, which asks it for each source anyway (the
+/// multicast check): nothing is wanted in the 64-name channel table.
+#[test]
+fn the_network_s_resend_port_comes_from_the_arc_directory_s_record() {
+    let mut ours = rec(ARC_SERVICE, "mics", "mics", LOOPBACK, 4441);
+    ours.txt = vec![format!("{}=0.6.313", crate::announce::VERSION_KEY)];
+    let (mdns, _) = responder(vec![vec![ours]]);
+    let mut network = Network::default();
+    assert_eq!(network.resend_port("mics", LOOPBACK), None);
+    assert!(network.arc.asked(), "the daemon starts the directory then");
+    assert!(!network.instances.asked(), "not the channel table");
+    assert!(
+        network
+            .arc
+            .start(LOOPBACK, mdns, Arc::new(Requests::default()))
+            .unwrap()
+    );
+    eventually("the source's record", || {
+        network.resend_port("mics", LOOPBACK) == Some(31849)
+    });
+    assert_eq!(
+        network.resend_port("mics", Ipv4Addr::new(10, 0, 0, 7)),
+        None
+    );
+    network.arc.join_within(BOUND);
+}

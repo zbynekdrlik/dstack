@@ -2169,25 +2169,38 @@ fn the_resend_keys_default_to_the_profile_and_check_the_port() {
     }
 }
 
-/// dstack #524: the resend links are the receiver's to keep; a state with
-/// every link off writes no `resend_from` key (the file as before), and
-/// an older file loads with every link off.
+/// dstack #524: every link is on unless switched off, so the state keeps
+/// the exceptions only (`resend_off`), over a restart; a state with none
+/// writes no key (the file as before).
 #[test]
-fn resend_links_survive_a_restart_and_none_write_no_key() {
+fn the_links_switched_off_survive_a_restart_and_none_write_no_key() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = config_in(dir.path());
     fs::write(&cfg.state_file, phase_a_state()).unwrap();
-    let mut state = DeviceState::load_or_default(&cfg).unwrap();
-    assert!(state.resend_from.is_empty());
+    let state = DeviceState::load_or_default(&cfg).unwrap();
     state.save(&cfg.state_file).unwrap();
     let text = fs::read_to_string(&cfg.state_file).unwrap();
-    assert!(!text.contains("resend_from"), "{text}");
-    state.resend_from = vec!["program-sender".to_string()];
+    assert!(!text.contains("resend"), "{text}");
+    let off = "resend_off = [\"program-sender\"]";
+    fs::write(&cfg.state_file, format!("{}{off}\n", phase_a_state())).unwrap();
+    let state = DeviceState::load_or_default(&cfg).expect("a file with the key loads");
     state.save(&cfg.state_file).unwrap();
     let text = fs::read_to_string(&cfg.state_file).unwrap();
-    assert!(
-        text.contains("resend_from = [\"program-sender\"]"),
-        "{text}"
-    );
+    assert!(text.contains(off), "{text}");
     assert_eq!(DeviceState::load_or_default(&cfg).unwrap(), state);
+}
+
+/// dstack #524: a file of v0.6.264 to v0.6.312 names the links it had on
+/// (`resend_from`): it still loads, and the key is not written again (what
+/// it named is on anyway).
+#[test]
+fn an_old_state_s_resend_from_loads_and_is_not_written_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config_in(dir.path());
+    let old = format!("{}resend_from = [\"program-sender\"]\n", phase_a_state());
+    fs::write(&cfg.state_file, old).unwrap();
+    let state = DeviceState::load_or_default(&cfg).expect("an old file loads");
+    state.save(&cfg.state_file).unwrap();
+    let text = fs::read_to_string(&cfg.state_file).unwrap();
+    assert!(!text.contains("resend"), "{text}");
 }

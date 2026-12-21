@@ -2,20 +2,20 @@
 
 //! dstack #524, the whole path of resend on request, on loopback: a dlink
 //! TX device (its resend server on by default, the `normal` profile) sends
-//! a constant to a dlink RX device whose state turns the link to it on
-//! (`resend_from`). The receiver drops every [`DROP_EVERY`]th packet of
-//! the flow after its read, as if the wire lost it
-//! (`RxShared::drop_flow_packets`). With the link on, every dropped packet
-//! is asked again from the receiver's resend port and placed from the
-//! RESEND before it plays: no gap, the tone whole, the raw loss still
-//! counted (`lost`). With every link off the same drop is lost (the
-//! control: the drop bites), and the receiver makes no resend state at
-//! all.
+//! a constant to a dlink RX device, which links to it by itself: nothing in
+//! any file names the link. The receiver drops every [`DROP_EVERY`]th
+//! packet of the flow after its read, as if the wire lost it
+//! (`RxShared::drop_flow_packets`). Every dropped packet is asked again
+//! from the receiver's resend port and placed from the RESEND before it
+//! plays: no gap, the tone whole, the raw loss still counted (`lost`). With
+//! the link switched off in the state file (`resend_off`) the same drop is
+//! lost (the control: the drop bites), and the receiver makes no resend
+//! state at all.
 //!
 //! The source's first check (its ARC record carries `dstack_vers`) runs
 //! through the receiver's real resolver: a direct mDNS query on loopback.
 //!
-//! A link switched on while the receiver runs, over the info port 8700 with
+//! A link switched back on while the receiver runs, over the info port 8700 with
 //! dstack's own client (`info::client::resend_switch`, the request
 //! dcontroller sends), recovers the same (no restart), and the switch is in
 //! the receiver's state file.
@@ -109,12 +109,12 @@ struct Run {
 /// How the receiver's link to the sender is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Linking {
-    /// Every link off.
+    /// Switched off in the state file.
     Off,
-    /// On in the state file at the start.
-    AtStart,
-    /// Off at the start, switched on over the info port once the flow
-    /// receives.
+    /// On by default: no state file at the start.
+    Default,
+    /// Switched off in the state file, switched on over the info port once
+    /// the flow receives.
     Switched,
 }
 
@@ -124,10 +124,10 @@ fn run(how: Linking) -> Run {
     let dir = tempfile::tempdir().unwrap();
     let place = Place::Ip(test_ipv4());
     let state = dir.path().join("rx.toml");
-    if how == Linking::AtStart {
+    if how != Linking::Default {
         std::fs::write(
             &state,
-            format!("name = \"{RX}\"\nrx = [\"In 1\"]\ntx = []\nresend_from = [\"{TX}\"]\n"),
+            format!("name = \"{RX}\"\nrx = [\"In 1\"]\ntx = []\nresend_off = [\"{TX}\"]\n"),
         )
         .unwrap();
     }
@@ -201,10 +201,7 @@ fn run(how: Linking) -> Run {
             "{s:?}"
         );
         let saved = std::fs::read_to_string(&state).unwrap();
-        assert!(
-            saved.contains(&format!("resend_from = [\"{TX}\"]")),
-            "{saved}"
-        );
+        assert!(saved.contains(RX) && !saved.contains("resend"), "{saved}");
     }
     // With the link on, wait for its lease (a HELLO answered Granted).
     let lived =
@@ -267,8 +264,8 @@ fn run(how: Linking) -> Run {
 }
 
 #[test]
-fn a_linked_flow_recovers_every_packet_the_wire_lost_in_time() {
-    recovers(run(Linking::AtStart));
+fn a_flow_from_a_dstack_source_recovers_every_packet_the_wire_lost_by_default() {
+    recovers(run(Linking::Default));
 }
 
 #[test]
@@ -295,7 +292,7 @@ fn recovers(r: Run) {
 }
 
 #[test]
-fn with_every_link_off_the_same_loss_stays_lost_and_nothing_is_asked() {
+fn with_the_link_switched_off_the_same_loss_stays_lost_and_nothing_is_asked() {
     let r = run(Linking::Off);
     assert!(r.asked.is_none(), "resend state with every link off: {r:?}");
     assert!(r.gaps >= 50, "the drop did not bite: {r:?}");
