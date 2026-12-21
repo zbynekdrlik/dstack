@@ -24,12 +24,12 @@ use windows_service::service_control_handler::{
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_service::{define_windows_service, service_dispatcher};
 
-use super::super::cli::{Options, StartApi, bind, start_api};
+use super::super::cli::{Asked, Options, StartApi, bind, start_api};
 use super::super::hub::wait_for;
 use super::{
     Act, Answer, Command, Config, Control, Exit, LOG_NAME, NAME, Place, Report, STATE_WAIT, Seen,
-    State, answer, config, copy_over, explain, files_equal, grant_args, install_path, log_dir,
-    place, report, serve, status_exit, steady,
+    State, answer, config, copy_over, explain, files_equal, grant_args, install_options,
+    install_path, log_dir, place, report, serve, status_exit, steady,
 };
 use crate::logfile;
 
@@ -244,9 +244,9 @@ fn io_failed(what: &str, e: &std::io::Error) -> String {
 
 /// Stops a running service (an older binary or config), copies this
 /// binary to [`install_path`] when it differs, creates the service or
-/// updates its config, and starts it.
-fn install(o: &Options) -> Result<(), String> {
-    let cfg = config(o);
+/// updates its config (the options `asked` does not name kept,
+/// [`install_options`]: read before anything changes), and starts it.
+fn install(asked: &Asked) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("this program's path: {e}"))?;
     let target = install_path(std::env::var_os("ProgramFiles"));
     let running = std::fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone());
@@ -269,6 +269,16 @@ fn install(o: &Options) -> Result<(), String> {
         Err(e) if code_of(&e) == Some(NOT_INSTALLED) => None,
         Err(e) => return Err(failed("the service", e)),
     };
+    let held = match &existing {
+        Some(service) => {
+            let c = service
+                .query_config()
+                .map_err(|e| failed("the installed service's config", e))?;
+            Some(c.executable_path.to_string_lossy().into_owned())
+        }
+        None => None,
+    };
+    let cfg = config(&install_options(asked, held.as_deref())?);
     if let Some(service) = &existing {
         stop_service(service)?;
     }
