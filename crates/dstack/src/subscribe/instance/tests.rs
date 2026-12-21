@@ -900,3 +900,44 @@ fn a_full_table_drops_a_name_no_lookup_wants_for_a_new_one() {
         ]
     );
 }
+
+/// An address heard before the device moved, on the group (dstack #637),
+/// is not dated anew by a later answer that carries the device's address.
+#[test]
+fn an_answer_s_own_address_replaces_one_heard_before_it() {
+    let (old, new) = (Ipv4Addr::new(10, 0, 0, 5), Ipv4Addr::new(10, 0, 0, 9));
+    let a_only = |ip: Ipv4Addr| {
+        let mut p = Packet::new_reply(0);
+        p.answers.push(ResourceRecord::new(
+            Name::new_unchecked("card.local"),
+            CLASS::IN,
+            120,
+            RData::A(A {
+                address: u32::from(ip),
+            }),
+        ));
+        p.build_bytes_vec().unwrap()
+    };
+    let mut t = Table::default();
+    t.record(ARC_NAME, 0);
+    assert_eq!(t.answer(&a_only(old), 1), 0);
+    assert_eq!(t.answer(&arc_answer(&[new]), S), 1);
+    assert_eq!(t.record(ARC_NAME, S).unwrap().ips, [new]);
+}
+
+/// A device's plain record is read every 30 s by a reader of our own: a
+/// source that never answers is asked no more often for it.
+#[test]
+fn a_plain_record_wanted_again_after_a_pause_keeps_its_wait() {
+    let mut t = Table::default();
+    let mut asked = Vec::new();
+    for now in 0..=30 {
+        if now % 5 == 0 {
+            t.record(ARC_NAME, now * S);
+        }
+        if !t.due(now * S).is_empty() {
+            asked.push(now);
+        }
+    }
+    assert_eq!(asked, [0, 1, 3, 7, 17, 27]);
+}
