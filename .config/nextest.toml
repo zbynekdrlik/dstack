@@ -65,3 +65,8 @@ test-group = 'mdns-bound'
 [[profile.mutants.overrides]]
 filter = 'test(/^announce::link::tests::(hub|link|relay)::/) | test(/^announce::link::tests::status::a_running_hub/)'
 test-group = 'mdns-bound'
+
+# The direct queries' listener on the process's daemon on 127.0.0.1 (#637).
+[[profile.mutants.overrides]]
+filter = 'test(/^subscribe::instance::tests::queries_to_the_group_listen/)'
+test-group = 'mdns-bound'

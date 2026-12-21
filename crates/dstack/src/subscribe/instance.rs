@@ -33,7 +33,10 @@
 //!   queries and reads the answers, on one socket bound to our address, or
 //!   through the PC's mDNS hub when a device of the process is linked to
 //!   it ([`port::Port`], dstack #612: the hub sends them from its own
-//!   query socket, so the app sends no mDNS).
+//!   query socket, so the app sends no mDNS). A source may multicast its
+//!   answer instead, late, or announce itself unasked: queries to mDNS's
+//!   group also read the answers the process's mDNS daemon on our address
+//!   (or its hub link) hears there (dstack #637).
 //!   For queries to mDNS's group it watches our address on the interface
 //!   list and names its interface again as the socket's multicast send
 //!   interface after a change (dstack #409: Linux keeps the interface
@@ -57,6 +60,7 @@ use simple_dns::{CLASS, Name, Packet, QCLASS, QTYPE, Question, TYPE};
 use tracing::{debug, info, trace, warn};
 
 use super::resolve::{Advertised, Resolver, instance, parse};
+use crate::announce::mdns::{self, Listener, Mdns};
 use crate::info::sendwatch::{Report, SendWatch};
 use crate::membership::{Lister, Membership, SEND_IF, send_on};
 
@@ -160,13 +164,26 @@ fn key(name: &str) -> String {
 /// answer section holds the asker's known answers, which may be partial or
 /// old (dstack #141).
 pub fn read(bytes: &[u8], instance: &str) -> Option<Found> {
+    Some(said(&answer_packet(bytes)?, instance))
+}
+
+/// Datagram `bytes` as a DNS answer.
+fn answer_packet(bytes: &[u8]) -> Option<Packet<'_>> {
     let packet = Packet::parse(bytes).ok()?;
     if !packet.has_flags(simple_dns::PacketFlag::RESPONSE) {
         return None;
     }
+    Some(packet)
+}
+
+/// What the answer `packet` says about `instance`. A record of TTL 0 is a
+/// goodbye and says nothing (dstack #637: the group's traffic is read too,
+/// and a renamed channel's old name is withdrawn there).
+fn said(packet: &Packet<'_>, instance: &str) -> Found {
     let want = key(instance);
     let mut found = Found::default();
-    for rr in packet.answers.iter().chain(&packet.additional_records) {
+    let records = packet.answers.iter().chain(&packet.additional_records);
+    for rr in records.filter(|rr| rr.ttl > 0) {
         let name = key(&rr.name.to_string());
         match &rr.rdata {
             RData::SRV(srv) if name == want => {
@@ -184,7 +201,7 @@ pub fn read(bytes: &[u8], instance: &str) -> Option<Found> {
             _ => {}
         }
     }
-    Some(found)
+    found
 }
 
 /// A device's record of a service other than the channels' (its
@@ -231,6 +248,20 @@ struct Entry {
     first: u64,
     /// When a lookup last wanted it.
     wanted: u64,
+}
+
+impl Entry {
+    /// When it was last answered in full.
+    fn done(&self) -> Option<u64> {
+        let advert = self.advert.as_ref().map(|&(_, at)| at);
+        advert.or(self.srv.as_ref().map(|&(_, at)| at))
+    }
+
+    /// Whether its record may be used at `now`.
+    fn fresh(&self, now: u64) -> bool {
+        self.done()
+            .is_some_and(|at| now.saturating_sub(at) < MAX_AGE_NS)
+    }
 }
 
 /// What a channel's direct query knows at one moment ([`Table::direct`]).
@@ -307,12 +338,24 @@ impl Table {
     fn want(&mut self, name: &str, now: u64) -> Option<&Entry> {
         let name = key(name);
         if self.entries.len() >= self.max && !self.entries.contains_key(&name) {
-            return None;
+            // One no lookup wants any more is never asked: its place is free.
+            self.entries
+                .retain(|_, e| now.saturating_sub(e.wanted) < MAX_AGE_NS);
+            if self.entries.len() >= self.max {
+                return None;
+            }
         }
         let entry = self.entries.entry(name).or_insert_with(|| Entry {
             first: now,
             ..Entry::default()
         });
+        // Wanted anew: the quick tries again, never the rest of the last
+        // spell's long wait (dstack #637). Its grace is not begun again, so a
+        // source that never answers goes straight to ARC.
+        if now.saturating_sub(entry.wanted) >= PAUSE_NS && !entry.fresh(now) {
+            entry.asked = None;
+            entry.tries = 0;
+        }
         entry.wanted = now;
         Some(entry)
     }
@@ -349,12 +392,10 @@ impl Table {
             if now.saturating_sub(e.wanted) >= MAX_AGE_NS {
                 continue;
             }
-            let done = match (&e.advert, &e.srv) {
-                (Some((_, at)), _) | (None, Some((_, at))) => Some(*at),
-                (None, None) => None,
-            };
-            let stale = done.is_none_or(|at| now.saturating_sub(at) >= MAX_AGE_NS / 2);
-            let wait = if done.is_some() {
+            let stale = e
+                .done()
+                .is_none_or(|at| now.saturating_sub(at) >= MAX_AGE_NS / 2);
+            let wait = if e.fresh(now) {
                 REQUERY_NS
             } else {
                 requery_after(e.tries)
@@ -385,10 +426,11 @@ impl Table {
     /// its host's addresses are). The number completed.
     pub fn answer(&mut self, bytes: &[u8], now: u64) -> usize {
         let mut completed = 0;
+        let Some(packet) = answer_packet(bytes) else {
+            return 0;
+        };
         for (name, e) in &mut self.entries {
-            let Some(found) = read(bytes, name) else {
-                return 0;
-            };
+            let found = said(&packet, name);
             if found.srv.is_some() {
                 e.found.srv = found.srv;
             }
@@ -396,6 +438,11 @@ impl Table {
                 e.found.txt = found.txt;
             }
             e.found.hosts.extend(found.hosts);
+            // Once the target is known only its addresses count: the group's
+            // traffic holds every host's (dstack #637).
+            if let Some((_, host)) = &e.found.srv {
+                e.found.hosts.retain(|(h, _)| h == host);
+            }
             // The latest few addresses only (an answer's own A records).
             let extra = e.found.hosts.len().saturating_sub(MAX_HOSTS);
             e.found.hosts.drain(..extra);
@@ -569,7 +616,13 @@ impl Instances {
         to: SocketAddrV4,
         lister: Lister,
     ) -> io::Result<bool> {
-        self.start_with(ip, to, lister, None)
+        // A source may multicast its answer, late or unasked (dstack #637):
+        // the address's mDNS daemon (or the hub's link) hears it, our own
+        // port does not.
+        let tap = (to == MDNS)
+            .then(|| Mdns::listen_on(ip, mdns::Heard::Answers))
+            .flatten();
+        self.start_with(ip, to, lister, None, tap)
     }
 
     /// [`Instances::start_to`] with the group's answers read from `tap`.
@@ -578,31 +631,34 @@ impl Instances {
         &mut self,
         ip: Ipv4Addr,
         to: SocketAddrV4,
-        _tap: Option<crate::announce::mdns::Listener>,
+        tap: Option<Listener>,
     ) -> io::Result<bool> {
-        self.start_with(ip, to, Lister::default(), None)
+        self.start_with(ip, to, Lister::default(), None, tap)
     }
 
     /// [`Instances::start_to`] that also hands each answer the thread
     /// receives to `heard`, with its source, after the table took it
     /// (dstack #527: discovery keeps each device's answers apart by
-    /// source).
+    /// source). The group's answers are the caller's to hand on
+    /// ([`Instances::answer`]).
     pub fn start_heard(
         &mut self,
         ip: Ipv4Addr,
         to: SocketAddrV4,
         heard: HeardFn,
     ) -> io::Result<bool> {
-        self.start_with(ip, to, Lister::default(), Some(heard))
+        self.start_with(ip, to, Lister::default(), Some(heard), None)
     }
 
-    /// The start: [`Instances::start_watched`] with the reader `heard`.
+    /// The start: [`Instances::start_watched`] with the reader `heard` and
+    /// the group's answers from `tap`.
     fn start_with(
         &mut self,
         ip: Ipv4Addr,
         to: SocketAddrV4,
         lister: Lister,
         heard: Option<HeardFn>,
+        tap: Option<Listener>,
     ) -> io::Result<bool> {
         if self.started() {
             return Ok(false);
@@ -637,6 +693,7 @@ impl Instances {
                         table: &table,
                         clock: &clock,
                         heard: heard.as_deref(),
+                        tap,
                     };
                     run(&port, &stop, out, &answers);
                 })?,
@@ -744,6 +801,8 @@ struct Sink<'a> {
     table: &'a Mutex<Table>,
     clock: &'a Clock,
     heard: Option<&'a Heard>,
+    /// The answers heard on mDNS's group.
+    tap: Option<Listener>,
 }
 
 impl Sink<'_> {
@@ -752,6 +811,14 @@ impl Sink<'_> {
         lock(self.table).answer(bytes, self.clock.now());
         if let (Some(heard), SocketAddr::V4(from)) = (self.heard, from) {
             heard(bytes, from);
+        }
+    }
+
+    /// The group's answers that came so far.
+    fn hear(&self) {
+        let Some(tap) = &self.tap else { return };
+        while let Ok(d) = tap.recv_timeout(Duration::ZERO) {
+            lock(self.table).answer(&d.bytes, self.clock.now());
         }
     }
 }
@@ -868,6 +935,7 @@ fn run(port: &Port, stop: &AtomicBool, mut out: Out, answers: &Sink<'_>) {
 /// Answers read into `answers` for `wait` (each read waits at most the
 /// rest, [`crate::recv`]: no read timeout on Windows, dstack #454).
 fn read_answers(port: &Port, buf: &mut [u8], answers: &Sink<'_>, wait: Duration) {
+    answers.hear();
     let until = Instant::now() + wait;
     loop {
         let left = until.saturating_duration_since(Instant::now());
