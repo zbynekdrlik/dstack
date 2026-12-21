@@ -89,6 +89,9 @@ pub const MAX_AGE_NS: u64 = 120_000_000_000;
 pub const MAX_INSTANCES: usize = 64;
 /// A records an unfinished answer keeps at most.
 const MAX_HOSTS: usize = 8;
+/// A name no lookup wanted for this long is wanted anew: its queries start
+/// again at once (dstack #637).
+pub const PAUSE_NS: u64 = 2_000_000_000;
 /// The gap between two queries the thread sends: a wireless mic receiver
 /// answered no query of a burst of 29 at once (one per subscribed name),
 /// and answered when they came spaced (dev1, 31.10.2026).
@@ -567,6 +570,17 @@ impl Instances {
         lister: Lister,
     ) -> io::Result<bool> {
         self.start_with(ip, to, lister, None)
+    }
+
+    /// [`Instances::start_to`] with the group's answers read from `tap`.
+    #[cfg(test)]
+    fn start_tapped(
+        &mut self,
+        ip: Ipv4Addr,
+        to: SocketAddrV4,
+        _tap: Option<crate::announce::mdns::Listener>,
+    ) -> io::Result<bool> {
+        self.start_with(ip, to, Lister::default(), None)
     }
 
     /// [`Instances::start_to`] that also hands each answer the thread

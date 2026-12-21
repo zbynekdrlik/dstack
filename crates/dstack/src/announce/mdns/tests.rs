@@ -35,6 +35,9 @@ fn a_query_is_a_header_whose_qr_bit_is_clear() {
     assert!(!is_query(&[0, 0]), "too short for the flags");
     assert!(Heard::Queries.takes(&QUERY));
     assert!(!Heard::Queries.takes(&RESPONSE));
+    assert!(Heard::Answers.takes(&RESPONSE));
+    assert!(!Heard::Answers.takes(&QUERY));
+    assert!(!Heard::Answers.takes(&[0, 0]), "no header");
     assert!(Heard::All.takes(&RESPONSE));
     assert!(Heard::All.takes(&[]));
 }
