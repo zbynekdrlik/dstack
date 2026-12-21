@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Loads dante-leg-allow.nft (dstack #629): only the services in the two
+# dleg.slice slices send on the Dante leg. %i is the desktop user's uid.
+#
+# Install (as root), once each approved service has Slice=dleg.slice:
+#   install -m 0644 dante-leg-allow.nft /etc/dstack/dante-leg-allow.nft
+#   echo 'DANTE_LEG=<iface>' > /etc/dstack/dante-leg.env
+#   install -m 0644 dleg.slice /etc/systemd/system/dleg.slice
+#   install -m 0644 dleg.slice /etc/systemd/user/dleg.slice
+#   install -m 0644 dstack-leg-allow@.service /etc/systemd/system/
+#   loginctl enable-linger <user>    (its manager runs from the boot)
+#   systemctl daemon-reload; systemctl --global enable dleg.slice
+#   systemctl --user -M <user>@ daemon-reload
+#   systemctl --user -M <user>@ start dleg.slice
+#   systemctl enable --now dstack-leg-allow@<uid>
+#
+# A slice that ends takes its cgroup's ID with it, and the rules would
+# refuse the approved programs. So this unit is bound to both: the user's
+# manager or the system slice stopped = the table removed (the port filter,
+# dante-leg.nft, stays); started again = loaded again on the new IDs. A
+# failed load leaves no table and is tried every 5 s. nftables.service
+# restarted or reloaded flushes every table: this unit loads again after it.
+# NOT followed (a system unit cannot bind to a user's): the user's own
+# dleg.slice restarted by hand. OBS and dtray are then refused until
+#   systemctl restart dstack-leg-allow@<uid>
+
+[Unit]
+Description=Only approved programs on the Dante leg (dstack), user %i
+Documentation=https://github.com/zbynekdrlik/dstack/blob/main/docs/two-networks.md
+BindsTo=dleg.slice user@%i.service
+After=dleg.slice user@%i.service nftables.service
+# Its stop and its reload flush every table, this one too.
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/dstack/dante-leg.env
+# nft wants the path in quotes of its own (its @ names a set else).
+ExecStart=/usr/sbin/nft -D dante_leg=${DANTE_LEG} -D 'dleg_user="user.slice/user-%i.slice/user@%i.service/dleg.slice"' -f /etc/dstack/dante-leg-allow.nft
+ExecReload=/usr/sbin/nft -D dante_leg=${DANTE_LEG} -D 'dleg_user="user.slice/user-%i.slice/user@%i.service/dleg.slice"' -f /etc/dstack/dante-leg-allow.nft
+ExecStop=-/usr/sbin/nft delete table inet dstack_dante_allow
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=user@%i.service dleg.slice nftables.service

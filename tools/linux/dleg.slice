@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# The approved programs of the Dante leg (dstack #629): a service whose unit
+# has Slice=dleg.slice may send there, no other program can
+# (dante-leg-allow.nft). The same file for both managers:
+#   /etc/systemd/system/dleg.slice   the system services
+#   /etc/systemd/user/dleg.slice     the desktop user's (OBS, dtray)
+# Never stop it by hand: that stops every service in it, and its next start
+# gets a new cgroup, which the loaded rules do not know until
+# dstack-leg-allow@<uid> is restarted (it follows the system one by itself).
+
+[Unit]
+Description=Programs approved on the Dante leg (dstack)
+Documentation=https://github.com/zbynekdrlik/dstack/blob/main/docs/two-networks.md
+
+# Before basic.target: a user manager says it is up there, and the loader
+# (After=user@<uid>.service) then finds the slice.
+Before=basic.target
+
+[Install]
+WantedBy=basic.target

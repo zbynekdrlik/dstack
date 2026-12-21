@@ -682,3 +682,39 @@ fn only_a_drain_holds_a_reader_of_the_ring() {
     let rx = Receiver::new(Arc::clone(&s)).unwrap();
     assert!(!rx.intake.as_ref().unwrap().reads_ring());
 }
+
+/// dstack #464: a loss on a ring slot says which side of the ring missed
+/// the packet: here the socket got packet 2 and the ring did not.
+#[test]
+fn a_loss_on_the_ring_says_whether_the_socket_got_the_packet() {
+    use crate::media::late::{EVERY_NS, RxWatch};
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let mut r = rig(&ring, &device);
+    table(&r.s, 99, vec![own(&r.s, 0)]);
+    r.take_to_ring();
+    let mut watch = RxWatch::new();
+    assert_eq!(logged_warnings(|| watch.watch(0, &r.s, |_| None)), "");
+    let t = transmitter(LOOPBACK);
+    for k in [0, 1, 3] {
+        r.copied(&ring, &t, 0, k);
+    }
+    r.socket_only(&t, 0, 2);
+    settle();
+    r.pass();
+    r.drain();
+    // A look without a loss says nothing.
+    assert_eq!(
+        logged_warnings(|| watch.watch(EVERY_NS, &r.s, |_| None)),
+        ""
+    );
+    // Packet 2's hole falls behind the playout.
+    r.pump.drain_into_rings(Some(ns_of(P0 + 4_000, RATE)));
+    let log = logged_warnings(|| watch.watch(2 * EVERY_NS, &r.s, |_| None));
+    assert_eq!(log.lines().count(), 2, "{log}");
+    assert!(log.contains("slot=0 gaps=1 frames=32"), "{log}");
+    assert!(
+        log.contains("ring_packets=3 socket_copies=4 ahead=-1 ahead_1s=-1 ahead_2s=0"),
+        "{log}"
+    );
+}
