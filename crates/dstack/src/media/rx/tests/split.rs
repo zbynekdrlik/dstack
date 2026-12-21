@@ -714,7 +714,7 @@ fn a_loss_on_the_ring_says_whether_the_socket_got_the_packet() {
     assert_eq!(log.lines().count(), 2, "{log}");
     assert!(log.contains("slot=0 gaps=1 frames=32"), "{log}");
     assert!(
-        log.contains("ring_packets=3 socket_copies=4 ahead=-1 ahead_before=-1"),
+        log.contains("ring_packets=3 socket_copies=4 ahead=-1 ahead_1s=-1 ahead_2s=0"),
         "{log}"
     );
 }

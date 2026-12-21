@@ -25,7 +25,8 @@
 # Out only. A foreign program may still bind the leg's address or listen
 # there (Linux has no refusal of a bind by program, and an incoming
 # multicast packet has no owner yet in the input hook), but nothing it
-# sends leaves on the Dante VLAN.
+# sends leaves on the Dante VLAN. A program with raw packet sockets
+# (CAP_NET_RAW) sends past every hook of this family.
 
 table inet dstack_dante_allow
 delete table inet dstack_dante_allow
@@ -36,7 +37,7 @@ table inet dstack_dante_allow {
 		oifname != $dante_leg accept
 		# The kernel's own (IGMP joins, ping), and the answer to what
 		# dante-leg.nft let in: ssh, the remoteos MCP, a status read.
-		ip protocol { icmp, igmp } accept
+		meta l4proto { icmp, igmp, ipv6-icmp } accept
 		meta l4proto tcp ct state established,related accept
 		# A leg that takes its address by DHCP; an admin's ssh out.
 		udp sport 68 udp dport 67 accept
@@ -44,6 +45,14 @@ table inet dstack_dante_allow {
 		socket cgroupv2 level 1 "dleg.slice" accept
 		socket cgroupv2 level 4 $dleg_user accept
 		limit rate 6/minute burst 3 packets log prefix "dleg refused: " flags skuid
+		counter drop
+	}
+	# A container or a virtual machine routed onto the leg is a program
+	# too: only the answers to what reached it from the leg pass.
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		oifname != $dante_leg accept
+		ct state established,related accept
 		counter drop
 	}
 }

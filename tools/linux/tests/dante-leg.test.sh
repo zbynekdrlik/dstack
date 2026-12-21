@@ -444,7 +444,11 @@ load_allow() { nft -D dante_leg=dl0 -D "dleg_user=\"$user_slice\"" -f "$adir/all
 if load_allow 2>/dev/null; then
     fail "the allow table loaded though neither slice runs"
 fi
-mkdir -p "$cg/$sys_slice/svc" "$cg/$user_slice/svc"
+mkdir -p "$cg/$sys_slice/svc"
+if load_allow 2>/dev/null; then
+    fail "the allow table loaded though the user's slice does not run"
+fi
+mkdir -p "$cg/$user_slice/svc"
 load_allow
 first="$(nft list table inet dstack_dante_allow)"
 load_allow
@@ -468,7 +472,7 @@ in_cgroup() { # <cgroup> <from> <to>: a program started in that cgroup sends
     # shellcheck disable=SC2016
     bash -c 'echo $$ >"$1/cgroup.procs" && exec python3 "$2" "$3" "$4"' _ "$cg/$1" "$adir/send.py" "$2" "$3"
 }
-refused() { nft list chain inet dstack_dante_allow out | sed -n 's/^\t*counter packets \([0-9]*\) .* drop$/\1/p'; }
+refused() { nft list chain inet dstack_dante_allow "${1:-out}" | sed -n 's/^\t*counter packets \([0-9]*\) .* drop$/\1/p'; }
 for to in 239.69.1.2 192.0.2.9; do
     [ "$(in_cgroup "$sys_slice/svc" 192.0.2.1 "$to")" = "sent" ] || fail "an approved system service was refused to $to"
     [ "$(in_cgroup "$user_slice/svc" 192.0.2.1 "$to")" = "sent" ] || fail "an approved user service was refused to $to"
@@ -484,9 +488,114 @@ rmdir "$cg/$sys_slice/svc" "$cg/$user_slice/svc"
 mkdir "$cg/$sys_slice/svc" "$cg/$user_slice/svc"
 [ "$(in_cgroup "$sys_slice/svc" 192.0.2.1 239.69.1.2)" = "sent" ] || fail "a restarted system service was refused"
 [ "$(in_cgroup "$user_slice/svc" 192.0.2.1 239.69.1.2)" = "sent" ] || fail "a restarted user service was refused"
+# What an unapproved program and the kernel may still do on the leg, and a
+# guest routed onto it: a second namespace is the PC at the other end (al1),
+# a third the guest (gl1) behind this one.
+unshare --net sleep 300 & far=$!
+unshare --net sleep 300 & guest=$!
+trap 'ip link del al0 2>/dev/null || true; ip link del gl0 2>/dev/null || true; kill "$far" "$guest" ${far_listen:-} 2>/dev/null || true; leave' EXIT
+for p in "$far" "$guest"; do
+    for _ in $(seq 100); do
+        [ "$(readlink "/proc/$p/ns/net")" != "$(readlink /proc/self/ns/net)" ] && break
+        sleep 0.05
+    done
+done
+ip link add al0 type veth peer name al1
+ip link set al1 netns "$far"
+ip link add gl0 type veth peer name gl1
+ip link set gl1 netns "$guest"
+ip addr add 203.0.113.1/24 dev al0
+ip link set al0 up
+ip addr add 198.18.0.1/24 dev gl0
+ip link set gl0 up
+nsenter -t "$far" -n sh -ec 'ip link set lo up; ip addr add 203.0.113.2/24 dev al1; ip link set al1 up; ip route add 198.18.0.0/24 via 203.0.113.1'
+nsenter -t "$guest" -n sh -ec 'ip link set lo up; ip addr add 198.18.0.2/24 dev gl1; ip link set gl1 up; ip route add 203.0.113.0/24 via 198.18.0.1'
+echo 1 >/proc/sys/net/ipv4/ip_forward
+# The notrack table of the checks above names another leg: al0 is untracked by it.
+nft delete table inet dstack_dante_leg_notrack 2>/dev/null || true
+nft -D dante_leg=al0 -D "dleg_user=\"$user_slice\"" -f "$adir/allow.nft"
+cat >"$adir/net.py" <<'PY'
+# serve <address> <port>..: answers each TCP connection with "hello";
+# tcp <address> <port>, ping <address>, udp <address> <port>, join <address>: one try.
+import socket, struct, sys, threading
+what, addr, ports = sys.argv[1], sys.argv[2], [int(p) for p in sys.argv[3:]]
+def serve(port):
+    s = socket.create_server((addr, port))
+    print("ready", flush=True)
+    while True:
+        c, _ = s.accept()
+        c.sendall(b"hello")
+        c.close()
+if what == "serve":
+    for p in ports:
+        threading.Thread(target=serve, args=(p,)).start()
+elif what == "tcp":
+    try:
+        c = socket.create_connection((addr, ports[0]), timeout=2)
+        print("answered" if c.recv(9) == b"hello" else "no answer")
+    except OSError:
+        print("no answer")
+elif what == "ping":
+    s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
+    s.settimeout(2)
+    body = struct.pack("!BBHHH", 8, 0, 0, 1, 1)
+    total = sum(struct.unpack("!4H", body))
+    total = (total >> 16) + (total & 0xFFFF)
+    try:
+        s.sendto(struct.pack("!BBHHH", 8, 0, ~total & 0xFFFF, 1, 1), (addr, 0))
+        s.recvfrom(100)
+        print("answered")
+    except OSError:
+        print("no answer")
+elif what == "udp":
+    socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", (addr, ports[0]))
+elif what == "join":
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton("239.69.7.7") + socket.inet_aton(addr))
+    threading.Event().wait(2)
+PY
+ready() { # <file> <lines>
+    for _ in $(seq 100); do
+        [ "$(grep -c ready "$1")" = "$2" ] && return
+        sleep 0.05
+    done
+    fail "the listeners of $1 did not start"
+}
+nsenter -t "$far" -n python3 "$adir/net.py" serve 203.0.113.2 22 8092 5000 >"$adir/far.ready" &
+far_listen="$!"
+python3 "$adir/net.py" serve 203.0.113.1 8898 >"$adir/here.ready" &
+far_listen="$far_listen $!"
+nsenter -t "$guest" -n python3 "$adir/net.py" serve 198.18.0.2 8080 >"$adir/guest.ready" &
+far_listen="$far_listen $!"
+ready "$adir/far.ready" 3
+ready "$adir/here.ready" 1
+ready "$adir/guest.ready" 1
+[ "$(nsenter -t "$far" -n python3 "$adir/net.py" tcp 203.0.113.1 8898)" = "answered" ] || fail "an answer on accepted TCP was refused"
+[ "$(python3 "$adir/net.py" ping 203.0.113.2)" = "answered" ] || fail "a ping was refused"
+for port in 22 8092; do
+    [ "$(python3 "$adir/net.py" tcp 203.0.113.2 "$port")" = "answered" ] || fail "an admin's TCP $port out was refused"
+done
+python3 "$adir/net.py" join 203.0.113.1
+[ "$(refused)" = "0" ] || fail "an IGMP join, a ping or an accepted connection's answer was refused: $(refused)"
+[ "$(python3 "$adir/net.py" tcp 203.0.113.2 5000)" = "no answer" ] || fail "an unapproved program opened TCP on the leg"
+[ "$(refused)" -ge 1 ] || fail "the refused TCP was not counted"
+python3 - <<'PY' || fail "a DHCP request was refused"
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("203.0.113.1", 68))
+s.sendto(b"x", ("203.0.113.2", 67))
+PY
+# The guest: what it sends to the leg is dropped, its answer passes.
+[ "$(nsenter -t "$far" -n python3 "$adir/net.py" tcp 198.18.0.2 8080)" = "answered" ] || fail "a guest's answer was dropped"
+[ "$(refused forward)" = "0" ] || fail "the forward chain counted before any foreign packet"
+nsenter -t "$guest" -n python3 "$adir/net.py" udp 203.0.113.2 4321
+[ "$(refused forward)" = "1" ] || fail "a guest's packet left on the leg"
+[ "$(nsenter -t "$guest" -n python3 "$adir/net.py" tcp 203.0.113.2 22)" = "no answer" ] || fail "a guest opened TCP on the leg"
+ip link del al0
+ip link del gl0
 # The port filter is another table: it stays when this one goes.
 nft -D dante_leg=dl0 -f "$rules"
 nft delete table inet dstack_dante_allow
 nft list tables | grep -qx 'table inet dstack_dante_leg' || fail "the allow table's removal took the port filter"
 
-echo "dante-leg-allow.nft: only programs in the two slices send on the leg, over a service's restart; others are refused and counted"
+echo "dante-leg-allow.nft: only programs in the two slices send on the leg, over a service's restart; others and a routed guest are refused and counted"

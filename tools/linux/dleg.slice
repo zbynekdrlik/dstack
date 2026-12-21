@@ -12,5 +12,9 @@
 Description=Programs approved on the Dante leg (dstack)
 Documentation=https://github.com/zbynekdrlik/dstack/blob/main/docs/two-networks.md
 
+# Before basic.target: a user manager says it is up there, and the loader
+# (After=user@<uid>.service) then finds the slice.
+Before=basic.target
+
 [Install]
-WantedBy=default.target
+WantedBy=basic.target

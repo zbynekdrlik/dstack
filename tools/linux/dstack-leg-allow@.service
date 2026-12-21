@@ -18,13 +18,20 @@
 # refuse the approved programs. So this unit is bound to both: the user's
 # manager or the system slice stopped = the table removed (the port filter,
 # dante-leg.nft, stays); started again = loaded again on the new IDs. A
-# failed load leaves no table and is tried every 5 s.
+# failed load leaves no table and is tried every 5 s. nftables.service
+# restarted or reloaded flushes every table: this unit loads again after it.
+# NOT followed (a system unit cannot bind to a user's): the user's own
+# dleg.slice restarted by hand. OBS and dtray are then refused until
+#   systemctl restart dstack-leg-allow@<uid>
 
 [Unit]
 Description=Only approved programs on the Dante leg (dstack), user %i
 Documentation=https://github.com/zbynekdrlik/dstack/blob/main/docs/two-networks.md
 BindsTo=dleg.slice user@%i.service
 After=dleg.slice user@%i.service nftables.service
+# Its stop and its reload flush every table, this one too.
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
 StartLimitIntervalSec=0
 
 [Service]
@@ -33,9 +40,10 @@ RemainAfterExit=yes
 EnvironmentFile=/etc/dstack/dante-leg.env
 # nft wants the path in quotes of its own (its @ names a set else).
 ExecStart=/usr/sbin/nft -D dante_leg=${DANTE_LEG} -D 'dleg_user="user.slice/user-%i.slice/user@%i.service/dleg.slice"' -f /etc/dstack/dante-leg-allow.nft
+ExecReload=/usr/sbin/nft -D dante_leg=${DANTE_LEG} -D 'dleg_user="user.slice/user-%i.slice/user@%i.service/dleg.slice"' -f /etc/dstack/dante-leg-allow.nft
 ExecStop=-/usr/sbin/nft delete table inet dstack_dante_allow
 Restart=on-failure
 RestartSec=5
 
 [Install]
-WantedBy=user@%i.service dleg.slice
+WantedBy=user@%i.service dleg.slice nftables.service

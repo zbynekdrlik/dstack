@@ -53,7 +53,10 @@ fn the_loader_follows_both_slices_and_never_gives_up() {
         after[0].starts_with("dleg.slice user@%i.service"),
         "{after:?}"
     );
-    assert_eq!(values(UNIT, "WantedBy"), ["user@%i.service dleg.slice"]);
+    assert_eq!(
+        values(UNIT, "WantedBy"),
+        ["user@%i.service dleg.slice nftables.service"]
+    );
     assert_eq!(values(UNIT, "StartLimitIntervalSec"), ["0"]);
     assert_eq!(values(UNIT, "Restart"), ["on-failure"]);
     // Stopped, it takes away its own table only.
@@ -61,10 +64,15 @@ fn the_loader_follows_both_slices_and_never_gives_up() {
         values(UNIT, "ExecStop"),
         ["-/usr/sbin/nft delete table inet dstack_dante_allow"]
     );
-    assert!(NFT.contains("\ntable inet dstack_dante_allow {\n"));
+    assert!(NFT.lines().any(|l| l == "table inet dstack_dante_allow {"));
     // Started by itself at the managers' start, so it outlives every
     // service in it.
-    assert_eq!(values(SLICE, "WantedBy"), ["default.target"]);
+    assert_eq!(values(SLICE, "WantedBy"), ["basic.target"]);
+    assert_eq!(values(SLICE, "Before"), ["basic.target"]);
+    // nftables.service flushes every table at its stop and its reload.
+    assert_eq!(values(UNIT, "PartOf"), ["nftables.service"]);
+    assert_eq!(values(UNIT, "ReloadPropagatedFrom"), ["nftables.service"]);
+    assert_eq!(values(UNIT, "ExecReload"), values(UNIT, "ExecStart"));
 }
 
 #[test]
