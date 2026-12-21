@@ -106,3 +106,37 @@ fn a_loss_a_full_ring_or_a_bad_slot_warns_packets_of_no_flow_inform() {
     );
     assert_eq!(text.lines().count(), 1, "{text}");
 }
+
+/// dstack #464: `ahead` falls by what only the sockets got, and keeps when
+/// neither side got it.
+#[test]
+fn the_sides_tell_a_ring_s_loss_from_one_before_it() {
+    let at = |packets, copies| {
+        let mut k = state(packets, 0, 0, 0, 0);
+        k.copies = copies;
+        Some(k)
+    };
+    let mut s = RingSides::new();
+    let first = s.look(at(100, 95)).unwrap();
+    assert_eq!((first.ahead, first.ahead_before), (5, None));
+    let kept = s.look(at(200, 195)).unwrap();
+    assert_eq!((kept.ahead, kept.ahead_before), (5, Some(5)));
+    let fell = s.look(at(290, 295)).unwrap();
+    assert_eq!((fell.ahead, fell.ahead_before), (-5, Some(5)));
+    assert_eq!((fell.packets, fell.copies), (290, 295));
+}
+
+#[test]
+fn a_ring_without_socket_copies_has_no_sides_and_starts_over() {
+    let mut s = RingSides::new();
+    assert!(s.look(None).is_none());
+    s.look(Some(state(9, 0, 0, 0, 0))).unwrap();
+    let mut gone = state(9, 0, 0, 0, 0);
+    gone.detached = true;
+    assert!(s.look(Some(gone)).is_none());
+    let back = s.look(Some(state(9, 0, 0, 0, 0))).unwrap();
+    assert_eq!(back.ahead_before, None);
+    let mut steal = state(9, 0, 0, 0, 0);
+    steal.info.steal = true;
+    assert!(s.look(Some(steal)).is_none());
+}
