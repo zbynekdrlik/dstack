@@ -513,9 +513,11 @@ impl Intake {
         });
         // dstack #464: a ring closed before a drain read it once more: the
         // sockets of its slots hold copies of what they placed from it.
-        let gone = ring.as_deref().map_or(0, ring::RingSide::gone);
-        for (slot, lane) in self.lanes.iter_mut().enumerate() {
-            if gone & (1 << slot) != 0 {
+        let gone = ring
+            .as_deref()
+            .map_or([false; MAX_FLOWS], ring::RingSide::gone);
+        for (lane, gone) in self.lanes.iter_mut().zip(gone) {
+            if gone {
                 lane.switch = SWITCH_DRAINS;
             }
         }

@@ -137,9 +137,9 @@ pub(super) struct RingSide {
     detaching: bool,
     /// The ring is read no more.
     detached: bool,
-    /// The slots that read the ring when this drain found it closed, one
-    /// bit each: their sockets hold copies of what they placed from it.
-    gone: u32,
+    /// The slots that read the ring when this drain found it closed: their
+    /// sockets hold copies of what they placed from it.
+    gone: [bool; MAX_FLOWS],
     /// The control side was told that the ring is read no more
     /// ([`RingSide::settle`]).
     told: bool,
@@ -212,7 +212,7 @@ impl RingSide {
             back: 0,
             detaching: false,
             detached: false,
-            gone: 0,
+            gone: [false; MAX_FLOWS],
             told: false,
         })
     }
@@ -226,9 +226,7 @@ impl RingSide {
             return;
         }
         if !self.detached {
-            self.gone = (0..MAX_FLOWS)
-                .filter(|&s| self.was[s].is_some())
-                .fold(0, |m, s| m | 1 << s);
+            self.gone = self.was.map(|d| d.is_some());
             self.was = [None; MAX_FLOWS];
             self.detached = true;
             shared.set_ring_slots(0);
@@ -249,9 +247,8 @@ impl RingSide {
         }
     }
 
-    /// The slots that read the ring when this drain found it closed, one
-    /// bit each.
-    pub(super) fn gone(&self) -> u32 {
+    /// The slots that read the ring when this drain found it closed.
+    pub(super) fn gone(&self) -> [bool; MAX_FLOWS] {
         self.gone
     }
 
@@ -299,7 +296,7 @@ impl RingSide {
     ) -> bool {
         self.skip = [None; MAX_FLOWS];
         self.back = 0;
-        self.gone = 0;
+        self.gone = [false; MAX_FLOWS];
         let live = shared.enter_ring();
         self.follow(shared, live);
         if self.detached {
