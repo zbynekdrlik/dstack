@@ -617,6 +617,12 @@ impl RxShared {
         self.kring.program(&self.ring_destinations());
     }
 
+    /// The control side's round for the kernel ring at its clock `now_ns`
+    /// (dstack #464).
+    pub(crate) fn tend_kernel_ring(&self, now_ns: u64) {
+        let _ = now_ns;
+    }
+
     /// Takes `ring` as the device's kernel ring, as an open at the claim
     /// would (tests: a ring built in memory).
     #[cfg(test)]
