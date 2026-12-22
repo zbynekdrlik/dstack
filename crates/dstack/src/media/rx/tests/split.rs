@@ -92,7 +92,14 @@ impl Rig {
     /// One RX pass after a short wait (the datagrams sent are in their
     /// sockets, `settle`).
     fn pass(&mut self) {
-        self.rx.wait(Duration::from_millis(5)).unwrap();
+        // Twice: on Windows the first wait after a slot came back from the
+        // ring may end with nothing. Its socket's poll still runs with
+        // reads masked (mio's edge trigger), so asking for reads cancels
+        // it, the cancel ends that wait, and the next one arms it. The
+        // thread's loop makes the same second wait at once.
+        for _ in 0..2 {
+            self.rx.wait(Duration::from_millis(5)).unwrap();
+        }
         self.rx.pass(Some(ns_of(NOW, RATE)), self.s.now_ns());
     }
 
