@@ -22,6 +22,7 @@ use std::net::{SocketAddrV4, UdpSocket};
 
 use super::tx::{DSCP_EF, MAX_FLOWS};
 
+pub mod retry;
 #[cfg(windows)]
 mod windows;
 
@@ -283,8 +284,12 @@ impl<M: Marker> Marks<M> {
     }
 
     /// Follows the slots' destinations `dests`: a slot whose destination
-    /// changed is marked for its new one.
+    /// changed is marked for its new one, and every running flow is when
+    /// marking became possible only now (dstack #643).
     pub fn follow(&mut self, sockets: &[UdpSocket], dests: &[Option<SocketAddrV4>]) {
+        if self.marker.reopened() {
+            self.marked = [None; MAX_FLOWS];
+        }
         for (slot, dest) in changes(&self.marked, dests) {
             if let Some(socket) = sockets.get(slot) {
                 self.marker.mark(slot, socket, dest);

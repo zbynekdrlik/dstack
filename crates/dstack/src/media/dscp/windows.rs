@@ -14,6 +14,7 @@ use windows_sys::Win32::NetworkManagement::QoS::{
 };
 use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR, SOCKADDR_IN};
 
+use super::retry::{FIRST_WAIT, Retry};
 use super::{
     Marker, POLICY_KEY, Policy, PolicyValue, Verdict, marking_policy, unmarked_note, verdict,
 };
@@ -21,11 +22,42 @@ use crate::media::tx::DSCP_EF;
 use crate::media::tx::MAX_FLOWS;
 use crate::winreg;
 
+/// An open QoS2 handle, as an address (a raw `HANDLE` is not `Send`).
+#[derive(Debug)]
+struct Handle(usize);
+
+impl Handle {
+    /// Opens one; the Windows error code when it is refused.
+    fn open() -> Result<Self, u32> {
+        let version = QOS_VERSION {
+            MajorVersion: 1,
+            MinorVersion: 0,
+        };
+        let mut handle: HANDLE = std::ptr::null_mut();
+        // SAFETY: both pointers are valid for the call.
+        if unsafe { QOSCreateHandle(&version, &mut handle) } != 0 {
+            Ok(Handle(handle as usize))
+        } else {
+            // SAFETY: no precondition.
+            Err(unsafe { GetLastError() })
+        }
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: the handle this value opened; closing it ends its flows.
+        unsafe { QOSCloseHandle(self.0 as HANDLE) };
+    }
+}
+
 /// The QoS2 handle and each slot's flow.
 #[derive(Debug)]
 pub struct Qos {
-    /// The handle as an address (a raw `HANDLE` is not `Send`); 0: none.
-    handle: usize,
+    /// The QoS2 handle; none until it opens.
+    handle: Option<Handle>,
+    /// The tries to open it after the first one failed (dstack #643).
+    retry: Option<Retry<Handle>>,
     /// Each slot's QoS2 flow id; 0: none.
     flows: [u32; MAX_FLOWS],
     /// The last DSCP verdict, any slot.
@@ -42,50 +74,75 @@ impl Default for Qos {
 }
 
 impl Qos {
-    /// Opens the QoS2 handle; without one (the qWave service missing) the
-    /// marks are skipped, with a warning.
+    /// Opens the QoS2 handle; without one (the qWave service missing, or
+    /// not started yet at boot) it warns and goes on asking.
     pub fn new() -> Self {
-        let version = QOS_VERSION {
-            MajorVersion: 1,
-            MinorVersion: 0,
-        };
-        let mut handle: HANDLE = std::ptr::null_mut();
-        // SAFETY: both pointers are valid for the call.
-        let ok = unsafe { QOSCreateHandle(&version, &mut handle) } != 0;
-        if !ok {
-            // SAFETY: no precondition.
-            let code = unsafe { GetLastError() };
-            if let Some(note) = policy_note() {
-                info!(code, "{note}");
-            } else {
-                warn!(
-                    code,
-                    "TX audio leaves unmarked (DSCP 0): no QoS2 handle (is the qWave service there?); a QoS policy for this program with DSCP 46 marks it instead (docs/windows-box.md)"
-                );
+        let (handle, retry) = match Handle::open() {
+            Ok(handle) => (Some(handle), None),
+            Err(code) => {
+                if let Some(note) = policy_note() {
+                    info!(code, "{note}");
+                } else {
+                    warn!(
+                        code,
+                        "TX audio leaves unmarked (DSCP 0) until a QoS2 handle opens, asked again (is the qWave service there?); a QoS policy for this program with DSCP 46 marks it instead (docs/windows-box.md)"
+                    );
+                }
+                let retry = Retry::start(FIRST_WAIT, Handle::open)
+                    .inspect_err(
+                        |e| warn!(error = %e, "no thread to ask for the QoS2 handle again"),
+                    )
+                    .ok();
+                (None, retry)
             }
-        }
+        };
+        Self::holding(handle, retry)
+    }
+
+    fn holding(handle: Option<Handle>, retry: Option<Retry<Handle>>) -> Self {
         Qos {
-            handle: if ok { handle as usize } else { 0 },
+            handle,
+            retry,
             flows: [0; MAX_FLOWS],
             last: None,
             told_set: false,
             told_refused: false,
         }
     }
+
+    /// As after a refused first try, the next one 10 ms away.
+    #[cfg(test)]
+    pub(super) fn without_a_handle() -> Self {
+        let wait = std::time::Duration::from_millis(10);
+        Self::holding(None, Some(Retry::start(wait, Handle::open).unwrap()))
+    }
 }
 
 impl Marker for Qos {
+    /// Takes the handle that opened after the device started.
     fn reopened(&mut self) -> bool {
-        false
+        let Some((handle, tries)) = self.retry.as_ref().and_then(Retry::take) else {
+            return false;
+        };
+        info!(
+            tries,
+            "the QoS2 handle opened after the device started: the running TX flows are marked now"
+        );
+        self.handle = Some(handle);
+        self.retry = None;
+        true
     }
 
     /// Marks slot `slot`'s `socket` EF for `dest`, leaving the flow of its
     /// previous destination; `None` only leaves it.
     fn mark(&mut self, slot: usize, socket: &UdpSocket, dest: Option<SocketAddrV4>) {
-        if self.handle == 0 || slot >= MAX_FLOWS {
+        if slot >= MAX_FLOWS {
             return;
         }
-        let handle = self.handle as HANDLE;
+        let Some(&Handle(handle)) = self.handle.as_ref() else {
+            return;
+        };
+        let handle = handle as HANDLE;
         let raw = socket.as_raw_socket() as usize;
         if self.flows[slot] != 0 {
             // SAFETY: a handle and flow this state opened, a live socket.
@@ -160,15 +217,6 @@ impl Marker for Qos {
                 warn!(slot, %dest, code, "TX flow left unmarked: QOSSetFlow failed");
             }
             _ => {}
-        }
-    }
-}
-
-impl Drop for Qos {
-    fn drop(&mut self) {
-        if self.handle != 0 {
-            // SAFETY: the handle this state opened; closing it ends its flows.
-            unsafe { QOSCloseHandle(self.handle as HANDLE) };
         }
     }
 }

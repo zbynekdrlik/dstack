@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.317
+
+- Windows: a device whose QoS2 handle is refused at the start asks for it again (after 2 s, then at growing waits up to 60 s) and marks the running TX flows DSCP 46 once it opens (#643; dasio#286, FOH after a cold boot: the service started before Windows' qWave, code 21, and its audio left with DSCP 0 until a restart by hand). One INFO line tells when the marking came late. The warning of the first refusal now reads `TX audio leaves unmarked (DSCP 0) until a QoS2 handle opens, asked again`.
+  - API: `media::dscp::{Marker, AtOpen, Platform}` and `media::dscp::retry` (new); `media::dscp::Marks` has a type parameter, by default this platform's.
+- No latency change.
+
 ## 0.6.316
 
 - dsync-ptp v1.35.27 -> v1.35.29 (#633; dsync#235), the in-process PTP follower:

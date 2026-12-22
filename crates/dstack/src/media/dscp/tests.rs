@@ -277,6 +277,25 @@ fn windows_marks_a_flow_socket_ef() {
     qos.mark(0, &socket, None);
 }
 
+/// dstack #643 on Windows: with no handle at the start, the one the retry
+/// opens marks the flow that ran before it.
+#[cfg(windows)]
+#[test]
+fn windows_marks_a_running_flow_when_the_handle_opens_late() {
+    let sockets = [UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap()];
+    let mut dests = [None; MAX_FLOWS];
+    dests[0] = Some(SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 4321));
+    let mut marks = Marks::with(windows::Qos::without_a_handle());
+    marks.follow(&sockets, &dests);
+    assert_eq!(marks.marker.last, None);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while marks.marker.last.is_none() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        marks.follow(&sockets, &dests);
+    }
+    assert_eq!(marks.marker.last, Some(Verdict::Set));
+}
+
 /// On Windows the policies are read from the registry: both value types,
 /// as `New-NetQosPolicy` writes them, under a temporary HKCU key (the
 /// test may not write HKLM), removed after.
