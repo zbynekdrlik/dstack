@@ -8,10 +8,12 @@
 //!
 //! - `dleg install --ip <leg address> [--list <file>]`: replaces our
 //!   filters with the plan of the list, kept across reboots (persistent),
-//!   and reads them back. Refused, nothing changed, when a program bound
+//!   reads them back and tries that a program off the leg still connects
+//!   (else they are removed again). Refused, nothing changed, when a program bound
 //!   to the leg now is neither approved nor refused on purpose in the list
 //!   ([`super::gate`]): the filters would cut it unasked. A program the
-//!   list refuses on purpose is cut, and named.
+//!   list refuses on purpose is cut, and named. Refused as well on an
+//!   interface that is the PC's way to other networks (a one-leg PC).
 //! - `dleg trial --ip <leg address> --secs <n> [--list <file>]`: the same
 //!   filters in a session of this process only, for `<n>` seconds: WFP
 //!   drops them when the process ends, a crash or a kill included. The way
@@ -45,6 +47,14 @@ pub trait Os {
     fn install(&mut self, plan: &[Filter], persistent: bool) -> Result<(), String>;
     /// Our filters on the PC.
     fn read(&mut self) -> Result<Vec<Read>, String>;
+    /// The address this PC sends from to other networks (its default
+    /// route's); `None` without such a route.
+    fn way_out(&mut self) -> Option<Ipv4Addr>;
+    /// Whether a program off the leg still connects while our filters hold:
+    /// this process connects and sends to itself on 127.0.0.1 from sockets
+    /// with no address of their own (dleg is on no list; if it is on this one, the
+    /// try proves nothing and passes).
+    fn elsewhere(&mut self) -> Result<(), String>;
     /// Waits `secs` seconds.
     fn hold(&mut self, secs: u64);
     /// Ends a trial's session: WFP drops its filters.
@@ -251,6 +261,13 @@ fn run(
             Err(format!("{} problems", problems.len()))
         }
         Mode::Install | Mode::Trial(_) => {
+            if let Some(way) = os.way_out()
+                && os.luid(way)? == luid
+            {
+                return Err(format!(
+                    "refused, nothing changed: the PC reaches other networks by this interface ({way}), so the filters would cut every other program from them"
+                ));
+            }
             if !cut.unknown.is_empty() {
                 return Err(format!(
                     "refused, nothing changed: bound to the leg now and not in {} (approve it, or refuse it with a `!` line): {}",
@@ -264,6 +281,17 @@ fn run(
             install(mode, &p, &on, programs.len(), os, say)
         }
     }
+}
+
+/// The filters just installed read back as the plan `p`, and a program off
+/// the leg still connects.
+fn proven(p: &[Filter], os: &mut dyn Os) -> Result<(), String> {
+    let problems = compare(p, &os.read()?);
+    if !problems.is_empty() {
+        return Err(format!("the read-back differs: {}", problems.join("; ")));
+    }
+    os.elsewhere()
+        .map_err(|e| format!("they cut a program that does not use the leg: {e}"))
 }
 
 /// Installs the plan `p` (persistent, or a trial held its seconds) and
@@ -294,24 +322,17 @@ fn install(
         ));
     }
     os.install(p, secs.is_none())?;
-    let read = match os.read() {
-        Ok(read) => read,
-        Err(e) => {
-            if secs.is_some() {
-                os.end();
-            }
-            return Err(e);
-        }
-    };
-    let problems = compare(p, &read);
-    if !problems.is_empty() {
+    // Filters not read back as planned, or that cut a program off the leg
+    // (resolume-snv, 22.12.2026: every other program lost every network),
+    // do not stay.
+    if let Err(e) = proven(p, os) {
         if secs.is_some() {
             os.end();
+        } else {
+            os.remove()
+                .map_err(|r| format!("{e}; and our filters could not be removed: {r}"))?;
         }
-        return Err(format!(
-            "installed, but the read-back differs: {}",
-            problems.join("; ")
-        ));
+        return Err(format!("our filters are removed again: {e}"));
     }
     let Some(secs) = secs else {
         say(&format!(

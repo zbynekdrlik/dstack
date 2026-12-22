@@ -3,7 +3,8 @@
 //! dleg's WFP calls on a real Windows (dstack #629), on the loopback
 //! interface: a trial (a dynamic session) and a persistent install of
 //! the plan approving this test binary only, each read back, a foreign
-//! program's bind refused while they hold and allowed after. The hosted
+//! program's bind refused while they hold and allowed after, and its
+//! traffic elsewhere untouched meanwhile. The hosted
 //! runner's process is elevated (the Base Filtering Engine needs it). The
 //! filters block TCP and UDP on 127.0.0.1 for every other program for a
 //! few seconds, so this is a test binary of its own: cargo runs one test
@@ -11,8 +12,10 @@
 //! the test (a guard). Windows only (an empty binary elsewhere).
 #![cfg(windows)]
 
-use std::net::{Ipv4Addr, UdpSocket};
-use std::process::Command;
+use std::io::{BufRead, BufReader};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use dstack::host::leg_allow::cli::Os;
 use dstack::host::leg_allow::windows::Wfp;
@@ -28,11 +31,11 @@ fn me() -> String {
         .to_lowercase()
 }
 
-/// Whether another program (Windows PowerShell) may bind UDP on
-/// 127.0.0.1:`port`: its output's last line, `bound` or the refusal.
-fn foreign_binds(port: u16) -> String {
+/// What another program (Windows PowerShell) gets from `script`, a line of
+/// socket calls: `ok`, or `refused <code>`.
+fn foreign(script: &str) -> String {
     let script = format!(
-        "try {{ $u = [Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback, {port})); $u.Close(); 'bound' }} catch {{ \"refused $($_.Exception.InnerException.ErrorCode)\" }}"
+        "$ErrorActionPreference = 'Stop'; try {{ {script}; 'ok' }} catch {{ $e = $_.Exception; while ($e.InnerException) {{ $e = $e.InnerException }}; \"refused $($e.ErrorCode)\" }}"
     );
     let out = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
@@ -44,6 +47,112 @@ fn foreign_binds(port: u16) -> String {
         .unwrap_or("")
         .trim()
         .to_string()
+}
+
+/// A foreign program's UDP bind on 127.0.0.1:`port`.
+fn foreign_binds(port: u16) -> String {
+    foreign(&format!(
+        "$u = [Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback, {port})); $u.Close()"
+    ))
+}
+
+/// A foreign program's TCP connect to `to` from a socket it gave no
+/// address: IPv4, or dual-mode.
+fn foreign_connects(to: SocketAddr, dual: bool) -> String {
+    let family = if dual { "" } else { "'InterNetwork', " };
+    foreign(&format!(
+        "$s = [Net.Sockets.Socket]::new({family}[Net.Sockets.SocketType]::Stream, [Net.Sockets.ProtocolType]::Tcp); $s.Connect([Net.IPAddress]::Parse('{}'), {}); $s.Close()",
+        to.ip(),
+        to.port()
+    ))
+}
+
+/// An IPv4 host off this PC that takes TCP: the runner's own source of
+/// jobs.
+fn elsewhere() -> SocketAddr {
+    "github.com:443"
+        .to_socket_addrs()
+        .expect("github.com's addresses")
+        .find(|a| matches!(a.ip(), IpAddr::V4(_)))
+        .expect("an IPv4 address of github.com")
+}
+
+/// Whether a datagram a foreign program sends from a socket on 0.0.0.0
+/// arrives on the leg. The send itself always succeeds (WFP drops it
+/// silently).
+fn foreign_datagram_arrives() -> bool {
+    let heard = UdpSocket::bind((LO, 0)).expect("an approved receiver on the leg");
+    heard
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .expect("a read timeout");
+    let port = heard.local_addr().expect("its address").port();
+    let sent = foreign(&format!(
+        "$u = [Net.Sockets.UdpClient]::new(0); [void]$u.Send([byte[]](1,2,3), 3, '127.0.0.1', {port}); $u.Close()"
+    ));
+    assert_eq!(sent, "ok", "a foreign program's send");
+    heard.recv(&mut [0; 16]).is_ok()
+}
+
+/// The runner's own address off the leg: its default route's.
+fn lan() -> Ipv4Addr {
+    Wfp::new().way_out().expect("the runner's way out")
+}
+
+/// Whether a foreign program's TCP server on 0.0.0.0 takes our connect to
+/// `ip`.
+fn foreign_server_accepts(ip: Ipv4Addr) -> bool {
+    let script = "$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Any, 0); $l.Start(); $l.LocalEndpoint.Port; for ($i = 0; $i -lt 60 -and -not $l.Pending(); $i++) { Start-Sleep -Milliseconds 50 }; $l.Pending(); $l.Stop()";
+    let mut server = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("powershell.exe runs");
+    let mut said = BufReader::new(server.stdout.take().expect("its output")).lines();
+    let mut line = || said.next().expect("a line").expect("text");
+    let port: u16 = line().trim().parse().expect("the server's port");
+    let ours = TcpStream::connect_timeout(&(ip, port).into(), Duration::from_secs(2));
+    let took = line().trim() == "True";
+    drop(ours);
+    server.wait().expect("the server ends");
+    took
+}
+
+/// While the filters hold on 127.0.0.1, a foreign program's sockets with
+/// no address of their own reach every other network (resolume-snv,
+/// 22.12.2026: each such connect was refused with 10013, whatever its
+/// target), and the leg not at all.
+fn only_the_leg_is_cut(elsewhere: SocketAddr, when: &str) {
+    assert_eq!(foreign_connects(elsewhere, false), "ok", "IPv4, {when}");
+    assert_eq!(foreign_connects(elsewhere, true), "ok", "dual-mode, {when}");
+    assert_eq!(
+        foreign("$u = [Net.Sockets.UdpClient]::new(0); $u.Close()"),
+        "ok",
+        "a UDP bind on 0.0.0.0, {when}"
+    );
+
+    let listener = TcpListener::bind((LO, 0)).expect("an approved listener on the leg");
+    let leg = listener.local_addr().expect("its address");
+    for dual in [false, true] {
+        let got = foreign_connects(leg, dual);
+        assert!(
+            got.starts_with("refused"),
+            "a connect to the leg from a socket with no address, dual-mode {dual}, {when}: {got}"
+        );
+    }
+    assert!(
+        !foreign_datagram_arrives(),
+        "a datagram of a foreign socket on 0.0.0.0 reached the leg, {when}"
+    );
+
+    let lan = lan();
+    assert!(
+        foreign_server_accepts(lan),
+        "a foreign server on 0.0.0.0 refused a caller on {lan}, {when}"
+    );
+    assert!(
+        !foreign_server_accepts(LO),
+        "a foreign server on 0.0.0.0 took a caller on the leg, {when}"
+    );
 }
 
 /// A free UDP port on 127.0.0.1 now.
@@ -86,7 +195,13 @@ fn wfp_refuses_a_foreign_program_only_while_our_filters_hold() {
 
     let p = plan(LO, luid, &[me()]);
     let port = free_port();
-    assert_eq!(foreign_binds(port), "bound", "before any filter");
+    let elsewhere = elsewhere();
+    assert_eq!(
+        foreign_connects(elsewhere, false),
+        "ok",
+        "before any filter"
+    );
+    assert_eq!(foreign_binds(port), "ok", "before any filter");
 
     // A trial: the filters hold while the session does.
     wfp.install(&p, false).expect("the trial's install");
@@ -100,9 +215,10 @@ fn wfp_refuses_a_foreign_program_only_while_our_filters_hold() {
     );
     UdpSocket::bind((LO, 0)).expect("an approved program binds on the leg");
     assert_eq!(foreign_binds(port), "refused 10013", "during the trial");
+    only_the_leg_is_cut(elsewhere, "during the trial");
     wfp.end();
     assert!(wfp.read().expect("read after the trial").is_empty());
-    assert_eq!(foreign_binds(port), "bound", "after the trial");
+    assert_eq!(foreign_binds(port), "ok", "after the trial");
 
     // A persistent install: read back, refused, removed whole.
     wfp.install(&p, true).expect("the persistent install");
@@ -115,10 +231,11 @@ fn wfp_refuses_a_foreign_program_only_while_our_filters_hold() {
         "an install's filters are persistent"
     );
     assert_eq!(foreign_binds(port), "refused 10013", "while installed");
+    only_the_leg_is_cut(elsewhere, "while installed");
     // An install over an install replaces it.
     wfp.install(&p, true).expect("the install again");
     assert_eq!(wfp.read().expect("read again").len(), p.len());
     assert_eq!(wfp.remove().expect("the remove"), p.len());
     assert!(wfp.read().expect("read after the remove").is_empty());
-    assert_eq!(foreign_binds(port), "bound", "after the remove");
+    assert_eq!(foreign_binds(port), "ok", "after the remove");
 }

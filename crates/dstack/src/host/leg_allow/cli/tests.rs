@@ -28,6 +28,14 @@ struct Fake {
     /// Every read after an install fails.
     read_back_fails: bool,
     reads_broken: bool,
+    /// The address of the default route.
+    way_out: Option<Ipv4Addr>,
+    /// The LUID of any address but the leg's.
+    lan_luid: u64,
+    /// The filters cut a program that does not use the leg.
+    cuts_all: bool,
+    /// The remove fails.
+    remove_fails: bool,
     calls: Vec<String>,
 }
 
@@ -42,6 +50,10 @@ impl Fake {
             stuck: false,
             read_back_fails: false,
             reads_broken: false,
+            way_out: None,
+            lan_luid: LUID + 1,
+            cuts_all: false,
+            remove_fails: false,
             calls: Vec::new(),
         }
     }
@@ -81,6 +93,9 @@ impl Os for Fake {
         PathBuf::from(DEFAULT)
     }
     fn luid(&mut self, ip: Ipv4Addr) -> Result<u64, String> {
+        if ip != IP {
+            return Ok(self.lan_luid);
+        }
         self.calls.push(format!("luid {ip}"));
         self.luid.clone()
     }
@@ -105,6 +120,16 @@ impl Os for Fake {
         }
         Ok(self.installed.clone())
     }
+    fn way_out(&mut self) -> Option<Ipv4Addr> {
+        self.way_out
+    }
+    fn elsewhere(&mut self) -> Result<(), String> {
+        self.calls.push("elsewhere".to_string());
+        if self.cuts_all && !self.installed.is_empty() {
+            return Err("os error 10013".to_string());
+        }
+        Ok(())
+    }
     fn hold(&mut self, secs: u64) {
         self.calls.push(format!("hold {secs}"));
     }
@@ -116,6 +141,9 @@ impl Os for Fake {
     }
     fn remove(&mut self) -> Result<usize, String> {
         self.calls.push("remove".to_string());
+        if self.remove_fails {
+            return Err("the engine is gone".to_string());
+        }
         let n = self.installed.len();
         if !self.stuck {
             self.installed.clear();
@@ -233,6 +261,7 @@ fn an_install_writes_the_plan_kept_and_reads_it_back() {
             "read".to_string(),
             "install 19 persistent=true".to_string(),
             "read".to_string(),
+            "elsewhere".to_string(),
         ]
     );
     assert_eq!(
@@ -356,7 +385,7 @@ fn an_install_whose_read_back_differs_fails() {
     assert_eq!(
         said,
         [format!(
-            "dleg install: installed, but the read-back differs: missing: {}",
+            "dleg install: our filters are removed again: the read-back differs: missing: {}",
             the_plan()[0].describe()
         )]
     );
@@ -410,6 +439,7 @@ fn a_trial_holds_the_filters_for_its_seconds_then_they_are_gone() {
             "read".to_string(),
             "install 19 persistent=false".to_string(),
             "read".to_string(),
+            "elsewhere".to_string(),
             "hold 30".to_string(),
             "end".to_string(),
             "read".to_string(),
@@ -444,7 +474,11 @@ fn a_trial_is_refused_over_an_install_and_ends_on_a_bad_read_back() {
     os.lose_one = true;
     let (code, said) = on(&mut os, "trial --ip 192.0.2.7 --secs 30");
     assert_eq!(code, 1);
-    assert!(said[0].starts_with("dleg trial: installed, but the read-back differs: missing:"));
+    assert!(
+        said[0].starts_with(
+            "dleg trial: our filters are removed again: the read-back differs: missing:"
+        )
+    );
     assert_eq!(os.calls.last().map(String::as_str), Some("end"));
     assert!(!os.calls.contains(&"hold 30".to_string()));
 
@@ -465,7 +499,10 @@ fn a_trial_whose_read_back_fails_ends() {
     os.read_back_fails = true;
     let (code, said) = on(&mut os, "trial --ip 192.0.2.7 --secs 30");
     assert_eq!(code, 1);
-    assert_eq!(said, ["dleg trial: the read was refused"]);
+    assert_eq!(
+        said,
+        ["dleg trial: our filters are removed again: the read was refused"]
+    );
     assert_eq!(
         os.calls[4..],
         [
@@ -574,4 +611,77 @@ fn a_remove_leaves_none_of_ours() {
     let (code, said) = on(&mut os, "remove");
     assert_eq!(code, 1);
     assert_eq!(said, ["dleg remove: 19 of our filters are still there"]);
+}
+
+/// Filters that cut a program off the leg do not stay (resolume-snv,
+/// 22.12.2026): an install removes them, a trial ends at once.
+#[test]
+fn filters_that_cut_more_than_the_leg_are_removed_again() {
+    let why = "our filters are removed again: they cut a program that does not use the leg: os error 10013";
+    for (line, undone) in [
+        ("install --ip 192.0.2.7", "remove"),
+        ("trial --ip 192.0.2.7 --secs 30", "end"),
+    ] {
+        let mut os = Fake::new();
+        os.cuts_all = true;
+        let (code, said) = on(&mut os, line);
+        assert_eq!(code, 1, "{line}");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].ends_with(why), "{said:?}");
+        assert!(os.installed.is_empty(), "{line}");
+        assert_eq!(os.calls.last().map(String::as_str), Some(undone));
+    }
+
+    let mut os = Fake::new();
+    os.cuts_all = true;
+    os.remove_fails = true;
+    let (code, said) = on(&mut os, "install --ip 192.0.2.7");
+    assert_eq!(code, 1);
+    assert!(
+        said[0]
+            .ends_with("os error 10013; and our filters could not be removed: the engine is gone"),
+        "{said:?}"
+    );
+}
+
+/// An install whose filters are not read back as planned, or not at all,
+/// leaves none of them on the PC.
+#[test]
+fn an_install_not_read_back_leaves_no_filters() {
+    for (lose_one, fails) in [(true, false), (false, true)] {
+        let mut os = Fake::new();
+        os.lose_one = lose_one;
+        os.read_back_fails = fails;
+        let (code, said) = on(&mut os, "install --ip 192.0.2.7");
+        assert_eq!(code, 1, "{said:?}");
+        assert!(os.installed.is_empty(), "{said:?}");
+        assert_eq!(os.calls.last().map(String::as_str), Some("remove"));
+        assert!(
+            said[0].starts_with("dleg install: our filters are removed again: "),
+            "{said:?}"
+        );
+    }
+}
+
+/// On an interface that is the PC's way to other networks nothing is
+/// installed; a way out by another interface is no obstacle.
+#[test]
+fn an_interface_that_leads_to_other_networks_is_refused() {
+    for line in ["install --ip 192.0.2.7", "trial --ip 192.0.2.7 --secs 5"] {
+        let mut os = Fake::new();
+        os.way_out = Some(Ipv4Addr::new(198, 51, 100, 9));
+        os.lan_luid = LUID;
+        let (code, said) = on(&mut os, line);
+        assert_eq!(code, 1, "{line}");
+        assert!(
+            said[0].contains("the PC reaches other networks by this interface (198.51.100.9)"),
+            "{said:?}"
+        );
+        assert!(os.installed.is_empty());
+
+        let mut os = Fake::new();
+        os.way_out = Some(Ipv4Addr::new(198, 51, 100, 9));
+        let (code, said) = on(&mut os, line);
+        assert_eq!(code, 0, "{said:?}");
+    }
 }

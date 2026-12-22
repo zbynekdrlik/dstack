@@ -15,7 +15,7 @@
 //! install deletes every one of ours first, in the same transaction, so a
 //! failure leaves the PC as it was.
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -104,6 +104,8 @@ fn v6(layer: Layer) -> bool {
 enum Value {
     U8(u8),
     U32(u32),
+    /// Flags of which none may be set.
+    NoFlag(u32),
     U64(Box<u64>),
     Bytes16(Box<FWP_BYTE_ARRAY16>),
     /// An application id WFP allocated (`FwpmGetAppIdFromFileName0`).
@@ -133,6 +135,11 @@ fn condition(field: GUID, v: &Value) -> FWPM_FILTER_CONDITION0 {
             c.conditionValue.Anonymous.uint8 = *x;
         }
         Value::U32(x) => {
+            c.conditionValue.r#type = FWP_UINT32;
+            c.conditionValue.Anonymous.uint32 = *x;
+        }
+        Value::NoFlag(x) => {
+            c.matchType = FWP_MATCH_FLAGS_NONE_SET;
             c.conditionValue.r#type = FWP_UINT32;
             c.conditionValue.Anonymous.uint32 = *x;
         }
@@ -344,14 +351,22 @@ impl Session {
             Action::Block(on) => {
                 values.push((FWPM_CONDITION_IP_PROTOCOL, Value::U8(UDP)));
                 values.push((FWPM_CONDITION_IP_PROTOCOL, Value::U8(TCP)));
+                if matches!(on, On::Named(_)) {
+                    values.push((
+                        FWPM_CONDITION_FLAGS,
+                        Value::NoFlag(FWP_CONDITION_FLAG_IS_WILDCARD_BIND),
+                    ));
+                }
                 values.push(match on {
-                    On::Address(a) if ipv6 => (
+                    On::Address(a) | On::Named(a) if ipv6 => (
                         FWPM_CONDITION_IP_LOCAL_ADDRESS,
                         Value::Bytes16(Box::new(FWP_BYTE_ARRAY16 {
                             byteArray16: a.to_ipv6_mapped().octets(),
                         })),
                     ),
-                    On::Address(a) => (FWPM_CONDITION_IP_LOCAL_ADDRESS, Value::U32(u32::from(*a))),
+                    On::Address(a) | On::Named(a) => {
+                        (FWPM_CONDITION_IP_LOCAL_ADDRESS, Value::U32(u32::from(*a)))
+                    }
                     On::Interface(luid) => (
                         FWPM_CONDITION_IP_LOCAL_INTERFACE,
                         Value::U64(Box::new(*luid)),
@@ -490,6 +505,38 @@ impl Os for Wfp {
 
     fn read(&mut self) -> Result<Vec<Read>, String> {
         self.with(|s| Ok(s.ours()?.into_iter().map(|(_, r)| r).collect()))
+    }
+
+    fn elsewhere(&mut self) -> Result<(), String> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .map_err(|e| format!("a listener on 127.0.0.1: {e}"))?;
+        let to = listener.local_addr().map_err(|e| e.to_string())?;
+        let limit = std::time::Duration::from_secs(2);
+        TcpStream::connect_timeout(&to, limit).map_err(|e| format!("a connect to {to}: {e}"))?;
+
+        let udp = |what: &str, e: std::io::Error| format!("UDP on 127.0.0.1, {what}: {e}");
+        let heard = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| udp("a receiver", e))?;
+        let to = heard.local_addr().map_err(|e| udp("its address", e))?;
+        heard
+            .set_read_timeout(Some(limit))
+            .map_err(|e| udp("its wait", e))?;
+        UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+            .and_then(|s| s.send_to(&[1], to))
+            .map_err(|e| udp("a send", e))?;
+        heard
+            .recv(&mut [0; 4])
+            .map(drop)
+            .map_err(|e| udp("nothing arrived", e))
+    }
+
+    fn way_out(&mut self) -> Option<Ipv4Addr> {
+        // A UDP connect sends nothing; it only picks the route.
+        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+        socket.connect((Ipv4Addr::new(1, 1, 1, 1), 9)).ok()?;
+        match socket.local_addr().ok()?.ip() {
+            std::net::IpAddr::V4(ip) => Some(ip),
+            std::net::IpAddr::V6(_) => None,
+        }
     }
 
     fn hold(&mut self, secs: u64) {

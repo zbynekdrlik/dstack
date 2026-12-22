@@ -17,8 +17,11 @@
 //!
 //! Where each Block keys (the trial of 18.12.2026 on a non-production PC,
 //! `examples/wfp_spike.rs`, #629):
-//! - a bind ([`Layer::BindV4`]): on the leg's address; refused with
-//!   WSAEACCES (10013);
+//! - a bind ([`Layer::BindV4`]): on the leg's address and only for a
+//!   socket that named it; refused with WSAEACCES (10013). WFP matches a
+//!   bind to 0.0.0.0 (every connect of a socket with no address of its
+//!   own) against each local address, so a Block on the address alone cut
+//!   the other programs from every network (resolume-snv, 22.12.2026);
 //! - a send ([`Layer::ConnectV4`]): on the leg's address, and again on its
 //!   interface (a socket on 0.0.0.0 that sends by the leg); dropped
 //!   silently (the program's send returns success);
@@ -100,6 +103,10 @@ pub enum On {
     /// `FWPM_CONDITION_IP_LOCAL_ADDRESS`: the leg's address (on an IPv6
     /// layer its IPv4-mapped form, `::ffff:a.b.c.d`).
     Address(Ipv4Addr),
+    /// The same address at a bind layer, for a socket that named it: no
+    /// `FWP_CONDITION_FLAG_IS_WILDCARD_BIND` (a socket on 0.0.0.0 is the
+    /// other layers' to refuse, on the leg only).
+    Named(Ipv4Addr),
     /// `FWPM_CONDITION_IP_LOCAL_INTERFACE`: the leg's interface LUID.
     Interface(u64),
 }
@@ -126,6 +133,7 @@ impl Filter {
     pub fn describe(&self) -> String {
         let what = match &self.action {
             Action::Block(On::Address(a)) => format!("block udp,tcp on address {a}"),
+            Action::Block(On::Named(a)) => format!("block udp,tcp bound to {a} by name"),
             Action::Block(On::Interface(l)) => format!("block udp,tcp on interface {l}"),
             Action::Permit(p) => format!("permit {p}"),
         };
@@ -145,7 +153,7 @@ impl Filter {
 /// module.
 pub fn blocks(layer: Layer, ip: Ipv4Addr, luid: u64) -> Vec<On> {
     match layer {
-        Layer::BindV4 | Layer::BindV6 => vec![On::Address(ip)],
+        Layer::BindV4 | Layer::BindV6 => vec![On::Named(ip)],
         Layer::ConnectV4 => vec![On::Address(ip), On::Interface(luid)],
         Layer::RecvV4 | Layer::ConnectV6 | Layer::RecvV6 => vec![On::Interface(luid)],
     }
