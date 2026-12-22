@@ -635,7 +635,8 @@ pub fn announce_device<R: Registry>(
 /// Makes the device's records as they are now the announced set, the ARC
 /// record carrying `states` ([`crate::announce::with_states`]: a local
 /// client below the floor, dstack #323; an open or unknown leg filter,
-/// #609; mDNS outside the PC's hub, #612); returns how many there are.
+/// #609; mDNS outside the PC's hub, #612; a resend link without a lease,
+/// #524); returns how many there are.
 pub fn announce_states<R: Registry>(
     shared: &Mutex<Device>,
     announcer: &mut Announcer<R>,
@@ -658,14 +659,16 @@ pub fn announce_states<R: Registry>(
 /// The states `media`'s ARC record carries now
 /// ([`crate::announce::States`]): its lowest local client below the network
 /// floor ([`Media::old_client`]), its last leg filter verdict
-/// ([`crate::host::leg_filter::Shown::last`]) and where its mDNS runs
-/// ([`crate::announce::link::Shown::now`]).
+/// ([`crate::host::leg_filter::Shown::last`]), where its mDNS runs
+/// ([`crate::announce::link::Shown::now`]) and its resend links without a
+/// lease ([`crate::resend::standing::Shown::now`]).
 pub fn states_of(media: &Media) -> crate::announce::States {
     crate::announce::States::new(
         media.old_client(),
         media.leg_filter.last(),
         media.mdns_via.now(),
     )
+    .with_resend(media.resend_missing.now())
 }
 
 /// The device's sockets, each bound to the served address: ARC
@@ -878,7 +881,7 @@ pub async fn serve<R: Registry>(
                 if arc.asked() && !arc.tried() {
                     match arc.start(ip, mdns, Arc::clone(&media.requests)) {
                         Ok(_) => info!("direct queries of the ARC and flow-control records and the ARC reader started"),
-                        Err(e) => warn!(%e, "ARC record queries not started: channel records only"),
+                        Err(e) => warn!(%e, "ARC record queries not started: channel records only, and no source is asked for lost packets"),
                     }
                 }
                 driver.tick(&resolver);

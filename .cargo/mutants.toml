@@ -165,6 +165,10 @@ exclude_globs = [
 # process-wide profile's wrappers (its logic is `clock::ProfileCell`,
 # tested); setting the profile in a test would change every other test.
 exclude_re = [
+  # The read of the state file's unused key `resend_from` (dstack #524):
+  # the parser takes a value left unread, so `Ok(())` without the read is
+  # the same.
+  "device.rs.*read_and_drop",
   # The settings file's folder sync after the rename (dstack #602): an
   # fsync has no effect a test can see (only a power cut shows it), and
   # its non-Unix twin of the same name is `Ok(())` already.

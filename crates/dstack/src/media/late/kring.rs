@@ -4,7 +4,8 @@
 //! The RX minute watch's kernel ring line (dstack #464): once a minute,
 //! what the ring source lost or dropped in it, so a lap, a full ring or a
 //! slot that does not parse is never silent; and once, the filter's detach
-//! of the ring.
+//! of the ring. And beside the loss watch's warning, which side of the ring
+//! the packets went missing on ([`Sides`]).
 
 use tracing::{info, warn};
 
@@ -76,6 +77,76 @@ pub fn log(r: &RingRise) {
             "RX kernel ring: packets of no flow in the last minute, dropped"
         );
     }
+}
+
+/// The ring's packets against its slots' socket copies at a loss (dstack
+/// #464), over the whole device. In copy mode a frame the filter saw is in
+/// both, so `ahead`, the packets read from the ring less the copies dropped
+/// from the sockets, keeps its value but for what lies between the two
+/// reads: up to a block's packets of every flow, since the ring is read per
+/// block and the sockets as they fill. A loss is counted only when the
+/// playout passes it, up to the flow's latency after it, so the look before
+/// may hold it already: the figure to compare with is two looks back.
+/// Lower by the missing packets of all flows, and those well above a
+/// block's: the sockets got what the ring did not (the filter or our
+/// reader). Kept: neither got them (lost before the filter's copy: the
+/// wire, the NIC, a receive path held up). A loss of a few packets is
+/// below what this can tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sides {
+    pub packets: u64,
+    pub copies: u64,
+    /// `packets` less `copies` now.
+    pub ahead: i64,
+    /// The same at the look before (a second); `None` without one.
+    pub ahead_1s: Option<i64>,
+    /// And at the one before that; `None` without one.
+    pub ahead_2s: Option<i64>,
+}
+
+/// The loss watch's view of the ring: `ahead` at the last two looks, the
+/// newer first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RingSides {
+    ahead: [Option<i64>; 2],
+}
+
+impl RingSides {
+    pub const fn new() -> Self {
+        RingSides { ahead: [None; 2] }
+    }
+
+    /// At a look, the source's state `now`; `None` without a ring the
+    /// sockets hold copies of (no ring, a detached one, steal mode).
+    pub fn look(&mut self, now: Option<KernelRing>) -> Option<Sides> {
+        let Some(k) = now.filter(|k| !k.detached && !k.info.steal) else {
+            self.ahead = [None; 2];
+            return None;
+        };
+        let ahead = k.packets.wrapping_sub(k.copies).cast_signed();
+        let [ahead_1s, ahead_2s] = self.ahead;
+        self.ahead = [Some(ahead), ahead_1s];
+        Some(Sides {
+            packets: k.packets,
+            copies: k.copies,
+            ahead,
+            ahead_1s,
+            ahead_2s,
+        })
+    }
+}
+
+/// Logs [`Sides`] beside a look's loss warnings.
+pub fn log_loss(s: &Sides) {
+    let word = |a: Option<i64>| a.map_or_else(|| "-".to_string(), |a| a.to_string());
+    warn!(
+        ring_packets = s.packets,
+        socket_copies = s.copies,
+        ahead = s.ahead,
+        ahead_1s = %word(s.ahead_1s),
+        ahead_2s = %word(s.ahead_2s),
+        "RX kernel ring at the loss, all flows: ahead (ring packets less socket copies) below ahead_2s by the missing packets points at the ring, ahead kept at a loss before the filter; up to a block of packets is jitter"
+    );
 }
 
 #[cfg(test)]

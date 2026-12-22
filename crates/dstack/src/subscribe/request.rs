@@ -187,6 +187,7 @@ impl Manager {
             packets: packets[slot],
             upgrade: false,
             resend: None,
+            resend_known: false,
             resend_multicast_noted: false,
         });
         if let Some(at) = at {
@@ -291,6 +292,7 @@ impl Manager {
             packets: packets[slot],
             upgrade,
             resend: None,
+            resend_known: false,
             resend_multicast_noted: false,
         });
         // A flow for channels on a multicast flow takes them once it

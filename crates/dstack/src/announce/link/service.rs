@@ -40,7 +40,7 @@ use tracing::{error, info};
 
 use std::net::SocketAddr;
 
-use super::cli::{Options, options};
+use super::cli::{Asked, Options, asked, options};
 use super::hub::Hub;
 use super::{API, PORT};
 
@@ -88,9 +88,8 @@ pub const EXE_NAME: &str = "dmdns.exe";
 pub enum Command {
     /// Create the service, or update an existing one's config, and start
     /// it when it is not running.
-    /// Its options: the API on [`super::API`] unless `--api` says
-    /// otherwise (dstack #612: the service serves its status).
-    Install(Options),
+    /// The options it names; [`install_options`] fills in the rest.
+    Install(Asked),
     /// Stop and remove it (nothing to remove is no error).
     Uninstall,
     /// Read its state and config.
@@ -104,7 +103,8 @@ pub enum Command {
 pub const USAGE: &str = "dmdns service install [--port <port>] [--api <ip:port>|off] \
      [--machine <name>] | uninstall | status | run [...]: dmdns as the Windows service `dmdns` \
      (install, uninstall: an elevated prompt; its status API on 0.0.0.0:8712 unless --api says \
-     otherwise; run: started by the Service Control Manager)";
+     otherwise, an update keeps the installed options it does not name; run: started by the \
+     Service Control Manager)";
 
 /// `dmdns service`'s arguments (the words after `service`) read.
 pub fn parse(args: &[String]) -> Result<Command, String> {
@@ -112,7 +112,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         .split_first()
         .ok_or_else(|| "service needs install, uninstall, status or run".to_string())?;
     match word.as_str() {
-        "install" => options(rest, Some(SocketAddr::V4(API))).map(Command::Install),
+        "install" => asked(rest).map(Command::Install),
         "run" => options(rest, None).map(Command::Run),
         "uninstall" | "status" if !rest.is_empty() => {
             Err(format!("service {word} takes no argument, got {rest:?}"))
@@ -123,19 +123,78 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     }
 }
 
+/// The options an install that names `asked` runs the service with: the
+/// ones it does not name keep the installed service's (dstack #612: an
+/// update that forgot `--machine` lost the PC's name). `held` is that
+/// service's command line, as the SCM gives it, `None` for a first install.
+/// A first install, and an older one's command with no `--api`, get the API
+/// on [`super::API`]. A command that cannot be read is an error.
+pub fn install_options(asked: &Asked, held: Option<&str>) -> Result<Options, String> {
+    let fresh = Options::with_api(Some(SocketAddr::V4(API)));
+    let base = match held {
+        None => fresh,
+        Some(line) => held_options(line)
+            .map_err(|e| {
+                format!(
+                    "the installed service's command line {line:?} is not read ({e}); nothing \
+                     changed: run `dmdns service uninstall`, then install with its options"
+                )
+            })?
+            .over(fresh),
+    };
+    Ok(asked.over(base))
+}
+
+/// The options the installed service's command line `line` names.
+fn held_options(line: &str) -> Result<Asked, String> {
+    let words = words(line)?;
+    match words.get(1..3) {
+        Some([a, b]) if a == "service" && b == "run" => asked(&words[3..]),
+        _ => Err("it does not run `service run`".to_string()),
+    }
+}
+
+/// A Windows command line's words: split at spaces outside double quotes,
+/// a `\"` a quote of the word itself.
+fn words(line: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'"') => {
+                chars.next();
+                word.get_or_insert_default().push('"');
+            }
+            '"' => {
+                quoted = !quoted;
+                word.get_or_insert_default();
+            }
+            ' ' if !quoted => out.extend(word.take()),
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    if quoted {
+        return Err("a quote is not closed".to_string());
+    }
+    out.extend(word);
+    Ok(out)
+}
+
 /// The arguments the SCM starts `dmdns` with (after its quoted path): the
 /// port only when it is not [`PORT`], the API (`--api`, so `sc qc` shows
-/// where the status is served) and the machine's name when set.
+/// where the status is served, or `off`) and the machine's name when set.
 pub fn launch_args(o: &Options) -> Vec<String> {
     let mut args = vec!["service".to_string(), "run".to_string()];
     if o.port != PORT {
         args.push("--port".to_string());
         args.push(o.port.to_string());
     }
-    if let Some(api) = o.api {
-        args.push("--api".to_string());
-        args.push(api.to_string());
-    }
+    // `off` is written too: an update must tell it from an older install's
+    // command, which names no API ([`install_options`]).
+    args.push("--api".to_string());
+    args.push(o.api.map_or("off".to_string(), |a| a.to_string()));
     if let Some(m) = &o.machine {
         args.push("--machine".to_string());
         args.push(m.clone());

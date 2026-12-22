@@ -22,6 +22,7 @@ fn the_keys_are_dstack_s_own_names() {
     assert_eq!(OLD_CLIENT_KEY, "dstack_old_client");
     assert_eq!(LEG_FILTER_KEY, "dstack_leg_filter");
     assert_eq!(MDNS_KEY, "dstack_mdns");
+    assert_eq!(RESEND_KEY, "dstack_resend");
 }
 
 /// dstack #609: only a verdict worth an alarm is a value; a filtered leg
@@ -63,7 +64,9 @@ fn two_states_are_equal_exactly_when_their_txt_is() {
                 Some(Via::ServiceDown),
                 Some(Via::Process),
             ] {
-                v.push(States::new(o, l, m));
+                let s = States::new(o, l, m);
+                v.push(s);
+                v.extend(Missing::ALL.map(|r| s.with_resend(Some(r))));
             }
         }
         v
@@ -90,19 +93,26 @@ fn the_txt_names_each_state_in_a_fixed_order() {
         Some(Version::new(0, 6, 20)),
         Some(Verdict::Open),
         Some(Via::Process),
-    );
+    )
+    .with_resend(Some(Missing::Silent));
     assert_eq!(
         all.txt(),
         [
             "dstack_old_client=0.6.20",
             "dstack_leg_filter=open",
-            "dstack_mdns=process"
+            "dstack_mdns=process",
+            "dstack_resend=silent"
         ]
     );
     assert_eq!(
         all.describe(),
-        "dstack_old_client=0.6.20 dstack_leg_filter=open dstack_mdns=process"
+        "dstack_old_client=0.6.20 dstack_leg_filter=open dstack_mdns=process dstack_resend=silent"
     );
+    assert_eq!(
+        States::default().with_resend(Some(Missing::NoFlow)).txt(),
+        ["dstack_resend=no_flow"]
+    );
+    assert_eq!(States::default().with_resend(None), States::default());
     assert_eq!(
         States::new(None, Some(Verdict::Unknown), None).txt(),
         ["dstack_leg_filter=unknown"]

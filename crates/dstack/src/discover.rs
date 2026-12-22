@@ -190,6 +190,17 @@ impl Device {
         let v = crate::announce::link::Via::from_word(self.txt.get(crate::announce::MDNS_KEY)?)?;
         crate::announce::states::mdns_word(Some(v)).map(|_| v)
     }
+
+    /// Why a resend link of its has had no lease for a minute, as its ARC
+    /// TXT names it ([`crate::announce::RESEND_KEY`],
+    /// `dstack_resend=silent`, dstack #524): lost packets of one of its
+    /// dstack sources are not asked again; a controller alarms on `Some`
+    /// and reads which with [`crate::info::client::resend_state`]. `None`
+    /// without the key (every link has its lease, or no dstack device of
+    /// v0.6.313 or later), or with any other text.
+    pub fn resend_missing(&self) -> Option<crate::resend::standing::Missing> {
+        crate::resend::standing::Missing::from_word(self.txt.get(crate::announce::RESEND_KEY)?)
+    }
 }
 
 /// What changed for the list.

@@ -2131,13 +2131,13 @@ fn the_stated_minimum_latency_is_one_the_device_accepts() {
     assert!(fixed_min < min);
 }
 
-/// dstack #524: `resend_serve` left out lets the profile decide
+/// dstack #524: `resend_serve` left out serves
 /// (`ports::resend_serving`); a `resend_port` under 1024 or inside the
 /// flow range is refused.
 #[test]
-fn the_resend_keys_default_to_the_profile_and_check_the_port() {
+fn the_resend_keys_default_to_serving_and_check_the_port() {
     let cfg = config();
-    assert_eq!(cfg.resend_serve, None, "the profile decides");
+    assert_eq!(cfg.resend_serve, None, "left out: it serves");
     assert_eq!(cfg.resend_port, None);
     let set = DeviceConfig::from_toml(&format!(
         "resend_serve = false\nresend_port = 40000\n{TEST_DEVICE}"
@@ -2169,25 +2169,48 @@ fn the_resend_keys_default_to_the_profile_and_check_the_port() {
     }
 }
 
-/// dstack #524: the resend links are the receiver's to keep; a state with
-/// every link off writes no `resend_from` key (the file as before), and
-/// an older file loads with every link off.
+/// dstack #524: every link is on unless switched off, so the state keeps
+/// the exceptions only, over a restart, as `!<source>` under the key an
+/// older dstack accepts (`resend_from`: an unknown key would stop it from
+/// starting after a rollback); a state with none writes no key.
 #[test]
-fn resend_links_survive_a_restart_and_none_write_no_key() {
+fn the_links_switched_off_survive_a_restart_and_none_write_no_key() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = config_in(dir.path());
     fs::write(&cfg.state_file, phase_a_state()).unwrap();
-    let mut state = DeviceState::load_or_default(&cfg).unwrap();
-    assert!(state.resend_from.is_empty());
+    let state = DeviceState::load_or_default(&cfg).unwrap();
     state.save(&cfg.state_file).unwrap();
     let text = fs::read_to_string(&cfg.state_file).unwrap();
-    assert!(!text.contains("resend_from"), "{text}");
-    state.resend_from = vec!["program-sender".to_string()];
+    assert!(!text.contains("resend"), "{text}");
+    let off = "resend_from = [\"!program-sender\"]";
+    fs::write(&cfg.state_file, format!("{}{off}\n", phase_a_state())).unwrap();
+    let state = DeviceState::load_or_default(&cfg).expect("a file with the key loads");
+    assert_eq!(state.resend_off, ["program-sender"]);
     state.save(&cfg.state_file).unwrap();
     let text = fs::read_to_string(&cfg.state_file).unwrap();
-    assert!(
-        text.contains("resend_from = [\"program-sender\"]"),
-        "{text}"
-    );
+    assert!(text.contains(off) && !text.contains("resend_off"), "{text}");
     assert_eq!(DeviceState::load_or_default(&cfg).unwrap(), state);
+}
+
+/// dstack #524: a file of v0.6.264 to v0.6.312 names the links it had on
+/// (`resend_from`): it still loads, and what it named is not written again
+/// (it is on anyway); a mixed file keeps the switched-off names only.
+#[test]
+fn an_old_state_s_resend_from_loads_and_is_not_written_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config_in(dir.path());
+    let old = format!("{}resend_from = [\"program-sender\"]\n", phase_a_state());
+    fs::write(&cfg.state_file, old).unwrap();
+    let state = DeviceState::load_or_default(&cfg).expect("an old file loads");
+    assert!(state.resend_off.is_empty(), "what it named is on");
+    state.save(&cfg.state_file).unwrap();
+    let text = fs::read_to_string(&cfg.state_file).unwrap();
+    assert!(!text.contains("resend"), "{text}");
+    let mixed = format!(
+        "{}resend_from = [\"program-sender\", \"!mixer\"]\n",
+        phase_a_state()
+    );
+    fs::write(&cfg.state_file, mixed).unwrap();
+    let state = DeviceState::load_or_default(&cfg).expect("a mixed file loads");
+    assert_eq!(state.resend_off, ["mixer"]);
 }

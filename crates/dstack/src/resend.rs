@@ -26,9 +26,13 @@
 //! Dante answers are unchanged; the TX pass never sends a resend; a
 //! lease's resends are capped ([`server::Budget`]). A receiver asks from
 //! its own device's resend port, which the leg filters accept, and the
-//! replies come from ours. Left out, `resend_serve` serves on the `normal`
-//! timing profile only ([`crate::device::ports::resend_serving`]); `false`
-//! opens no socket and keeps nothing.
+//! replies come from ours. A device serves on every timing profile unless
+//! `resend_serve = false` ([`crate::device::ports::resend_serving`]), which
+//! keeps nothing.
+//!
+//! A `normal` receiver asks every dstack source by itself ([`links`]; the
+//! state's `resend_off` names the exceptions), a `low_latency` one never;
+//! a link without a lease for a minute is told ([`standing`]).
 
 pub mod asking;
 pub mod asks;
@@ -37,6 +41,7 @@ pub mod history;
 pub mod links;
 pub mod run;
 pub mod server;
+pub mod standing;
 pub mod wire;
 
 pub use history::History;

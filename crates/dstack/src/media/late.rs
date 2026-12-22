@@ -425,6 +425,8 @@ pub struct RxWatch {
     seen: [(u64, u64, u64); MAX_FLOWS],
     /// This watch's own place in each slot's lost runs (dstack #524).
     runs: [RunsSeen; RX_FLOWS],
+    /// The kernel ring's counts at the last look (dstack #464).
+    ring: kring::RingSides,
     next_ns: Option<u64>,
 }
 
@@ -433,6 +435,7 @@ impl RxWatch {
         RxWatch {
             seen: [(0, 0, 0); MAX_FLOWS],
             runs: [RunsSeen::NONE; RX_FLOWS],
+            ring: kring::RingSides::new(),
             next_ns: None,
         }
     }
@@ -478,7 +481,9 @@ impl RxWatch {
     /// about the flow's latency to 1 s after the loss. Each warning also
     /// lists the second's lost runs one by one (dstack #524,
     /// [`run_words`]): `lost_runs`, `lost_runs_dropped` and the first
-    /// listed run's date, `lost_runs_first_unix_ms`.
+    /// listed run's date, `lost_runs_first_unix_ms`. With a kernel ring open
+    /// one more line says which side of it they went missing on
+    /// (`kring::Sides`, dstack #464).
     pub fn watch_at(
         &mut self,
         now_ns: u64,
@@ -504,6 +509,14 @@ impl RxWatch {
             (lane.gaps, lane.gap_frames, d)
         };
         let losses = self.look(now_ns, counts);
+        // dstack #464: which side of a kernel ring the packets went
+        // missing on, one line a look with a loss.
+        let sides = self.ring.look(rx.kernel_ring());
+        if !losses.is_empty()
+            && let Some(sides) = sides
+        {
+            kring::log_loss(&sides);
+        }
         // The writer adds a gap after its run (release): every run whose
         // gap these counts hold is visible past this fence.
         std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);

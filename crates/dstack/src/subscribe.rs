@@ -235,9 +235,14 @@ struct Flow {
     /// #297): they move to it once it delivers, never before.
     upgrade: bool,
     /// The transmitter's resend address while this flow's resend link is
-    /// on and it passed the first check (dstack #524,
+    /// on and it passes the first check (dstack #524,
     /// [`Manager::resend_target`]); `None` otherwise.
     resend: Option<SocketAddrV4>,
+    /// Its transmitter passed the first check once: a dstack device, for
+    /// this flow's life (dstack #524). A record that goes later leaves the
+    /// link without a target, which is worth an alarm; a transmitter that
+    /// never passed is no dstack device and has no link.
+    resend_known: bool,
     /// Its link is on but it is multicast (no resends, version 1 is
     /// unicast only): logged once.
     resend_multicast_noted: bool,
@@ -322,6 +327,20 @@ pub struct FlowView {
     pub device: String,
 }
 
+/// The resend link of a flow whose transmitter is a dstack device (dstack
+/// #524, [`Manager::resend_link`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResendLink {
+    /// The flow's generation: another flow in the slot has another.
+    pub flow: u32,
+    /// The link is on (not switched off).
+    pub on: bool,
+    /// The flow is multicast: its lost packets are never asked.
+    pub multicast: bool,
+    /// Where lost packets are asked ([`Manager::resend_target`]).
+    pub target: Option<SocketAddrV4>,
+}
+
 /// Our RX subscriptions and their flows.
 #[derive(Debug)]
 pub struct Manager {
@@ -375,9 +394,12 @@ pub struct Manager {
     /// no free TX flow slot (dstack #297; at most `coarse::MAX_KEPT`, kept
     /// while the manager lives).
     multicast_kept: BTreeSet<SocketAddrV4>,
-    /// The source devices (lower case) whose flows are asked again when
-    /// lost (dstack #524, [`Manager::set_resend_from`]).
-    resend_from: BTreeSet<String>,
+    /// The device asks its sources for lost packets (dstack #524,
+    /// [`Manager::set_resend_asks`]): off until the daemon turns it on.
+    resend_asks: bool,
+    /// The source devices (lower case) whose resend link is switched off
+    /// (dstack #524, [`Manager::set_resend_off`]).
+    resend_off: BTreeSet<String>,
     /// The device config sets `arc_rx_fpp`: it opts in to its own unicast
     /// flow over a coarser multicast flow (dstack #297); left out, every
     /// multicast flow that carries a channel is preferred, as before.
@@ -456,7 +478,8 @@ impl Manager {
             fpp_floor: BTreeMap::new(),
             abandoned: Vec::new(),
             multicast_kept: BTreeSet::new(),
-            resend_from: BTreeSet::new(),
+            resend_asks: false,
+            resend_off: BTreeSet::new(),
             own_unicast: cfg.arc_rx_fpp.is_some(),
             reported: vec![None; n],
             port_only: crate::media::rx::GROUP_BOUND_TO_PORT,
@@ -552,49 +575,85 @@ impl Manager {
         out
     }
 
-    /// The source devices whose flows this receiver asks again when lost
-    /// (dstack #524, the state's `resend_from`): their names, any case.
-    /// Every other link is off. A flow's link takes effect at the next
-    /// [`Manager::tick`].
-    pub fn set_resend_from(&mut self, names: &[String]) {
-        self.resend_from = names.iter().map(|n| n.to_ascii_lowercase()).collect();
+    /// Whether this receiver asks its dstack sources for lost packets
+    /// (dstack #524): the daemon turns it on for the `normal` timing
+    /// profile; a new manager asks nothing.
+    pub fn set_resend_asks(&mut self, asks: bool) {
+        self.resend_asks = asks;
     }
 
-    /// The source devices whose link is on, lower case, sorted.
+    /// The source devices whose resend link is switched off (dstack #524,
+    /// the state's `resend_off`): their names, any case. Every other dstack
+    /// source's is on. It takes effect at the next [`Manager::tick`].
+    pub fn set_resend_off(&mut self, names: &[String]) {
+        self.resend_off = names.iter().map(|n| n.to_ascii_lowercase()).collect();
+    }
+
+    /// Whether the link to source device `device` (any case) is on: this
+    /// receiver asks, and the link is not switched off.
+    pub fn resend_on(&self, device: &str) -> bool {
+        self.resend_asks && !self.resend_off.contains(&device.to_ascii_lowercase())
+    }
+
+    /// Flow slot `slot`'s resend link; `None` for an empty slot and for a
+    /// flow whose transmitter is not known as a dstack device (it can never
+    /// be linked).
+    pub fn resend_link(&self, slot: usize) -> Option<ResendLink> {
+        let f = self.flows.get(slot)?.as_ref()?;
+        f.resend_known.then(|| ResendLink {
+            flow: f.generation,
+            on: !self.resend_off.contains(&f.device),
+            multicast: f.group.is_some(),
+            target: f.resend,
+        })
+    }
+
+    /// The source devices linked now, lower case, sorted: each dstack
+    /// device a flow comes from whose link is on.
     pub fn resend_links(&self) -> Vec<String> {
-        self.resend_from.iter().cloned().collect()
+        let linked: BTreeSet<&str> = self
+            .flows
+            .iter()
+            .flatten()
+            .filter(|f| f.resend_known && !self.resend_off.contains(&f.device))
+            .map(|f| f.device.as_str())
+            .collect();
+        linked.into_iter().map(str::to_string).collect()
     }
 
-    /// Whether the link to source device `device` (any case) is on.
-    pub fn resend_from(&self, device: &str) -> bool {
-        self.resend_from.contains(&device.to_ascii_lowercase())
-    }
-
-    /// Each unicast flow whose link is on is checked again (dstack #524,
-    /// the first check): its transmitter's resend address while the
-    /// resolver finds its ARC record carrying `dstack_vers` with the
-    /// flow's source address ([`Resolver::resend_port`]), else none. Only
-    /// a linked flow asks the resolver, so with every link off nothing new
-    /// is queried. A change is logged.
+    /// Checks each flow's transmitter again (dstack #524, the first
+    /// check): a dstack device while the resolver finds its ARC record
+    /// carrying `dstack_vers` with the flow's source address
+    /// ([`Resolver::resend_port`]); a unicast flow whose link is on is then
+    /// asked at its resend address. Nothing is looked up on a device that
+    /// does not ask, nor for our own flow looped back (it crosses no wire).
+    /// A change is logged.
     fn check_resend(&mut self, resolver: &dyn Resolver) {
+        if !self.resend_asks {
+            return;
+        }
         for (slot, f) in self.flows.iter_mut().enumerate() {
             let Some(f) = f.as_mut() else {
                 continue;
             };
-            let wanted = self.resend_from.contains(&f.device);
-            if wanted && f.group.is_some() && !f.resend_multicast_noted {
+            if f.name.eq_ignore_ascii_case(&self.host) {
+                continue;
+            }
+            let ip = *f.to.ip();
+            let found = resolver.resend_port(&f.name, ip);
+            f.resend_known |= found.is_some();
+            let on = !self.resend_off.contains(&f.device);
+            let multicast = f.group.is_some();
+            if on && multicast && f.resend_known && !f.resend_multicast_noted {
                 f.resend_multicast_noted = true;
                 tracing::info!(
                     slot = slot + 1,
                     device = %f.name,
-                    "resend: the link is on, but the flow is multicast: no resends (unicast only) (dstack #524)"
+                    "resend: the source is a dstack device, but the flow is multicast: no resends (unicast only) (dstack #524)"
                 );
             }
-            let linked = f.group.is_none() && wanted;
-            let ip = *f.to.ip();
-            let now = linked
-                .then(|| resolver.resend_port(&f.name, ip))
-                .flatten()
+            let now = found
+                .filter(|_| on && !multicast)
                 .map(|port| SocketAddrV4::new(ip, port));
             if now == f.resend {
                 continue;
@@ -606,10 +665,10 @@ impl Manager {
                     resend = %to,
                     "resend: the source's ARC record carries dstack_vers; asking it for a lease (dstack #524)"
                 ),
-                None if wanted => tracing::info!(
+                None if on => tracing::info!(
                     slot = slot + 1,
                     device = %f.name,
-                    "resend: no fresh ARC record with dstack_vers at the flow's source address; no resends (dstack #524)"
+                    "resend: no fresh ARC record with dstack_vers at the flow's source address any more; no resends (dstack #524)"
                 ),
                 None => tracing::info!(
                     slot = slot + 1,

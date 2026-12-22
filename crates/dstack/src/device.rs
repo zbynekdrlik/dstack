@@ -254,11 +254,10 @@ pub struct DeviceConfig {
     /// Whether the device serves resends of its unicast TX flows to dstack
     /// receivers that ask (dstack #524, [`crate::resend`]): a thread and a
     /// UDP port of its own that answer only a receiver of ours, and keep a
-    /// flow's packets only while that receiver holds a lease. Left out, a
-    /// device of the `normal` timing profile serves and a `low_latency` one
-    /// does not (a sender there needs its own proof first, the design of
-    /// #524); `true` or `false` decides for either
-    /// ([`ports::resend_serving`]).
+    /// flow's packets only while that receiver holds a lease. On by default
+    /// on every timing profile; `false` serves none
+    /// ([`ports::resend_serving`]). A `normal` device still opens the port
+    /// then, to ask its own sources from it.
     #[serde(default)]
     pub resend_serve: Option<bool>,
     /// The UDP port the resend server reads on: the device's slot's
@@ -850,19 +849,52 @@ pub struct DeviceState {
     /// file written before has none; none are written as no key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub multicast: Vec<SavedMulticast>,
-    /// The source devices whose packets this receiver asks again when lost
-    /// (dstack #524, resend on request): one link each, receiver <- source,
-    /// by the source's name in lower case. Every link is off unless named
-    /// here; a file with none is written as no key. Used on the `normal`
-    /// timing profile only (a `low_latency` device never asks).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub resend_from: Vec<String>,
+    /// The source devices whose resend link is switched off (dstack #524,
+    /// resend on request), by name in lower case: a `normal` receiver asks
+    /// every dstack source for its lost packets unless the source is named
+    /// here ([`crate::resend::links::switch`] adds and removes). None are
+    /// written as no key. A `low_latency` device never asks.
+    ///
+    /// In the file they stand as `!<source>` under `resend_from`, the key
+    /// of v0.6.264 to v0.6.312: those refuse a file with a key they do not
+    /// know, so a key of its own would stop a device rolled back to one.
+    /// To them `!<source>` links a source that does not exist. A name
+    /// without `!` is a link an old version switched on: dropped (every
+    /// link is on now) and never written.
+    #[serde(
+        default,
+        rename = "resend_from",
+        with = "resend_exceptions",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub resend_off: Vec<String>,
     /// The RX channels (from 0) whose subscription is the config's
     /// declared one ([`DeviceState::declare`]), never changed since: a
     /// save leaves them out of the file, so the config keeps declaring
     /// them (intercom's report on v0.5.11).
     #[serde(skip)]
     pub declared: BTreeSet<usize>,
+}
+
+/// [`DeviceState::resend_off`] in the file: `!<source>` each.
+mod resend_exceptions {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    /// No Dante device name holds it.
+    const OFF: char = '!';
+
+    pub fn serialize<S: Serializer>(off: &[String], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(off.iter().map(|name| format!("{OFF}{name}")))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+        let names = Vec::<String>::deserialize(d)?;
+        Ok(names
+            .iter()
+            .filter_map(|n| n.strip_prefix(OFF))
+            .map(str::to_string)
+            .collect())
+    }
 }
 
 /// What [`DeviceState::fit`] changed: each direction's channel count
@@ -885,7 +917,7 @@ impl DeviceState {
             latency_ns: None,
             config_latency_ns: None,
             multicast: Vec::new(),
-            resend_from: Vec::new(),
+            resend_off: Vec::new(),
             declared: BTreeSet::new(),
         }
     }

@@ -994,6 +994,15 @@ impl Resolver for ArcDirectory {
         }
         found
     }
+
+    /// From the device's `_netaudio-arc` record (SRV and TXT,
+    /// [`Instances::record`]), which the multicast check asks for each
+    /// source already: no query of its own.
+    fn resend_port(&self, tx_device: &str, src: Ipv4Addr) -> Option<u16> {
+        self.asked.store(true, Ordering::Relaxed);
+        let record = lock(&self.records).record(tx_device, ARC_SERVICE)?;
+        resend_port_of(&record, src)
+    }
 }
 
 /// The reader: the book's reads one after another, until the stop.
@@ -1152,11 +1161,11 @@ impl Resolver for Network {
         self.arc.multicast(tx_device, tx_channel, a)
     }
 
-    /// From the device's `_netaudio-arc` record, by its direct query (SRV
-    /// and TXT, [`Instances::record`]; asked from now on while it is
-    /// wanted).
+    /// From the ARC directory's records, never the channels' table (it
+    /// holds [`super::instance::MAX_INSTANCES`] names, all of which a
+    /// 64-channel receiver's channels take).
     fn resend_port(&self, tx_device: &str, src: Ipv4Addr) -> Option<u16> {
-        resend_port_of(&self.instances.record(tx_device, ARC_SERVICE)?, src)
+        self.arc.resend_port(tx_device, src)
     }
 }
 

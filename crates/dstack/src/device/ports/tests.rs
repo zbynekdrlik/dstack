@@ -157,34 +157,19 @@ fn a_slot_s_resend_port_follows_the_flow_range() {
 
 #[test]
 fn a_device_serves_resends_on_its_port_unless_off_or_without_one() {
-    use crate::device::TimingProfile::{LowLatency, Normal};
     let slot2 = crate::arc::PORT + 2;
-    // Set true: on either profile.
-    assert_eq!(resend_serving(Some(true), Normal, None, slot2), Ok(31_850));
+    // Left out: every device serves, whatever its timing profile.
+    assert_eq!(resend_serving(None, None, slot2), Ok(31_850));
+    assert_eq!(resend_serving(Some(true), None, slot2), Ok(31_850));
+    assert_eq!(resend_serving(Some(true), Some(40_000), 9_999), Ok(40_000));
+    // Set false: off.
     assert_eq!(
-        resend_serving(Some(true), LowLatency, None, slot2),
-        Ok(31_850)
+        resend_serving(Some(false), Some(40_000), crate::arc::PORT),
+        Err("resend_serve = false")
     );
-    assert_eq!(
-        resend_serving(Some(true), Normal, Some(40_000), 9_999),
-        Ok(40_000)
-    );
-    // Left out: the normal profile serves, the low-latency one does not.
-    assert_eq!(resend_serving(None, Normal, None, slot2), Ok(31_850));
-    assert_eq!(
-        resend_serving(None, LowLatency, None, slot2),
-        Err("the low_latency profile serves none unless resend_serve = true")
-    );
-    // Set false: off on either.
-    for profile in [Normal, LowLatency] {
-        assert_eq!(
-            resend_serving(Some(false), profile, Some(40_000), crate::arc::PORT),
-            Err("resend_serve = false")
-        );
-    }
     // No slot, no port.
     assert_eq!(
-        resend_serving(Some(true), Normal, None, 9_999),
+        resend_serving(None, None, 9_999),
         Err("the ARC port is no device slot's and no resend_port is set")
     );
 }

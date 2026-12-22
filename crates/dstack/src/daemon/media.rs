@@ -68,7 +68,7 @@ pub mod app;
 mod resend;
 
 use crate::resend::links::Links;
-use resend::{resend_links, start_resend};
+use resend::{asks, start_resend};
 
 pub use app::AppStatus;
 
@@ -133,13 +133,12 @@ pub struct Media {
     /// Where the device's mDNS runs (dstack #612): the PC's hub or its own
     /// process; set at the start.
     pub mdns_via: crate::announce::link::Shown,
-    /// A resend link is on at the start (dstack #524, the state's
-    /// `resend_from` on the `normal` profile): the resend endpoint starts
-    /// even when the device serves none, to ask from its port.
-    linked_at_start: bool,
     /// What the device can do with its resend links over the info port
     /// (dstack #524): its ability, its endpoint, its start.
     pub resend_links: Arc<Links>,
+    /// The worst of the resend links without a lease for a minute (dstack
+    /// #524), for the ARC record.
+    pub resend_missing: crate::resend::standing::Shown,
 }
 
 /// One RX channel's state ([`Media::rx_channels`]).
@@ -214,8 +213,14 @@ impl Media {
         let mut manager = Manager::new(cfg, &device.state.name, ip, rx.ports()?);
         manager.load(&device.state.subscriptions);
         manager.changed();
-        let resend_from = resend_links(cfg.timing, &device.state.resend_from);
-        manager.set_resend_from(resend_from);
+        manager.set_resend_asks(asks(cfg.timing));
+        manager.set_resend_off(&device.state.resend_off);
+        if asks(cfg.timing) && !device.state.resend_off.is_empty() {
+            info!(
+                switched_off = ?device.state.resend_off,
+                "resend: links switched off, every other dstack source is asked for lost packets (dstack #524)"
+            );
+        }
         Ok(Media {
             ip,
             clock: clock.ptp,
@@ -238,8 +243,8 @@ impl Media {
             leg_load: crate::host::leg_load::Shown::default(),
             leg_filter: crate::host::leg_filter::Shown::default(),
             mdns_via: crate::announce::link::Shown::default(),
-            linked_at_start: !resend_from.is_empty(),
             resend_links: Arc::new(Links::new(cfg.timing, crate::stream::wake::unix_ms_now())),
+            resend_missing: crate::resend::standing::Shown::default(),
         })
     }
 
@@ -516,7 +521,7 @@ impl Media {
 
     /// Hands `m`'s plans and routes to the RX thread, and the flows'
     /// resend targets to the resend endpoint and the ring writer (dstack
-    /// #524; nothing is made while every link is off).
+    /// #524; nothing is made before the first linked flow).
     fn publish(&self, m: &Manager) {
         self.rx.publish(|slot| m.rx_plan(slot), |rx| m.rx_route(rx));
         self.rx.set_device_latency(m.latency_ns());
@@ -559,7 +564,7 @@ impl Media {
             Ok(rx) => Ok(Threads {
                 tx,
                 rx,
-                resend: start_resend(&self.tx, &self.rx, self.linked_at_start, &self.resend_links),
+                resend: start_resend(&self.tx, &self.rx, &self.resend_links),
             }),
             Err(e) => {
                 self.tx.stop();
@@ -678,6 +683,8 @@ pub struct Driver {
     /// The once-a-minute warning while the device's mDNS is not the PC's
     /// hub (dstack #612).
     via: crate::announce::link::ViaWatch,
+    /// The resend links without a lease for a minute (dstack #524).
+    resend: crate::resend::standing::Standing,
     /// Our other devices on the PC, whose audio is not other traffic
     /// (dstack #203).
     neighbours: crate::traffic::neighbours::Neighbours,
@@ -742,6 +749,7 @@ impl Driver {
                 filter: crate::host::leg_filter::FilterWatch::new(),
                 filter_check: crate::host::leg_filter::check,
                 via: crate::announce::link::ViaWatch::new(),
+                resend: crate::resend::standing::Standing::default(),
                 neighbours: crate::traffic::neighbours::Neighbours::default(),
                 nic: crate::traffic::nic_sent_bytes,
                 recorder: crate::traffic::recorder::Recorder::new(),
@@ -759,7 +767,7 @@ impl Driver {
 
     /// One round of the manager now, with the channel records `resolver`
     /// knows; then the checks' round and the late, loss, RX minute, send,
-    /// host, pump, pump stall, TX pull, traffic, leg load (#425) and pin watches, the traffic recorder and its
+    /// host, pump, pump stall, TX pull, traffic, leg load (#425), resend link (#524) and pin watches, the traffic recorder and its
     /// dump at a refusal (dstack #195), and the interface watches that join
     /// the RX multicast flows' groups again after a change (dstack #282)
     /// and name the TX flow sockets' multicast send interface again (#411).
@@ -810,6 +818,12 @@ impl Driver {
         self.filter
             .watch(now, || filter_check(ip), &self.media.leg_filter);
         self.via.watch(self.media.mdns_via.now());
+        self.resend.watch(
+            now,
+            &lock(&self.media.manager),
+            &self.media.rx,
+            &self.media.resend_missing,
+        );
         self.pins.watch(
             crate::media::repin::pin_resets(),
             crate::media::repin::pin_refusals(),

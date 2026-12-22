@@ -59,6 +59,26 @@ impl Options {
     }
 }
 
+/// The options a command line names; one it does not name is `None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Asked {
+    pub port: Option<u16>,
+    /// `--api`: an address, or `Some(None)` for `off`.
+    pub api: Option<Option<SocketAddr>>,
+    pub machine: Option<String>,
+}
+
+impl Asked {
+    /// The options named here, `base`'s for the rest.
+    pub fn over(&self, base: Options) -> Options {
+        Options {
+            port: self.port.unwrap_or(base.port),
+            api: self.api.unwrap_or(base.api),
+            machine: self.machine.clone().or(base.machine),
+        }
+    }
+}
+
 /// What the command line asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
@@ -76,7 +96,7 @@ pub const USAGE: &str = "dmdns [--port <loopback TCP port>] [--api <ip:port>|off
      rig-service status, GET /api/status, none by default here; --machine names the machine \
      in it); --version, --help; dmdns service install [--port <port>] [--api <ip:port>|off] \
      [--machine <name>] | uninstall | status: the Windows service (its API on 0.0.0.0:8712 \
-     unless --api says otherwise)";
+     unless --api says otherwise; an update keeps the installed options it does not name)";
 
 /// A `--port` value: 1-65535.
 pub fn port_of(v: &str) -> Result<u16, String> {
@@ -96,10 +116,16 @@ pub fn api_of(v: &str) -> Result<Option<SocketAddr>, String> {
         .map_err(|_| format!("--api is <ip:port> or off, not {v:?}"))
 }
 
-/// The hub's options in `args` (`--port`, `--api`, `--machine`, each at
-/// most once), the API at `api` unless `--api` names it.
+/// The hub's options in `args` ([`asked`]), the API at `api` unless
+/// `--api` names it.
 pub fn options(args: &[String], api: Option<SocketAddr>) -> Result<Options, String> {
-    let mut o = Options::with_api(api);
+    Ok(asked(args)?.over(Options::with_api(api)))
+}
+
+/// The options `args` name (`--port`, `--api`, `--machine`, each at most
+/// once).
+pub fn asked(args: &[String]) -> Result<Asked, String> {
+    let mut o = Asked::default();
     let mut seen: Vec<&str> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -113,8 +139,8 @@ pub fn options(args: &[String], api: Option<SocketAddr>) -> Result<Options, Stri
         seen.push(flag);
         let v = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
         match flag {
-            "--port" => o.port = port_of(v)?,
-            "--api" => o.api = api_of(v)?,
+            "--port" => o.port = Some(port_of(v)?),
+            "--api" => o.api = Some(api_of(v)?),
             _ => {
                 let name = v.trim();
                 if name.is_empty() {
