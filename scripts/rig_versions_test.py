@@ -114,6 +114,25 @@ class Main(unittest.TestCase):
         self.assertEqual((code, out), (2, ""))
         self.assertIn("no dstack device answered", err)
 
+    def test_a_device_seen_but_not_resolved_is_named_and_keeps_exit_1(self):
+        # Field shape of 22.12.2026: the browse line came, the answer did not.
+        text = ('+;eth0;IPv4;dev-a;_netaudio-arc._udp;local\n'
+                '+;eth0;IPv4;late\\032one;_netaudio-arc._udp;local\n'
+                '=;eth0;IPv4;dev-a;_netaudio-arc._udp;local;h;192.0.2.1;4440;"dstack_vers=0.6.298"\n')
+        code, out, _ = self.run_main(text, "--latest", "0.6.298")
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "late one  not read\n"
+                         "dev-a  v0.6.298  current\n"
+                         "1 of 1 dstack devices on v0.6.298, 0 behind; 0 other Dante devices; "
+                         "1 seen but not read, read again\n")
+
+    def test_a_device_resolved_on_one_interface_only_is_read(self):
+        text = ('+;eth0;IPv4;dev-a;_netaudio-arc._udp;local\n'
+                '+;eth1;IPv4;dev-a;_netaudio-arc._udp;local\n'
+                '=;eth1;IPv4;dev-a;_netaudio-arc._udp;local;h;192.0.2.1;4440;"dstack_vers=0.6.298"\n')
+        code, _, _ = self.run_main(text, "--latest", "0.6.298")
+        self.assertEqual(code, 0)
+
     def test_a_bad_latest_is_refused(self):
         with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
             rv.main(["--from", os.devnull, "--latest", "newest"])
