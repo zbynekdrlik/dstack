@@ -505,6 +505,8 @@ fn a_detached_ring_in_low_latency_gives_every_slot_back_to_its_socket() {
     let device = TestDevice::default();
     let mut r = rig(&ring, &device);
     r.take_to_ring();
+    assert_eq!(r.state(1), RING);
+    assert!(!r.rx_holds(1) && r.rx_holds(2), "each slot's own lane");
     let t = transmitter(LOOPBACK);
     r.copied(&ring, &t, 0, 0);
     settle();
