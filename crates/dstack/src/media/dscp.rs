@@ -217,13 +217,42 @@ pub fn unmarked_note(policy: Option<&str>) -> Option<String> {
     policy.map(|name| format!("TX audio marked DSCP 46 by QoS policy '{name}'"))
 }
 
+/// The platform's half of [`Marks`]: the calls that mark a flow socket.
+pub trait Marker: std::fmt::Debug {
+    /// Whether marking became possible since the last call, after it was
+    /// not when the device started: what was asked before marked nothing.
+    fn reopened(&mut self) -> bool;
+
+    /// Marks slot `slot`'s `socket` for `dest`; `None` only leaves the
+    /// slot's previous destination.
+    fn mark(&mut self, slot: usize, socket: &UdpSocket, dest: Option<SocketAddrV4>);
+}
+
+/// Everywhere but on Windows the socket was marked when it opened.
+#[derive(Debug, Default)]
+pub struct AtOpen;
+
+impl Marker for AtOpen {
+    fn reopened(&mut self) -> bool {
+        false
+    }
+
+    fn mark(&mut self, _: usize, _: &UdpSocket, _: Option<SocketAddrV4>) {}
+}
+
+/// This platform's [`Marker`].
+#[cfg(windows)]
+pub type Platform = windows::Qos;
+/// This platform's [`Marker`].
+#[cfg(not(windows))]
+pub type Platform = AtOpen;
+
 /// The marks of the TX flow sockets: each slot's destination as last
 /// marked, and the platform's QoS state.
 #[derive(Debug)]
-pub struct Marks {
+pub struct Marks<M = Platform> {
     marked: [Option<SocketAddrV4>; MAX_FLOWS],
-    #[cfg(windows)]
-    qos: windows::Qos,
+    marker: M,
 }
 
 impl Default for Marks {
@@ -235,10 +264,16 @@ impl Default for Marks {
 impl Marks {
     /// No slot marked yet.
     pub fn new() -> Self {
+        Self::with(Platform::default())
+    }
+}
+
+impl<M: Marker> Marks<M> {
+    /// No slot marked yet, the calls made through `marker`.
+    pub fn with(marker: M) -> Self {
         Marks {
             marked: [None; MAX_FLOWS],
-            #[cfg(windows)]
-            qos: windows::Qos::new(),
+            marker,
         }
     }
 
@@ -248,16 +283,12 @@ impl Marks {
     }
 
     /// Follows the slots' destinations `dests`: a slot whose destination
-    /// changed is marked for its new one (Windows; elsewhere the socket was
-    /// marked when it opened).
+    /// changed is marked for its new one.
     pub fn follow(&mut self, sockets: &[UdpSocket], dests: &[Option<SocketAddrV4>]) {
         for (slot, dest) in changes(&self.marked, dests) {
-            #[cfg(windows)]
             if let Some(socket) = sockets.get(slot) {
-                self.qos.mark(slot, socket, dest);
+                self.marker.mark(slot, socket, dest);
             }
-            #[cfg(not(windows))]
-            let _ = sockets;
             self.marked[slot] = dest;
         }
     }

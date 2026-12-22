@@ -217,6 +217,47 @@ fn the_marks_follow_the_destinations() {
     assert_eq!(marks.marked(), &dests);
 }
 
+/// A marker that cannot mark until `ready`, as QoS2 before qWave runs.
+#[derive(Debug, Default)]
+struct Late {
+    ready: bool,
+    told: bool,
+    marks: Vec<(usize, Option<SocketAddrV4>)>,
+}
+
+impl Marker for Late {
+    fn reopened(&mut self) -> bool {
+        self.ready && !std::mem::replace(&mut self.told, true)
+    }
+
+    fn mark(&mut self, slot: usize, _: &UdpSocket, dest: Option<SocketAddrV4>) {
+        if self.ready {
+            self.marks.push((slot, dest));
+        }
+    }
+}
+
+/// dstack #643: a device started before qWave has flows running when the
+/// QoS handle opens at last. They are marked then, once.
+#[test]
+fn the_flows_running_when_the_handle_opens_are_marked() {
+    let sockets: Vec<UdpSocket> = (0..3)
+        .map(|_| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap())
+        .collect();
+    let mut dests = [None; MAX_FLOWS];
+    dests[0] = at(1, 4321);
+    dests[2] = at(2, 4321);
+    let mut marks = Marks::with(Late::default());
+    marks.follow(&sockets, &dests);
+    assert_eq!(marks.marker.marks, vec![]);
+
+    marks.marker.ready = true;
+    marks.follow(&sockets, &dests);
+    assert_eq!(marks.marker.marks, vec![(0, at(1, 4321)), (2, at(2, 4321))]);
+    marks.follow(&sockets, &dests);
+    assert_eq!(marks.marker.marks.len(), 2);
+}
+
 /// On Windows (CI's runner is an administrator) a flow socket is marked
 /// EF for its destination, and marked again when it moves.
 #[cfg(windows)]

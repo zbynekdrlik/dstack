@@ -14,7 +14,9 @@ use windows_sys::Win32::NetworkManagement::QoS::{
 };
 use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR, SOCKADDR_IN};
 
-use super::{POLICY_KEY, Policy, PolicyValue, Verdict, marking_policy, unmarked_note, verdict};
+use super::{
+    Marker, POLICY_KEY, Policy, PolicyValue, Verdict, marking_policy, unmarked_note, verdict,
+};
 use crate::media::tx::DSCP_EF;
 use crate::media::tx::MAX_FLOWS;
 use crate::winreg;
@@ -31,6 +33,12 @@ pub struct Qos {
     /// Whether the outcome was logged (once each).
     told_set: bool,
     told_refused: bool,
+}
+
+impl Default for Qos {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Qos {
@@ -64,10 +72,16 @@ impl Qos {
             told_refused: false,
         }
     }
+}
+
+impl Marker for Qos {
+    fn reopened(&mut self) -> bool {
+        false
+    }
 
     /// Marks slot `slot`'s `socket` EF for `dest`, leaving the flow of its
     /// previous destination; `None` only leaves it.
-    pub fn mark(&mut self, slot: usize, socket: &UdpSocket, dest: Option<SocketAddrV4>) {
+    fn mark(&mut self, slot: usize, socket: &UdpSocket, dest: Option<SocketAddrV4>) {
         if self.handle == 0 || slot >= MAX_FLOWS {
             return;
         }
