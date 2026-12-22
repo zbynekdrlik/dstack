@@ -243,7 +243,7 @@ fn a_switch_is_saved_then_handed_to_the_manager_and_moves_no_latency() {
     assert_eq!(device.lock().unwrap().cfg.latency_ns, latency);
     assert_eq!(manager.lock().unwrap().latency_ns(), latency);
 
-    // Asked again (a resend of the request): unchanged, nothing written.
+    // Asked again by another request: unchanged, nothing written.
     std::fs::remove_file(device.lock().unwrap().cfg.state_file.clone()).unwrap();
     let mut again = None;
     let log = crate::test_log::capture_at(tracing::Level::INFO, || {
@@ -266,6 +266,85 @@ fn a_switch_is_saved_then_handed_to_the_manager_and_moves_no_latency() {
     let text = file_of(&device);
     assert!(!text.is_empty() && !text.contains("resend"), "{text}");
     assert!(manager.lock().unwrap().resend_on("stream-snd"));
+}
+
+/// dstack #524: the client sends its request again when no reply came, so
+/// a repeat is no new switch: it reads the first outcome, writes nothing.
+#[test]
+fn a_switch_asked_again_after_a_lost_reply_repeats_its_first_outcome() {
+    let dir = tempfile::tempdir().unwrap();
+    let (device, manager, links) = rig(dir.path());
+    let off = ask(0, Some("stream-snd"));
+    let by = |a: &SwitchAsk, from| switch(&links, &device, &manager, a, from).unwrap();
+    let first = by(&off, asker());
+    assert_eq!((first.outcome, first.linked), (Outcome::Done, false));
+    std::fs::remove_file(device.lock().unwrap().cfg.state_file.clone()).unwrap();
+    let log = crate::test_log::capture_at(tracing::Level::INFO, || {
+        assert_eq!(by(&off, asker()), first, "the whole reply again");
+    });
+    assert!(log.contains("asked again") && log.contains("Done"), "{log}");
+    assert!(!log.contains("changed nothing"), "{log}");
+    assert_eq!(file_of(&device), "", "a repeat writes no file");
+
+    // The tag is the asker's own: another address, another port or an
+    // unknown asker with the same tag asks for the first time.
+    let port = Some(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 9), 40001));
+    let host = Some(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 8), 40000));
+    for from in [port, host, None] {
+        assert_eq!(by(&off, from).outcome, Outcome::Unchanged, "{from:?}");
+    }
+    // The same asker's next request (a new tag) is decided anew, and its
+    // repeat reads unchanged again.
+    let next = SwitchAsk { tag: 8, ..off };
+    assert_eq!(by(&next, asker()).outcome, Outcome::Unchanged);
+    assert_eq!(by(&next, asker()).outcome, Outcome::Unchanged);
+    // A tag used again for another request (an asker started again) is no
+    // repeat.
+    let on = by(&ask(1, Some("stream-snd")), asker());
+    assert_eq!((on.outcome, on.linked), (Outcome::Done, true));
+}
+
+/// dstack #524: a late copy of a request does not undo the switch made
+/// after it: the first outcome, and the link as it is now.
+#[test]
+fn a_late_copy_of_a_switch_does_not_undo_a_later_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (device, manager, links) = rig(dir.path());
+    let off = ask(0, Some("stream-snd"));
+    let on = SwitchAsk {
+        tag: 8,
+        on: 1,
+        ..off
+    };
+    let by = |a: &SwitchAsk| {
+        let s = switch(&links, &device, &manager, a, asker()).unwrap();
+        (s.outcome, s.on, s.tag, s.linked)
+    };
+    assert_eq!(by(&off), (Outcome::Done, 0, 7, false));
+    assert_eq!(by(&on), (Outcome::Done, 1, 8, true));
+    assert_eq!(by(&off), (Outcome::Done, 0, 7, true));
+    assert!(manager.lock().unwrap().resend_on("stream-snd"));
+    assert!(device.lock().unwrap().state.resend_off.is_empty());
+}
+
+/// dstack #524: a refusal is repeated as well, also when what refused it
+/// is over: the asker reads one outcome per request.
+#[test]
+fn a_refused_switch_asked_again_repeats_its_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (device, manager, links) = rig(dir.path());
+    let file = device.lock().unwrap().cfg.state_file.clone();
+    device.lock().unwrap().cfg.state_file = dir.path().join("gone").join("state.toml");
+    let off = ask(0, Some("stream-snd"));
+    let by = |a: &SwitchAsk| {
+        let s = switch(&links, &device, &manager, a, asker()).unwrap();
+        (s.outcome, s.linked)
+    };
+    assert_eq!(by(&off), (Outcome::NotSaved, true));
+    device.lock().unwrap().cfg.state_file = file;
+    assert_eq!(by(&off), (Outcome::NotSaved, true));
+    let next = SwitchAsk { tag: 8, ..off };
+    assert_eq!(by(&next), (Outcome::Done, false));
 }
 
 #[test]
