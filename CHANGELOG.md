@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.323
+
+- Tests: one integration test program a crate (#654). 59 test programs, each linking its crate again, are now 25; the same tests run. A test that needs a process of its own stays one, with the reason in its first line.
+- No API change, no latency change.
+
 ## 0.6.322
 
 - The switch of a resend link over the info port (`info::client::resend_switch`) is applied once per request (#524). When its first reply was lost, the request sent again 250 ms later read `Unchanged`, as if the link had been so before. Now the device repeats the first outcome for the same request from the same asker for 10 s, and a late copy of it no longer sets the link back after a newer switch; `linked` in the reply is the link as it is now. The wire format is the same: the switched device needs this version, the asking side does not.

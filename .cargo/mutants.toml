@@ -131,18 +131,18 @@ exclude_globs = [
   # dsend's far thread (dstack #543): the thread loop, its socket and the
   # bridge's name lookup; their decisions are dsend::far's (next_pop, pack,
   # Counts, the status: each unit-tested), and the glue is proven by
-  # crates/dsend/tests/far_path.rs (a whole path the gate cannot run).
+  # crates/dsend/tests/it/far_path.rs (a whole path the gate cannot run).
   "crates/dsend/src/far/run.rs",
   # dstack-far's running bridge (dstack #543): the device, the socket and
   # the two thread loops; their decisions are bridge.rs's (on_datagram,
   # nack, next_release, warn_due, Release::tick: each unit-tested), and the
-  # glue is proven by tests/whole_path.rs (a whole-device test the gate
+  # glue is proven by tests/it/whole_path.rs (a whole-device test the gate
   # cannot run).
   "crates/dstack-far/src/bridge/run.rs",
   # The SNV trial's running sides and binary (dstack #524): the sockets,
   # the loops, the JSON lines and main; their decisions are trial.rs's and
   # trial/cli.rs's (settings, Dropper, Replies, Histogram, Trial, parse:
-  # each unit-tested), and the glue is proven by tests/trial.rs (loopback
+  # each unit-tested), and the glue is proven by tests/it/trial.rs (loopback
   # runs of the binary and of a relay, which the gate cannot run).
   "crates/dstack-far/src/trial/run.rs",
   "crates/dstack-far/src/bin/dstack-far-trial.rs",
@@ -178,7 +178,7 @@ exclude_re = [
   # its non-Unix twin of the same name is `Ok(())` already.
   "settings.rs.*sync_dir",
   # dlink::Kept's Device impl for Link is glue over Link::ended/stop
-  # (dstack #537); its wiring is crates/dlink/tests/kept.rs (a whole
+  # (dstack #537); its wiring is crates/dlink/tests/it/kept.rs (a whole
   # device on loopback, not run per mutant). The keeper's decisions are
   # unit tested on a fake device.
   "kept.rs.*<impl Device for Link>::",
@@ -193,7 +193,7 @@ exclude_re = [
   "host.rs.*replace (device_thread|goodbye) -> Result",
   # The device's mDNS side at its start (dstack #612): glue over
   # `link::hub_for`, `Link::shared` and `Mdns::shared` (each unit tested);
-  # tests/mdns_service.rs runs it whole, linked and not.
+  # tests/it/mdns_service.rs runs it whole, linked and not.
   "host.rs.*replace mdns_side -> Result",
   "host.rs.*<impl MdnsSide>::records",
   # A binary's main only calls the library (`daemon::cli::main`), and a
@@ -203,7 +203,7 @@ exclude_re = [
   "src/bin/dleg.rs.*replace main",
   # dmdns's binary and its wait for a stop signal (dstack #612): the
   # command line's decisions are `link::cli::parse` and `main`'s exits
-  # (tested); dstack-endpoint's tests/mdns_service.rs runs the binary (not
+  # (tested); dstack-endpoint's tests/it/mdns_service.rs runs the binary (not
   # per mutant; the binary lives in dstack-endpoint since v0.6.306).
   "src/bin/dmdns.rs.*replace main",
   "link/cli.rs.*replace wait_for_stop",
@@ -212,7 +212,7 @@ exclude_re = [
   # the discovery passes and the log setup only call the library (mode_of,
   # the model, the probe, set::latency, switches: each tested; cli::run's
   # dispatch is unit tested); --print, --set-latency and --switch are run
-  # by hand on dev1, and tests/dtray_cli.rs runs dtray-cli (not per mutant).
+  # by hand on dev1, and tests/it/dtray_cli.rs runs dtray-cli (not per mutant).
   "dtray/src/main.rs.*replace (main|tray|autostart|settings) -> ExitCode",
   "dtray/src/cli.rs.*replace (print|set_latency|switch) -> ExitCode",
   "dtray/src/cli.rs.*replace init_log with \\(\\)",
@@ -265,35 +265,35 @@ exclude_re = [
   # tests/peer.rs runs two peers and the binary (not per mutant).
   "peer.rs.*(Peer::(start|media|shared|status|ended|stop)|replace main|run_until_signal)",
   # The media side's per-RX-channel read for apps: glue over the manager
-  # and the rings (each tested); crates/dlink/tests/link.rs reads it from a
+  # and the rings (each tested); crates/dlink/tests/it/link.rs reads it from a
   # running device (not per mutant).
   "daemon/media.rs.*rx_channels",
   "dlink/src/lib.rs.*Link::rx_channels",
   # The RX destination pairs for apps (dstack #464): the same glue over
   # `Media::rx_destinations` (tested in daemon::media and media::rx);
-  # crates/dlink/tests/link.rs reads it from a running device.
+  # crates/dlink/tests/it/link.rs reads it from a running device.
   "dlink/src/lib.rs.*Link::rx_destinations",
   # The status line for apps: the same glue over `ctl::status` (tested);
-  # crates/dlink/tests/link.rs reads it from a running device.
+  # crates/dlink/tests/it/link.rs reads it from a running device.
   "dlink/src/lib.rs.*Link::status",
   # The app's status hook for apps: the same glue over
-  # `Media::set_app_status` (tested in ctl); crates/dlink/tests/link.rs sets
+  # `Media::set_app_status` (tested in ctl); crates/dlink/tests/it/link.rs sets
   # it on a running device.
   "dlink/src/lib.rs.*Link::set_app_status",
   # The app's command hook (dstack #139): the same glue over
-  # `Media::set_app_command` (tested in ctl); crates/dlink/tests/link.rs
+  # `Media::set_app_command` (tested in ctl); crates/dlink/tests/it/link.rs
   # sets it on a running device.
   "dlink/src/lib.rs.*Link::set_app_command",
-  # The heartbeat listen's socket loop: tests/system_clock.rs reads our
+  # The heartbeat listen's socket loop: tests/it/system_clock.rs reads our
   # running device with it; its parse and gather are unit tested.
   "latency.rs.*listen",
-  # The UDP exchange's start code: tests/system_clock.rs reads our running
+  # The UDP exchange's start code: tests/it/system_clock.rs reads our running
   # device's settings through it.
   "client.rs.*call_as",
   # The kernel's socket table read: a test socket never drops, so only the
   # all-zero answer is observable; its parse is tested (media::rx::udp_drops).
   "rx.rs.*socket_drops",
-  # The 8700 client's group socket and its wrappers: tests/system_clock.rs
+  # The 8700 client's group socket and its wrappers: tests/it/system_clock.rs
   # reads our running device through the real info group with them; the
   # request, the reply match, the parses and `ask` are unit tested.
   "info/client.rs.*(replace|in) (group_socket|on_group|product_info|board_info|clock_status|network_info|sample_rate|set_sample_rate|set_encoding)\\b",
