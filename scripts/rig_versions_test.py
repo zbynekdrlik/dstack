@@ -114,6 +114,13 @@ class Main(unittest.TestCase):
         self.assertEqual((code, out), (2, ""))
         self.assertIn("no dstack device answered", err)
 
+    def test_only_unresolved_devices_are_named_too(self):
+        text = "+;eth0;IPv4;late\\032one;_netaudio-arc._udp;local\n"
+        code, out, err = self.run_main(text, "--latest", "0.6.298")
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("late one  not read\n", out)
+        self.assertIn("1 seen but not read, read again", out)
+
     def test_a_device_seen_but_not_resolved_is_named_and_keeps_exit_1(self):
         # Field shape of 22.12.2026: the browse line came, the answer did not.
         text = ('+;eth0;IPv4;dev-a;_netaudio-arc._udp;local\n'
