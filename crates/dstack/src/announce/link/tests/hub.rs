@@ -618,6 +618,7 @@ fn the_hub_hands_what_its_socket_hears_to_a_listening_link() {
             let got = match r.frames.take().unwrap() {
                 Some(f) => ToDevice::decode(&f).unwrap(),
                 None => match read_into(&mut r.s, &mut r.frames) {
+                    Ok(0) => panic!("the hub closed the stream"),
                     Ok(_) => continue,
                     Err(_) => break,
                 },

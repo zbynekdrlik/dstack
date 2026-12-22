@@ -365,7 +365,7 @@ fn a_slot_leaving_the_ring_in_low_latency_loses_and_doubles_nothing() {
 #[test]
 fn a_leaving_slot_s_socket_waits_for_its_writer() {
     // The pump marked slot 0 leaving: the RX thread drops no copy of it
-    // any more (`split::drop_copies` reads the state after each peek), and
+    // any more (`split::drop_copies` reads the state after each read), and
     // places what its socket holds once the lane is back.
     let ring = TestRing::new(64);
     let device = TestDevice::default();
@@ -386,6 +386,81 @@ fn a_leaving_slot_s_socket_waits_for_its_writer() {
     r.pass();
     let c = r.s.lane(0);
     assert_eq!((c.packets, c.out_of_order), (1, 0), "{c:?}");
+}
+
+#[test]
+fn a_datagram_read_past_the_ring_s_end_is_placed_though_the_ring_asks_for_the_slot_again() {
+    // The table narrows, and before the pump sees it the RX thread's visit
+    // reads a datagram that only the socket got: kept, never dropped. The
+    // table holds the pair again before the RX thread runs: the kept one
+    // is placed before the slot is given, since the pump reads the socket.
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let mut r = rig(&ring, &device);
+    r.take_to_ring();
+    let t = transmitter(LOOPBACK);
+    table(&r.s, 100, vec![own(&r.s, 1)]);
+    r.socket_only(&t, 0, 0);
+    settle();
+    r.pass();
+    assert_eq!(r.state(0), RING, "the pump has not looked yet");
+    assert_eq!(r.s.kernel_ring().unwrap().copies, 0);
+    r.drain();
+    assert_eq!(r.state(0), THREAD);
+    table(&r.s, 101, vec![own(&r.s, 0), own(&r.s, 1)]);
+    r.drain();
+    assert_eq!(r.state(0), ASK);
+    r.pass();
+    assert_eq!(r.s.lane(0).packets, 1, "placed first");
+    assert_eq!(r.state(0), ASK, "given at the next pass");
+    r.pass();
+    assert_eq!(r.state(0), GIVEN);
+    r.drain();
+    assert_eq!(r.state(0), RING);
+    r.copied(&ring, &t, 0, 1);
+    settle();
+    r.pass();
+    r.drain();
+    let c = r.s.lane(0);
+    assert_eq!((c.packets, c.out_of_order, c.gaps), (2, 0, 0), "{c:?}");
+    r.whole(0, 2);
+}
+
+#[test]
+fn a_datagram_kept_from_a_flow_s_socket_never_goes_into_the_group_the_slot_moves_to() {
+    // The slot's flow leaves its socket for a group of the same
+    // transmitter while a datagram of the old socket is kept: it goes with
+    // that socket, as what waits in it does.
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let mut r = rig(&ring, &device);
+    r.take_to_ring();
+    let t = transmitter(LOOPBACK);
+    table(&r.s, 100, vec![own(&r.s, 1)]);
+    r.socket_only(&t, 0, 0);
+    settle();
+    r.pass();
+    let group = SocketAddrV4::new(Ipv4Addr::new(239, 255, 77, 3), free_port());
+    let moved = RxPlan {
+        group: Some(group),
+        ..plan(LOOPBACK, 2, false, 2)
+    };
+    publish(
+        &r.s,
+        &[(0, moved), (1, plan(LOOPBACK, 2, false, 1))],
+        &[
+            (0, RxRoute { flow: 0, slot: 0 }),
+            (1, RxRoute { flow: 0, slot: 1 }),
+        ],
+    );
+    table(&r.s, 101, vec![own(&r.s, 1)]);
+    r.drain();
+    for _ in 0..3 {
+        r.pass();
+    }
+    assert_eq!(r.state(0), THREAD);
+    let c = r.s.lane(0);
+    assert_eq!((c.joins, c.packets, c.stray), (1, 0, 1), "{c:?}");
 }
 
 #[test]
@@ -430,6 +505,8 @@ fn a_detached_ring_in_low_latency_gives_every_slot_back_to_its_socket() {
     let device = TestDevice::default();
     let mut r = rig(&ring, &device);
     r.take_to_ring();
+    assert_eq!(r.state(1), RING);
+    assert!(!r.rx_holds(1) && r.rx_holds(2), "each slot's own lane");
     let t = transmitter(LOOPBACK);
     r.copied(&ring, &t, 0, 0);
     settle();

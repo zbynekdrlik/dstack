@@ -95,10 +95,10 @@ use super::counts::{RxStats, source_word};
 use super::lane::{Lane, SWITCH_DRAINS, count_lost};
 use super::plan::{RxPlan, RxRoute, new_flow};
 use super::socket::{
-    Received, handle_of, peek_handle, recv_handle, recv_stamped, wake_delay_ns, wall_now_ns,
-    wire_late, wire_lateness,
+    Received, handle_of, recv_handle, recv_stamped, wake_delay_ns, wall_now_ns, wire_late,
+    wire_lateness,
 };
-use super::split::{self, Split, Step, Visits};
+use super::split::{self, Kept, Split, Step, Visits};
 use super::{BUFFER, DRAIN, FRAMES_MAX, MAX_FLOWS, RxShared, holes, netlat};
 use crate::clock;
 use crate::media::packet;
@@ -184,6 +184,8 @@ pub struct Intake {
     split: Option<Side>,
     /// The RX thread's visits to the ring slots' copies (dstack #464).
     visits: Visits,
+    /// Per slot the datagram the copies' drop put back (dstack #464).
+    kept: [Kept; MAX_FLOWS],
     /// The last pass left copies of a ring slot to the next visit.
     copying: bool,
     /// The last pass read a flow from its socket.
@@ -255,6 +257,7 @@ impl Intake {
             ring,
             split: None,
             visits: Visits::default(),
+            kept: std::array::from_fn(|_| Kept::new(BUFFER)),
             copying: false,
             reading: false,
         }
@@ -378,7 +381,11 @@ impl Intake {
         let mut took = false;
         for (slot, lane) in self.lanes.iter_mut().enumerate() {
             let bit = 1u32 << slot;
-            let step = split::step(sp.state(slot), side.held & bit != 0);
+            let step = split::step(
+                sp.state(slot),
+                side.held & bit != 0,
+                self.kept[slot].waits(),
+            );
             match step {
                 Step::Write { take: true } => {
                     sp.swap(slot, lane);
@@ -781,15 +788,28 @@ impl Intake {
             let slot = todo.trailing_zeros() as usize;
             todo &= todo - 1;
             let bit = 1u32 << slot;
-            let socket = match joined.get(slot) {
-                Some(Some((_, s))) => Some(s),
-                _ => sockets.get(slot),
+            let (socket, group) = match joined.get(slot) {
+                Some(Some((group, s))) => (Some(s), Some(*group)),
+                _ => (sockets.get(slot), None),
             };
+            // dstack #464: one the copies' drop kept from the socket of the
+            // slot's former flow is no packet of this one.
+            if self.kept[slot].of(group)
+                && let Some(stats) = self.shared.lanes.get(slot)
+            {
+                stats.stray.fetch_add(1, Ordering::Relaxed);
+            }
             match steps[slot] {
                 Step::Write { .. } => {
+                    // dstack #464: what the copies' drop put back comes
+                    // first (none without the split).
+                    let mut kept = std::mem::take(&mut self.kept[slot]);
                     let emptied = socket.is_none_or(|s| {
-                        self.receive(slot, at, handle_of(s), DRAIN, |buf| recv_stamped(s, buf))
+                        self.receive(slot, at, handle_of(s), DRAIN, |buf| {
+                            kept.read(buf, |buf| recv_stamped(s, buf))
+                        })
                     });
+                    self.kept[slot] = kept;
                     if emptied {
                         left &= !bit;
                         // dstack #464: a switch from the ring looks for
@@ -822,8 +842,8 @@ impl Intake {
                             &self.shared.kring.counts.copies,
                             &mut self.buf[..],
                             visit.unwrap_or(0),
-                            |buf| peek_handle(handle, buf),
-                            |buf| recv_handle(handle, buf).map(|_| ()),
+                            &mut self.kept[slot],
+                            |buf| recv_handle(handle, buf),
                             || sp.state(slot) == split::RING && shared.kring.copies(pair),
                         );
                         self.datagrams += n;
