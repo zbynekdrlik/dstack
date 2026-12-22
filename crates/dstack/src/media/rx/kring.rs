@@ -72,13 +72,17 @@
 //!   PC by default), no adapter with the device's address under it, and the
 //!   rest. Nothing changes then. A ring the filter detaches (a pause or a
 //!   rebind of the adapter) is read once more, then every slot is back on
-//!   its socket for the device's life, with a warning.
+//!   its socket, with a warning.
+//! - **Closed and opened again** (`keep.rs`): the control side closes a
+//!   detached ring's handle once no reader is in its mapping (an open one
+//!   keeps the filter from stopping), and opens a ring again at growing
+//!   waits; the slots then join it as at a first open.
 
 use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use tracing::{info, warn};
 
@@ -88,6 +92,7 @@ use crate::media::tx::Cell;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub mod ioctl;
+mod keep;
 pub mod layout;
 #[cfg(windows)]
 mod windows;
@@ -209,6 +214,17 @@ pub(crate) struct Attached {
     pub(super) info: RingInfo,
     /// The ring's clock now, 100 ns (Windows: `QueryInterruptTimePrecise`).
     pub(super) clock: fn() -> u64,
+    /// Which of the device's rings it is, from 1 ([`Shared::attach`]).
+    pub(super) number: u64,
+}
+
+/// The open ring as its writer uses it inside one drain
+/// ([`Shared::enter_ring`]).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Live {
+    pub(super) number: u64,
+    pub(super) mem: RingMem,
+    pub(super) clock: fn() -> u64,
 }
 
 impl Attached {
@@ -224,6 +240,7 @@ impl Attached {
             mem,
             info,
             clock,
+            number: 0,
         }
     }
 }
@@ -252,7 +269,8 @@ pub(super) struct Counts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KernelRing {
     pub info: RingInfo,
-    /// The filter detached it: every flow reads its socket again.
+    /// The filter detached it: every flow reads its socket again, until a
+    /// ring opens again.
     pub detached: bool,
     /// Pairs in the filter's match table now.
     pub matches: u32,
@@ -307,9 +325,12 @@ fn kept<'a>(
     old.iter().flatten().filter(|p| new.contains(p))
 }
 
-/// The filter's table as the control side last set it.
-#[derive(Debug, Clone, Copy)]
+/// The open ring and its table as the control side last set it.
+#[derive(Debug)]
 struct Programmed {
+    /// The open ring, held here only (a moment longer by
+    /// [`Shared::attached`]'s caller): dropped, its handle closes.
+    ring: Option<Arc<Attached>>,
     /// The destinations' generation it was set from (`None`: never).
     generation: Option<u64>,
     /// The pairs the filter holds, in the table's order.
@@ -320,6 +341,13 @@ struct Programmed {
 impl Programmed {
     fn held(&self) -> &[SocketAddrV4] {
         &self.held[..self.len]
+    }
+
+    /// Takes the ring out; its table is gone with it.
+    fn unset(&mut self) -> Option<Arc<Attached>> {
+        self.generation = None;
+        self.len = 0;
+        self.ring.take()
     }
 }
 
@@ -355,7 +383,22 @@ pub(super) fn warns(why: Fallback, quiet: bool) -> bool {
 /// holds, the counts.
 #[derive(Debug)]
 pub(super) struct Shared {
-    attached: OnceLock<Attached>,
+    /// The open ring for its readers, null without one: read only inside a
+    /// section (`drain`, `look`; `keep.rs`).
+    live: AtomicPtr<Attached>,
+    /// The ring's writer in the mapping: a drain.
+    drain: keep::Section,
+    /// The RX thread in it, under the low-latency split
+    /// ([`Shared::copies`]).
+    look: keep::Section,
+    /// The last ring its writer is done with ([`Shared::done_with`]).
+    done: AtomicU64,
+    /// The rings attached so far: the newest one's number.
+    opened: AtomicU64,
+    /// What the newest ring is (kept once it is closed).
+    info: Mutex<Option<RingInfo>>,
+    /// The close and the next open (`keep.rs`).
+    keeper: Mutex<keep::Keeper>,
     /// Tests: what the next open gives instead of the OS's (a ring built
     /// in memory, or a fallback).
     #[cfg(test)]
@@ -363,7 +406,7 @@ pub(super) struct Shared {
     fallback: OnceLock<Fallback>,
     /// The pairs the filter's table holds now, for the writer (seqlocked).
     active: Cell<MAX_MATCHES>,
-    /// The filter's table as last set.
+    /// The open ring and the filter's table as last set.
     programmed: Mutex<Programmed>,
     /// The writer's drain: [`IDLE`], [`ENTERING`], or the active set's
     /// version it applies plus 1 ([`Shared::enter`], [`Shared::program`]).
@@ -377,12 +420,19 @@ pub(super) struct Shared {
 impl Default for Shared {
     fn default() -> Self {
         Shared {
-            attached: OnceLock::new(),
+            live: AtomicPtr::new(std::ptr::null_mut()),
+            drain: keep::Section::default(),
+            look: keep::Section::default(),
+            done: AtomicU64::new(0),
+            opened: AtomicU64::new(0),
+            info: Mutex::new(None),
+            keeper: Mutex::default(),
             #[cfg(test)]
             test_open: Mutex::new(None),
             fallback: OnceLock::new(),
             active: Cell::new(),
             programmed: Mutex::new(Programmed {
+                ring: None,
                 generation: None,
                 held: [SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0); MAX_MATCHES],
                 len: 0,
@@ -395,17 +445,73 @@ impl Default for Shared {
 }
 
 impl Shared {
-    pub(super) fn attached(&self) -> Option<&Attached> {
-        self.attached.get()
+    /// The open ring, for the control side and a claim (it takes a lock,
+    /// and its last holder closes it: never on the hot path).
+    pub(super) fn attached(&self) -> Option<Arc<Attached>> {
+        self.programmed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ring
+            .clone()
+    }
+
+    /// The rings attached so far: the newest one's number (0: none).
+    fn opened(&self) -> u64 {
+        self.opened.load(Ordering::Relaxed)
+    }
+
+    /// The open ring for a reader.
+    ///
+    /// # Safety
+    ///
+    /// The caller is inside one of the two sections, and uses nothing of
+    /// the ring after it left it.
+    unsafe fn live(&self) -> Option<&Attached> {
+        // SAFETY: the pointer is the `Arc`'s in `programmed`; the control
+        // side sets it to null and drops that only once both sections were
+        // seen past every stay that could have read it (`keep.rs`).
+        unsafe { self.live.load(Ordering::SeqCst).as_ref() }
+    }
+
+    /// The ring's writer goes into the mapping, until
+    /// [`Shared::leave_ring`]: the open ring, whose memory it uses only
+    /// until then.
+    pub(super) fn enter_ring(&self) -> Option<Live> {
+        self.drain.enter();
+        // SAFETY: inside `drain`; its copy of the memory is used only
+        // inside it (`RingSide`, by this doc).
+        let ring = unsafe { self.live() }?;
+        Some(Live {
+            number: ring.number,
+            mem: ring.mem,
+            clock: ring.clock,
+        })
+    }
+
+    /// The ring's writer is out of the mapping.
+    pub(super) fn leave_ring(&self) {
+        self.drain.leave();
     }
 
     /// Takes `ring` as the device's ring (`false`: one is open already, and
     /// `ring` is dropped, which closes it).
-    pub(super) fn attach(&self, ring: Attached) -> bool {
+    pub(super) fn attach(&self, mut ring: Attached) -> bool {
         let info = ring.info;
-        if self.attached.set(ring).is_err() {
+        let mut table = self
+            .programmed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if table.ring.is_some() {
             return false;
         }
+        ring.number = self.opened() + 1;
+        self.opened.store(ring.number, Ordering::Relaxed);
+        self.counts.detached.store(false, Ordering::Relaxed);
+        *self.info.lock().unwrap_or_else(PoisonError::into_inner) = Some(info);
+        let ring = table.ring.insert(Arc::new(ring));
+        self.live
+            .store(Arc::as_ptr(ring).cast_mut(), Ordering::SeqCst);
+        drop(table);
         info!(
             if_index = info.if_index,
             slots = info.slots,
@@ -473,10 +579,11 @@ impl Shared {
     /// check before it drops a socket copy under the low-latency split
     /// (dstack #464, `split::drop_copies`): a copy dropped is in the ring.
     pub(super) fn copies(&self, pair: SocketAddrV4) -> bool {
-        let Some(ring) = self.attached.get() else {
-            return false;
-        };
-        !ring.mem.detached()
+        self.look.enter();
+        // SAFETY: inside `look`, and only this expression uses it.
+        let copying = unsafe { self.live() }.is_some_and(|ring| !ring.mem.detached());
+        self.look.leave();
+        copying
             && self
                 .active
                 .read()
@@ -502,13 +609,13 @@ impl Shared {
     /// table; after a refusal it stays narrowed (a later change tries
     /// again). The control side only: never on the hot path.
     pub(super) fn program(&self, dest: &RxDestinations) {
-        let Some(ring) = self.attached.get() else {
-            return;
-        };
         let mut done = self
             .programmed
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let Some(ring) = done.ring.clone() else {
+            return;
+        };
         if done.generation.is_some_and(|g| g >= dest.generation) {
             return;
         }
@@ -617,16 +724,17 @@ impl Shared {
             .is_some_and(|bit| self.ring_slots.load(Ordering::Relaxed) & bit != 0)
     }
 
-    /// The source's state, while a ring is open.
+    /// The source's state, once a ring was open (`detached` while it is
+    /// closed).
     pub(super) fn view(&self) -> Option<KernelRing> {
-        let ring = self.attached.get()?;
+        let info = (*self.info.lock().unwrap_or_else(PoisonError::into_inner))?;
         let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
         let c = &self.counts;
         let matches = self.active.read().map_or(0, |(_, w)| {
             w.iter().filter(|&&w| word_pair(w).is_some()).count() as u32
         });
         Some(KernelRing {
-            info: ring.info,
+            info,
             detached: c.detached.load(Ordering::Relaxed),
             matches,
             packets: get(&c.packets),

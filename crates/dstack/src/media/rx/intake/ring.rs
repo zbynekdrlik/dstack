@@ -33,14 +33,20 @@
 //! A slot that reads only its socket keeps the order it has without a
 //! ring: its new flow's emptying just before its read, slot by slot.
 //! 5. [`RingSide::finish`]: the tail given back, the writer idle.
+//!
+//! The mapping is touched only between 1 and 5 (`kring::Shared::enter_ring`
+//! to `leave_ring`): the control side closes a detached ring between two
+//! drains (`kring/keep.rs`). A ring it closed before a drain read it once
+//! more is found gone at 1 ([`RingSide::gone`]); one it opened again is
+//! followed there.
 
 use std::io::{self, ErrorKind};
 use std::net::SocketAddrV4;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::kring::ioctl::MAX_MATCHES;
-use super::super::kring::layout::{Reader, Window};
-use super::super::kring::{self, active_pairs};
+use super::super::kring::layout::{MAX_SLOTS, Reader, Window};
+use super::super::kring::{self, Live, active_pairs};
 use super::super::socket::Received;
 use super::super::split::{self, Act, Split};
 use super::super::{MAX_FLOWS, RxShared};
@@ -104,6 +110,9 @@ pub(super) struct Batch {
 /// The writer's side of the device's ring.
 #[derive(Debug)]
 pub(super) struct RingSide {
+    /// The ring's number ([`Live::number`]) and its reader, used only
+    /// between `prepare` and `finish`.
+    number: u64,
     reader: Reader,
     clock: fn() -> u64,
     /// Each packet's slot at this drain, by its place in the ring.
@@ -128,6 +137,12 @@ pub(super) struct RingSide {
     detaching: bool,
     /// The ring is read no more.
     detached: bool,
+    /// The slots that read the ring when this drain found it closed, one
+    /// bit each: their sockets hold copies of what they placed from it.
+    gone: u32,
+    /// The control side was told that the ring is read no more
+    /// ([`RingSide::settle`]).
+    told: bool,
 }
 
 /// Which slots read the ring: each slot's destination (`wanted`, `None`
@@ -183,7 +198,9 @@ impl RingSide {
         let ring = shared.kring.attached()?;
         let reader = Reader::new(ring.mem).ok()?;
         Some(RingSide {
-            routes: vec![NO_SLOT; reader.slots() as usize].into_boxed_slice(),
+            // The most a ring holds: one opened again may be larger.
+            routes: vec![NO_SLOT; MAX_SLOTS as usize].into_boxed_slice(),
+            number: ring.number,
             reader,
             clock: ring.clock,
             active_seen: None,
@@ -195,7 +212,57 @@ impl RingSide {
             back: 0,
             detaching: false,
             detached: false,
+            gone: 0,
+            told: false,
         })
+    }
+
+    /// Follows the ring the control side has open now (`live`, `kring/keep.rs`):
+    /// the one read so far, none (its slots are [`RingSide::gone`] when it
+    /// was not read once more before it closed), or a new one, once this
+    /// side said it is done with the one before. No allocation.
+    fn follow(&mut self, shared: &kring::Shared, live: Option<Live>) {
+        if live.is_some_and(|l| l.number == self.number) {
+            return;
+        }
+        if !self.detached {
+            self.gone = (0..MAX_FLOWS)
+                .filter(|&s| self.was[s].is_some())
+                .fold(0, |m, s| m | 1 << s);
+            self.was = [None; MAX_FLOWS];
+            self.detached = true;
+            shared.set_ring_slots(0);
+            return;
+        }
+        if let Some(l) = live
+            && let Ok(reader) = Reader::new(l.mem)
+        {
+            self.number = l.number;
+            self.reader = reader;
+            self.clock = l.clock;
+            // The closed ring's table means nothing in this one.
+            self.active_seen = None;
+            self.active = [None; MAX_MATCHES];
+            self.detaching = false;
+            self.detached = false;
+            self.told = false;
+        }
+    }
+
+    /// The slots that read the ring when this drain found it closed, one
+    /// bit each.
+    pub(super) fn gone(&self) -> u32 {
+        self.gone
+    }
+
+    /// At the drain's end, every slot of a ring read no more back on its
+    /// socket (under the split its lane given back): says so once to the
+    /// control side, which may then close the ring and open the next.
+    pub(super) fn settle(&mut self, shared: &kring::Shared) {
+        if self.detached && !self.told {
+            self.told = true;
+            shared.done_with(self.number);
+        }
     }
 
     /// Flow slot `slot`'s mode at this drain.
@@ -232,6 +299,9 @@ impl RingSide {
     ) -> bool {
         self.skip = [None; MAX_FLOWS];
         self.back = 0;
+        self.gone = 0;
+        let live = shared.enter_ring();
+        self.follow(shared, live);
         if self.detached {
             let idle = if split.is_some() {
                 Mode::Away
@@ -239,6 +309,7 @@ impl RingSide {
                 Mode::Socket
             };
             self.modes = [idle; MAX_FLOWS];
+            shared.leave_ring();
             return false;
         }
         let entered = shared.enter();
@@ -404,8 +475,8 @@ impl RingSide {
     /// ring destinations are kept for the next drain's modes, a slot in
     /// `keep` (one bit each: the split's leaving slots whose packets this
     /// drain did not read whole) keeps the one it had, and the ring stays
-    /// read while one does; the writer is idle. A ring the filter detached
-    /// is read no more.
+    /// read while one does; the writer is idle and out of the mapping. A
+    /// ring the filter detached is read no more.
     pub(super) fn finish(&mut self, shared: &kring::Shared, b: Option<Batch>, keep: u32) {
         if let Some(b) = b {
             self.reader.release(b.upto);
@@ -425,6 +496,7 @@ impl RingSide {
             shared.set_ring_slots(0);
         }
         shared.leave();
+        shared.leave_ring();
     }
 }
 

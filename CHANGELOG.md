@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.322
+
+- Windows, dasio's kernel RX ring (off by default): when the filter detaches the ring (a pause, a rebind of the network card, a planned stop), dstack closes the ring's handle within about half a second, or a second after that when the application reads no audio, and opens a ring again by itself: 5 s later, then at growing waits up to 60 s (#464). Before, the handle stayed open until the application ended, which kept the filter from stopping, and the flows stayed on their sockets until a restart. Nothing is lost or played twice at either change.
+- The same ring, normal profile: a packet that arrived in the moment a flow moved from its socket to the ring could be counted twice (`out_of_order`); fixed (#464).
+- Status: `rx_ring` stays shown while the ring is closed, with `detached` true and `matches` 0.
+- No API change, no latency change.
+
 ## 0.6.321
 
 - Windows, low-latency profile with dasio's kernel RX ring (off by default): the ring flows' socket copies are dropped with one `recv` each and no peek (#464; mbc, 22.12.2026: with 0.6.318 still 191 gaps in 10 minutes). A peek makes Windows map the caller's memory at every call; one of them held a socket from the network card's receive thread for 2.7 ms. A datagram read just as its flow leaves the ring is kept and placed first.
