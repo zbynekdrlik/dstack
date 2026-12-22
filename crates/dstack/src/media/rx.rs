@@ -575,8 +575,9 @@ impl RxShared {
         self.stamps() || self.kring.ring_slot(slot)
     }
 
-    /// The kernel RX ring source's state while a ring is open (dstack
-    /// #464, [`kring`]): its adapter, slots and mode, whether the filter
+    /// The kernel RX ring source's state once a ring was open (dstack
+    /// #464, [`kring`]; `detached` from the filter's detach until one opens
+    /// again): its adapter, slots and mode, whether the filter
     /// detached it, the pairs its table holds and its counts (packets read,
     /// unrouted, bad slots, lost to a lap, full reads, socket copies
     /// dropped). `None` without a ring (every PC whose filter has kernel RX
@@ -615,6 +616,18 @@ impl RxShared {
             }
         }
         self.kring.program(&self.ring_destinations());
+    }
+
+    /// The control side's round for the kernel ring at its clock `now_ns`
+    /// (dstack #464, `kring/keep.rs`): closes a ring the filter detached
+    /// once no reader is in its mapping (an open handle keeps the filter
+    /// from stopping), and opens one again at growing waits, its match table
+    /// set from the destinations published last. It makes the system calls
+    /// of both: never on the pump or the RX thread.
+    pub(crate) fn tend_kernel_ring(&self, now_ns: u64) {
+        if self.kring.tend(now_ns, self.ip) {
+            self.kring.program(&self.ring_destinations());
+        }
     }
 
     /// Takes `ring` as the device's kernel ring, as an open at the claim
