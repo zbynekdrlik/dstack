@@ -16,6 +16,7 @@ mod mean_age;
 mod network_p99;
 mod other_base;
 mod rejoin;
+mod reopen;
 mod reorder;
 mod resend;
 mod source;

@@ -766,7 +766,8 @@ impl Driver {
     }
 
     /// One round of the manager now, with the channel records `resolver`
-    /// knows; then the checks' round and the late, loss, RX minute, send,
+    /// knows; then the checks' round, the kernel RX ring's close or open
+    /// (dstack #464) and the late, loss, RX minute, send,
     /// host, pump, pump stall, TX pull, traffic, leg load (#425), resend link (#524) and pin watches, the traffic recorder and its
     /// dump at a refusal (dstack #195), and the interface watches that join
     /// the RX multicast flows' groups again after a change (dstack #282)
@@ -777,6 +778,7 @@ impl Driver {
         let actions = self.with_manager(|m| m.tick(now, &packets, resolver));
         self.act(actions);
         self.media.step_checks();
+        self.media.rx.tend_kernel_ring(now);
         self.late.watch(now, &self.media.tx);
         let manager = &self.media.manager;
         // dstack #408: the media clock's now dates each lost packet.

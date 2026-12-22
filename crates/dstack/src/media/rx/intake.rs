@@ -511,6 +511,16 @@ impl Intake {
             });
             r.prepare(&shared.kring, &wanted, sp.map(|sp| (sp, held)))
         });
+        // dstack #464: a ring closed before a drain read it once more: the
+        // sockets of its slots hold copies of what they placed from it.
+        let gone = ring
+            .as_deref()
+            .map_or([false; MAX_FLOWS], ring::RingSide::gone);
+        for (lane, gone) in self.lanes.iter_mut().zip(gone) {
+            if gone {
+                lane.switch = SWITCH_DRAINS;
+            }
+        }
         if let Some(sp) = sp {
             // A lane taken while its pair left the table goes straight
             // back; once the ring is read no more, every lane does (none
@@ -536,10 +546,13 @@ impl Intake {
                 .filter(|_| prepared)
                 .map_or(idle, |r| r.mode(slot))
         });
-        // dstack #464: a slot touching the ring records what it places.
+        // dstack #464: a slot touching the ring records what it places, and
+        // one on its socket beside a ring too: the filter may copy its pair
+        // already, and a frame that came after this drain's head waits in
+        // the ring for the drain where the slot joins it.
         for (lane, mode) in self.lanes.iter_mut().zip(modes) {
             if mode != ring::Mode::Away {
-                lane.tracks = mode != ring::Mode::Socket;
+                lane.tracks = prepared;
             }
         }
         let handles: [Option<u64>; MAX_FLOWS] = std::array::from_fn(|slot| {
@@ -710,6 +723,9 @@ impl Intake {
                 }
             }
             self.give_back(sp, leaving & !keep);
+        }
+        if let Some(r) = self.ring.as_deref_mut() {
+            r.settle(&self.shared.kring);
         }
         let emptied = !left.iter().any(|&l| l);
         shape.datagrams = u64::try_from(self.datagrams).unwrap_or(u64::MAX);

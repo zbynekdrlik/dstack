@@ -69,7 +69,11 @@
 //! | reply | `07 2a d5 b8 00 00 00 00` ([`SWITCH_REPLY_OPCODE`]) | [`SWITCHED_LEN`] bytes, below |
 //!
 //! A shorter request, an unreadable `receiver`, or a `receiver` that is
-//! not the answering device's name gets no reply.
+//! not the answering device's name gets no reply. The same request again
+//! (the same `tag`, `on` and names, from the same address and port) within
+//! 10 s of its first answer is not applied again: its reply repeats the
+//! first `outcome`, with `linked` and `links_total` as they are now (since
+//! v0.6.322; an older device decides it anew).
 //!
 //! | offset | type | key | |
 //! |---|---|---|---|
