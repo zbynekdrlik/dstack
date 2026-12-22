@@ -25,7 +25,8 @@ const _: () = assert!(store::NOT_FOUND == ERROR_FILE_NOT_FOUND);
 
 use super::group::{self, GROUP, PROFILES, Profile, Read};
 use super::store::{self, ReadError, Stamps, Store, Value};
-use super::{Look, Verdict};
+use super::{Look, Verdict, with_allow};
+use crate::host::leg_allow::{self, Leg};
 use crate::winreg::{Buffers, HKEY_LOCAL_MACHINE, Key};
 
 /// The local store's policy key.
@@ -60,7 +61,12 @@ pub fn check(ip: Ipv4Addr) -> Look {
     let mut state = STATE.lock().unwrap_or_else(|p| p.into_inner());
     let State { store, bufs } = &mut *state;
     let read = store.read(stamps, || read(bufs, GROUP));
-    group::look(&read, &adapter)
+    let look = group::look(&read, &adapter);
+    drop(state);
+    match leg_allow::windows::luid_of(ip) {
+        Ok(luid) => with_allow(look, &leg_allow::windows::recorded(), Leg { ip, luid }),
+        Err(_) => look,
+    }
 }
 
 /// A key that may be absent: `None` for ERROR_FILE_NOT_FOUND only, every

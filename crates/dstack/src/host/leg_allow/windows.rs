@@ -31,7 +31,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::core::GUID;
 
 use super::cli::Os;
-use super::{Action, Bound, Filter, Layer, On, PROVIDER, Read, SUBLAYER, SUBLAYER_WEIGHT};
+use super::{Action, Bound, Filter, Layer, Leg, On, PROVIDER, Read, SUBLAYER, SUBLAYER_WEIGHT};
 
 /// `RPC_C_AUTHN_WINNT`: the engine's authentication service.
 const RPC_C_AUTHN_WINNT: u32 = 10;
@@ -421,6 +421,37 @@ fn index_of(ip: Ipv4Addr) -> Result<u32, String> {
     crate::host::windows::win_nic::of_with_index(ip).map(|(_, _, _, index, _)| index)
 }
 
+/// The LUID of the interface holding `ip`.
+pub fn luid_of(ip: Ipv4Addr) -> Result<u64, String> {
+    let index = index_of(ip)?;
+    let mut luid = NET_LUID_LH { Value: 0 };
+    // SAFETY: an out parameter.
+    let rc = unsafe { ConvertInterfaceIndexToLuid(index, &mut luid) };
+    check("ConvertInterfaceIndexToLuid", rc)?;
+    // SAFETY: Value is the whole union.
+    Ok(unsafe { luid.Value })
+}
+
+/// The file an install writes its leg to, beside the default list.
+const RECORD: &str = "leg-allow.leg";
+
+/// `%ProgramData%\\dstack\\<name>`.
+fn in_data(name: &str) -> PathBuf {
+    let data = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
+    PathBuf::from(data).join("dstack").join(name)
+}
+
+/// The leg the last persistent install wrote down ([`Os::recorded`]), read
+/// without elevation.
+pub fn recorded() -> Result<Option<String>, String> {
+    let path = in_data(RECORD);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
 /// A process's executable's full path; `None` when it cannot be opened.
 fn image_path(pid: u32) -> Option<String> {
     // SAFETY: a plain open by pid; null is a refusal.
@@ -466,18 +497,11 @@ impl Os for Wfp {
     }
 
     fn default_list(&self) -> PathBuf {
-        let data = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
-        PathBuf::from(data).join("dstack").join("leg-allow.txt")
+        in_data("leg-allow.txt")
     }
 
     fn luid(&mut self, ip: Ipv4Addr) -> Result<u64, String> {
-        let index = index_of(ip)?;
-        let mut luid = NET_LUID_LH { Value: 0 };
-        // SAFETY: an out parameter.
-        let rc = unsafe { ConvertInterfaceIndexToLuid(index, &mut luid) };
-        check("ConvertInterfaceIndexToLuid", rc)?;
-        // SAFETY: Value is the whole union.
-        Ok(unsafe { luid.Value })
+        luid_of(ip)
     }
 
     fn bound(&mut self, ip: Ipv4Addr) -> Result<Vec<Bound>, String> {
@@ -550,5 +574,24 @@ impl Os for Wfp {
     fn remove(&mut self) -> Result<usize, String> {
         let session = Session::open(false)?;
         session.transaction(|| session.delete_ours())
+    }
+
+    fn record(&mut self, leg: Option<Leg>) -> Result<(), String> {
+        let path = in_data(RECORD);
+        let done = match leg {
+            Some(leg) => path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&path, leg.to_string())),
+            None => match std::fs::remove_file(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                r => r,
+            },
+        };
+        done.map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    fn recorded(&mut self) -> Result<Option<String>, String> {
+        recorded()
     }
 }

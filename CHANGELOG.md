@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.320
+
+- Windows: a Dante address or adapter changed after `dleg install` is reported (#629; resolume-snv, 22.12.2026: the filter stayed on the old address and every device said `filtered`). The install writes the leg it guards to `%ProgramData%\dstack\leg-allow.leg`; a device whose leg is another one reads `leg_filter` `open` with the command to run (status, TXT `dstack_leg_filter`, dtray). **Run `dleg install` of this version once on each PC that has the filter**: without the file nothing is compared, and `dleg check` asks for it.
+  - API: `host::leg_allow::{Leg, recorded_leg, unreadable}`, `host::leg_filter::with_allow`, `cli::Os::record` and `cli::Os::recorded` (new).
+- No latency change.
+
 ## 0.6.319
 
 - `tools/linux/dante-leg-allow.nft`: on a PC that relays the tailnet to the Dante network, an admin's new ssh (22) and remoteos MCP (8092) connections and a ping from `tailscale0` pass to the leg; everything else forwarded there stays refused (#629). Up to 0.6.318 the filter cut the remote access to every PC that is reached only over the Dante network through such a relay. Copy the file to `/etc/dstack/` and `systemctl reload dstack-leg-allow@<uid>`.

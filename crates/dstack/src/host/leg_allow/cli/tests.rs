@@ -282,6 +282,7 @@ fn an_install_writes_the_plan_kept_and_reads_it_back() {
             "install 19 persistent=true".to_string(),
             "read".to_string(),
             "elsewhere".to_string(),
+            format!("record 192.0.2.7 {LUID}"),
         ]
     );
     assert_eq!(
@@ -366,6 +367,7 @@ fn a_program_refused_on_purpose_is_cut_and_named() {
     os.list = Ok(refused.clone());
     os.bound = vec![ndi.clone()];
     os.installed = reads(&the_plan());
+    os.recorded = Ok(Some(format!("192.0.2.7 {LUID}")));
     let (code, said) = on(&mut os, "check --ip 192.0.2.7");
     assert_eq!(code, 0, "{said:?}");
     assert_eq!(
@@ -579,6 +581,7 @@ fn an_install_is_refused_while_a_trial_runs_and_a_check_names_it() {
 fn a_check_compares_the_pc_with_the_plan_and_the_programs_on_the_leg() {
     let mut os = Fake::new();
     os.installed = reads(&the_plan());
+    os.recorded = Ok(Some(format!("192.0.2.7 {LUID}")));
     let (code, said) = on(&mut os, "check --ip 192.0.2.7");
     assert_eq!(code, 0);
     assert_eq!(
@@ -639,7 +642,7 @@ fn a_remove_leaves_none_of_ours() {
 fn filters_that_cut_more_than_the_leg_are_removed_again() {
     let why = "our filters are removed again: they cut a program that does not use the leg: os error 10013";
     for (line, undone) in [
-        ("install --ip 192.0.2.7", "remove"),
+        ("install --ip 192.0.2.7", "record none"),
         ("trial --ip 192.0.2.7 --secs 30", "end"),
     ] {
         let mut os = Fake::new();
@@ -675,7 +678,7 @@ fn an_install_not_read_back_leaves_no_filters() {
         let (code, said) = on(&mut os, "install --ip 192.0.2.7");
         assert_eq!(code, 1, "{said:?}");
         assert!(os.installed.is_empty(), "{said:?}");
-        assert_eq!(os.calls.last().map(String::as_str), Some("remove"));
+        assert_eq!(os.calls[os.calls.len() - 2..], ["remove", "record none"]);
         assert!(
             said[0].starts_with("dleg install: our filters are removed again: "),
             "{said:?}"
