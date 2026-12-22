@@ -217,6 +217,47 @@ fn the_marks_follow_the_destinations() {
     assert_eq!(marks.marked(), &dests);
 }
 
+/// A marker that cannot mark until `ready`, as QoS2 before qWave runs.
+#[derive(Debug, Default)]
+struct Late {
+    ready: bool,
+    told: bool,
+    marks: Vec<(usize, Option<SocketAddrV4>)>,
+}
+
+impl Marker for Late {
+    fn reopened(&mut self) -> bool {
+        self.ready && !std::mem::replace(&mut self.told, true)
+    }
+
+    fn mark(&mut self, slot: usize, _: &UdpSocket, dest: Option<SocketAddrV4>) {
+        if self.ready {
+            self.marks.push((slot, dest));
+        }
+    }
+}
+
+/// dstack #643: a device started before qWave has flows running when the
+/// QoS handle opens at last. They are marked then, once.
+#[test]
+fn the_flows_running_when_the_handle_opens_are_marked() {
+    let sockets: Vec<UdpSocket> = (0..3)
+        .map(|_| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap())
+        .collect();
+    let mut dests = [None; MAX_FLOWS];
+    dests[0] = at(1, 4321);
+    dests[2] = at(2, 4321);
+    let mut marks = Marks::with(Late::default());
+    marks.follow(&sockets, &dests);
+    assert_eq!(marks.marker.marks, vec![]);
+
+    marks.marker.ready = true;
+    marks.follow(&sockets, &dests);
+    assert_eq!(marks.marker.marks, vec![(0, at(1, 4321)), (2, at(2, 4321))]);
+    marks.follow(&sockets, &dests);
+    assert_eq!(marks.marker.marks.len(), 2);
+}
+
 /// On Windows (CI's runner is an administrator) a flow socket is marked
 /// EF for its destination, and marked again when it moves.
 #[cfg(windows)]
@@ -234,6 +275,24 @@ fn windows_marks_a_flow_socket_ef() {
     );
     assert_eq!(qos.last, Some(Verdict::Set));
     qos.mark(0, &socket, None);
+}
+
+/// dstack #643 on Windows: with no handle at the start, the one the retry
+/// opens marks the flow that ran before it.
+#[cfg(windows)]
+#[test]
+fn windows_marks_a_running_flow_when_the_handle_opens_late() {
+    let sockets = [UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap()];
+    let mut dests = [None; MAX_FLOWS];
+    dests[0] = Some(SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 4321));
+    let mut marks = Marks::with(windows::Qos::without_a_handle());
+    marks.follow(&sockets, &dests);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while marks.marker.last.is_none() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        marks.follow(&sockets, &dests);
+    }
+    assert_eq!(marks.marker.last, Some(Verdict::Set));
 }
 
 /// On Windows the policies are read from the registry: both value types,
