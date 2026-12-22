@@ -10,6 +10,8 @@ use std::io::Write;
 use std::path::Path;
 
 use dlink::Place;
+#[cfg(target_os = "linux")]
+pub use dstack::host::leg_slice;
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 
 use crate::logfile;

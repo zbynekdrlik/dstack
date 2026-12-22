@@ -342,7 +342,7 @@ pub fn replace_with(
     loop {
         match rename() {
             Ok(()) => return Ok(()),
-            Err(e) if in_use(&e) && started.elapsed() < within => {
+            Err(e) if in_use(&e) && within.checked_sub(started.elapsed()).is_some() => {
                 std::thread::sleep(REPLACE_EVERY);
             }
             Err(e) => {

@@ -210,6 +210,8 @@ pub fn interface_info(ifa: &IfAddr) -> Result<NetInfo, HostError> {
 pub mod leg_allow;
 pub mod leg_filter;
 pub mod leg_load;
+#[cfg(target_os = "linux")]
+pub mod leg_slice;
 mod signals;
 pub use signals::Signals;
 use signals::Watch;

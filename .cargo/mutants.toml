@@ -58,6 +58,10 @@ exclude_globs = [
   # decisions are usage::action_of and usage::Recorder (tested on every
   # OS), the glue by tests/usage_win.rs on Windows CI.
   "crates/dtray/src/usage_win.rs",
+  # A desktop app's move into dleg.slice (dstack #629): the call to the
+  # user's systemd, which a unit test has not; its decisions are
+  # host::leg_slice's (wanted, request: each tested), run live on dev1.
+  "crates/dstack/src/host/leg_slice/run.rs",
   # The shared registry read (dstack #256): its decisions are lso's and
   # media::dscp's (each tested); Windows CI reads a test key with it.
   "crates/dstack/src/winreg.rs",

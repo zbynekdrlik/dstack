@@ -120,6 +120,9 @@ fn run(o: &Options) -> Result<(), String> {
     let state = session::state_of(o, &name);
     let log = state.with_extension("log");
     host::start_log("dlisten", &log);
+    // Before any socket (dstack #629).
+    #[cfg(target_os = "linux")]
+    host::leg_slice::join("dlisten");
     let settings_file = dlisten::settings::path_for(&state);
     let (events, inbox) = mpsc::channel();
     // Off through the contract API (dstack #602) survives a restart.
