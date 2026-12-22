@@ -59,9 +59,10 @@
 //! switch: the `ToRing` drain's one socket read (what came before the
 //! filter took the pair is only there), the lane's mail (an uncontended
 //! lock: the states hand the mail to one side at a time) and a wake of
-//! the RX thread when a slot goes to the ring (its copies dropped at once)
-//! or comes back to it (its datagrams read at once), not after the poll's
-//! longest wait.
+//! the RX thread when a slot goes to the ring or comes back to it, so it
+//! acts at once, not after the poll's longest wait. While the ring carries
+//! every flow the thread sleeps to its next visit ([`Visits`]) and sees the
+//! wake then, at most [`COPIES_NS`] later.
 //!
 //! **The adapter's rings.** The filter has 4 an adapter, taken in the
 //! order the devices start; a device with no RX channel takes none, one

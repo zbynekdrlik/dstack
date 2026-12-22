@@ -954,6 +954,12 @@ impl Receiver {
         let want = self.keeps[slot].plan.group;
         let polled = self.intake.is_some();
         let old = self.joined[slot].take();
+        // dstack #464: the slot's own socket may have been read past the poll
+        // (a ring slot's copies), which arms nothing on Windows: the next
+        // pass reads the slot's socket once, whatever arrived.
+        if polled {
+            self.ready |= 1 << slot;
+        }
         if let Some((group, _)) = &old {
             info!(slot = slot + 1, %group, "RX multicast flow: group left");
         }
