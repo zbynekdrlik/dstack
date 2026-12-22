@@ -829,7 +829,17 @@ impl Receiver {
     /// error (an interrupt is nothing to the thread; any other is counted,
     /// [`RxShared::poll_errors`], and the thread naps).
     pub fn wait(&mut self, timeout: Duration) -> io::Result<()> {
-        self.poll.poll(&mut self.events, Some(timeout))?;
+        // dstack #464: while the ring carries every flow no arrival matters
+        // before the next visit to the copies, and Windows ends a poll's
+        // short wait late: sleep to the visit instead, then look.
+        let ring_only = self.intake.as_ref().is_some_and(Intake::ring_only);
+        let left = if ring_only {
+            std::thread::sleep(timeout.min(Duration::from_nanos(split::COPIES_NS)));
+            Duration::ZERO
+        } else {
+            timeout
+        };
+        self.poll.poll(&mut self.events, Some(left))?;
         for ev in &self.events {
             if let Some(bit) = u32::try_from(ev.token().0)
                 .ok()
@@ -843,7 +853,8 @@ impl Receiver {
 
     /// How long the next [`Receiver::wait`] may last at the thread's clock
     /// `mono`: none while datagrams wait, else until the next keepalive is
-    /// due, at most [`WAKE_NS`].
+    /// or the next visit to the ring slots' copies (dstack #464) is due, at
+    /// most [`WAKE_NS`].
     pub fn timeout(&self, mono: u64) -> Duration {
         if self.ready & !self.blocked != 0 {
             return Duration::ZERO;
@@ -852,6 +863,7 @@ impl Receiver {
             .keeps
             .iter()
             .filter_map(|k| k.next_keepalive)
+            .chain(self.intake.as_ref().and_then(Intake::next_visit))
             .fold(mono.saturating_add(WAKE_NS), u64::min);
         Duration::from_nanos(due.saturating_sub(mono))
     }

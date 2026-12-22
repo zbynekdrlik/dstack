@@ -19,7 +19,7 @@
 //! | [`THREAD`]  | RX thread  | its ring packets are copies     | reads its socket, places            |
 //! | [`ASK`]     | RX thread  | asked for it (table holds it)   | gives the lane at its next pass     |
 //! | [`GIVEN`]   | mail/pump  | takes it: `ToRing` (one socket read) | leaves the socket alone        |
-//! | [`RING`]    | pump       | reads it from the ring          | drops the socket's copies           |
+//! | [`RING`]    | pump       | reads it from the ring          | drops the socket's copies ([`Visits`]) |
 //! | [`LEAVING`] | pump       | `FromRing`: the ring once more  | leaves the socket alone             |
 //!
 //! A slot moves to the ring when the pump finds its destination in the
@@ -240,6 +240,45 @@ pub(super) fn step(state: u8, held: bool) -> Step {
         ASK => Step::Give { held },
         RING => Step::Copies,
         _ => Step::Wait,
+    }
+}
+
+/// The shortest time between two visits to the ring slots' copies, ns.
+pub(super) const COPIES_NS: u64 = 1_000_000;
+/// The most [`COPIES_NS`] a late visit makes up for.
+const COPIES_LATE: u64 = 16;
+
+/// When the RX thread empties the ring slots' sockets of their copies: once
+/// a [`COPIES_NS`], never at an arrival. Emptying them at every arrival
+/// kept those sockets busy against the thread that fills them: on mbc
+/// (22.12.2026, a USB card whose driver receives in one system thread) both
+/// ran for 3 to 11 ms at a time, the card got no buffer back and lost the
+/// audio of every flow. Nothing waits for a copy, so nothing is late by it.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Visits {
+    last: Option<u64>,
+}
+
+impl Visits {
+    /// The most copies a slot drops now, at the thread's clock `mono`:
+    /// `None` before the next visit is due (it is not a visit), else
+    /// [`super::DRAIN`] for every [`COPIES_NS`] since the last one (a late
+    /// wake finds more).
+    pub(super) fn due(&mut self, mono: u64) -> Option<usize> {
+        let steps = match self.last {
+            Some(last) => mono.saturating_sub(last) / COPIES_NS,
+            None => 1,
+        };
+        if steps == 0 {
+            return None;
+        }
+        self.last = Some(mono);
+        Some(super::DRAIN * steps.min(COPIES_LATE) as usize)
+    }
+
+    /// The time of the next visit.
+    pub(super) fn next(&self) -> u64 {
+        self.last.map_or(0, |last| last.saturating_add(COPIES_NS))
     }
 }
 
