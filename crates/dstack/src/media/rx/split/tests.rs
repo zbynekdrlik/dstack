@@ -5,6 +5,7 @@
 use super::*;
 
 use std::cell::Cell;
+use std::net::Ipv4Addr;
 
 #[test]
 fn the_pump_asks_for_a_slot_the_table_holds_and_takes_it_once_given() {
@@ -54,6 +55,7 @@ fn the_rx_thread_writes_its_slots_gives_the_asked_and_drops_the_ring_s_copies() 
 struct Socket {
     left: Cell<usize>,
     reads: Cell<usize>,
+    calls: Cell<usize>,
 }
 
 impl Socket {
@@ -61,11 +63,13 @@ impl Socket {
         Socket {
             left: Cell::new(n),
             reads: Cell::new(0),
+            calls: Cell::new(0),
         }
     }
 
     /// The next datagram: one byte, its number.
     fn recv(&self, buf: &mut [u8]) -> io::Result<Received> {
+        self.calls.set(self.calls.get() + 1);
         if self.left.get() == 0 {
             return Err(io::Error::from(ErrorKind::WouldBlock));
         }
@@ -85,6 +89,9 @@ fn one() -> Received {
     }
 }
 
+/// One `recv` a datagram and one that finds the socket empty, no other
+/// call: a peek maps the caller's memory on Windows, and one such call held
+/// the socket from the network card's thread for 2.7 ms (mbc, 22.12.2026).
 #[test]
 fn copies_are_dropped_until_the_socket_is_empty_and_counted() {
     let stats = RxStats::default();
@@ -95,6 +102,7 @@ fn copies_are_dropped_until_the_socket_is_empty_and_counted() {
     let read = |buf: &mut [u8]| s.recv(buf);
     let got = drop_copies(&stats, &copies, &mut buf, 8, &mut kept, read, || true);
     assert_eq!(got, (Dropped::Emptied, 3));
+    assert_eq!(s.calls.get(), 4);
     assert_eq!(copies.load(Ordering::Relaxed), 3);
     assert_eq!(stats.recv_errors.load(Ordering::Relaxed), 0);
     assert!(!kept.waits());
@@ -107,10 +115,6 @@ fn copies_are_dropped_until_the_socket_is_empty_and_counted() {
     assert!(!kept.waits());
 }
 
-/// No call beside the one `recv` a datagram, and one that finds the socket
-/// empty: a peek maps the caller's memory on Windows, and one such call
-/// held the socket from the network card's thread for 2.7 ms (mbc,
-/// 22.12.2026).
 #[test]
 fn a_datagram_read_after_the_slot_left_the_ring_is_put_back_in_front() {
     // The pump marked the slot leaving between the read and the look: the
@@ -164,6 +168,22 @@ fn a_kept_datagram_is_dropped_first_once_the_slot_reads_the_ring_again() {
     let got = drop_copies(&stats, &copies, &mut buf, 8, &mut kept, read, || true);
     assert_eq!(got, (Dropped::Emptied, 2));
     assert!(!kept.waits());
+}
+
+#[test]
+fn a_kept_datagram_goes_with_the_group_its_socket_was_joined_to() {
+    let group = |last| Some(SocketAddrV4::new(Ipv4Addr::new(239, 255, 77, last), 4321));
+    let mut kept = Kept::new(16);
+    assert!(!kept.of(group(1)), "none kept, none lost");
+    kept.put_back(one(), &[9; 16]);
+    // The same group joined again (another socket): the same flow.
+    assert!(!kept.of(group(1)));
+    assert!(kept.waits());
+    assert!(kept.of(group(2)), "another flow's");
+    assert!(!kept.waits());
+    kept.put_back(one(), &[9; 16]);
+    assert!(kept.of(None), "the slot's own socket");
+    assert!(!kept.waits() && !kept.of(None));
 }
 
 #[test]

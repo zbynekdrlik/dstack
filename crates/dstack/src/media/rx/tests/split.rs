@@ -427,6 +427,43 @@ fn a_datagram_read_past_the_ring_s_end_is_placed_though_the_ring_asks_for_the_sl
 }
 
 #[test]
+fn a_datagram_kept_from_a_flow_s_socket_never_goes_into_the_group_the_slot_moves_to() {
+    // The slot's flow leaves its socket for a group of the same
+    // transmitter while a datagram of the old socket is kept: it goes with
+    // that socket, as what waits in it does.
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let mut r = rig(&ring, &device);
+    r.take_to_ring();
+    let t = transmitter(LOOPBACK);
+    table(&r.s, 100, vec![own(&r.s, 1)]);
+    r.socket_only(&t, 0, 0);
+    settle();
+    r.pass();
+    let group = SocketAddrV4::new(Ipv4Addr::new(239, 255, 77, 3), free_port());
+    let moved = RxPlan {
+        group: Some(group),
+        ..plan(LOOPBACK, 2, false, 2)
+    };
+    publish(
+        &r.s,
+        &[(0, moved), (1, plan(LOOPBACK, 2, false, 1))],
+        &[
+            (0, RxRoute { flow: 0, slot: 0 }),
+            (1, RxRoute { flow: 0, slot: 1 }),
+        ],
+    );
+    table(&r.s, 101, vec![own(&r.s, 1)]);
+    r.drain();
+    for _ in 0..3 {
+        r.pass();
+    }
+    assert_eq!(r.state(0), THREAD);
+    let c = r.s.lane(0);
+    assert_eq!((c.joins, c.packets, c.stray), (1, 0, 1), "{c:?}");
+}
+
+#[test]
 fn a_leaving_slot_goes_back_only_after_a_drain_read_its_ring_whole() {
     // More than a drain takes of one slot waits in the ring when the slot
     // leaves: it stays leaving (the RX thread leaves the socket alone)
