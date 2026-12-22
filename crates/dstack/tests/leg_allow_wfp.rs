@@ -77,17 +77,20 @@ fn elsewhere() -> SocketAddr {
         .expect("an IPv4 address of github.com")
 }
 
-/// Whether a datagram a foreign program sends from a socket on 0.0.0.0
-/// arrives on the leg. The send itself always succeeds (WFP drops it
-/// silently).
-fn foreign_datagram_arrives() -> bool {
+/// `UdpClient`'s arguments for the leg's address and any port.
+const NAMED: &str = "[Net.IPEndPoint]::new([Net.IPAddress]::Loopback, 0)";
+
+/// Whether a datagram a foreign program sends from a socket bound with
+/// `bind` (`UdpClient`'s arguments) arrives on the leg. The send itself
+/// always succeeds (WFP drops it silently).
+fn foreign_datagram_arrives(bind: &str) -> bool {
     let heard = UdpSocket::bind((LO, 0)).expect("an approved receiver on the leg");
     heard
         .set_read_timeout(Some(Duration::from_millis(500)))
         .expect("a read timeout");
     let port = heard.local_addr().expect("its address").port();
     let sent = foreign(&format!(
-        "$u = [Net.Sockets.UdpClient]::new(0); [void]$u.Send([byte[]](1,2,3), 3, '127.0.0.1', {port}); $u.Close()"
+        "$u = [Net.Sockets.UdpClient]::new({bind}); [void]$u.Send([byte[]](1,2,3), 3, '127.0.0.1', {port}); $u.Close()"
     ));
     assert_eq!(sent, "ok", "a foreign program's send");
     heard.recv(&mut [0; 16]).is_ok()
@@ -140,8 +143,14 @@ fn only_the_leg_is_cut(elsewhere: SocketAddr, when: &str) {
         );
     }
     assert!(
-        !foreign_datagram_arrives(),
+        !foreign_datagram_arrives("0"),
         "a datagram of a foreign socket on 0.0.0.0 reached the leg, {when}"
+    );
+    // Port 0 sets the wildcard flag for a named address too: that bind goes
+    // through (resolume-snv, 22.12.2026), its traffic does not.
+    assert!(
+        !foreign_datagram_arrives(NAMED),
+        "a datagram of a foreign socket on the leg's address, port 0, reached the leg, {when}"
     );
 
     let lan = lan();
@@ -201,6 +210,7 @@ fn wfp_refuses_a_foreign_program_only_while_our_filters_hold() {
         "ok",
         "before any filter"
     );
+    assert!(foreign_datagram_arrives(NAMED), "before any filter");
     assert_eq!(foreign_binds(port), "ok", "before any filter");
 
     // A trial: the filters hold while the session does.

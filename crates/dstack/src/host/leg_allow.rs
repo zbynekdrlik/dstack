@@ -21,7 +21,10 @@
 //!   socket that named it; refused with WSAEACCES (10013). WFP matches a
 //!   bind to 0.0.0.0 (every connect of a socket with no address of its
 //!   own) against each local address, so a Block on the address alone cut
-//!   the other programs from every network (resolume-snv, 22.12.2026);
+//!   the other programs from every network (resolume-snv, 22.12.2026).
+//!   Windows flags a bind to the leg's address with port 0 the same way,
+//!   so that one goes through and only its traffic is cut, by the Blocks
+//!   below;
 //! - a send ([`Layer::ConnectV4`]): on the leg's address, and again on its
 //!   interface (a socket on 0.0.0.0 that sends by the leg); dropped
 //!   silently (the program's send returns success);
