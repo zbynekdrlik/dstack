@@ -18,6 +18,7 @@
 use std::net::SocketAddrV4;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering};
 use std::sync::{Mutex, PoisonError};
+use std::time::Instant;
 
 use tracing::{debug, error, info, warn};
 
@@ -29,6 +30,9 @@ use crate::info::resend_links::{ResendState, SlotEntry, SwitchAsk, Switched};
 use crate::info::sub_changes::Name;
 use crate::media::rx::{MAX_FLOWS, RxShared};
 use crate::subscribe::Manager;
+
+mod answered;
+use answered::Answered;
 
 /// The most links named on the wire (a receiver may have more).
 pub const MAX_LINKS: usize = 8;
@@ -176,13 +180,17 @@ impl Outcome {
 }
 
 /// What a running device states of its links beside the manager's and
-/// the endpoint's facts: its ability, its endpoint and its start.
+/// the endpoint's facts: its ability, its endpoint, its start and the
+/// switches it answered last.
 #[derive(Debug)]
 pub struct Links {
     ability: AtomicU8,
     serves: AtomicBool,
     port: AtomicU16,
     started_unix_ms: u64,
+    /// Locked by [`switch`] alone (the info server's thread), under the
+    /// device's lock.
+    answered: Mutex<Answered>,
 }
 
 impl Links {
@@ -199,6 +207,7 @@ impl Links {
             serves: AtomicBool::new(false),
             port: AtomicU16::new(0),
             started_unix_ms,
+            answered: Mutex::new(Answered::new()),
         }
     }
 
@@ -363,9 +372,11 @@ fn word(on: bool) -> &'static str {
 /// is `manager`: `None` (no reply) when it names another device. A change
 /// is saved to the state file before it is answered (a failed save is
 /// undone: [`Outcome::NotSaved`]) and then handed to the manager, which
-/// checks the flows at its next tick. Every switch is logged: a change
-/// and an unchanged link at INFO, a refusal at WARN, a failed save at
-/// ERROR, each with the asker, the receiver, the source and on/off.
+/// checks the flows at its next tick. The same request from the same asker
+/// again (its reply was lost, or a late copy) is not applied again: it
+/// reads its first outcome and the links as they are now. Every switch is
+/// logged: a change, an unchanged link and a repeat at INFO, a refusal at
+/// WARN, a failed save at ERROR, each with the asker, the receiver, the source and on/off.
 pub fn switch(
     links: &Links,
     device: &Mutex<Device>,
@@ -381,6 +392,13 @@ pub fn switch(
         );
         return None;
     }
+    let asked_at = Instant::now();
+    let mut answered = links
+        .answered
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let first = asker.and_then(|a| answered.first(asked_at, a, ask));
+    let from = asker;
     let asker = asker.map_or_else(|| "-".to_string(), |a| a.to_string());
     let source = ask.source.map(|s| s.as_str().to_ascii_lowercase());
     // On and off are read from the links in effect (the manager's, as the
@@ -390,7 +408,11 @@ pub fn switch(
         (on, m.resend_links().len())
     };
     let (was, _) = in_effect(&manager.lock().unwrap_or_else(PoisonError::into_inner));
-    let outcome = match decide(links.ability(), &d.state.resend_off, ask) {
+    let decision = match first {
+        Some(outcome) => Decision::Keep(outcome),
+        None => decide(links.ability(), &d.state.resend_off, ask),
+    };
+    let outcome = match decision {
         Decision::Keep(o) => o,
         Decision::Change(new) => {
             let before = std::mem::replace(&mut d.state.resend_off, new);
@@ -418,8 +440,20 @@ pub fn switch(
         }
     };
     let (now, total) = in_effect(&manager.lock().unwrap_or_else(PoisonError::into_inner));
+    if let (None, Some(from)) = (first, from) {
+        answered.keep(asked_at, from, ask, outcome);
+    }
     let named = source.as_deref().unwrap_or("-");
     match outcome {
+        repeated if first.is_some() => info!(
+            asker = %asker,
+            receiver = %d.state.name,
+            source = named,
+            outcome = ?repeated,
+            state = %word(now),
+            "resend: a link switch asked again over the info port: its first outcome repeated, \
+             nothing applied (dstack #524)"
+        ),
         Outcome::Done => info!(
             asker = %asker,
             receiver = %d.state.name,
