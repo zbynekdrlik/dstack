@@ -483,7 +483,7 @@ impl RxWatch {
     /// [`run_words`]): `lost_runs`, `lost_runs_dropped` and the first
     /// listed run's date, `lost_runs_first_unix_ms`. With a kernel ring open
     /// one more line says which side of it they went missing on
-    /// ([`kring::Sides`], dstack #464).
+    /// (`kring::Sides`, dstack #464).
     pub fn watch_at(
         &mut self,
         now_ns: u64,
