@@ -4,7 +4,7 @@ use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 use super::*;
-use crate::host::leg_allow::{Bound, Filter, Read, plan};
+use crate::host::leg_allow::{Bound, Filter, Leg, Read, plan};
 
 const IP: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 7);
 const LUID: u64 = 1_689_399_733_518_336;
@@ -36,6 +36,10 @@ struct Fake {
     cuts_all: bool,
     /// The remove fails.
     remove_fails: bool,
+    /// The leg the last install wrote down.
+    recorded: Result<Option<String>, String>,
+    /// Writing it down fails.
+    record_fails: bool,
     calls: Vec<String>,
 }
 
@@ -54,6 +58,8 @@ impl Fake {
             lan_luid: LUID + 1,
             cuts_all: false,
             remove_fails: false,
+            recorded: Ok(None),
+            record_fails: false,
             calls: Vec::new(),
         }
     }
@@ -149,6 +155,20 @@ impl Os for Fake {
             self.installed.clear();
         }
         Ok(n)
+    }
+    fn record(&mut self, leg: Option<Leg>) -> Result<(), String> {
+        self.calls.push(match leg {
+            Some(l) => format!("record {l}"),
+            None => "record none".to_string(),
+        });
+        if self.record_fails {
+            return Err("access denied".to_string());
+        }
+        self.recorded = Ok(leg.map(|l| l.to_string()));
+        Ok(())
+    }
+    fn recorded(&mut self) -> Result<Option<String>, String> {
+        self.recorded.clone()
     }
 }
 
@@ -603,7 +623,7 @@ fn a_remove_leaves_none_of_ours() {
     let (code, said) = on(&mut os, "remove");
     assert_eq!(code, 0);
     assert_eq!(said, ["removed: 19 filters, the sublayer and the provider"]);
-    assert_eq!(os.calls, ["remove", "read"]);
+    assert_eq!(os.calls, ["remove", "record none", "read"]);
 
     let mut os = Fake::new();
     os.installed = reads(&the_plan());
@@ -683,5 +703,72 @@ fn an_interface_that_leads_to_other_networks_is_refused() {
         os.way_out = Some(Ipv4Addr::new(198, 51, 100, 9));
         let (code, said) = on(&mut os, line);
         assert_eq!(code, 0, "{said:?}");
+    }
+}
+
+/// A changed leg address left the filters on the old one and nobody was
+/// told (resolume-snv, 22.12.2026): the install writes the leg down, which
+/// a device without elevation reads.
+#[test]
+fn an_install_writes_down_the_leg_and_a_remove_clears_it() {
+    let mut os = Fake::new();
+    assert_eq!(on(&mut os, "install --ip 192.0.2.7").0, 0);
+    assert_eq!(os.recorded, Ok(Some(format!("192.0.2.7 {LUID}"))));
+    assert_eq!(on(&mut os, "check --ip 192.0.2.7").0, 0);
+    assert_eq!(on(&mut os, "remove").0, 0);
+    assert_eq!(os.recorded, Ok(None));
+
+    // A trial is gone with its process: it writes nothing down.
+    let mut os = Fake::new();
+    assert_eq!(on(&mut os, "trial --ip 192.0.2.7 --secs 5").0, 0);
+    assert!(!os.calls.iter().any(|c| c.starts_with("record")));
+
+    // An install taken back leaves no leg of an earlier one either.
+    let mut os = Fake::new();
+    os.recorded = Ok(Some("192.0.2.9 1".to_string()));
+    os.cuts_all = true;
+    assert_eq!(on(&mut os, "install --ip 192.0.2.7").0, 1);
+    assert_eq!(os.recorded, Ok(None));
+}
+
+#[test]
+fn a_leg_not_written_down_fails_the_command() {
+    let mut os = Fake::new();
+    os.record_fails = true;
+    let (code, said) = on(&mut os, "install --ip 192.0.2.7");
+    assert_eq!(code, 1);
+    assert_eq!(
+        said,
+        [
+            "dleg install: the filters are in, but the leg could not be written down for the devices' check: access denied"
+        ]
+    );
+    let (code, said) = on(&mut os, "remove");
+    assert_eq!(code, 1);
+    assert_eq!(said, ["dleg remove: access denied"]);
+}
+
+#[test]
+fn a_check_names_a_leg_written_down_wrong() {
+    let mut os = Fake::new();
+    assert_eq!(on(&mut os, "install --ip 192.0.2.7").0, 0);
+    for (recorded, line) in [
+        (
+            Ok(None),
+            "the leg is not written down (an install of an older dleg): run `dleg install --ip 192.0.2.7` again".to_string(),
+        ),
+        (
+            Ok(Some(format!("192.0.2.9 {LUID}"))),
+            format!("dleg's approved-programs filter was installed for 192.0.2.9 (interface {LUID}), the leg is 192.0.2.7 (interface {LUID}): run `dleg install --ip 192.0.2.7` again"),
+        ),
+        (
+            Err("locked".to_string()),
+            "the leg dleg installed for could not be read: locked".to_string(),
+        ),
+    ] {
+        os.recorded = recorded;
+        let (code, said) = on(&mut os, "check --ip 192.0.2.7");
+        assert_eq!(code, 1);
+        assert_eq!(said, [line, "dleg check: 1 problems".to_string()]);
     }
 }

@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use dstack::host::leg_allow::cli::Os;
 use dstack::host::leg_allow::windows::Wfp;
-use dstack::host::leg_allow::{compare, held_by_trial, plan};
+use dstack::host::leg_allow::{Leg, compare, held_by_trial, plan};
 
 const LO: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
@@ -238,4 +238,19 @@ fn wfp_refuses_a_foreign_program_only_while_our_filters_hold() {
     assert_eq!(wfp.remove().expect("the remove"), p.len());
     assert!(wfp.read().expect("read after the remove").is_empty());
     assert_eq!(foreign_binds(port), "ok", "after the remove");
+}
+
+/// The leg an install writes down for the devices' check, on this PC's
+/// disk: written, read, cleared, cleared again.
+#[test]
+fn the_leg_is_written_down_and_cleared() {
+    let mut os = Wfp::new();
+    let leg = Leg { ip: LO, luid: 5 };
+    os.record(Some(leg)).expect("written");
+    let text = os.recorded().expect("read").expect("there");
+    assert_eq!(Leg::parse(&text), Some(leg));
+    for _ in 0..2 {
+        os.record(None).expect("cleared");
+        assert_eq!(os.recorded(), Ok(None));
+    }
 }

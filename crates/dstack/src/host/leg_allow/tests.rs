@@ -294,3 +294,16 @@ fn the_gate_names_each_process_the_filters_would_cut() {
     assert_eq!(gate(&now[..1], &list), Gate::default());
     assert_eq!(gate(&[], &list), Gate::default());
 }
+
+#[test]
+fn the_leg_written_down_reads_back() {
+    let leg = Leg {
+        ip: Ipv4Addr::new(192, 0, 2, 7),
+        luid: u64::MAX,
+    };
+    assert_eq!(leg.to_string(), "192.0.2.7 18446744073709551615");
+    assert_eq!(Leg::parse(&leg.to_string()), Some(leg));
+    for junk in ["", "192.0.2.7", "192.0.2.7 x", "x 5", "192.0.2.7 5 6"] {
+        assert_eq!(Leg::parse(junk), None, "{junk}");
+    }
+}
