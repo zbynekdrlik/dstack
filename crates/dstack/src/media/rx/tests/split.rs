@@ -365,7 +365,7 @@ fn a_slot_leaving_the_ring_in_low_latency_loses_and_doubles_nothing() {
 #[test]
 fn a_leaving_slot_s_socket_waits_for_its_writer() {
     // The pump marked slot 0 leaving: the RX thread drops no copy of it
-    // any more (`split::drop_copies` reads the state after each peek), and
+    // any more (`split::drop_copies` reads the state after each read), and
     // places what its socket holds once the lane is back.
     let ring = TestRing::new(64);
     let device = TestDevice::default();
@@ -386,6 +386,44 @@ fn a_leaving_slot_s_socket_waits_for_its_writer() {
     r.pass();
     let c = r.s.lane(0);
     assert_eq!((c.packets, c.out_of_order), (1, 0), "{c:?}");
+}
+
+#[test]
+fn a_datagram_read_past_the_ring_s_end_is_placed_though_the_ring_asks_for_the_slot_again() {
+    // The table narrows, and before the pump sees it the RX thread's visit
+    // reads a datagram that only the socket got: kept, never dropped. The
+    // table holds the pair again before the RX thread runs: the kept one
+    // is placed before the slot is given, since the pump reads the socket.
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let mut r = rig(&ring, &device);
+    r.take_to_ring();
+    let t = transmitter(LOOPBACK);
+    table(&r.s, 100, vec![own(&r.s, 1)]);
+    r.socket_only(&t, 0, 0);
+    settle();
+    r.pass();
+    assert_eq!(r.state(0), RING, "the pump has not looked yet");
+    assert_eq!(r.s.kernel_ring().unwrap().copies, 0);
+    r.drain();
+    assert_eq!(r.state(0), THREAD);
+    table(&r.s, 101, vec![own(&r.s, 0), own(&r.s, 1)]);
+    r.drain();
+    assert_eq!(r.state(0), ASK);
+    r.pass();
+    assert_eq!(r.s.lane(0).packets, 1, "placed first");
+    assert_eq!(r.state(0), ASK, "given at the next pass");
+    r.pass();
+    assert_eq!(r.state(0), GIVEN);
+    r.drain();
+    assert_eq!(r.state(0), RING);
+    r.copied(&ring, &t, 0, 1);
+    settle();
+    r.pass();
+    r.drain();
+    let c = r.s.lane(0);
+    assert_eq!((c.packets, c.out_of_order, c.gaps), (2, 0, 0), "{c:?}");
+    r.whole(0, 2);
 }
 
 #[test]
