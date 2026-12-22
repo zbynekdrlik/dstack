@@ -2,9 +2,10 @@
 // Copyright (C) 2026 dstack contributors.
 
 //! dstack-asio's integration tests as one program (dstack #654): each file
-//! is a module here, so the crate is linked once. Each test that runs
-//! a device or loads a CPU takes [`one_device::hold`]. `rtsan` and `alloc`
-//! stay programs of their own. Every device here sets the `normal` timing profile (one per process).
+//! is a module here, so the crate is linked once. Each test that runs a
+//! device or loads a CPU takes [`one_device::hold`]. `rtsan` and `alloc`
+//! stay programs of their own. Every device here sets the `normal` timing
+//! profile (one per process).
 
 mod asrc_seed;
 mod from_asio_pull;
