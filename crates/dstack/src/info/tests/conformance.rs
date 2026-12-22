@@ -3,7 +3,7 @@
 
 //! The heartbeat and the info replies against the hardware's format
 //! (dstack #349), read with the strict walker written from hardware
-//! captures (`tests/conformance/walk.rs`), never with `latency::parse` or
+//! captures (`tests/it/conformance/walk.rs`), never with `latency::parse` or
 //! the writer's own assumptions. dstack #345 passed CI because its tests
 //! used aligned channel counts and read back with our own parser; here
 //! every TX and RX count from 0 to 128 is walked, with and without a
@@ -13,7 +13,7 @@ use super::*;
 
 use crate::arc::flows::tests::hex;
 
-#[path = "../../../tests/conformance/walk.rs"]
+#[path = "../../../tests/it/conformance/walk.rs"]
 mod walk;
 
 const HARDWARE: &str = include_str!("../../../tests/fixtures/heartbeat_hardware.json");

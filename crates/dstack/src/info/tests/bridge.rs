@@ -5,7 +5,7 @@
 //! request's opcode, the reply's bound and sequence, the slot, the share
 //! messages, and the server answering the asker alone (a member's reply
 //! through its manager), each reply read back with the independent walker
-//! (`tests/conformance/bridge_figures.rs`), never only with our parser.
+//! (`tests/it/conformance/bridge_figures.rs`), never only with our parser.
 //! The body's codec is `bridge/codec.rs`.
 
 use super::*;
@@ -15,7 +15,7 @@ use crate::info::bridge::{
     OwnFigures, REPLY_OPCODE, UnderrunCause, driver_cut, figures_body, parse_figures,
 };
 
-#[path = "../../../tests/conformance/bridge_figures.rs"]
+#[path = "../../../tests/it/conformance/bridge_figures.rs"]
 mod walk;
 
 mod codec;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The far thread (thin glue: its decisions are `far.rs`'s, each
-//! unit-tested; this file is proven by `tests/far_path.rs` and left out
+//! unit-tested; this file is proven by `tests/it/far_path.rs` and left out
 //! of the mutation gate, which runs no whole-path test).
 
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};

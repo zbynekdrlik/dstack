@@ -2,7 +2,7 @@
 
 //! The trial's running sides (thin glue: the sockets, the threads, the
 //! loops and the JSON lines; every decision is the trial module's or
-//! `send`'s, each unit-tested). Proven by `tests/trial.rs` (loopback runs
+//! `send`'s, each unit-tested). Proven by `tests/it/trial.rs` (loopback runs
 //! of the binary and of a relay that delays the NACKs, and the sender's
 //! NACK reader alone) and left out of the mutation gate, which runs no
 //! socket loop.

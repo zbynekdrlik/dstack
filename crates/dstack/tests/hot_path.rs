@@ -1,3 +1,6 @@
+//! A program of its own: it installs the global allocator, and the
+//! mutation gate runs it by name (`.cargo/mutants.toml`).
+//!
 //! The media hot path allocates nothing (Gen 3 phase B, plan Tasks 3, 4
 //! and 5): a packet written and read, a ring written and read, every TX
 //! source and both checkers, the TX thread's passes (the plans, the
@@ -11,8 +14,7 @@
 //! their sleeps read as the TX thread does (dstack #359), and the TX pull
 //! the TX thread fills before it sends (dstack #363), and the pump's late
 //! wakes with their own sleep's oversleep (dstack #370). The first test
-//! proves the detector sees an allocation. Its own test binary, because it installs
-//! the global allocator; every buffer, ring, checker, socket, the
+//! proves the detector sees an allocation. Every buffer, ring, checker, socket, the
 //! transmitter, the receiver and the pump are built before the detector
 //! runs.
 

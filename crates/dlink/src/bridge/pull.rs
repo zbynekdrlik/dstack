@@ -275,7 +275,7 @@ impl RxPull {
     /// `playout` samples until the device publishes its own. Allocates its
     /// scratch here. An app gets one from [`crate::Link::start_pulling`];
     /// this builds one over an RX side the caller runs itself (dasio's
-    /// bridge, the allocation test `tests/rx_pull_alloc.rs`). Refused
+    /// bridge, the allocation test `tests/alloc/rx_pull_alloc.rs`). Refused
     /// ([`check`]) when the FIFO has not one channel per entry of
     /// `channels` (the read would index past its scratch on the consumer's
     /// thread) or an entry is past the device's RX channels.

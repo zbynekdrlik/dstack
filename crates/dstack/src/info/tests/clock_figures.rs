@@ -5,7 +5,7 @@
 //! reply's bound and sequence, the figures from the clock's stats, the
 //! share messages, and the server answering the asker alone (a member's
 //! reply through its manager), each reply read back with the independent
-//! walker (`tests/conformance/clock_figures.rs`), never only with our
+//! walker (`tests/it/conformance/clock_figures.rs`), never only with our
 //! parser. The body's codec is `clock_figures/codec.rs`.
 
 use super::*;
@@ -18,7 +18,7 @@ use crate::info::clock_figures::{
     poll_code, poll_of_code, waiting_code, waiting_of_code,
 };
 
-#[path = "../../../tests/conformance/clock_figures.rs"]
+#[path = "../../../tests/it/conformance/clock_figures.rs"]
 mod walk;
 
 mod codec;
