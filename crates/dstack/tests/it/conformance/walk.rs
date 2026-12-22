@@ -12,8 +12,8 @@
 //! which shared that assumption, read it back fine).
 //!
 //! Shared by the unit tests (`info/tests/conformance.rs`, which the
-//! mutation gate runs) and the whole-device test
-//! (`tests/it/heartbeat_walk.rs`) through `#[path]`.
+//! mutation gate runs) through `#[path]` and the whole-device test
+//! (`tests/it/heartbeat_walk.rs`).
 //!
 //! The heartbeat as the hardware writes it: a 32-byte header (start code
 //! 0xfffe, the datagram's length, a sequence, a process id, the device

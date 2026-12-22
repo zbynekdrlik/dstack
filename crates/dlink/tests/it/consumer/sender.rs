@@ -3,11 +3,11 @@
 //! The test's sending device as a bridge test's verdict reads it (dstack
 //! #436): its TX schedule restarts with their lines ([`super::restarts`],
 //! dstack #401) and its pump's restarts with the silence they sent.
-//! Shared through `#[path]` by the consumer witness (`consumer/witness.rs`:
+//! Shared by the consumer witness (`consumer/witness.rs`:
 //! `tests/it/rx_pull.rs`, dstack-asio's `tests/it/to_asio_pull.rs`) and
-//! `tests/it/rx_pull_held.rs`, each also declaring `tests/it/tx_restart/
-//! restarts.rs` as `mod restarts` and this file as `mod sender`. Each
-//! verdict keeps its own rule over these counts.
+//! `tests/it/rx_pull_held.rs`; `mod sender` of dlink's `tests/it/main.rs`
+//! and, through `#[path]`, of dstack-asio's, each beside one `mod
+//! restarts`. Each verdict keeps its own rule over these counts.
 //!
 //! A pump restart after a wake more than W late leaves the sender's
 //! engine ring's positions unwritten, and its TX thread sends them as

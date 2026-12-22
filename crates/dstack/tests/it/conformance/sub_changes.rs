@@ -40,8 +40,8 @@
 //!
 //! A name's bytes past its length are 0; a source whose flag is 0 has its
 //! two names all 0. Shared by the unit tests (`info/tests/sub_changes.rs`,
-//! in the mutation gate) and the whole-device test (`tests/it/sub_changes.rs`)
-//! through `#[path]`.
+//! in the mutation gate) through `#[path]` and the whole-device test
+//! (`tests/it/sub_changes.rs`).
 
 #![allow(dead_code)]
 

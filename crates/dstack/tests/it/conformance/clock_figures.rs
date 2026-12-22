@@ -39,8 +39,8 @@
 //!
 //! A part that is absent (`follower` 0, `service_poll` 0) has every one of
 //! its fields 0. Shared by the unit tests (`info/tests/clock_figures.rs`,
-//! in the mutation gate) and the whole-device test
-//! (`tests/it/clock_figures.rs`) through `#[path]`.
+//! in the mutation gate) through `#[path]` and the whole-device test
+//! (`tests/it/clock_figures.rs`).
 
 #![allow(dead_code)]
 

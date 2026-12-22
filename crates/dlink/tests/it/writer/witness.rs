@@ -3,7 +3,8 @@
 //! The writer thread's witness (dstack #376): which side lost a TX bridge's
 //! audio, the test's own writer thread or the stack. Shared by
 //! `tests/it/tx_pull.rs`, `tests/it/tx_pull_counts.rs` and dstack-asio's
-//! `tests/it/from_asio_pull.rs` through `#[path]`.
+//! `tests/it/from_asio_pull.rs`, a module of each program's `main.rs`
+//! (dstack-asio's through `#[path]`).
 //!
 //! In those tests a thread of the test writes the bridge's FIFO on its own
 //! clock (dsend's capture, OBS's mix, an ASIO driver's buffer switch) and
@@ -39,8 +40,8 @@
 //! lane's `rebootstraps: 1` after a sleep 9.3 ms late on a 9 ms latency):
 //! its schedule then starts again and the packets it skipped never reach
 //! the receiver. The verdict reads the window's TX restarts with their own
-//! lines' `oversleep_us` (`tests/it/tx_restart/restarts.rs`, which each
-//! including test declares as `mod restarts`): samples off with no
+//! lines' `oversleep_us` (`tests/it/tx_restart/restarts.rs`, `mod
+//! restarts` of the same `main.rs`): samples off with no
 //! underrun are `RUNNER` only when every restart's sleep returned the
 //! flow's latency late and they are no more than the restarts can leave
 //! unsent (each its lag and its bound); a restart without that evidence

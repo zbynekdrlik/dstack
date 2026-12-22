@@ -5,7 +5,8 @@
 //! module here, so the crate is linked once. The tests that meet over a
 //! port, the mDNS socket or the CPU take [`one_device::hold`]; a test that
 //! needs a process of its own stays a file beside this folder, its reason
-//! in its first line.
+//! in its first line. Every device here runs the low-latency timing profile
+//! (the default; one per process).
 
 #[cfg(any(target_os = "linux", windows))]
 mod bridge_figures;

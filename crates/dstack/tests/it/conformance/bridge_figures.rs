@@ -36,7 +36,7 @@
 //! | 129 | 63 | the driver's name: driver_len bytes of UTF-8, then zeros |
 //!
 //! Shared by the unit tests (`info/tests/bridge.rs`, in the mutation gate)
-//! and the whole-device test (`tests/it/bridge_figures.rs`) through `#[path]`.
+//! through `#[path]` and the whole-device test (`tests/it/bridge_figures.rs`).
 
 #![allow(dead_code)]
 

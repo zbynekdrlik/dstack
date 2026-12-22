@@ -4,8 +4,9 @@
 //! bridge's audio, the test's own consumer thread, the test's sender, or
 //! the bridge. Shared by `tests/it/rx_pull.rs` (dlisten's output callback)
 //! and dstack-asio's `tests/it/to_asio_pull.rs` (an ASIO driver's buffer
-//! switch) through `#[path]`, beside `tests/it/tx_restart/restarts.rs` and
-//! `consumer/sender.rs` (declared by each as `mod restarts`, `mod sender`).
+//! switch), a module of each program's `main.rs` (dstack-asio's through
+//! `#[path]`) beside `mod restarts` (`tx_restart/restarts.rs`) and `mod
+//! sender` (`consumer/sender.rs`).
 //!
 //! In those tests a thread of the test pulls the bridge on an absolute
 //! schedule (one period after the last due time) and plays what the

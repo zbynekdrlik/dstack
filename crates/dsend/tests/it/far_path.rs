@@ -27,6 +27,8 @@ use dstack_endpoint::player::fifo_for;
 use dstack_far::bridge::{Bridge, Options};
 use dstack_far::rename::{NO_HOST, PlanResult};
 
+use crate::one_device;
+
 const RATE: u32 = 48_000;
 /// The capture's channels: the tone on 1 and 2, a third that must not
 /// reach the stream.
@@ -144,6 +146,7 @@ fn capture(fifo: Arc<Fifo>, stop: Arc<AtomicBool>) -> Duration {
 
 #[test]
 fn dsend_s_far_thread_carries_the_capture_into_the_bridge_s_dante_device_sample_exact() {
+    let _one = one_device::hold();
     let dir = tempfile::tempdir().unwrap();
     let place = Place::Ip(localhost());
     // The receiver below runs at RATE: the bridge's Dante side is set to it

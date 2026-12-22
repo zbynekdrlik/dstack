@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! A sender's TX schedule restarts in a judged window, and whether the
-//! runner caused them (dstack #401). Shared through `#[path]` by the
-//! whole-device bridge tests: `tests/it/tx_pull.rs`, `tests/it/tx_pull_counts.rs`
-//! and `tests/it/rx_pull.rs` here, dstack-asio's `tests/it/from_asio_pull.rs` and
-//! `tests/it/to_asio_pull.rs`.
+//! runner caused them (dstack #401). Shared by the whole-device
+//! bridge tests: `tx_pull.rs`, `tx_pull_counts.rs`, `rx_pull.rs` and
+//! `rx_pull_held.rs` here, dstack-asio's `from_asio_pull.rs` and
+//! `to_asio_pull.rs`. Declared once a program, in its `main.rs`
+//! (dstack-asio's through `#[path]`): a second copy would set a second
+//! global subscriber, which fails.
 //!
 //! The TX thread starts a flow's schedule again when a pass reads the
 //! clock more than the flow's latency (`max_lag`) past a packet's send

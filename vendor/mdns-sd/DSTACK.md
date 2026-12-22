@@ -34,7 +34,7 @@ LICENSE-APACHE and LICENSE-MIT), copied unchanged except:
   `compile_fail` doctests that lock the removed calls out. An old dtray with standing browses refreshed
   every learned `_netaudio-arc` record every 96 s (80 % of 120 s); every
   Dante host answered in the same second and receivers counted late
-  packets (dstack #319, 15.11.2026; `crates/dstack/tests/mdns_answer_only.rs`).
+  packets (dstack #319, 15.11.2026; `crates/dstack/tests/it/mdns_answer_only.rs`).
   `VERIFY_TIMEOUT_DEFAULT` is gone. The upstream integration tests that
   drive a browse (`tests/mdns_test.rs`, `tests/shutdown_test.rs`) and the
   `query` example are removed; `tests/addr_parse.rs`, the `register`
@@ -48,7 +48,7 @@ LICENSE-APACHE and LICENSE-MIT), copied unchanged except:
   Upstream used `send_to` on the socket bound to 0.0.0.0:5353, so the
   kernel picked the source by the main table: strih-obs (its Dante leg
   routed only for its own address) answered from its LAN address, through
-  the router (dstack #155, 9.11.2026; `crates/dstack/tests/mdns_reply_source.rs`).
+  the router (dstack #155, 9.11.2026; `crates/dstack/tests/it/mdns_reply_source.rs`).
 
 - `src/service_daemon.rs` `ServiceDaemon::new_tapped`, `Tap` (exported from
   `src/lib.rs`), `Zeroconf::set_tap` and one call in `handle_read`: the
