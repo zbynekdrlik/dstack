@@ -8,7 +8,8 @@
 //!
 //! - `dleg install --ip <leg address> [--list <file>]`: replaces our
 //!   filters with the plan of the list, kept across reboots (persistent),
-//!   and reads them back. Refused, nothing changed, when a program bound
+//!   reads them back and tries that a program off the leg still connects
+//!   (else they are removed again). Refused, nothing changed, when a program bound
 //!   to the leg now is neither approved nor refused on purpose in the list
 //!   ([`super::gate`]): the filters would cut it unasked. A program the
 //!   list refuses on purpose is cut, and named.
@@ -45,6 +46,11 @@ pub trait Os {
     fn install(&mut self, plan: &[Filter], persistent: bool) -> Result<(), String>;
     /// Our filters on the PC.
     fn read(&mut self) -> Result<Vec<Read>, String>;
+    /// Whether a program off the leg still connects while our filters hold:
+    /// this process connects to itself on 127.0.0.1 from a socket with no
+    /// address of its own (dleg is on no list; if it is on this one, the
+    /// try proves nothing and passes).
+    fn elsewhere(&mut self) -> Result<(), String>;
     /// Waits `secs` seconds.
     fn hold(&mut self, secs: u64);
     /// Ends a trial's session: WFP drops its filters.
@@ -311,6 +317,19 @@ fn install(
         return Err(format!(
             "installed, but the read-back differs: {}",
             problems.join("; ")
+        ));
+    }
+    // A fault here cuts every other program from every network
+    // (resolume-snv, 22.12.2026), so the filters do not stay.
+    if let Err(e) = os.elsewhere() {
+        if secs.is_some() {
+            os.end();
+        } else {
+            os.remove()
+                .map_err(|r| format!("{e}; and our filters could not be removed: {r}"))?;
+        }
+        return Err(format!(
+            "our filters cut a program that does not use the leg, so they are removed again: {e}"
         ));
     }
     let Some(secs) = secs else {

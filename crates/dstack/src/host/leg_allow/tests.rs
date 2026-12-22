@@ -14,18 +14,19 @@ fn progs() -> Vec<String> {
     ]
 }
 
-/// The bind keys on the address; the send on the address and the
+/// The bind keys on the address a socket named (never a wildcard bind:
+/// resolume-snv, 22.12.2026); the send on the address and the
 /// interface; the receive (multicast's local address is its group) and the
 /// IPv6 send and receive on the interface (the trial of 18.12.2026).
 #[test]
 fn each_layer_blocks_where_the_trial_showed_it_holds() {
-    assert_eq!(blocks(Layer::BindV4, IP, LUID), vec![On::Address(IP)]);
+    assert_eq!(blocks(Layer::BindV4, IP, LUID), vec![On::Named(IP)]);
     assert_eq!(
         blocks(Layer::ConnectV4, IP, LUID),
         vec![On::Address(IP), On::Interface(LUID)]
     );
     assert_eq!(blocks(Layer::RecvV4, IP, LUID), vec![On::Interface(LUID)]);
-    assert_eq!(blocks(Layer::BindV6, IP, LUID), vec![On::Address(IP)]);
+    assert_eq!(blocks(Layer::BindV6, IP, LUID), vec![On::Named(IP)]);
     assert_eq!(
         blocks(Layer::ConnectV6, IP, LUID),
         vec![On::Interface(LUID)]
@@ -43,7 +44,7 @@ fn the_plan_is_blocks_then_permits_per_layer() {
         p[0],
         Filter {
             layer: Layer::BindV4,
-            action: Action::Block(On::Address(IP))
+            action: Action::Block(On::Named(IP))
         }
     );
     assert_eq!(
@@ -83,6 +84,14 @@ fn descriptions_name_layer_action_and_key() {
     assert_eq!(
         b.describe(),
         "dstack leg-allow: connect_v4 block udp,tcp on interface 1689399733518336"
+    );
+    let n = Filter {
+        layer: Layer::BindV4,
+        action: Action::Block(On::Named(IP)),
+    };
+    assert_eq!(
+        n.describe(),
+        "dstack leg-allow: bind_v4 block udp,tcp bound to 192.0.2.7 by name"
     );
     let a = Filter {
         layer: Layer::RecvV6,

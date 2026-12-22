@@ -28,6 +28,10 @@ struct Fake {
     /// Every read after an install fails.
     read_back_fails: bool,
     reads_broken: bool,
+    /// The filters cut a program that does not use the leg.
+    cuts_all: bool,
+    /// The remove fails.
+    remove_fails: bool,
     calls: Vec<String>,
 }
 
@@ -42,6 +46,8 @@ impl Fake {
             stuck: false,
             read_back_fails: false,
             reads_broken: false,
+            cuts_all: false,
+            remove_fails: false,
             calls: Vec::new(),
         }
     }
@@ -105,6 +111,13 @@ impl Os for Fake {
         }
         Ok(self.installed.clone())
     }
+    fn elsewhere(&mut self) -> Result<(), String> {
+        self.calls.push("elsewhere".to_string());
+        if self.cuts_all && !self.installed.is_empty() {
+            return Err("os error 10013".to_string());
+        }
+        Ok(())
+    }
     fn hold(&mut self, secs: u64) {
         self.calls.push(format!("hold {secs}"));
     }
@@ -116,6 +129,9 @@ impl Os for Fake {
     }
     fn remove(&mut self) -> Result<usize, String> {
         self.calls.push("remove".to_string());
+        if self.remove_fails {
+            return Err("the engine is gone".to_string());
+        }
         let n = self.installed.len();
         if !self.stuck {
             self.installed.clear();
@@ -233,6 +249,7 @@ fn an_install_writes_the_plan_kept_and_reads_it_back() {
             "read".to_string(),
             "install 19 persistent=true".to_string(),
             "read".to_string(),
+            "elsewhere".to_string(),
         ]
     );
     assert_eq!(
@@ -410,6 +427,7 @@ fn a_trial_holds_the_filters_for_its_seconds_then_they_are_gone() {
             "read".to_string(),
             "install 19 persistent=false".to_string(),
             "read".to_string(),
+            "elsewhere".to_string(),
             "hold 30".to_string(),
             "end".to_string(),
             "read".to_string(),
@@ -574,4 +592,35 @@ fn a_remove_leaves_none_of_ours() {
     let (code, said) = on(&mut os, "remove");
     assert_eq!(code, 1);
     assert_eq!(said, ["dleg remove: 19 of our filters are still there"]);
+}
+
+/// Filters that cut a program off the leg do not stay (resolume-snv,
+/// 22.12.2026): an install removes them, a trial ends at once.
+#[test]
+fn filters_that_cut_more_than_the_leg_are_removed_again() {
+    let why = "our filters cut a program that does not use the leg, so they are removed again: os error 10013";
+    for (line, undone) in [
+        ("install --ip 192.0.2.7", "remove"),
+        ("trial --ip 192.0.2.7 --secs 30", "end"),
+    ] {
+        let mut os = Fake::new();
+        os.cuts_all = true;
+        let (code, said) = on(&mut os, line);
+        assert_eq!(code, 1, "{line}");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].ends_with(why), "{said:?}");
+        assert!(os.installed.is_empty(), "{line}");
+        assert_eq!(os.calls.last().map(String::as_str), Some(undone));
+    }
+
+    let mut os = Fake::new();
+    os.cuts_all = true;
+    os.remove_fails = true;
+    let (code, said) = on(&mut os, "install --ip 192.0.2.7");
+    assert_eq!(code, 1);
+    assert!(
+        said[0]
+            .ends_with("os error 10013; and our filters could not be removed: the engine is gone"),
+        "{said:?}"
+    );
 }
