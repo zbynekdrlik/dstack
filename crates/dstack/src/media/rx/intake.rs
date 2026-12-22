@@ -95,10 +95,10 @@ use super::counts::{RxStats, source_word};
 use super::lane::{Lane, SWITCH_DRAINS, count_lost};
 use super::plan::{RxPlan, RxRoute, new_flow};
 use super::socket::{
-    Received, handle_of, recv_handle, recv_stamped, wake_delay_ns, wall_now_ns, wire_late,
-    wire_lateness,
+    Received, handle_of, peek_handle, recv_handle, recv_stamped, wake_delay_ns, wall_now_ns,
+    wire_late, wire_lateness,
 };
-use super::split::{self, Dropped, Split, Step};
+use super::split::{self, Split, Step, Visits};
 use super::{BUFFER, DRAIN, FRAMES_MAX, MAX_FLOWS, RxShared, holes, netlat};
 use crate::clock;
 use crate::media::packet;
@@ -182,6 +182,12 @@ pub struct Intake {
     /// which writer this is and the slots whose lanes it holds; `None`:
     /// the one writer of every slot.
     split: Option<Side>,
+    /// The RX thread's visits to the ring slots' copies (dstack #464).
+    visits: Visits,
+    /// The last pass left copies of a ring slot to the next visit.
+    copying: bool,
+    /// The last pass read a flow from its socket.
+    reading: bool,
 }
 
 /// One side of the low-latency split (`rx/split.rs`).
@@ -248,6 +254,9 @@ impl Intake {
             nack: Vec::with_capacity(MAX_DATAGRAM),
             ring,
             split: None,
+            visits: Visits::default(),
+            copying: false,
+            reading: false,
         }
     }
 
@@ -284,6 +293,18 @@ impl Intake {
     /// Whether this is one side of the low-latency split.
     pub(super) fn splits(&self) -> bool {
         self.split.is_some()
+    }
+
+    /// When the RX thread's next visit to the ring slots' copies is due (its
+    /// clock, ns); `None` while no slot reads the ring.
+    pub(super) fn next_visit(&self) -> Option<u64> {
+        self.copying.then(|| self.visits.next())
+    }
+
+    /// Whether the ring carries every flow: no arrival at a socket matters
+    /// before the next visit to the copies.
+    pub(super) fn ring_only(&self) -> bool {
+        self.copying && !self.reading
     }
 
     /// Whether this is the pump's side of the low-latency split.
@@ -737,7 +758,25 @@ impl Intake {
         self.expire(now_ns);
         let mut left = ready;
         let mut blocked = 0;
-        let mut todo = ready;
+        // dstack #464: the ring slots' copies wait for their visit, whatever
+        // arrived, and stay marked waiting: their sockets are read past the
+        // poll, so once back from the ring a slot is read through it (which
+        // arms it again) without an arrival telling.
+        let copies: u32 = (0..MAX_FLOWS)
+            .filter(|&slot| steps[slot] == Step::Copies)
+            .fold(0, |bits, slot| bits | 1 << slot);
+        self.copying = copies != 0;
+        self.reading = (0..MAX_FLOWS).any(|slot| {
+            matches!(steps[slot], Step::Write { .. }) && self.lanes[slot].plan.src.is_some()
+        });
+        let visit = if self.copying {
+            self.visits.due(at.1)
+        } else {
+            None
+        };
+        left |= copies;
+        blocked |= copies;
+        let mut todo = (ready & !copies) | visit.map_or(0, |_| copies);
         while todo != 0 {
             let slot = todo.trailing_zeros() as usize;
             todo &= todo - 1;
@@ -774,27 +813,20 @@ impl Intake {
                         .get(slot)
                         .and_then(|c| c.read())
                         .and_then(|(_, w)| shared.ring_destination(RxPlan::from_words(w), port));
-                    let ended = match (socket, shared.split.get(), shared.lanes.get(slot), pair) {
-                        (Some(s), Some(sp), Some(stats), Some(pair)) => {
-                            let (ended, n) = split::drop_copies(
-                                stats,
-                                &self.shared.kring.counts.copies,
-                                &mut self.buf[..],
-                                DRAIN,
-                                |buf| s.peek_from(buf).map(|_| ()),
-                                |buf| recv_stamped(s, buf).map(|_| ()),
-                                || sp.state(slot) == split::RING && shared.kring.copies(pair),
-                            );
-                            self.datagrams += n;
-                            ended
-                        }
-                        (_, _, _, None) => Dropped::Left,
-                        _ => Dropped::Emptied,
-                    };
-                    match ended {
-                        Dropped::Emptied => left &= !bit,
-                        Dropped::Left => blocked |= bit,
-                        Dropped::More => {}
+                    if let (Some(s), Some(sp), Some(stats), Some(pair)) =
+                        (socket, shared.split.get(), shared.lanes.get(slot), pair)
+                    {
+                        let handle = handle_of(s);
+                        let (_, n) = split::drop_copies(
+                            stats,
+                            &self.shared.kring.counts.copies,
+                            &mut self.buf[..],
+                            visit.unwrap_or(0),
+                            |buf| peek_handle(handle, buf),
+                            |buf| recv_handle(handle, buf).map(|_| ()),
+                            || sp.state(slot) == split::RING && shared.kring.copies(pair),
+                        );
+                        self.datagrams += n;
                     }
                 }
                 Step::Give { .. } | Step::Wait => blocked |= bit,

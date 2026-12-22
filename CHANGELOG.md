@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.318
+
+- Windows, low-latency profile with dasio's kernel RX ring (off by default): the ring no longer costs about 1 ms of every flow once a second on a PC with a busy USB network card (#464; mbc, 22.12.2026). The RX thread emptied the ring flows' sockets of their copies at every arrival, against the USB driver's thread filling the same sockets; the card then got no receive buffer back for 3 to 11 ms. It now empties them once a millisecond, in bounded visits, and no copy wakes it.
+- No API change, no latency change.
+
 ## 0.6.317
 
 - Windows: a device whose QoS2 handle is refused at the start asks for it again (after 2 s, then at growing waits up to 60 s) and marks the running TX flows DSCP 46 once it opens (#643; dasio#286, FOH after a cold boot: the service started before Windows' qWave, code 21, and its audio left with DSCP 0 until a restart by hand). One INFO line tells when the marking came late. The warning of the first refusal now reads `TX audio leaves unmarked (DSCP 0) until a QoS2 handle opens, asked again`.

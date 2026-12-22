@@ -72,7 +72,8 @@ pub fn recv_stamped(s: &mio::net::UdpSocket, buf: &mut [u8]) -> io::Result<Recei
 
 /// Reads one datagram of the socket whose [`handle_of`] is `handle`, with
 /// no receive time; an invalid handle (0) is an `InvalidInput` error. For
-/// a socket no poll registered (the pump's drain, dstack #326).
+/// a socket no poll registered (the pump's drain, dstack #326), or one
+/// whose poll must stay unarmed (a ring slot's copies, dstack #464).
 pub fn recv_handle(handle: u64, buf: &mut [u8]) -> io::Result<Received> {
     let raw = handle
         .checked_sub(1)
@@ -80,4 +81,14 @@ pub fn recv_handle(handle: u64, buf: &mut [u8]) -> io::Result<Received> {
     let s = borrow(raw)?;
     let (len, from) = s.recv_from(buf)?;
     Ok(received(len, from))
+}
+
+/// Whether the socket whose [`handle_of`] is `handle` holds a datagram: it
+/// is copied into `buf` and stays; an empty socket is `WouldBlock`, an
+/// invalid handle (0) `InvalidInput`. Past the poll, as [`recv_handle`].
+pub fn peek_handle(handle: u64, buf: &mut [u8]) -> io::Result<()> {
+    let raw = handle
+        .checked_sub(1)
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    borrow(raw)?.peek_from(buf).map(|_| ())
 }

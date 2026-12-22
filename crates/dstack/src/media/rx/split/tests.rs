@@ -204,3 +204,44 @@ fn the_mail_swaps_lanes_without_losing_one() {
     sp.swap(3, &mut other);
     assert_eq!(other.end, Some(42), "the lane put in comes out whole");
 }
+
+#[test]
+fn the_copies_are_visited_once_a_step_and_a_late_visit_takes_more() {
+    const MS: u64 = 1_000_000;
+    let one = super::super::DRAIN;
+    let mut v = Visits::default();
+    assert_eq!(v.next(), 0, "the first visit is due at once");
+    assert_eq!(v.due(5 * MS), Some(one));
+    assert_eq!(v.next(), 6 * MS);
+    assert_eq!(v.due(6 * MS - 1), None);
+    assert_eq!(v.next(), 6 * MS, "no visit moves nothing");
+    assert_eq!(v.due(6 * MS), Some(one));
+    assert_eq!(v.due(9 * MS - 1), Some(2 * one), "whole steps only");
+    assert_eq!(v.due(25 * MS), Some(16 * one));
+    assert_eq!(v.due(90 * MS), Some(16 * one), "at most");
+    // A clock gone back is no visit, never a panic.
+    assert_eq!(v.due(80 * MS), None);
+}
+
+#[test]
+fn a_peek_past_the_poll_leaves_the_datagram_and_names_an_empty_socket() {
+    use super::super::socket::{handle_of, peek_handle, recv_handle};
+    let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    s.set_nonblocking(true).unwrap();
+    let mut buf = [0u8; 16];
+    let h = handle_of(&s);
+    let empty = peek_handle(h, &mut buf).unwrap_err();
+    assert_eq!(empty.kind(), ErrorKind::WouldBlock);
+    s.send_to(b"copy", s.local_addr().unwrap()).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while peek_handle(h, &mut buf).is_err() {
+        assert!(std::time::Instant::now() < end, "no datagram");
+        std::thread::yield_now();
+    }
+    peek_handle(h, &mut buf).unwrap();
+    assert_eq!(recv_handle(h, &mut buf).unwrap().len, 4);
+    assert_eq!(&buf[..4], b"copy");
+    assert!(peek_handle(h, &mut buf).is_err(), "read once");
+    let none = peek_handle(0, &mut buf).unwrap_err();
+    assert_eq!(none.kind(), ErrorKind::InvalidInput);
+}
