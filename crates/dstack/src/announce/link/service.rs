@@ -300,9 +300,10 @@ pub fn files_equal(a: &Path, b: &Path) -> io::Result<bool> {
     Ok(std::fs::read(a)? == theirs)
 }
 
-/// Copies `src` to `dst` (its folder created) through `<dst>.new` and a
-/// rename, so a failed copy never leaves a cut binary at `dst`.
-pub fn copy_over(src: &Path, dst: &Path) -> io::Result<()> {
+/// Copies `src` beside `dst` (its folder created) as `<dst>.new`, for
+/// [`replace`]; the copy's path. The installed binary is not touched, so
+/// the service still runs meanwhile.
+pub fn stage(src: &Path, dst: &Path) -> io::Result<PathBuf> {
     if let Some(dir) = dst.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -310,7 +311,22 @@ pub fn copy_over(src: &Path, dst: &Path) -> io::Result<()> {
     new.push(".new");
     let new = PathBuf::from(new);
     std::fs::copy(src, &new)?;
-    std::fs::rename(&new, dst)
+    Ok(new)
+}
+
+/// Puts the staged `new` at `dst` by a rename, so `dst` is always a whole
+/// binary.
+pub fn replace(new: &Path, dst: &Path, within: Duration) -> io::Result<()> {
+    replace_with(new, within, || std::fs::rename(new, dst))
+}
+
+/// [`replace`] with its rename.
+pub fn replace_with(
+    _new: &Path,
+    _within: Duration,
+    mut rename: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
+    rename()
 }
 
 /// The SCM's state of a service, as `install` and `uninstall` read it.

@@ -424,7 +424,7 @@ fn the_copy_replaces_the_installed_binary_only_whole() {
     let dst = dir.path().join("pf").join("dstack").join("dmdns.exe");
     std::fs::write(&src, b"new binary").unwrap();
     assert!(!files_equal(&src, &dst).unwrap(), "missing: not equal");
-    copy_over(&src, &dst).unwrap();
+    replace(&stage(&src, &dst).unwrap(), &dst, Duration::ZERO).unwrap();
     assert_eq!(std::fs::read(&dst).unwrap(), b"new binary");
     assert!(files_equal(&src, &dst).unwrap());
     assert!(
@@ -433,15 +433,90 @@ fn the_copy_replaces_the_installed_binary_only_whole() {
     );
     std::fs::write(&src, b"newer binary").unwrap();
     assert!(!files_equal(&src, &dst).unwrap());
-    copy_over(&src, &dst).unwrap();
+    replace(&stage(&src, &dst).unwrap(), &dst, Duration::ZERO).unwrap();
     assert_eq!(std::fs::read(&dst).unwrap(), b"newer binary");
     // A source that cannot be read leaves the installed binary as it was.
-    assert!(copy_over(&dir.path().join("gone.exe"), &dst).is_err());
+    assert!(stage(&dir.path().join("gone.exe"), &dst).is_err());
     assert_eq!(std::fs::read(&dst).unwrap(), b"newer binary");
     // A target that cannot be read is an error, not "different".
     let folder = dir.path().join("folder.exe");
     std::fs::create_dir(&folder).unwrap();
     assert!(files_equal(&src, &folder).is_err());
+}
+
+/// resolume-snv, 22.12.2026: the SCM said "stopped" while the old process
+/// was still ending, and the rename was refused with os error 5.
+#[test]
+fn a_replace_waits_for_the_old_process_to_let_its_file_go() {
+    for code in [5, 32] {
+        let dir = tempfile::tempdir().unwrap();
+        let new = dir.path().join("dmdns.exe.new");
+        std::fs::write(&new, b"new").unwrap();
+        let mut tries = 0;
+        replace_with(&new, Duration::from_secs(5), || {
+            tries += 1;
+            if tries < 3 {
+                return Err(io::Error::from_raw_os_error(code));
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(tries, 3, "os error {code}");
+    }
+}
+
+#[test]
+fn a_replace_gives_up_after_its_wait_and_at_once_on_another_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let new = dir.path().join("dmdns.exe.new");
+    std::fs::write(&new, b"new").unwrap();
+    let started = std::time::Instant::now();
+    let mut tries = 0;
+    let e = replace_with(&new, Duration::from_millis(250), || {
+        tries += 1;
+        Err(io::Error::from_raw_os_error(5))
+    })
+    .unwrap_err();
+    assert_eq!(e.raw_os_error(), Some(5));
+    assert!(tries > 1, "{tries}");
+    assert!(started.elapsed() >= Duration::from_millis(250));
+    assert!(!new.exists(), "no copy left");
+
+    std::fs::write(&new, b"new").unwrap();
+    let mut tries = 0;
+    let e = replace_with(&new, Duration::from_secs(60), || {
+        tries += 1;
+        Err(io::Error::from_raw_os_error(2))
+    })
+    .unwrap_err();
+    assert_eq!((e.raw_os_error(), tries), (Some(2), 1));
+    assert!(!new.exists(), "no copy left");
+}
+
+/// The same with Windows' own refusal: a file held open without the right
+/// to delete it, as a running program's is.
+#[cfg(windows)]
+#[test]
+fn a_replace_waits_for_a_file_windows_holds() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (src, dst) = (dir.path().join("src.exe"), dir.path().join("dmdns.exe"));
+    std::fs::write(&src, b"new").unwrap();
+    std::fs::write(&dst, b"old").unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&dst)
+        .unwrap();
+    let new = stage(&src, &dst).unwrap();
+    assert!(std::fs::rename(&new, &dst).is_err(), "the hold refuses it");
+    let ends = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(held);
+    });
+    replace(&new, &dst, Duration::from_secs(10)).unwrap();
+    ends.join().unwrap();
+    assert_eq!(std::fs::read(&dst).unwrap(), b"new");
 }
 
 #[test]

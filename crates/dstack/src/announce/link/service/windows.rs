@@ -28,8 +28,8 @@ use super::super::cli::{Asked, Options, StartApi, bind, start_api};
 use super::super::hub::wait_for;
 use super::{
     Act, Answer, Command, Config, Control, Exit, LOG_NAME, NAME, Place, Report, STATE_WAIT, Seen,
-    State, answer, config, copy_over, explain, files_equal, grant_args, install_options,
-    install_path, log_dir, place, report, serve, status_exit, steady,
+    State, answer, config, explain, files_equal, grant_args, install_options, install_path,
+    log_dir, place, report, serve, status_exit, steady,
 };
 use crate::logfile;
 
@@ -283,7 +283,8 @@ fn install(asked: &Asked) -> Result<(), String> {
         stop_service(service)?;
     }
     if place == Place::Copy {
-        copy_over(&exe, &target)
+        stage(&exe, &target)
+            .and_then(|new| replace(&new, &target, STATE_WAIT))
             .map_err(|e| io_failed(&format!("the copy to {}", target.display()), &e))?;
         println!("dmdns: copied to {}", target.display());
     }
