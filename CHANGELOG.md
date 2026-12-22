@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.316
+
+- dsync-ptp v1.35.27 -> v1.35.29 (#633; dsync#235), the in-process PTP follower:
+  - The first lock of a start without a seed waits for a better frequency fit (at most 60 s) instead of taking the rate servo's word when the 20 s fit is refused.
+  - After every refresh of the PTP group and every re-join it sends the group's IGMP report itself. Before, two programs following PTP on one interface defeated each other's refresh, and a switch without an IGMP querier's reports stopped the PTP stream after about 4 minutes. The report needs root or administrator; without it the follower logs one INFO line and the dsync service (v1.35.29 or newer) on that PC sends the report for every program. **Two unprivileged followers on a PC without the dsync service still defeat each other.**
+- No API change, no latency change.
+
 ## 0.6.315
 
 - **Do not install `dleg` of 0.6.309 to 0.6.314**; `dleg remove` where it is installed (#629). Its filters refused a program not on the list every bind to 0.0.0.0, TCP and UDP (error 10013), so also every connect from a socket it had not bound to another address: loopback, the LAN and the internet included. Windows matches a bind to 0.0.0.0 against the leg's address too. Now the bind filters leave such a socket alone, and it is refused only for what it sends or receives on the leg. `dleg install` and `dleg trial` try a connect off the leg with the filters in, and take them out again when it is refused or when they are not read back as planned (before, an install then left them there). Both refuse an interface that is the PC's way to other networks. `dleg check` of this version names an older install as different: run `dleg install` again.
