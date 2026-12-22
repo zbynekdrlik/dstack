@@ -15,7 +15,7 @@
 //! install deletes every one of ours first, in the same transaction, so a
 //! failure leaves the PC as it was.
 
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -511,9 +511,32 @@ impl Os for Wfp {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .map_err(|e| format!("a listener on 127.0.0.1: {e}"))?;
         let to = listener.local_addr().map_err(|e| e.to_string())?;
-        TcpStream::connect_timeout(&to, std::time::Duration::from_secs(2))
+        let limit = std::time::Duration::from_secs(2);
+        TcpStream::connect_timeout(&to, limit).map_err(|e| format!("a connect to {to}: {e}"))?;
+
+        let udp = |what: &str, e: std::io::Error| format!("UDP on 127.0.0.1, {what}: {e}");
+        let heard = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| udp("a receiver", e))?;
+        let to = heard.local_addr().map_err(|e| udp("its address", e))?;
+        heard
+            .set_read_timeout(Some(limit))
+            .map_err(|e| udp("its wait", e))?;
+        UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+            .and_then(|s| s.send_to(&[1], to))
+            .map_err(|e| udp("a send", e))?;
+        heard
+            .recv(&mut [0; 4])
             .map(drop)
-            .map_err(|e| format!("a connect to {to}: {e}"))
+            .map_err(|e| udp("nothing arrived", e))
+    }
+
+    fn way_out(&mut self) -> Option<Ipv4Addr> {
+        // A UDP connect sends nothing; it only picks the route.
+        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+        socket.connect((Ipv4Addr::new(1, 1, 1, 1), 9)).ok()?;
+        match socket.local_addr().ok()?.ip() {
+            std::net::IpAddr::V4(ip) => Some(ip),
+            std::net::IpAddr::V6(_) => None,
+        }
     }
 
     fn hold(&mut self, secs: u64) {

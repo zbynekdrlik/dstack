@@ -12,8 +12,10 @@
 //! the test (a guard). Windows only (an empty binary elsewhere).
 #![cfg(windows)]
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, ToSocketAddrs, UdpSocket};
-use std::process::Command;
+use std::io::{BufRead, BufReader};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use dstack::host::leg_allow::cli::Os;
 use dstack::host::leg_allow::windows::Wfp;
@@ -75,6 +77,46 @@ fn elsewhere() -> SocketAddr {
         .expect("an IPv4 address of github.com")
 }
 
+/// Whether a datagram a foreign program sends from a socket on 0.0.0.0
+/// arrives on the leg. The send itself always succeeds (WFP drops it
+/// silently).
+fn foreign_datagram_arrives() -> bool {
+    let heard = UdpSocket::bind((LO, 0)).expect("an approved receiver on the leg");
+    heard
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .expect("a read timeout");
+    let port = heard.local_addr().expect("its address").port();
+    let sent = foreign(&format!(
+        "$u = [Net.Sockets.UdpClient]::new(0); [void]$u.Send([byte[]](1,2,3), 3, '127.0.0.1', {port}); $u.Close()"
+    ));
+    assert_eq!(sent, "ok", "a foreign program's send");
+    heard.recv(&mut [0; 16]).is_ok()
+}
+
+/// The runner's own address off the leg: its default route's.
+fn lan() -> Ipv4Addr {
+    Wfp::new().way_out().expect("the runner's way out")
+}
+
+/// Whether a foreign program's TCP server on 0.0.0.0 takes our connect to
+/// `ip`.
+fn foreign_server_accepts(ip: Ipv4Addr) -> bool {
+    let script = "$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Any, 0); $l.Start(); $l.LocalEndpoint.Port; for ($i = 0; $i -lt 60 -and -not $l.Pending(); $i++) { Start-Sleep -Milliseconds 50 }; $l.Pending(); $l.Stop()";
+    let mut server = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("powershell.exe runs");
+    let mut said = BufReader::new(server.stdout.take().expect("its output")).lines();
+    let mut line = || said.next().expect("a line").expect("text");
+    let port: u16 = line().trim().parse().expect("the server's port");
+    let ours = TcpStream::connect_timeout(&(ip, port).into(), Duration::from_secs(2));
+    let took = line().trim() == "True";
+    drop(ours);
+    server.wait().expect("the server ends");
+    took
+}
+
 /// While the filters hold on 127.0.0.1, a foreign program's sockets with
 /// no address of their own reach every other network (resolume-snv,
 /// 22.12.2026: each such connect was refused with 10013, whatever its
@@ -97,17 +139,19 @@ fn only_the_leg_is_cut(elsewhere: SocketAddr, when: &str) {
             "a connect to the leg from a socket with no address, dual-mode {dual}, {when}: {got}"
         );
     }
-    let heard = UdpSocket::bind((LO, 0)).expect("an approved receiver on the leg");
-    heard
-        .set_read_timeout(Some(std::time::Duration::from_millis(500)))
-        .expect("a read timeout");
-    let port = heard.local_addr().expect("its address").port();
-    foreign(&format!(
-        "$u = [Net.Sockets.UdpClient]::new(0); [void]$u.Send([byte[]](1,2,3), 3, '127.0.0.1', {port}); $u.Close()"
-    ));
     assert!(
-        heard.recv(&mut [0; 16]).is_err(),
+        !foreign_datagram_arrives(),
         "a datagram of a foreign socket on 0.0.0.0 reached the leg, {when}"
+    );
+
+    let lan = lan();
+    assert!(
+        foreign_server_accepts(lan),
+        "a foreign server on 0.0.0.0 refused a caller on {lan}, {when}"
+    );
+    assert!(
+        !foreign_server_accepts(LO),
+        "a foreign server on 0.0.0.0 took a caller on the leg, {when}"
     );
 }
 

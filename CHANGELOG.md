@@ -2,8 +2,8 @@
 
 ## 0.6.315
 
-- **Do not install `dleg` of 0.6.309 to 0.6.314**; `dleg remove` where it is installed (#629). Its filters refused every TCP connect of a program not on the list (error 10013), to any address, loopback and the internet included, unless the program bound its socket to another address first: Windows matches a bind to 0.0.0.0 against the leg's address too. Now the bind filters leave such a socket alone, and it is refused only for what it sends or receives on the leg. `dleg install` and `dleg trial` try a connect off the leg with the filters in, and take them out again when it is refused. `dleg check` of this version names an older install as different: run `dleg install` again.
-  - API: `host::leg_allow::On::Named` (new), `cli::Os::elsewhere` (new).
+- **Do not install `dleg` of 0.6.309 to 0.6.314**; `dleg remove` where it is installed (#629). Its filters refused a program not on the list every bind to 0.0.0.0, TCP and UDP (error 10013), so also every connect from a socket it had not bound to another address: loopback, the LAN and the internet included. Windows matches a bind to 0.0.0.0 against the leg's address too. Now the bind filters leave such a socket alone, and it is refused only for what it sends or receives on the leg. `dleg install` and `dleg trial` try a connect off the leg with the filters in, and take them out again when it is refused or when they are not read back as planned (before, an install then left them there). Both refuse an interface that is the PC's way to other networks. `dleg check` of this version names an older install as different: run `dleg install` again.
+  - API: `host::leg_allow::On::Named` (new), `cli::Os::elsewhere` and `cli::Os::way_out` (new).
 - No latency change.
 
 ## 0.6.314
