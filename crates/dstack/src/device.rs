@@ -854,13 +854,20 @@ pub struct DeviceState {
     /// every dstack source for its lost packets unless the source is named
     /// here ([`crate::resend::links::switch`] adds and removes). None are
     /// written as no key. A `low_latency` device never asks.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ///
+    /// In the file they stand as `!<source>` under `resend_from`, the key
+    /// of v0.6.264 to v0.6.312: those refuse a file with a key they do not
+    /// know, so a key of its own would stop a device rolled back to one.
+    /// To them `!<source>` links a source that does not exist. A name
+    /// without `!` is a link an old version switched on: dropped (every
+    /// link is on now) and never written.
+    #[serde(
+        default,
+        rename = "resend_from",
+        with = "resend_exceptions",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub resend_off: Vec<String>,
-    /// The key of v0.6.264 to v0.6.312 that named the links switched ON:
-    /// read, so a file that has it loads, dropped (every link is on now)
-    /// and never written.
-    #[serde(default, deserialize_with = "read_and_drop", skip_serializing)]
-    pub resend_from: (),
     /// The RX channels (from 0) whose subscription is the config's
     /// declared one ([`DeviceState::declare`]), never changed since: a
     /// save leaves them out of the file, so the config keeps declaring
@@ -869,9 +876,25 @@ pub struct DeviceState {
     pub declared: BTreeSet<usize>,
 }
 
-/// Reads any value and keeps nothing (a key no longer used).
-fn read_and_drop<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
-    serde::de::IgnoredAny::deserialize(d).map(|_| ())
+/// [`DeviceState::resend_off`] in the file: `!<source>` each.
+mod resend_exceptions {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    /// No Dante device name holds it.
+    const OFF: char = '!';
+
+    pub fn serialize<S: Serializer>(off: &[String], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(off.iter().map(|name| format!("{OFF}{name}")))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+        let names = Vec::<String>::deserialize(d)?;
+        Ok(names
+            .iter()
+            .filter_map(|n| n.strip_prefix(OFF))
+            .map(str::to_string)
+            .collect())
+    }
 }
 
 /// What [`DeviceState::fit`] changed: each direction's channel count
@@ -895,7 +918,6 @@ impl DeviceState {
             config_latency_ns: None,
             multicast: Vec::new(),
             resend_off: Vec::new(),
-            resend_from: (),
             declared: BTreeSet::new(),
         }
     }

@@ -29,8 +29,9 @@ pub const AFTER_NS: u64 = 60_000_000_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Missing {
     /// The source answers no HELLO: it serves none (`resend_serve =
-    /// false`, a dstack before v0.6.261), or a filter drops the resend
-    /// ports.
+    /// false`, a dstack before v0.6.261, a `low_latency` one up to
+    /// v0.6.312 unless its config said `true`), or a filter drops the
+    /// resend ports.
     Silent,
     /// The source answers that none of its flows goes to us.
     NoFlow,

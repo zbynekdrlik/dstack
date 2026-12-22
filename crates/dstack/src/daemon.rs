@@ -881,7 +881,7 @@ pub async fn serve<R: Registry>(
                 if arc.asked() && !arc.tried() {
                     match arc.start(ip, mdns, Arc::clone(&media.requests)) {
                         Ok(_) => info!("direct queries of the ARC and flow-control records and the ARC reader started"),
-                        Err(e) => warn!(%e, "ARC record queries not started: channel records only"),
+                        Err(e) => warn!(%e, "ARC record queries not started: channel records only, and no source is asked for lost packets"),
                     }
                 }
                 driver.tick(&resolver);

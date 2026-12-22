@@ -9,8 +9,8 @@
 //!
 //! A link is one receiver and one source device (`receiver <- source`). A
 //! `normal` receiver links to every dstack source by itself; the receiver's
-//! state file keeps only the links switched off (`resend_off`). The switch
-//! never changes a latency: it only turns asking on
+//! state file keeps only the links switched off ([`crate::device::DeviceState::resend_off`]).
+//! The switch never changes a latency: it only turns asking on
 //! or off for that source's unicast flows, from the next manager tick. It
 //! is refused on a `low_latency` device (its paths never ask) and on a
 //! device whose resend endpoint does not ask ([`Ability::NoEndpoint`]).
@@ -445,6 +445,7 @@ pub fn switch(
             source = named,
             on = ask.on,
             outcome = ?refused,
+            switched_off = ?d.state.resend_off,
             "resend: a link switch over the info port refused (dstack #524)"
         ),
     }
