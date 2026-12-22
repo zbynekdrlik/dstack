@@ -3,6 +3,7 @@
 ## 0.6.314
 
 - `scripts/rig_versions.py` names a device that was seen but gave no answer in time (`not read`) and exits 1; before, it left the device out and could say "0 behind" (#405).
+- Windows: `dmdns service install` over a running hub could fail with `Access is denied. (os error 5)` and leave the hub stopped; fixed (#612; resolume-snv, 0.6.313). Windows reports the service stopped a moment before its process has ended, and refuses to replace the file until then. The new binary is now copied before the stop, the replace waits for the old process (at most 15 s), and an install that fails after the stop starts the old service again. Updating from 0.6.313 or older runs the NEW binary's install, so the fix already applies to that update.
 - No latency change.
 
 ## 0.6.313

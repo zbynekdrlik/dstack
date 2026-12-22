@@ -29,7 +29,7 @@ use super::super::hub::wait_for;
 use super::{
     Act, Answer, Command, Config, Control, Exit, LOG_NAME, NAME, Place, Report, STATE_WAIT, Seen,
     State, answer, config, explain, files_equal, grant_args, install_options, install_path,
-    log_dir, place, report, serve, status_exit, steady,
+    log_dir, place, replace, report, serve, stage, status_exit, steady,
 };
 use crate::logfile;
 
@@ -242,10 +242,11 @@ fn io_failed(what: &str, e: &std::io::Error) -> String {
     explain(Act::Manage, what, e.raw_os_error(), &e.to_string())
 }
 
-/// Stops a running service (an older binary or config), copies this
-/// binary to [`install_path`] when it differs, creates the service or
-/// updates its config (the options `asked` does not name kept,
-/// [`install_options`]: read before anything changes), and starts it.
+/// Copies this binary beside [`install_path`] when it differs, stops a
+/// running service (an older binary or config), puts the copy in place,
+/// creates the service or updates its config (the options `asked` does not
+/// name kept, [`install_options`]: read before anything changes), and
+/// starts it.
 fn install(asked: &Asked) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("this program's path: {e}"))?;
     let target = install_path(std::env::var_os("ProgramFiles"));
@@ -279,16 +280,57 @@ fn install(asked: &Asked) -> Result<(), String> {
         None => None,
     };
     let cfg = config(&install_options(asked, held.as_deref())?);
-    if let Some(service) = &existing {
-        stop_service(service)?;
+    // Copied while the old service still runs: the outage is the rename.
+    let staged = match place {
+        Place::Copy => Some(
+            stage(&exe, &target)
+                .map_err(|e| io_failed(&format!("the copy to {}", target.display()), &e))?,
+        ),
+        _ => None,
+    };
+    let ran = match &existing {
+        Some(service) => stop_service(service).inspect_err(|_| {
+            if let Some(new) = &staged {
+                // The stop's error is the one to report.
+                let _ = std::fs::remove_file(new);
+            }
+        })?,
+        None => false,
+    };
+    let done = put(&manager, existing, access, &cfg, &target, staged.as_deref());
+    match done {
+        Err(e) if ran => Err(match restart(&manager) {
+            Ok(()) => format!("{e}; the service that ran before runs again"),
+            Err(r) => format!("{e}; the service is STOPPED: {r}"),
+        }),
+        done => done,
     }
-    if place == Place::Copy {
-        stage(&exe, &target)
-            .and_then(|new| replace(&new, &target, STATE_WAIT))
-            .map_err(|e| io_failed(&format!("the copy to {}", target.display()), &e))?;
+}
+
+/// Starts the installed service again after an install that failed.
+fn restart(manager: &ServiceManager) -> Result<(), String> {
+    let service = manager
+        .open_service(NAME, ServiceAccess::QUERY_STATUS | ServiceAccess::START)
+        .map_err(|e| failed("the service", e))?;
+    start_service(&service)
+}
+
+/// The part of [`install`] after the stop: the staged binary put in place,
+/// the service created or updated, and started.
+fn put(
+    manager: &ServiceManager,
+    existing: Option<Service>,
+    access: ServiceAccess,
+    cfg: &Config,
+    target: &Path,
+    staged: Option<&Path>,
+) -> Result<(), String> {
+    if let Some(new) = staged {
+        replace(new, target, STATE_WAIT)
+            .map_err(|e| io_failed(&format!("the replace of {}", target.display()), &e))?;
         println!("dmdns: copied to {}", target.display());
     }
-    let info = info_of(&cfg, target.clone());
+    let info = info_of(cfg, target.to_path_buf());
     let (service, done) = match existing {
         Some(s) => {
             s.change_config(&info)
@@ -387,17 +429,18 @@ fn settle(service: &Service) -> Result<Seen, String> {
     ))
 }
 
-/// Stops `service` when it is not stopped, and waits until it is.
-fn stop_service(service: &Service) -> Result<(), String> {
+/// Stops `service` when it is not stopped, and waits until it is; whether
+/// it had to.
+fn stop_service(service: &Service) -> Result<bool, String> {
     if settle(service)? == Seen::Stopped {
-        return Ok(());
+        return Ok(false);
     }
     service
         .stop()
         .map_err(|e| failed("the service's stop", e))?;
     if wait_state(service, |s| s == Seen::Stopped) == Seen::Stopped {
         println!("dmdns: the service stopped");
-        return Ok(());
+        return Ok(true);
     }
     Err(format!(
         "the service did not stop within {} s",
