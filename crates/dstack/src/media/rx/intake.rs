@@ -257,7 +257,7 @@ impl Intake {
             ring,
             split: None,
             visits: Visits::default(),
-            kept: std::array::from_fn(|_| Kept::default()),
+            kept: std::array::from_fn(|_| Kept::new(BUFFER)),
             copying: false,
             reading: false,
         }
@@ -283,7 +283,6 @@ impl Intake {
                 pump: false,
                 held: u32::MAX,
             }),
-            kept: std::array::from_fn(|_| Kept::new(BUFFER)),
             ..Intake::for_rx_thread(shared)
         }
     }
@@ -789,10 +788,17 @@ impl Intake {
             let slot = todo.trailing_zeros() as usize;
             todo &= todo - 1;
             let bit = 1u32 << slot;
-            let socket = match joined.get(slot) {
-                Some(Some((_, s))) => Some(s),
-                _ => sockets.get(slot),
+            let (socket, group) = match joined.get(slot) {
+                Some(Some((group, s))) => (Some(s), Some(*group)),
+                _ => (sockets.get(slot), None),
             };
+            // dstack #464: one the copies' drop kept from the socket of the
+            // slot's former flow is no packet of this one.
+            if self.kept[slot].of(group)
+                && let Some(stats) = self.shared.lanes.get(slot)
+            {
+                stats.stray.fetch_add(1, Ordering::Relaxed);
+            }
             match steps[slot] {
                 Step::Write { .. } => {
                     // dstack #464: what the copies' drop put back comes

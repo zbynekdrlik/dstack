@@ -17,7 +17,7 @@
 //! | state     | lane held by | the pump                        | the RX thread                       |
 //! |-----------|--------------|---------------------------------|-------------------------------------|
 //! | [`THREAD`]  | RX thread  | its ring packets are copies     | reads its socket, places            |
-//! | [`ASK`]     | RX thread  | asked for it (table holds it)   | gives the lane at its next pass     |
+//! | [`ASK`]     | RX thread  | asked for it (table holds it)   | gives the lane at its next pass (one later with a datagram kept, [`Kept`]) |
 //! | [`GIVEN`]   | mail/pump  | takes it: `ToRing` (one socket read) | leaves the socket alone        |
 //! | [`RING`]    | pump       | reads it from the ring          | drops the socket's copies ([`Visits`]) |
 //! | [`LEAVING`] | pump       | `FromRing`: the ring once more  | leaves the socket alone             |
@@ -73,6 +73,7 @@
 //! as before (`RxShared::thread_intake`).
 
 use std::io::{self, ErrorKind};
+use std::net::SocketAddrV4;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering, fence};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -306,6 +307,8 @@ pub(super) enum Dropped {
 #[derive(Debug, Default)]
 pub(super) struct Kept {
     held: Option<Received>,
+    /// The group its socket is joined to, `None` the slot's own.
+    group: Option<SocketAddrV4>,
     /// Its bytes, the memory made once ([`Kept::new`]).
     bytes: Vec<u8>,
 }
@@ -316,8 +319,17 @@ impl Kept {
     pub(super) fn new(room: usize) -> Self {
         Kept {
             held: None,
+            group: None,
             bytes: Vec::with_capacity(room),
         }
+    }
+
+    /// The slot's socket about to be read is joined to `group` (`None`: its
+    /// own): a datagram kept from another one goes with that socket, as
+    /// what waited in it does. Returns whether one went.
+    pub(super) fn of(&mut self, group: Option<SocketAddrV4>) -> bool {
+        let moved = std::mem::replace(&mut self.group, group) != group;
+        moved && self.held.take().is_some()
     }
 
     /// Whether a datagram waits here.
@@ -356,7 +368,7 @@ impl Kept {
 /// `copies`, or put back into `kept` when the slot left the ring (module
 /// doc). One call into the system a datagram and one that finds the socket
 /// empty, never a peek: on Windows a peek locks and maps the caller's
-/// memory, a `recv` does neither, an empty socket's included (dstack #464).
+/// memory, also for an empty socket, where a `recv` does not (dstack #464).
 /// A failure other than an empty socket counts the slot's `recv_errors`
 /// and ends it. Returns how it ended and how many it dropped.
 pub(super) fn drop_copies(
