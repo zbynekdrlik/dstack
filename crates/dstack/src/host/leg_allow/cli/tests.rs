@@ -626,7 +626,7 @@ fn a_remove_leaves_none_of_ours() {
     let (code, said) = on(&mut os, "remove");
     assert_eq!(code, 0);
     assert_eq!(said, ["removed: 19 filters, the sublayer and the provider"]);
-    assert_eq!(os.calls, ["remove", "record none", "read"]);
+    assert_eq!(os.calls, ["remove", "read", "record none"]);
 
     let mut os = Fake::new();
     os.installed = reads(&the_plan());
@@ -748,7 +748,23 @@ fn a_leg_not_written_down_fails_the_command() {
     );
     let (code, said) = on(&mut os, "remove");
     assert_eq!(code, 1);
-    assert_eq!(said, ["dleg remove: access denied"]);
+    assert_eq!(
+        said,
+        [
+            "removed: 19 filters, the sublayer and the provider",
+            "dleg remove: the filters are removed, but the leg written down could not be cleared: access denied"
+        ]
+    );
+
+    let mut os = Fake::new();
+    os.record_fails = true;
+    os.cuts_all = true;
+    let (code, said) = on(&mut os, "install --ip 192.0.2.7");
+    assert_eq!(code, 1);
+    assert!(
+        said[0].ends_with("os error 10013; the filters are removed, but the leg written down could not be cleared: access denied"),
+        "{said:?}"
+    );
 }
 
 #[test]

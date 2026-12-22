@@ -356,9 +356,11 @@ impl Json {
 ///   the group `dstack Dante leg` is exactly dante-leg.ps1's, enabled, on
 ///   the Dante adapter, every firewall profile on), `open` (no working
 ///   filter: the datagram went out, or the group is missing, partial,
-///   disabled, on another adapter, or a profile is off; dcontroller
-///   alarms) or `unknown` (the check could not be made: the probe's send
-///   failed otherwise, or the firewall's store could not be read).
+///   disabled, on another adapter, or a profile is off, or `dleg install`
+///   was run for another address or adapter than the leg's now;
+///   dcontroller alarms) or `unknown` (the check could not be made: the probe's send
+///   failed otherwise, or the firewall's store or the leg dleg
+///   wrote down could not be read).
 /// - `mdns_via` (dstack #612), once the device started: where its mDNS
 ///   runs, `service` (the PC's mDNS hub, `dmdns`, linked now),
 ///   `service_down` (linked to the hub, whose link is down now: the

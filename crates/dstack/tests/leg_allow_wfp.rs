@@ -245,6 +245,11 @@ fn wfp_refuses_a_foreign_program_only_while_our_filters_hold() {
 #[test]
 fn the_leg_is_written_down_and_cleared() {
     let mut os = Wfp::new();
+    assert_eq!(
+        os.recorded(),
+        Ok(None),
+        "a real install's leg is on this PC"
+    );
     let leg = Leg { ip: LO, luid: 5 };
     os.record(Some(leg)).expect("written");
     let text = os.recorded().expect("read").expect("there");

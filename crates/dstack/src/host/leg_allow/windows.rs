@@ -422,8 +422,12 @@ fn index_of(ip: Ipv4Addr) -> Result<u32, String> {
 }
 
 /// The LUID of the interface holding `ip`.
-pub fn luid_of(ip: Ipv4Addr) -> Result<u64, String> {
-    let index = index_of(ip)?;
+fn luid_of(ip: Ipv4Addr) -> Result<u64, String> {
+    luid_at(index_of(ip)?)
+}
+
+/// The LUID of the interface `index`.
+pub fn luid_at(index: u32) -> Result<u64, String> {
     let mut luid = NET_LUID_LH { Value: 0 };
     // SAFETY: an out parameter.
     let rc = unsafe { ConvertInterfaceIndexToLuid(index, &mut luid) };
@@ -582,7 +586,12 @@ impl Os for Wfp {
             Some(leg) => path
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&path, leg.to_string())),
+                .and_then(|()| {
+                    // Whole or not there: a device may read it any time.
+                    let new = in_data("leg-allow.leg.new");
+                    std::fs::write(&new, leg.to_string())?;
+                    std::fs::rename(&new, &path)
+                }),
             None => match std::fs::remove_file(&path) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 r => r,

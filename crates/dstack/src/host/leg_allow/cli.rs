@@ -22,6 +22,10 @@
 //!   PC against the plan, and the programs bound to the leg now.
 //! - `dleg remove`: removes our filters, sublayer and provider.
 //!
+//! An install writes the leg it guards down ([`Os::record`]) for the check
+//! every device makes without elevation; a remove, or an install taken
+//! back, clears it, and `check` names one missing or of another leg.
+//!
 //! The list defaults to `%ProgramData%\dstack\leg-allow.txt` (format:
 //! [`super::parse_list`]). Exit 0 done, 1 refused or a difference, 2 a
 //! usage error or another OS.
@@ -198,7 +202,6 @@ fn word(mode: Mode) -> &'static str {
 /// `dleg remove`: our filters, sublayer and provider, then none read back.
 fn remove(os: &mut dyn Os, say: &mut dyn FnMut(&str)) -> Result<(), String> {
     let n = os.remove()?;
-    os.record(None)?;
     let left = os.read()?.len();
     if left > 0 {
         return Err(format!("{left} of our filters are still there"));
@@ -206,7 +209,14 @@ fn remove(os: &mut dyn Os, say: &mut dyn FnMut(&str)) -> Result<(), String> {
     say(&format!(
         "removed: {n} filters, the sublayer and the provider"
     ));
-    Ok(())
+    clear(os)
+}
+
+/// Clears the leg written down, its filters gone.
+fn clear(os: &mut dyn Os) -> Result<(), String> {
+    os.record(None).map_err(|e| {
+        format!("the filters are removed, but the leg written down could not be cleared: {e}")
+    })
 }
 
 /// The list at `list` (or the default one), its path named in an error.
@@ -360,8 +370,8 @@ fn install(
             os.end();
         } else {
             os.remove()
-                .and_then(|_| os.record(None))
                 .map_err(|r| format!("{e}; and our filters could not be removed: {r}"))?;
+            clear(os).map_err(|r| format!("{e}; {r}"))?;
         }
         return Err(format!("our filters are removed again: {e}"));
     }

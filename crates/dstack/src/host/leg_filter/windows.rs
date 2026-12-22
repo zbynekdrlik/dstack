@@ -48,8 +48,8 @@ static STATE: Mutex<State> = Mutex::new(State {
 
 /// The check of the leg holding `ip` ([`super::check`]).
 pub fn check(ip: Ipv4Addr) -> Look {
-    let adapter = match crate::host::windows::win_nic::of_with_index(ip) {
-        Ok((_, _, guid, _, _)) => guid,
+    let (adapter, index) = match crate::host::windows::win_nic::of_with_index(ip) {
+        Ok((_, _, guid, index, _)) => (guid, index),
         Err(e) => {
             return Look::new(
                 Verdict::Unknown,
@@ -63,9 +63,14 @@ pub fn check(ip: Ipv4Addr) -> Look {
     let read = store.read(stamps, || read(bufs, GROUP));
     let look = group::look(&read, &adapter);
     drop(state);
-    match leg_allow::windows::luid_of(ip) {
-        Ok(luid) => with_allow(look, &leg_allow::windows::recorded(), Leg { ip, luid }),
-        Err(_) => look,
+    let recorded = leg_allow::windows::recorded();
+    if recorded == Ok(None) {
+        return look;
+    }
+    match leg_allow::windows::luid_at(index) {
+        Ok(luid) => with_allow(look, &recorded, Leg { ip, luid }),
+        // Nothing to compare it with: not known, as one not readable.
+        Err(e) => with_allow(look, &Err(e), Leg { ip, luid: 0 }),
     }
 }
 

@@ -44,8 +44,8 @@ pub const EVERY_NS: u64 = crate::traffic::EVERY_NS;
 pub const PROBE_TO: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 250), 9);
 
 /// The warning while the leg has no working filter.
-pub const OPEN: &str = "the Dante leg has no working filter \
-                        (load the generic Dante-leg filter, docs/two-networks.md, dstack #609)";
+pub const OPEN: &str = "the Dante leg has no working filter, or one for another address \
+                        (`why` names it; docs/two-networks.md, dstack #609, #629)";
 
 /// What a probe's send says about the leg's filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
