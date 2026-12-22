@@ -29,7 +29,7 @@ use super::super::hub::wait_for;
 use super::{
     Act, Answer, Command, Config, Control, Exit, LOG_NAME, NAME, Place, Report, STATE_WAIT, Seen,
     State, answer, config, explain, files_equal, grant_args, install_options, install_path,
-    log_dir, place, replace, report, serve, stage, status_exit, steady,
+    log_dir, place, replace, report, serve, stage, status_exit, steady, with_suffix,
 };
 use crate::logfile;
 
@@ -280,38 +280,64 @@ fn install(asked: &Asked) -> Result<(), String> {
         None => None,
     };
     let cfg = config(&install_options(asked, held.as_deref())?);
-    // Copied while the old service still runs: the outage is the rename.
-    let staged = match place {
-        Place::Copy => Some(
-            stage(&exe, &target)
-                .map_err(|e| io_failed(&format!("the copy to {}", target.display()), &e))?,
-        ),
-        _ => None,
+    // Both copied while the old service still runs: the outage is the
+    // rename, and a failed install can put the old binary back.
+    let copy = place == Place::Copy;
+    let old = with_suffix(&target, ".old");
+    let staged = if copy {
+        if target.exists() {
+            stage(&target, &old)
+                .map_err(|e| io_failed(&format!("the copy to {}", old.display()), &e))?;
+        }
+        let new = with_suffix(&target, ".new");
+        stage(&exe, &new).map_err(|e| {
+            let _ = std::fs::remove_file(&old);
+            io_failed(&format!("the copy to {}", new.display()), &e)
+        })?;
+        Some(new)
+    } else {
+        None
     };
     let ran = match &existing {
-        Some(service) => stop_service(service).inspect_err(|_| {
-            if let Some(new) = &staged {
-                // The stop's error is the one to report.
-                let _ = std::fs::remove_file(new);
-            }
-        })?,
-        None => false,
+        Some(service) => settle(service).map(|s| s != Seen::Stopped),
+        None => Ok(false),
     };
-    let done = put(&manager, existing, access, &cfg, &target, staged.as_deref());
-    match done {
-        Err(e) if ran => Err(match restart(&manager) {
-            Ok(()) => format!("{e}; the service that ran before runs again"),
-            Err(r) => format!("{e}; the service is STOPPED: {r}"),
+    let done = ran.clone().and_then(|ran| {
+        if let (true, Some(service)) = (ran, &existing) {
+            stop_service(service)?;
+        }
+        put(&manager, existing, access, &cfg, &target, staged.as_deref())
+    });
+    let done = match done {
+        Err(e) if ran == Ok(true) => Err(match restore(&manager, copy.then_some(&*old), &target) {
+            Ok(()) => format!("{e}; the service from before runs again"),
+            Err(r) => format!("{e}; the service may be STOPPED: {r}"),
         }),
         done => done,
+    };
+    // Left over by a failure, or no longer needed.
+    if copy {
+        let _ = std::fs::remove_file(with_suffix(&target, ".new"));
+        let _ = std::fs::remove_file(&old);
     }
+    done
 }
 
-/// Starts the installed service again after an install that failed.
-fn restart(manager: &ServiceManager) -> Result<(), String> {
+/// After an install that failed: the old binary (`old`, the copy made
+/// before the stop) back at `target` when another one is there, and the
+/// service started.
+fn restore(manager: &ServiceManager, old: Option<&Path>, target: &Path) -> Result<(), String> {
+    let access = ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::START;
     let service = manager
-        .open_service(NAME, ServiceAccess::QUERY_STATUS | ServiceAccess::START)
+        .open_service(NAME, access)
         .map_err(|e| failed("the service", e))?;
+    if let Some(old) = old
+        && !files_equal(old, target).unwrap_or(false)
+    {
+        stop_service(&service)?;
+        replace(old, target, STATE_WAIT)
+            .map_err(|e| io_failed(&format!("the old {} put back", target.display()), &e))?;
+    }
     start_service(&service)
 }
 
@@ -429,18 +455,17 @@ fn settle(service: &Service) -> Result<Seen, String> {
     ))
 }
 
-/// Stops `service` when it is not stopped, and waits until it is; whether
-/// it had to.
-fn stop_service(service: &Service) -> Result<bool, String> {
+/// Stops `service` when it is not stopped, and waits until it is.
+fn stop_service(service: &Service) -> Result<(), String> {
     if settle(service)? == Seen::Stopped {
-        return Ok(false);
+        return Ok(());
     }
     service
         .stop()
         .map_err(|e| failed("the service's stop", e))?;
     if wait_state(service, |s| s == Seen::Stopped) == Seen::Stopped {
         println!("dmdns: the service stopped");
-        return Ok(true);
+        return Ok(());
     }
     Err(format!(
         "the service did not stop within {} s",

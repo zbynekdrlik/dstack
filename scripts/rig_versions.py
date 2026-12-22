@@ -147,13 +147,13 @@ def main(argv: list[str] | None = None) -> int:
     else:
         text = browse()
     ours, other = parse_browse(text)
-    if not ours:
+    missed = not_read(text)
+    if not ours and not missed:
         print(f"rig_versions: no dstack device answered on {SERVICE} "
               "(is this box on the site's Dante network, and does its avahi listen there?)",
               file=sys.stderr)
         return 2
     lines, summary, n_behind = report(ours, other, latest)
-    missed = not_read(text)
     if missed:
         lines = [f"{name}  not read" for name in missed] + lines
         summary += f"; {len(missed)} seen but not read, read again"

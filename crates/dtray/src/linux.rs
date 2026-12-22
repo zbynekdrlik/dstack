@@ -53,7 +53,10 @@ fn single_instance() -> Result<Option<File>, String> {
 pub fn run() -> Result<(), String> {
     dtray::usage::start(dtray::usage::dir(), true);
     // Before any socket, GTK's own included (dstack #629).
-    dstack::host::leg_slice::join("dtray");
+    // The tray has no log of its own here: stderr is the journal's.
+    if let Err(e) = dstack::host::leg_slice::join("dtray") {
+        eprintln!("dtray: {e}");
+    }
     gtk::init().map_err(|e| format!("no desktop to show the tray on (GTK): {e}"))?;
     let Some(_lock) = single_instance()? else {
         return Ok(());

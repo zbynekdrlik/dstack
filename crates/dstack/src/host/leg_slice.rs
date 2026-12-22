@@ -38,10 +38,12 @@ fn wanted(proc_cgroup: &str) -> Option<PathBuf> {
 }
 
 /// `busctl`'s arguments of the request: a transient scope of `app`'s
-/// process `pid` in [`SLICE`].
+/// process `pid` in [`SLICE`]. At most 2 s: D-Bus's own 25 s would hold up
+/// the app's start at a busy logon.
 fn request(app: &str, pid: u32) -> Vec<String> {
     [
         "--user",
+        "--timeout=2",
         "call",
         "org.freedesktop.systemd1",
         "/org/freedesktop/systemd1",
@@ -103,6 +105,8 @@ mod tests {
             line("app.slice/dlisten.service"),
             line("init.scope").replace("user@1000.service", "session-3.scope"),
             "0::/system.slice/presenter.service\n".into(),
+            "0::/system.slice/foo.service/x.scope\n".into(),
+            "0::/user@x.slice/x.scope\n".into(),
             "0::/user.slice/user-1000.slice/session-3.scope\n".into(),
             format!("0::/{USER}\n"),
             "0::/\n".into(),
@@ -124,7 +128,7 @@ mod tests {
             "{r}"
         );
         assert!(
-            r.starts_with("--user call org.freedesktop.systemd1 "),
+            r.starts_with("--user --timeout=2 call org.freedesktop.systemd1 "),
             "{r}"
         );
     }

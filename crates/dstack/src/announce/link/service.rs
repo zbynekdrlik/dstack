@@ -300,18 +300,24 @@ pub fn files_equal(a: &Path, b: &Path) -> io::Result<bool> {
     Ok(std::fs::read(a)? == theirs)
 }
 
-/// Copies `src` beside `dst` (its folder created) as `<dst>.new`, for
-/// [`replace`]; the copy's path. The installed binary is not touched, so
-/// the service still runs meanwhile.
-pub fn stage(src: &Path, dst: &Path) -> io::Result<PathBuf> {
-    if let Some(dir) = dst.parent() {
+/// `path` with `suffix` after its whole name (`dmdns.exe.new`).
+pub fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Copies `src` to `copy` (its folder created), a file beside the
+/// installed binary for [`replace`]: the installed one is not touched, so
+/// the service still runs meanwhile. A failed copy leaves no cut file.
+pub fn stage(src: &Path, copy: &Path) -> io::Result<()> {
+    if let Some(dir) = copy.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut new = dst.as_os_str().to_os_string();
-    new.push(".new");
-    let new = PathBuf::from(new);
-    std::fs::copy(src, &new)?;
-    Ok(new)
+    std::fs::copy(src, copy).map(|_| ()).inspect_err(|_| {
+        // The copy's error is the one to report.
+        let _ = std::fs::remove_file(copy);
+    })
 }
 
 /// How long [`replace`] waits between two tries.

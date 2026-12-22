@@ -424,7 +424,10 @@ fn the_copy_replaces_the_installed_binary_only_whole() {
     let dst = dir.path().join("pf").join("dstack").join("dmdns.exe");
     std::fs::write(&src, b"new binary").unwrap();
     assert!(!files_equal(&src, &dst).unwrap(), "missing: not equal");
-    replace(&stage(&src, &dst).unwrap(), &dst, Duration::ZERO).unwrap();
+    let new = with_suffix(&dst, ".new");
+    assert_eq!(new, dst.with_file_name("dmdns.exe.new"));
+    stage(&src, &new).unwrap();
+    replace(&new, &dst, Duration::ZERO).unwrap();
     assert_eq!(std::fs::read(&dst).unwrap(), b"new binary");
     assert!(files_equal(&src, &dst).unwrap());
     assert!(
@@ -433,10 +436,12 @@ fn the_copy_replaces_the_installed_binary_only_whole() {
     );
     std::fs::write(&src, b"newer binary").unwrap();
     assert!(!files_equal(&src, &dst).unwrap());
-    replace(&stage(&src, &dst).unwrap(), &dst, Duration::ZERO).unwrap();
+    stage(&src, &new).unwrap();
+    replace(&new, &dst, Duration::ZERO).unwrap();
     assert_eq!(std::fs::read(&dst).unwrap(), b"newer binary");
     // A source that cannot be read leaves the installed binary as it was.
-    assert!(stage(&dir.path().join("gone.exe"), &dst).is_err());
+    assert!(stage(&dir.path().join("gone.exe"), &new).is_err());
+    assert!(!new.exists(), "no cut copy left");
     assert_eq!(std::fs::read(&dst).unwrap(), b"newer binary");
     // A target that cannot be read is an error, not "different".
     let folder = dir.path().join("folder.exe");
@@ -508,7 +513,8 @@ fn a_replace_waits_for_a_file_windows_holds() {
         .share_mode(1)
         .open(&dst)
         .unwrap();
-    let new = stage(&src, &dst).unwrap();
+    let new = with_suffix(&dst, ".new");
+    stage(&src, &new).unwrap();
     assert!(std::fs::rename(&new, &dst).is_err(), "the hold refuses it");
     let ends = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(300));
