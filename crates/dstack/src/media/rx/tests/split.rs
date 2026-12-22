@@ -835,3 +835,41 @@ fn a_slot_back_from_the_ring_wakes_the_rx_thread_at_its_next_datagram() {
     assert_eq!(r.s.lane(0).packets, 2);
     r.whole(0, 2);
 }
+
+#[test]
+fn a_flow_on_its_socket_keeps_the_rx_thread_waiting_for_arrivals() {
+    // Slot 0 on the ring, slot 1 read from its socket: the thread waits in
+    // its poll, not to the next visit to slot 0's copies.
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let mut r = rig(&ring, &device);
+    table(&r.s, 99, vec![own(&r.s, 0)]);
+    r.take_to_ring();
+    assert_eq!(r.state(1), THREAD);
+    r.pass_at(r.s.now_ns());
+    let intake = r.rx.intake.as_ref().unwrap();
+    assert!(intake.next_visit().is_some());
+    assert!(!intake.ring_only());
+    // Slot 1's flow gone: only the ring's are left.
+    publish(
+        &r.s,
+        &[(0, plan(LOOPBACK, 2, false, 1))],
+        &[(0, RxRoute { flow: 0, slot: 0 })],
+    );
+    r.pass_at(r.s.now_ns());
+    assert!(r.rx.intake.as_ref().unwrap().ring_only());
+}
+
+#[test]
+fn a_slot_whose_group_changed_is_read_once_without_an_arrival() {
+    // Windows arms a socket's poll again only at a read that finds it
+    // empty: a slot's own socket, read past the poll while on the ring,
+    // is read once when the slot leaves a group for it.
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let mut r = rig(&ring, &device);
+    r.pass_at(r.s.now_ns());
+    r.rx.ready = 0;
+    r.rx.regroup(1);
+    assert_eq!(r.rx.ready, 0b10);
+}
