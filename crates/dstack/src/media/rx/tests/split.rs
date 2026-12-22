@@ -718,3 +718,120 @@ fn a_loss_on_the_ring_says_whether_the_socket_got_the_packet() {
         "{log}"
     );
 }
+
+impl Rig {
+    /// Both slots read from the ring by the pump.
+    fn all_on_the_ring(&mut self) {
+        self.take_to_ring();
+        assert_eq!(self.state(1), RING);
+    }
+
+    /// One RX pass at the thread's clock `mono`, the sockets looked at now.
+    fn pass_at(&mut self, mono: u64) {
+        self.rx.wait(Duration::ZERO).unwrap();
+        self.rx.pass(Some(ns_of(NOW, RATE)), mono);
+    }
+
+    fn copies(&self) -> u64 {
+        self.s.kernel_ring().unwrap().copies
+    }
+}
+
+#[test]
+fn a_ring_slot_s_copies_are_dropped_once_a_millisecond_not_at_every_arrival() {
+    // dstack #464, mbc 22.12.2026: the RX thread emptying the copies at
+    // every arrival held the sockets the USB driver's thread was filling;
+    // both ran for 3 to 11 ms, the card got no buffer back and lost audio.
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let mut r = rig(&ring, &device);
+    r.all_on_the_ring();
+    let t = transmitter(LOOPBACK);
+    let at = r.s.now_ns();
+    r.copied(&ring, &t, 0, 0);
+    settle();
+    r.pass_at(at);
+    assert_eq!(r.copies(), 1);
+    // The next copy waits for the next visit, and cuts no wait to zero.
+    r.copied(&ring, &t, 0, 1);
+    settle();
+    r.pass_at(at + 400_000);
+    assert_eq!(r.copies(), 1, "left in its socket");
+    let wait = r.rx.timeout(at + 400_000);
+    assert_eq!(wait, Duration::from_micros(600), "until the next visit");
+    r.pass_at(at + 1_000_000);
+    assert_eq!(r.copies(), 2);
+    assert_eq!(
+        r.rx.timeout(at + 1_000_000),
+        Duration::from_millis(1),
+        "the next visit is due without any arrival"
+    );
+}
+
+#[test]
+fn an_arrival_wakes_no_rx_thread_whose_flows_the_ring_carries() {
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let mut r = rig(&ring, &device);
+    r.all_on_the_ring();
+    r.pass_at(r.s.now_ns());
+    let t = transmitter(LOOPBACK);
+    for k in 0..3 {
+        r.copied(&ring, &t, 0, k);
+        settle();
+        let up_to = r.rx.timeout(r.s.now_ns()).max(Duration::from_micros(900));
+        assert!(
+            waited(&mut r, up_to) >= Duration::from_micros(900),
+            "slept through the arrival"
+        );
+    }
+}
+
+#[test]
+fn a_late_visit_drops_what_a_late_wake_let_gather() {
+    // Windows may wake the thread 15 ms late: 24 packets a millisecond on
+    // one flow (fpp 4 at 96 kHz) are 360 by then.
+    let ring = TestRing::new(MAX_SLOTS);
+    let device = TestDevice::default();
+    let mut r = rig(&ring, &device);
+    r.all_on_the_ring();
+    let t = transmitter(LOOPBACK);
+    let at = r.s.now_ns();
+    r.pass_at(at);
+    for k in 0..360 {
+        r.copied(&ring, &t, 0, k);
+    }
+    settle();
+    r.pass_at(at + 15_000_000);
+    assert_eq!(r.copies(), 360);
+}
+
+#[test]
+fn a_slot_back_from_the_ring_wakes_the_rx_thread_at_its_next_datagram() {
+    // The copies are read past the poll, so the poll must be armed again
+    // when the slot's socket is its source.
+    let ring = TestRing::new(64);
+    let device = TestDevice::default();
+    let mut r = rig(&ring, &device);
+    r.all_on_the_ring();
+    let t = transmitter(LOOPBACK);
+    let at = r.s.now_ns();
+    r.copied(&ring, &t, 0, 0);
+    settle();
+    r.pass_at(at);
+    r.drain();
+    table(&r.s, 100, vec![own(&r.s, 1)]);
+    r.drain();
+    assert_eq!(r.state(0), THREAD);
+    r.pass_at(at + 100_000);
+    r.pass_at(at + 200_000);
+    assert!(r.rx_holds(0));
+    r.socket_only(&t, 0, 1);
+    assert!(
+        waited(&mut r, Duration::from_secs(2)) < Duration::from_secs(1),
+        "woken by the datagram"
+    );
+    r.rx.pass(Some(ns_of(NOW, RATE)), at + 300_000);
+    assert_eq!(r.s.lane(0).packets, 2);
+    r.whole(0, 2);
+}
