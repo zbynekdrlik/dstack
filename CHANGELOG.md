@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.319
+
+- `tools/linux/dante-leg-allow.nft`: on a PC that relays the tailnet to the Dante network, an admin's new ssh (22) and remoteos MCP (8092) connections and a ping from `tailscale0` pass to the leg; everything else forwarded there stays refused (#629). Up to 0.6.318 the filter cut the remote access to every PC that is reached only over the Dante network through such a relay. Copy the file to `/etc/dstack/` and `systemctl reload dstack-leg-allow@<uid>`.
+- No API change, no latency change.
+
 ## 0.6.318
 
 - Windows, low-latency profile with dasio's kernel RX ring (off by default): the ring no longer costs about 1 ms of every flow once a second on a PC with a busy USB network card (#464; mbc, 22.12.2026). The RX thread emptied the ring flows' sockets of their copies at every arrival, against the USB driver's thread filling the same sockets; the card then got no receive buffer back for 3 to 11 ms. It now empties them once a millisecond, in bounded visits, and no copy wakes it.

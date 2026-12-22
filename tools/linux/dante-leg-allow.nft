@@ -49,10 +49,15 @@ table inet dstack_dante_allow {
 	}
 	# A container or a virtual machine routed onto the leg is a program
 	# too: only the answers to what reached it from the leg pass.
+	# A PC that relays the tailnet to the Dante network passes on an
+	# admin's ssh, remoteos MCP and ping, as this PC's own (out, above);
+	# a PC without that interface has no packet for these two lines.
 	chain forward {
 		type filter hook forward priority filter; policy accept;
 		oifname != $dante_leg accept
 		ct state established,related accept
+		iifname "tailscale0" tcp dport { 22, 8092 } accept
+		iifname "tailscale0" icmp type echo-request accept
 		counter drop
 	}
 }

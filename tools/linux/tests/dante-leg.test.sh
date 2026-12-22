@@ -591,8 +591,24 @@ PY
 nsenter -t "$guest" -n python3 "$adir/net.py" udp 203.0.113.2 4321
 [ "$(refused forward)" = "1" ] || fail "a guest's packet left on the leg"
 [ "$(nsenter -t "$guest" -n python3 "$adir/net.py" tcp 203.0.113.2 22)" = "no answer" ] || fail "a guest opened TCP on the leg"
+# The PC as the tailnet's relay to the Dante network (dstack #629): from
+# tailscale0 an admin's ssh, the remoteos MCP and a ping pass; nothing else.
+ip link set gl0 down
+ip link set gl0 name tailscale0
+ip link set tailscale0 up
+trap 'ip link del al0 2>/dev/null || true; ip link del tailscale0 2>/dev/null || true; kill "$far" "$guest" ${far_listen:-} 2>/dev/null || true; leave' EXIT
+before="$(refused forward)"
+for port in 22 8092; do
+    [ "$(nsenter -t "$guest" -n python3 "$adir/net.py" tcp 203.0.113.2 "$port")" = "answered" ] || fail "an admin's TCP $port through the relay was dropped"
+done
+[ "$(nsenter -t "$guest" -n python3 "$adir/net.py" ping 203.0.113.2)" = "answered" ] || fail "an admin's ping through the relay was dropped"
+[ "$(refused forward)" = "$before" ] || fail "an admin's packet through the relay was counted as refused"
+[ "$(nsenter -t "$guest" -n python3 "$adir/net.py" tcp 203.0.113.2 5000)" = "no answer" ] || fail "the relay passed another TCP port"
+before="$(refused forward)"
+nsenter -t "$guest" -n python3 "$adir/net.py" udp 203.0.113.2 4321
+[ "$(refused forward)" = "$((before + 1))" ] || fail "the relay passed a tailnet program's UDP to the leg"
 ip link del al0
-ip link del gl0
+ip link del tailscale0
 # The port filter is another table: it stays when this one goes.
 nft -D dante_leg=dl0 -f "$rules"
 nft delete table inet dstack_dante_allow
