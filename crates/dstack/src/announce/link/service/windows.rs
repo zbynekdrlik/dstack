@@ -28,8 +28,8 @@ use super::super::cli::{Asked, Options, StartApi, bind, start_api};
 use super::super::hub::wait_for;
 use super::{
     Act, Answer, Command, Config, Control, Exit, LOG_NAME, NAME, Place, Report, STATE_WAIT, Seen,
-    State, answer, config, copy_over, explain, files_equal, grant_args, install_options,
-    install_path, log_dir, place, report, serve, status_exit, steady,
+    State, answer, config, explain, files_equal, grant_args, install_options, install_path,
+    log_dir, place, replace, report, serve, stage, status_exit, steady, with_suffix,
 };
 use crate::logfile;
 
@@ -242,10 +242,11 @@ fn io_failed(what: &str, e: &std::io::Error) -> String {
     explain(Act::Manage, what, e.raw_os_error(), &e.to_string())
 }
 
-/// Stops a running service (an older binary or config), copies this
-/// binary to [`install_path`] when it differs, creates the service or
-/// updates its config (the options `asked` does not name kept,
-/// [`install_options`]: read before anything changes), and starts it.
+/// Copies this binary beside [`install_path`] when it differs, stops a
+/// running service (an older binary or config), puts the copy in place,
+/// creates the service or updates its config (the options `asked` does not
+/// name kept, [`install_options`]: read before anything changes), and
+/// starts it.
 fn install(asked: &Asked) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("this program's path: {e}"))?;
     let target = install_path(std::env::var_os("ProgramFiles"));
@@ -279,15 +280,83 @@ fn install(asked: &Asked) -> Result<(), String> {
         None => None,
     };
     let cfg = config(&install_options(asked, held.as_deref())?);
-    if let Some(service) = &existing {
-        stop_service(service)?;
+    // Both copied while the old service still runs: the outage is the
+    // rename, and a failed install can put the old binary back.
+    let copy = place == Place::Copy;
+    let old = with_suffix(&target, ".old");
+    let staged = if copy {
+        if target.exists() {
+            stage(&target, &old)
+                .map_err(|e| io_failed(&format!("the copy to {}", old.display()), &e))?;
+        }
+        let new = with_suffix(&target, ".new");
+        stage(&exe, &new).map_err(|e| {
+            let _ = std::fs::remove_file(&old);
+            io_failed(&format!("the copy to {}", new.display()), &e)
+        })?;
+        Some(new)
+    } else {
+        None
+    };
+    let ran = match &existing {
+        Some(service) => settle(service).map(|s| s != Seen::Stopped),
+        None => Ok(false),
+    };
+    let done = ran.clone().and_then(|ran| {
+        if let (true, Some(service)) = (ran, &existing) {
+            stop_service(service)?;
+        }
+        put(&manager, existing, access, &cfg, &target, staged.as_deref())
+    });
+    let done = match done {
+        Err(e) if ran == Ok(true) => Err(match restore(&manager, copy.then_some(&*old), &target) {
+            Ok(()) => format!("{e}; the service from before runs again"),
+            Err(r) => format!("{e}; the service may be STOPPED: {r}"),
+        }),
+        done => done,
+    };
+    // Left over by a failure, or no longer needed.
+    if copy {
+        let _ = std::fs::remove_file(with_suffix(&target, ".new"));
+        let _ = std::fs::remove_file(&old);
     }
-    if place == Place::Copy {
-        copy_over(&exe, &target)
-            .map_err(|e| io_failed(&format!("the copy to {}", target.display()), &e))?;
+    done
+}
+
+/// After an install that failed: the old binary (`old`, the copy made
+/// before the stop) back at `target` when another one is there, and the
+/// service started.
+fn restore(manager: &ServiceManager, old: Option<&Path>, target: &Path) -> Result<(), String> {
+    let access = ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::START;
+    let service = manager
+        .open_service(NAME, access)
+        .map_err(|e| failed("the service", e))?;
+    if let Some(old) = old
+        && !files_equal(old, target).unwrap_or(false)
+    {
+        stop_service(&service)?;
+        replace(old, target, STATE_WAIT)
+            .map_err(|e| io_failed(&format!("the old {} put back", target.display()), &e))?;
+    }
+    start_service(&service)
+}
+
+/// The part of [`install`] after the stop: the staged binary put in place,
+/// the service created or updated, and started.
+fn put(
+    manager: &ServiceManager,
+    existing: Option<Service>,
+    access: ServiceAccess,
+    cfg: &Config,
+    target: &Path,
+    staged: Option<&Path>,
+) -> Result<(), String> {
+    if let Some(new) = staged {
+        replace(new, target, STATE_WAIT)
+            .map_err(|e| io_failed(&format!("the replace of {}", target.display()), &e))?;
         println!("dmdns: copied to {}", target.display());
     }
-    let info = info_of(&cfg, target.clone());
+    let info = info_of(cfg, target.to_path_buf());
     let (service, done) = match existing {
         Some(s) => {
             s.change_config(&info)

@@ -34,7 +34,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tracing::{error, info};
 
@@ -300,17 +300,64 @@ pub fn files_equal(a: &Path, b: &Path) -> io::Result<bool> {
     Ok(std::fs::read(a)? == theirs)
 }
 
-/// Copies `src` to `dst` (its folder created) through `<dst>.new` and a
-/// rename, so a failed copy never leaves a cut binary at `dst`.
-pub fn copy_over(src: &Path, dst: &Path) -> io::Result<()> {
-    if let Some(dir) = dst.parent() {
+/// `path` with `suffix` after its whole name (`dmdns.exe.new`).
+pub fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Copies `src` to `copy` (its folder created), a file beside the
+/// installed binary for [`replace`]: the installed one is not touched, so
+/// the service still runs meanwhile. A failed copy leaves no cut file.
+pub fn stage(src: &Path, copy: &Path) -> io::Result<()> {
+    if let Some(dir) = copy.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut new = dst.as_os_str().to_os_string();
-    new.push(".new");
-    let new = PathBuf::from(new);
-    std::fs::copy(src, &new)?;
-    std::fs::rename(&new, dst)
+    std::fs::copy(src, copy).map(|_| ()).inspect_err(|_| {
+        // The copy's error is the one to report.
+        let _ = std::fs::remove_file(copy);
+    })
+}
+
+/// How long [`replace`] waits between two tries.
+const REPLACE_EVERY: Duration = Duration::from_millis(50);
+
+/// Whether a rename over a program was refused because the file is still
+/// in use: ERROR_ACCESS_DENIED (a running program) or
+/// ERROR_SHARING_VIOLATION (a file held open).
+fn in_use(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(5 | 32))
+}
+
+/// Puts the staged `new` at `dst` by a rename, so `dst` is always a whole
+/// binary. The SCM reports a service stopped before its process has ended
+/// (dstack #612), so a refusal of a file in use is tried again for at most
+/// `within`. A failure removes `new`.
+pub fn replace(new: &Path, dst: &Path, within: Duration) -> io::Result<()> {
+    replace_with(new, within, || std::fs::rename(new, dst))
+}
+
+/// [`replace`] with its rename.
+pub fn replace_with(
+    new: &Path,
+    within: Duration,
+    mut rename: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
+    let started = Instant::now();
+    loop {
+        match rename() {
+            Ok(()) => return Ok(()),
+            Err(e) if in_use(&e) && within.checked_sub(started.elapsed()).is_some() => {
+                std::thread::sleep(REPLACE_EVERY);
+            }
+            Err(e) => {
+                // The rename's error is the one to report.
+                let _ = std::fs::remove_file(new);
+                return Err(e);
+            }
+        }
+    }
 }
 
 /// The SCM's state of a service, as `install` and `uninstall` read it.

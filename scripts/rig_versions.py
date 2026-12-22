@@ -9,7 +9,8 @@ the ARC service's TXT record (`dstack_vers=<x.y.z>`, `_netaudio-arc._udp`),
 so `avahi-browse` on a box on a site's Dante network lists every dstack
 device there with the version it runs. A device behind the latest release
 is named, and the exit status is 1, so the sync issue closes only on a
-read with none behind.
+read with none behind. A device the browse saw but that did not answer in
+time is named too (`not read`), also with exit status 1.
 
 Device names are site data: they are printed here, on the box, and never
 written to the public repo or its issues (`--counts` prints the summary
@@ -76,6 +77,17 @@ def parse_browse(text: str) -> tuple[dict[str, Version | None], set[str]]:
     return ours, other - set(ours)
 
 
+def not_read(text: str) -> list[str]:
+    """The names the browse saw (`+`) that no interface or family resolved
+    (`=`): nobody can tell what they run, or whose they are."""
+    seen: dict[str, set[str]] = {"+": set(), "=": set()}
+    for line in text.splitlines():
+        fields = line.split(";")
+        if len(fields) >= (10 if fields[0] == "=" else 4) and fields[0] in seen:
+            seen[fields[0]].add(unescape(fields[3]))
+    return sorted(seen["+"] - seen["="], key=str.lower)
+
+
 def unescape(name: str) -> str:
     """avahi's parsable output escapes a name's dots, semicolons and other
     bytes as `\\DDD` (decimal); `\\\\` is a backslash."""
@@ -135,16 +147,20 @@ def main(argv: list[str] | None = None) -> int:
     else:
         text = browse()
     ours, other = parse_browse(text)
-    if not ours:
+    missed = not_read(text)
+    if not ours and not missed:
         print(f"rig_versions: no dstack device answered on {SERVICE} "
               "(is this box on the site's Dante network, and does its avahi listen there?)",
               file=sys.stderr)
         return 2
     lines, summary, n_behind = report(ours, other, latest)
+    if missed:
+        lines = [f"{name}  not read" for name in missed] + lines
+        summary += f"; {len(missed)} seen but not read, read again"
     if not a.counts:
         print("\n".join(lines))
     print(summary)
-    return 1 if n_behind else 0
+    return 1 if n_behind or missed else 0
 
 
 if __name__ == "__main__":
