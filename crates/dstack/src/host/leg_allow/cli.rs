@@ -22,6 +22,10 @@
 //!   PC against the plan, and the programs bound to the leg now.
 //! - `dleg remove`: removes our filters, sublayer and provider.
 //!
+//! An install writes the leg it guards down ([`Os::record`]) for the check
+//! every device makes without elevation; a remove, or an install taken
+//! back, clears it, and `check` names one missing or of another leg.
+//!
 //! The list defaults to `%ProgramData%\dstack\leg-allow.txt` (format:
 //! [`super::parse_list`]). Exit 0 done, 1 refused or a difference, 2 a
 //! usage error or another OS.
@@ -29,7 +33,10 @@
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
-use super::{Bound, Filter, List, Read, compare, gate, held_by_trial, parse_list, plan};
+use super::{
+    Bound, Filter, Leg, List, Read, compare, gate, held_by_trial, parse_list, plan, recorded_leg,
+    unreadable,
+};
 
 /// What a command needs from the PC.
 pub trait Os {
@@ -61,6 +68,11 @@ pub trait Os {
     fn end(&mut self);
     /// Removes our filters, sublayer and provider; the filters' count.
     fn remove(&mut self) -> Result<usize, String>;
+    /// Writes down the leg a persistent install guards, where any user may
+    /// read it, or clears it (`None`; nothing there is no error).
+    fn record(&mut self, leg: Option<Leg>) -> Result<(), String>;
+    /// The leg written down; `None` when there is none.
+    fn recorded(&mut self) -> Result<Option<String>, String>;
 }
 
 /// The longest trial.
@@ -197,7 +209,14 @@ fn remove(os: &mut dyn Os, say: &mut dyn FnMut(&str)) -> Result<(), String> {
     say(&format!(
         "removed: {n} filters, the sublayer and the provider"
     ));
-    Ok(())
+    clear(os)
+}
+
+/// Clears the leg written down, its filters gone.
+fn clear(os: &mut dyn Os) -> Result<(), String> {
+    os.record(None).map_err(|e| {
+        format!("the filters are removed, but the leg written down could not be cleared: {e}")
+    })
 }
 
 /// The list at `list` (or the default one), its path named in an error.
@@ -223,6 +242,7 @@ fn run(
     let luid = os.luid(ip)?;
     let cut = gate(&os.bound(ip)?, &list);
     let p = plan(ip, luid, programs);
+    let leg = Leg { ip, luid };
     let on = format!("{ip} (interface {luid})");
     match mode {
         Mode::Check => {
@@ -236,6 +256,9 @@ fn run(
                 problems.push(format!(
                     "{trial} filters held by a running trial, not kept across reboots"
                 ));
+            } else {
+                // A trial writes no leg down.
+                problems.extend(record_problem(os.recorded(), leg));
             }
             problems.extend(
                 cut.unknown
@@ -278,8 +301,24 @@ fn run(
             for c in &cut.refused {
                 say(&format!("cut on purpose (a `!` line): {c}"));
             }
-            install(mode, &p, &on, programs.len(), os, say)
+            install(mode, &p, leg, programs.len(), os, say)
         }
+    }
+}
+
+/// What is wrong with the leg an install wrote down, for a `dleg check` of
+/// `leg`.
+fn record_problem(recorded: Result<Option<String>, String>, leg: Leg) -> Option<String> {
+    match recorded {
+        Ok(Some(text)) => match recorded_leg(&text) {
+            Ok(was) => leg.moved_from(was),
+            Err(e) => Some(e),
+        },
+        Ok(None) => Some(format!(
+            "the leg is not written down (an install of an older dleg): run `dleg install --ip {}` again",
+            leg.ip
+        )),
+        Err(e) => Some(unreadable(&e)),
     }
 }
 
@@ -299,11 +338,12 @@ fn proven(p: &[Filter], os: &mut dyn Os) -> Result<(), String> {
 fn install(
     mode: Mode,
     p: &[Filter],
-    on: &str,
+    leg: Leg,
     approved: usize,
     os: &mut dyn Os,
     say: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
+    let on = format!("{} (interface {})", leg.ip, leg.luid);
     let secs = match mode {
         Mode::Trial(secs) => Some(secs),
         _ => None,
@@ -331,10 +371,14 @@ fn install(
         } else {
             os.remove()
                 .map_err(|r| format!("{e}; and our filters could not be removed: {r}"))?;
+            clear(os).map_err(|r| format!("{e}; {r}"))?;
         }
         return Err(format!("our filters are removed again: {e}"));
     }
     let Some(secs) = secs else {
+        os.record(Some(leg)).map_err(|e| {
+            format!("the filters are in, but the leg could not be written down for the devices' check: {e}")
+        })?;
         say(&format!(
             "installed: {} filters on {on}, {approved} programs approved, kept across reboots",
             p.len()

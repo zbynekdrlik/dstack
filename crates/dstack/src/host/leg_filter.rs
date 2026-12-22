@@ -21,6 +21,9 @@
 //!   `dstack Dante leg` exactly as `tools/windows/dante-leg.ps1` installs
 //!   it, on the device's Dante adapter, and every firewall profile on.
 //!
+//!   With it, the leg `dleg install` was given ([`with_allow`]): a leg that
+//!   got another address since is no longer guarded as planned.
+//!
 //! Only a two-leg PC is checked ([`checks_leg`], [`Shown::set_checked`]): a
 //! one-leg PC by decision (its Dante interface holds the default route:
 //! FOH, mbc) has the mDNS cap only, and a test run on loopback has no leg.
@@ -31,6 +34,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use tracing::{info, warn};
 
+use super::leg_allow::{Leg, recorded_leg, unreadable};
+
 /// How often the filter is checked.
 pub const EVERY_NS: u64 = crate::traffic::EVERY_NS;
 
@@ -39,8 +44,8 @@ pub const EVERY_NS: u64 = crate::traffic::EVERY_NS;
 pub const PROBE_TO: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 250), 9);
 
 /// The warning while the leg has no working filter.
-pub const OPEN: &str = "the Dante leg has no working filter \
-                        (load the generic Dante-leg filter, docs/two-networks.md, dstack #609)";
+pub const OPEN: &str = "the Dante leg has no working filter, or one for another address \
+                        (`why` names it; docs/two-networks.md, dstack #609, #629)";
 
 /// What a probe's send says about the leg's filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +140,33 @@ impl Look {
         };
         Look::new(v, why)
     }
+}
+
+/// `look` (the firewall group's) with the approved-programs filter's side
+/// (dstack #629): `recorded` is the leg `dleg install` wrote down, `now`
+/// the leg as it is. Nothing written down (dleg is not on this PC, or an
+/// older one) or the same leg: `look` alone. A leg that is another one now
+/// reads `open`, one that cannot be read `unknown`; with a `look` that is
+/// not `filtered` the worse verdict and both reasons. Reported once the
+/// next check agrees, as every such read.
+pub fn with_allow(look: Look, recorded: &Result<Option<String>, String>, now: Leg) -> Look {
+    let (verdict, why) = match recorded {
+        Ok(None) => return look,
+        Err(e) => (Verdict::Unknown, unreadable(e)),
+        Ok(Some(text)) => match recorded_leg(text) {
+            Err(e) => (Verdict::Unknown, e),
+            Ok(was) => match now.moved_from(was) {
+                None => return look,
+                Some(why) => (Verdict::Open, why),
+            },
+        },
+    };
+    let out = match look.verdict {
+        Verdict::Filtered => Look::new(verdict, why),
+        Verdict::Open => Look::new(Verdict::Open, format!("{}; {why}", look.why)),
+        Verdict::Unknown => Look::new(verdict, format!("{}; {why}", look.why)),
+    };
+    out.confirmed_by_the_next()
 }
 
 /// Whether this OS's devices check their leg (Linux by the probe, Windows

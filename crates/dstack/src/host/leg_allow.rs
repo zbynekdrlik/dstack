@@ -280,6 +280,57 @@ pub struct Read {
     pub persistent: bool,
 }
 
+/// The leg an install guards: its address and its interface's LUID. The
+/// Blocks key on both, so a leg that got another address (resolume-snv,
+/// 22.12.2026) is guarded only in part until the next install. A device
+/// cannot read WFP's filters without elevation: the install writes the leg
+/// down ([`cli::Os::record`]) and the device's check compares it with its
+/// own ([`super::leg_filter::with_allow`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Leg {
+    pub ip: Ipv4Addr,
+    pub luid: u64,
+}
+
+impl std::fmt::Display for Leg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.ip, self.luid)
+    }
+}
+
+impl Leg {
+    /// The leg its text names; `None` for any other text.
+    pub fn parse(text: &str) -> Option<Leg> {
+        let mut words = text.split_whitespace();
+        let leg = Leg {
+            ip: words.next()?.parse().ok()?,
+            luid: words.next()?.parse().ok()?,
+        };
+        words.next().is_none().then_some(leg)
+    }
+
+    /// What is wrong when the filters were installed for `was` and the leg
+    /// is this one; `None` when they are the same.
+    pub fn moved_from(self, was: Leg) -> Option<String> {
+        (was != self).then(|| {
+            format!(
+                "dleg's approved-programs filter was installed for {} (interface {}), the leg is {} (interface {}): run `dleg install --ip {}` again",
+                was.ip, was.luid, self.ip, self.luid, self.ip
+            )
+        })
+    }
+}
+
+/// The leg written down (`text`), or why it cannot be read.
+pub fn recorded_leg(text: &str) -> Result<Leg, String> {
+    Leg::parse(text).ok_or_else(|| unreadable(&format!("'{}'", text.trim())))
+}
+
+/// The reason for a leg written down that cannot be read.
+pub fn unreadable(why: &str) -> String {
+    format!("the leg dleg installed for could not be read: {why}")
+}
+
 /// How many of `read` a running trial holds (not kept across reboots): a
 /// trial of another dleg process, which an install would end unasked.
 pub fn held_by_trial(read: &[Read]) -> usize {

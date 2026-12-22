@@ -25,7 +25,8 @@ const _: () = assert!(store::NOT_FOUND == ERROR_FILE_NOT_FOUND);
 
 use super::group::{self, GROUP, PROFILES, Profile, Read};
 use super::store::{self, ReadError, Stamps, Store, Value};
-use super::{Look, Verdict};
+use super::{Look, Verdict, with_allow};
+use crate::host::leg_allow::{self, Leg};
 use crate::winreg::{Buffers, HKEY_LOCAL_MACHINE, Key};
 
 /// The local store's policy key.
@@ -47,8 +48,8 @@ static STATE: Mutex<State> = Mutex::new(State {
 
 /// The check of the leg holding `ip` ([`super::check`]).
 pub fn check(ip: Ipv4Addr) -> Look {
-    let adapter = match crate::host::windows::win_nic::of_with_index(ip) {
-        Ok((_, _, guid, _, _)) => guid,
+    let (adapter, index) = match crate::host::windows::win_nic::of_with_index(ip) {
+        Ok((_, _, guid, index, _)) => (guid, index),
         Err(e) => {
             return Look::new(
                 Verdict::Unknown,
@@ -60,7 +61,17 @@ pub fn check(ip: Ipv4Addr) -> Look {
     let mut state = STATE.lock().unwrap_or_else(|p| p.into_inner());
     let State { store, bufs } = &mut *state;
     let read = store.read(stamps, || read(bufs, GROUP));
-    group::look(&read, &adapter)
+    let look = group::look(&read, &adapter);
+    drop(state);
+    let recorded = leg_allow::windows::recorded();
+    if recorded == Ok(None) {
+        return look;
+    }
+    match leg_allow::windows::luid_at(index) {
+        Ok(luid) => with_allow(look, &recorded, Leg { ip, luid }),
+        // Nothing to compare it with: not known, as one not readable.
+        Err(e) => with_allow(look, &Err(e), Leg { ip, luid: 0 }),
+    }
 }
 
 /// A key that may be absent: `None` for ERROR_FILE_NOT_FOUND only, every

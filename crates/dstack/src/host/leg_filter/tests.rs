@@ -285,3 +285,73 @@ fn the_probe_sends_an_empty_datagram_from_the_device_s_address() {
     assert!(away.is_err(), "{away:?}");
     assert_eq!(verdict(&away), Verdict::Unknown);
 }
+
+/// The leg moved to another address and the approved-programs filter
+/// stayed on the old one, with every device still saying `filtered`
+/// (resolume-snv, 22.12.2026).
+#[test]
+fn a_leg_that_is_not_the_one_dleg_installed_for_reads_open() {
+    use crate::host::leg_allow::Leg;
+    let now = Leg {
+        ip: Ipv4Addr::new(192, 0, 2, 9),
+        luid: 5,
+    };
+    let ports = || Look::new(Verdict::Filtered, "the group is on");
+    // Not installed, or installed for this leg: the group's look alone.
+    assert_eq!(with_allow(ports(), &Ok(None), now), ports());
+    assert_eq!(
+        with_allow(ports(), &Ok(Some("192.0.2.9 5\r\n".into())), now),
+        ports()
+    );
+
+    // Another address, another interface.
+    for (text, was) in [
+        ("192.0.2.7 5", "192.0.2.7 (interface 5)"),
+        ("192.0.2.9 6", "192.0.2.9 (interface 6)"),
+    ] {
+        let look = with_allow(ports(), &Ok(Some(text.into())), now);
+        assert_eq!(look.verdict, Verdict::Open);
+        assert!(
+            look.confirm,
+            "read across an install: the next check agrees"
+        );
+        assert_eq!(
+            look.why,
+            format!(
+                "dleg's approved-programs filter was installed for {was}, the leg is 192.0.2.9 (interface 5): run `dleg install --ip 192.0.2.9` again"
+            )
+        );
+    }
+
+    // Not readable: not known, never `filtered`.
+    for (text, why) in [
+        (
+            Ok(Some("junk".to_string())),
+            "the leg dleg installed for could not be read: 'junk'",
+        ),
+        (
+            Err("locked".to_string()),
+            "the leg dleg installed for could not be read: locked",
+        ),
+    ] {
+        let look = with_allow(ports(), &text, now);
+        assert_eq!((look.verdict, look.why.as_str()), (Verdict::Unknown, why));
+        assert!(look.confirm);
+    }
+
+    // The worse of the two verdicts, both reasons.
+    let group = |v| Look::new(v, "the group").confirmed_by_the_next();
+    let moved = Ok(Some("192.0.2.7 5".to_string()));
+    let locked = Err("locked".to_string());
+    for (v, recorded, want) in [
+        (Verdict::Open, &moved, Verdict::Open),
+        (Verdict::Open, &locked, Verdict::Open),
+        (Verdict::Unknown, &moved, Verdict::Open),
+        (Verdict::Unknown, &locked, Verdict::Unknown),
+    ] {
+        let look = with_allow(group(v), recorded, now);
+        assert_eq!(look.verdict, want);
+        assert!(look.why.starts_with("the group; "), "{}", look.why);
+        assert!(look.confirm);
+    }
+}

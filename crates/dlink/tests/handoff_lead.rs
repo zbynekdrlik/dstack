@@ -22,8 +22,8 @@
 //! it. The median sits within [`MEDIAN_BELOW_H`] under H: the wake, the
 //! drain, the ring read and the converter before the call. A block late
 //! past its `play_at` counts against the code unless the pump itself woke
-//! later than H in the window, which no lead can make up: that run prints
-//! `RUNNER`. The window's slowest wake is its own (#476, main CI
+//! later than H less the work after a wake (0.6 ms) in the window, which no
+//! lead can make up: that run prints `RUNNER`. The window's slowest wake is its own (#476, main CI
 //! 45630237191's coverage job: 76 late blocks, passed on rerun): the main
 //! thread merges the pump's recent late wakes every [`WAKE_LOOK`] while it
 //! records and keeps the latest whose wall time is inside the window. The
@@ -310,11 +310,13 @@ impl Wakes {
     }
 }
 
-/// The run's lateness is the runner's when the pump itself woke later
-/// than H inside the window (`window_wake_us`, its own slowest wake): no
-/// lead covers a wake past it.
+/// The run's lateness is the runner's when the pump itself woke so late
+/// inside the window (`window_wake_us`, its own slowest wake) that less of
+/// H is left than the work from the wake to the processor may take
+/// ([`MEDIAN_BELOW_H`]): no lead covers that. The nap (2.5 ms) alone stays
+/// well below it, so a pump that hands its blocks too late still fails.
 fn runner(window_wake_us: u64, lead_ns: i64) -> bool {
-    i64::try_from(window_wake_us).unwrap_or(i64::MAX) * 1_000 > lead_ns
+    i64::try_from(window_wake_us).unwrap_or(i64::MAX) * 1_000 > lead_ns - MEDIAN_BELOW_H
 }
 
 fn pct(sorted: &[i64], p: f64) -> i64 {
@@ -336,7 +338,7 @@ fn judged(what: &str, m: &Measured) {
     let h = m.lead_ns;
     let late = s.iter().filter(|&&l| l <= 0).count();
     let early = s.iter().filter(|&&l| l > h + OVER_H).count();
-    // The pump itself woke later than H in the window: no lead covers it.
+    // The pump itself woke too late in the window: no lead covers it.
     let runner = runner(m.window_wake_us, h);
     let line = format!(
         "{what}: H {h} ns; lead (play_at - receipt) over {} blocks, us: min {:.1} p1 {:.1} p10 {:.1} p50 {:.1} p90 {:.1} max {:.1}; late {late} early {early}; restarts {} rebootstraps {}; pump wake max {} -> {} us, in the window {} us ({} late wakes unseen){}",
@@ -429,5 +431,14 @@ fn the_judge_reads_the_window_s_own_slowest_wake() {
         "failed for another reason: {said}"
     );
     judged("no late block", &shaped(0, 8_000, 2_000));
-    assert!(!runner(3_906, 3_906_250) && runner(3_907, 3_906_250));
+    // CI 51069949072 (22.12.2026, the coverage job): the nap overslept to a
+    // wake 3.52 ms late, and the 0.39 ms H had left went to the drain and
+    // the converter: one block of 1504 was 1.2 us late.
+    judged(
+        "a wake that left H less than the work after it",
+        &shaped(1, 250, 3_520),
+    );
+    // The nap as asked, its blocks' work included, excuses nothing.
+    assert!(!runner(2_700, 3_906_250));
+    assert!(!runner(3_306, 3_906_250) && runner(3_307, 3_906_250));
 }
