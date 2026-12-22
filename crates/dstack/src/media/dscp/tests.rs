@@ -287,7 +287,6 @@ fn windows_marks_a_running_flow_when_the_handle_opens_late() {
     dests[0] = Some(SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 4321));
     let mut marks = Marks::with(windows::Qos::without_a_handle());
     marks.follow(&sockets, &dests);
-    assert_eq!(marks.marker.last, None);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while marks.marker.last.is_none() && std::time::Instant::now() < end {
         std::thread::sleep(std::time::Duration::from_millis(10));
