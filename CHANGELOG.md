@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.321
+
+- Windows, low-latency profile with dasio's kernel RX ring (off by default): the ring flows' socket copies are dropped with one `recv` each and no peek (#464; mbc, 22.12.2026: with 0.6.318 still 191 gaps in 10 minutes). A peek makes Windows map the caller's memory at every call; one of them held a socket from the network card's receive thread for 2.7 ms. A datagram read just as its flow leaves the ring is kept and placed first.
+- No API change, no latency change.
+
 ## 0.6.320
 
 - Windows: a Dante address or adapter changed after `dleg install` is reported (#629; resolume-snv, 22.12.2026: the filter stayed on the old address and every device said `filtered`). The install writes the leg it guards to `%ProgramData%\dstack\leg-allow.leg`; a device whose leg is another one reads `leg_filter` `open` (status, and TXT `dstack_leg_filter`, which dcontroller alarms on), and its log warning names the command to run. That warning's text changed: `the Dante leg has no working filter, or one for another address`. **Run `dleg install` of this version once on each PC that has the filter**: without the file nothing is compared, and `dleg check` asks for it.

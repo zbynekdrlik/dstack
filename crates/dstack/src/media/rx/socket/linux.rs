@@ -40,22 +40,6 @@ pub fn recv_handle(handle: u64, buf: &mut [u8]) -> io::Result<Received> {
     recv_stamped(&Fd(fd), buf)
 }
 
-/// Whether the socket whose [`handle_of`] is `handle` holds a datagram: it
-/// is copied into `buf` and stays; an empty socket is `WouldBlock`, an
-/// invalid handle (0) `InvalidInput`.
-pub fn peek_handle(handle: u64, buf: &mut [u8]) -> io::Result<()> {
-    let fd = handle
-        .checked_sub(1)
-        .and_then(|h| RawFd::try_from(h).ok())
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    // SAFETY: `buf` is a live buffer of its length for the call.
-    let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), libc::MSG_PEEK) };
-    if n < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
 /// Asks the kernel to stamp every datagram `s` receives with its receive
 /// time (`SO_TIMESTAMPNS`, the wall clock); `true` when it will.
 pub fn stamp_receives(s: &impl AsRawFd) -> bool {

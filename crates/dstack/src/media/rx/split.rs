@@ -37,8 +37,8 @@
 //! the copies of what the pump placed (v0.6.300's `FromRing`).
 //!
 //! **No packet lost at a copy's drop.** The RX thread drops a datagram as a
-//! copy only after a peek showed it in the socket, a SeqCst fence, and a
-//! read of the state still `RING`, the ring not detached and the slot's
+//! copy only after it read it from the socket, a SeqCst fence, and a read
+//! of the state still `RING`, the ring not detached and the slot's
 //! pair still in the active set (`kring::Shared::copies`, [`drop_copies`]);
 //! the pump stores `LEAVING`, fences, and only then reads the head. Of the
 //! two, one sees the other (a store-fence-load pair on each side, as
@@ -50,10 +50,10 @@
 //! stops copying at once (a narrowing's IOCTL goes out at once while the
 //! pump is between drains): the detach word and the active set (written
 //! before the IOCTL, then a fence) are read after the same fence, so a
-//! datagram that came after either stays in the socket until the pump's
-//! next drain gives the slot back. Only the RX thread reads a `RING`
-//! slot's socket, so the datagram the drop reads is the one the peek
-//! saw.
+//! datagram that came after either is never dropped: the one the drop has
+//! read already goes back in front of the socket ([`Kept`]), the rest stays
+//! in it, until the pump's next drain gives the slot back. Only the RX
+//! thread reads a `RING` slot's socket and the one kept.
 //!
 //! **The pump's system calls.** None per block for a ring slot. Only at a
 //! switch: the `ToRing` drain's one socket read (what came before the
@@ -80,6 +80,7 @@ use super::MAX_FLOWS;
 use super::counts::RxStats;
 use super::intake::ring::Mode;
 use super::lane::Lane;
+use super::socket::Received;
 
 /// The RX thread holds the slot's lane and writes it.
 pub(super) const THREAD: u8 = 0;
@@ -234,10 +235,13 @@ pub(super) enum Step {
 }
 
 /// The RX thread's step for a slot in `state` whose lane it holds (`held`)
-/// or not.
-pub(super) fn step(state: u8, held: bool) -> Step {
+/// or not, a datagram of it put back or not (`kept`, [`Kept`]). A slot
+/// asked for with one kept is written once more before it is given: the
+/// pump's read of the socket would never see that one.
+pub(super) fn step(state: u8, held: bool, kept: bool) -> Step {
     match state {
         THREAD => Step::Write { take: !held },
+        ASK if kept => Step::Write { take: !held },
         ASK => Step::Give { held },
         RING => Step::Copies,
         _ => Step::Wait,
@@ -288,15 +292,71 @@ impl Visits {
 pub(super) enum Dropped {
     /// The socket is empty (or failed: counted).
     Emptied,
-    /// The slot left the ring: the rest stays for its writer.
+    /// The slot left the ring: the datagram read is kept, the rest stays
+    /// for the slot's writer.
     Left,
     /// `cap` dropped; more wait.
     More,
 }
 
-/// Drops up to `cap` copies with `peek` and `recv` while `on_ring` says the
-/// slot still reads the ring: each datagram is peeked, then the state read
-/// after a SeqCst fence, then read and counted in `copies` (module doc).
+/// One datagram put back in front of a slot's socket: the drop read it and
+/// then saw that the slot no longer reads the ring, so it may be no copy
+/// ([`drop_copies`]). The slot's next read by the RX thread, a drop's or a
+/// placing one, takes it before the socket.
+#[derive(Debug, Default)]
+pub(super) struct Kept {
+    held: Option<Received>,
+    /// Its bytes, the memory made once ([`Kept::new`]).
+    bytes: Vec<u8>,
+}
+
+impl Kept {
+    /// None kept, with room for a datagram of `room` bytes: a put-back
+    /// allocates nothing.
+    pub(super) fn new(room: usize) -> Self {
+        Kept {
+            held: None,
+            bytes: Vec::with_capacity(room),
+        }
+    }
+
+    /// Whether a datagram waits here.
+    pub(super) fn waits(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// The slot's next datagram into `buf`: the one kept, else the socket's
+    /// (`next`).
+    pub(super) fn read(
+        &mut self,
+        buf: &mut [u8],
+        next: impl FnOnce(&mut [u8]) -> io::Result<Received>,
+    ) -> io::Result<Received> {
+        match self.held.take() {
+            Some(r) => {
+                buf[..self.bytes.len()].copy_from_slice(&self.bytes);
+                Ok(r)
+            }
+            None => next(buf),
+        }
+    }
+
+    /// Puts `r`, just read into `buf`, back in front ([`Kept::read`] gave
+    /// it, so none is kept now).
+    pub(super) fn put_back(&mut self, r: Received, buf: &[u8]) {
+        self.bytes.clear();
+        self.bytes.extend_from_slice(&buf[..r.len.min(buf.len())]);
+        self.held = Some(r);
+    }
+}
+
+/// Drops up to `cap` copies read with `recv` (the one in `kept` first)
+/// while `on_ring` says the slot still reads the ring: each datagram is
+/// read, then the state after a SeqCst fence, then it is counted in
+/// `copies`, or put back into `kept` when the slot left the ring (module
+/// doc). One call into the system a datagram and one that finds the socket
+/// empty, never a peek: on Windows a peek locks and maps the caller's
+/// memory, a `recv` does neither, an empty socket's included (dstack #464).
 /// A failure other than an empty socket counts the slot's `recv_errors`
 /// and ends it. Returns how it ended and how many it dropped.
 pub(super) fn drop_copies(
@@ -304,27 +364,24 @@ pub(super) fn drop_copies(
     copies: &AtomicU64,
     buf: &mut [u8],
     cap: usize,
-    mut peek: impl FnMut(&mut [u8]) -> io::Result<()>,
-    mut recv: impl FnMut(&mut [u8]) -> io::Result<()>,
+    kept: &mut Kept,
+    mut recv: impl FnMut(&mut [u8]) -> io::Result<Received>,
     on_ring: impl Fn() -> bool,
 ) -> (Dropped, usize) {
-    let failed = |e: io::Error| {
-        if e.kind() != ErrorKind::WouldBlock {
-            stats.recv_errors.fetch_add(1, Ordering::Relaxed);
-        }
-    };
     for n in 0..cap {
-        if let Err(e) = peek(buf) {
-            failed(e);
-            return (Dropped::Emptied, n);
-        }
+        let r = match kept.read(buf, &mut recv) {
+            Ok(r) => r,
+            Err(e) => {
+                if e.kind() != ErrorKind::WouldBlock {
+                    stats.recv_errors.fetch_add(1, Ordering::Relaxed);
+                }
+                return (Dropped::Emptied, n);
+            }
+        };
         fence(Ordering::SeqCst);
         if !on_ring() {
+            kept.put_back(r, buf);
             return (Dropped::Left, n);
-        }
-        if let Err(e) = recv(buf) {
-            failed(e);
-            return (Dropped::Emptied, n);
         }
         copies.fetch_add(1, Ordering::Relaxed);
     }
