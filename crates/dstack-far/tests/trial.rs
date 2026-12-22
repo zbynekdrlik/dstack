@@ -43,22 +43,26 @@ fn json_lines(text: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// The `<ip>:<port>` in a log line that starts with `ip` (`<ip>:`),
+/// colour codes around it or not.
+fn address_after(line: &str, ip: &str) -> String {
+    let rest = line.split_once(ip).expect("the address in the line").1;
+    let port: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    assert_ne!(port, "0", "{line}");
+    format!("{ip}{port}")
+}
+
 #[test]
 fn the_binary_recovers_every_dropped_datagram_on_loopback() {
     let bin = env!("CARGO_BIN_EXE_dstack-far-trial");
-    // A free port for the receiver (loopback: nothing else takes it in
-    // the moment between).
-    let port = UdpSocket::bind(localhost())
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let listen = format!("127.0.0.1:{port}");
+    // The receiver takes a free port itself and names it in its log: one
+    // picked here and closed again was another test's by then (22.12.2026,
+    // windows-2025).
     let mut rx = Command::new(bin)
         .args([
             "rx",
             "--listen",
-            &listen,
+            "127.0.0.1:0",
             "--from",
             "127.0.0.1",
             "--buffer-ms",
@@ -72,13 +76,15 @@ fn the_binary_recovers_every_dropped_datagram_on_loopback() {
         .unwrap();
     // The sender starts once the receiver listens (its log line).
     let mut log = BufReader::new(rx.stderr.take().unwrap());
-    let mut line = String::new();
+    let (mut line, mut before) = (String::new(), String::new());
     let end = Instant::now() + Duration::from_secs(20);
     while !line.contains("trial rx: listening") {
+        before.push_str(&line);
         line.clear();
-        assert!(log.read_line(&mut line).unwrap() > 0, "rx ended");
-        assert!(Instant::now() < end, "rx never listened");
+        assert!(log.read_line(&mut line).unwrap() > 0, "rx ended: {before}");
+        assert!(Instant::now() < end, "rx never listened: {before}");
     }
+    let listen = address_after(&line, "127.0.0.1:");
     let rest_of_log = thread::spawn(move || {
         let mut rest = String::new();
         for l in log.lines() {
