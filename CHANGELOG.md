@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.315
+
+- No latency change.
+
 ## 0.6.314
 
 - `scripts/rig_versions.py` names a device that was seen but gave no answer in time (`not read`) and exits 1; before, it left the device out and could say "0 behind" (#405).
