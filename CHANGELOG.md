@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.314
+
+- `scripts/rig_versions.py` names a device that was seen but gave no answer in time (`not read`) and exits 1; before, it left the device out and could say "0 behind" (#405).
+- No latency change.
+
 ## 0.6.313
 
 - `dmdns service install` keeps the installed service's `--machine`, `--api` and `--port` when the call does not name them (#612; an update on resolume-snv lost the PC's name, dtray's install button names none of them). `--api off` is now written into the service's command line, so an update keeps that too (an `--api off` install of an older version left no trace: name it once more at the first update, or the API opens). An installed command line that cannot be read stops the install before any change.
