@@ -393,7 +393,8 @@ pub struct Manager {
     /// transmitters; kept while the manager lives).
     fpp_floor: BTreeMap<SocketAddrV4, u16>,
     /// Transmitters that refused more frames a packet than their record
-    /// states (dstack #656): asked for their record's most from then on.
+    /// states (dstack #656): asked for their record's most, or their 0x0314
+    /// step, while the manager lives.
     stated_fpp: BTreeSet<SocketAddrV4>,
     /// Requests given up on: a grant that comes after all is stopped. The
     /// flag marks one asked for channels on a multicast flow (dstack #297),
@@ -755,14 +756,7 @@ impl Manager {
                 self.past_record_refused(flow.slot, now)
             }
             Answer::Refused(status::FPP_REFUSED) => self.fpp_refused(flow.slot, now),
-            Answer::Refused(_) => {
-                // The record's own fpp is refused too: the size was not why.
-                if let Some(f) = &self.flows[flow.slot] {
-                    self.stated_fpp.remove(&f.to);
-                }
-                self.fail(flow.slot, SubStatus::TxFail, now)
-            }
-            Answer::Failed => self.fail(flow.slot, SubStatus::TxFail, now),
+            Answer::Refused(_) | Answer::Failed => self.fail(flow.slot, SubStatus::TxFail, now),
         }
         Vec::new()
     }

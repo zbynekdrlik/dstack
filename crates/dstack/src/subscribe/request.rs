@@ -355,12 +355,13 @@ impl Manager {
     }
 
     /// Whether the request of flow slot `slot` asked for more frames a
-    /// packet than its transmitter's record states, by [`Manager::room`]
-    /// (not by a 0x0314 step).
+    /// packet than its transmitter's record states and than its 0x0314
+    /// step, so by [`Manager::room`].
     pub(super) fn past_record(&self, slot: usize) -> bool {
-        self.flows[slot]
-            .as_ref()
-            .is_some_and(|f| f.fpp > f.advert.fpp_max && !self.fpp_floor.contains_key(&f.to))
+        self.flows[slot].as_ref().is_some_and(|f| {
+            let step = self.fpp_floor.get(&f.to).copied().unwrap_or(0);
+            f.fpp > f.advert.fpp_max.max(step)
+        })
     }
 
     /// The transmitter of flow slot `slot` refused more frames a packet
@@ -371,8 +372,8 @@ impl Manager {
         let Some(f) = &self.flows[slot] else { return };
         info!(
             fpp = f.fpp,
-            next = f.advert.fpp_max,
-            "RX flow refused past its record's fpp: the next request asks the record's most"
+            record = f.advert.fpp_max,
+            "RX flow refused past its record's fpp: the transmitter is not asked past it again"
         );
         self.stated_fpp.insert(f.to);
         self.ask_again(slot, now);
