@@ -64,13 +64,16 @@ if compgen -G "$CACHE_DIR/*.deb" >/dev/null; then
     # By apt, not `dpkg -i`: dpkg takes the files in the order given. On
     # 23.12.2026 libasound2-data 0.6 came before libasound2t64 0.6, broke the
     # image's 0.5 and was refused, and every job with the cache failed (PR
-    # #659). The cache holds the recommended packages of the
-    # first install too; apt must not look for others.
-    if "${APT[@]}" install -y --no-download --no-install-recommends "$CACHE_DIR"/*.deb; then
+    # #659). A version the image's package lists know is taken from the
+    # mirror even when named as a file, unless apt's own archive holds it:
+    # so the files go there first. The cache holds the recommended packages
+    # of the first install too; apt must not look for others.
+    sudo cp "$CACHE_DIR"/*.deb /var/cache/apt/archives/
+    if "${APT[@]}" install -y --no-install-recommends "$CACHE_DIR"/*.deb; then
         exit 0
     fi
     echo "ci-apt-deps: the cached packages did not install; going to the mirrors" >&2
-    sudo dpkg --configure -a || true # airuleset:script-ok a failed dpkg -i leaves half-configured packages; the mirror install below repairs them and fails loudly itself
+    sudo dpkg --configure -a || true # airuleset:script-ok a failed install leaves half-configured packages; the mirror install below repairs them and fails loudly itself
 fi
 
 # The packages this install downloaded (the runner starts with an empty
