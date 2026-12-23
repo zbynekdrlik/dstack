@@ -44,6 +44,8 @@ pub const NONE: &str = "no audio output device found (none is connected, or the 
 /// How long the list must stay the same before a start takes another
 /// output than the one it would, seconds ([`await_choice`]).
 const SETTLED_S: u64 = 10;
+/// How long a start waits with outputs listed, settled or not, seconds.
+const LISTED_S: u64 = 60;
 /// Every how many seconds a wait is logged again.
 const LOG_EVERY_S: u64 = 60;
 
@@ -95,7 +97,8 @@ fn log_due(waited: u64) -> bool {
 /// read again each second, without a limit, as the device's address is
 /// (#225). The endpoints then come one by one. The output `choice` names
 /// ends the wait at once; without it (gone, or not up yet) the start waits
-/// until the same outputs were listed for 10 s, so it does not take the
+/// until the same outputs were listed for 10 s (60 s of any outputs at most:
+/// one that comes and goes must not hold it), so it does not take the
 /// speakers a moment before its own output appears. A choice of the
 /// system's default takes the first list that is not empty, and after an
 /// empty one a list settled the same way.
@@ -110,6 +113,7 @@ pub fn await_choice<D>(
     let mut last: Vec<(String, Option<String>)> = Vec::new();
     let mut waited = 0;
     let mut settled = 0;
+    let mut listed_for = 0;
     let mut empty_for = 0;
     loop {
         let why = match read() {
@@ -125,16 +129,19 @@ pub fn await_choice<D>(
                     settled += 1;
                 } else {
                     settled = 0;
+                }
+                if settled == SETTLED_S || listed_for == LISTED_S {
+                    return (devices, list);
+                }
+                if log_due(listed_for) {
                     tracing::info!(
                         waited_s = waited,
                         outputs = now.len(),
                         "{app}: the outputs are coming up: waiting for its own, at most until they stay the same for {SETTLED_S} s"
                     );
                 }
-                if settled == SETTLED_S {
-                    return (devices, list);
-                }
                 last = now;
+                listed_for += 1;
                 None
             }
             Ok(_) => Some(NONE.to_string()),
