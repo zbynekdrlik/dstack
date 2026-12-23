@@ -22,7 +22,10 @@ use crate::media::ring::went_back;
 /// The most open holes a flow keeps; opening one more loses the oldest.
 pub const HOLES: usize = 16;
 
-/// Holes given up as lost, and their frames.
+/// Holes given up as lost, and their frames. Always handed on as an
+/// `Option`, `None` with nothing lost (dstack #658): with the list of runs
+/// it is about 290 bytes, and building one for each slot of a pass and for
+/// each packet cost a receiver a fifth of its instructions.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Lost {
     pub holes: u64,
@@ -78,8 +81,8 @@ impl Holes {
 
     /// Opens the hole `start..end` (an empty one is none). With
     /// [`HOLES`] open already, the oldest is lost to make room.
-    pub fn open(&mut self, start: u64, end: u64) -> Lost {
-        let mut lost = Lost::default();
+    pub fn open(&mut self, start: u64, end: u64) -> Option<Lost> {
+        let mut lost = None;
         if start < end {
             self.insert(self.len, (start, end), &mut lost);
         }
@@ -89,8 +92,8 @@ impl Holes {
     /// A packet of `start..end` landed: whatever part of an open hole it
     /// covers is filled. Whether it filled any frame (a reorder), and the
     /// oldest hole when a split needed its room.
-    pub fn fill(&mut self, start: u64, end: u64) -> (bool, Lost) {
-        let mut lost = Lost::default();
+    pub fn fill(&mut self, start: u64, end: u64) -> (bool, Option<Lost>) {
+        let mut lost = None;
         let mut filled = false;
         let mut i = 0;
         while i < self.len {
@@ -123,12 +126,12 @@ impl Holes {
 
     /// Every hole that ends at or before `before` (the playout point: the
     /// flow's now less its latency and block) is lost.
-    pub fn expire(&mut self, before: u64) -> Lost {
-        let mut lost = Lost::default();
+    pub fn expire(&mut self, before: u64) -> Option<Lost> {
+        let mut lost: Option<Lost> = None;
         let mut i = 0;
         while i < self.len {
             if self.open[i].1 <= before {
-                lost.add(self.open[i]);
+                lost.get_or_insert_default().add(self.open[i]);
                 self.remove(i);
             } else {
                 i += 1;
@@ -138,10 +141,10 @@ impl Holes {
     }
 
     /// The flow ended: every open hole is lost.
-    pub fn clear(&mut self) -> Lost {
-        let mut lost = Lost::default();
+    pub fn clear(&mut self) -> Option<Lost> {
+        let mut lost: Option<Lost> = None;
         for &h in self.open_holes() {
-            lost.add(h);
+            lost.get_or_insert_default().add(h);
         }
         self.len = 0;
         lost
@@ -155,10 +158,10 @@ impl Holes {
     /// Puts `hole` at index `at` (at least 1 when the set is full: the
     /// callers insert after a hole or at the end); with the set full the oldest
     /// is lost first.
-    fn insert(&mut self, at: usize, hole: (u64, u64), lost: &mut Lost) {
+    fn insert(&mut self, at: usize, hole: (u64, u64), lost: &mut Option<Lost>) {
         let mut at = at;
         if self.len == HOLES {
-            lost.add(self.open[0]);
+            lost.get_or_insert_default().add(self.open[0]);
             self.remove(0);
             at -= 1;
         }
@@ -176,7 +179,7 @@ pub struct Placed {
     /// It filled (part of) an open hole in time: overtaken, not lost.
     pub reordered: bool,
     /// Holes given up to make room.
-    pub lost: Lost,
+    pub lost: Option<Lost>,
 }
 
 /// Whether positions `a` and `b` are a whole ring ([`went_back`]'s
@@ -202,13 +205,18 @@ pub fn apart(a: u64, b: u64) -> bool {
 /// step, or a transmitter stamping on another base (whose flow then counts
 /// no holes, gaps, reorders or ages; it counts `late` when behind, and its
 /// ring writes are refused: `early` ahead, behind the reader's read).
-pub fn follow_clock(furthest: &mut Option<u64>, holes: &mut Holes, now: u64, since: u64) -> Lost {
+pub fn follow_clock(
+    furthest: &mut Option<u64>,
+    holes: &mut Holes,
+    now: u64,
+    since: u64,
+) -> Option<Lost> {
     match *furthest {
         Some(e) if went_back(e, now) || went_back(now.saturating_sub(e), since) => {
             *furthest = None;
             holes.clear()
         }
-        _ => Lost::default(),
+        _ => None,
     }
 }
 

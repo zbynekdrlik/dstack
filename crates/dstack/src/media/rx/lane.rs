@@ -149,8 +149,10 @@ pub(super) struct Keep {
     pub(super) next_keepalive: Option<u64>,
 }
 
-/// Holes given up as lost, counted as gaps of their frames.
-pub(super) fn count_lost(stats: &RxStats, lost: Lost) {
+/// Holes given up as lost, counted as gaps of their frames; none lost
+/// touches no counter.
+pub(super) fn count_lost(stats: &RxStats, lost: Option<Lost>) {
+    let Some(lost) = lost else { return };
     // dstack #524: each run for the loss warning, BEFORE its gap: the
     // watch that reads a gap (then an acquire fence) sees its run.
     for &(start, end) in lost.runs() {
