@@ -4,7 +4,7 @@
 //! DSYX poller's [`MonoClock`]) otherwise. It is
 //! never worse than the service: when the follower cannot run (no
 //! capability for port 319 on Linux, no Npcap on Windows) or is not locked
-//! while the service is, the device runs on the service as before; and it
+//! yet while the service is, the device runs on the service as before; and it
 //! has a clock when the service does not run. A start that failed for a
 //! cause that can pass (no Npcap device for the adapter yet at boot) is
 //! tried again on the selector's round ([`Linked::start`], dstack #431).
