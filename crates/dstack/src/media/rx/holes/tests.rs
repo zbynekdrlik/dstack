@@ -1,20 +1,20 @@
 use super::*;
 
-fn lost(holes: u64, frames: u64) -> Lost {
-    Lost {
+fn lost(holes: u64, frames: u64) -> Option<Lost> {
+    Some(Lost {
         holes,
         frames,
         newest: None,
         ..Lost::default()
-    }
+    })
 }
 
 #[test]
 fn a_hole_opens_and_an_empty_one_is_none() {
     let mut h = Holes::default();
-    assert_eq!(h.open(10, 10), Lost::default());
+    assert_eq!(h.open(10, 10), None);
     assert!(h.open_holes().is_empty());
-    assert_eq!(h.open(10, 42), Lost::default());
+    assert_eq!(h.open(10, 42), None);
     assert_eq!(h.open_holes(), [(10, 42)]);
 }
 
@@ -23,10 +23,10 @@ fn a_packet_that_covers_a_hole_removes_it() {
     let mut h = Holes::default();
     h.open(32, 64);
     h.open(96, 128);
-    assert_eq!(h.fill(32, 64), (true, Lost::default()));
+    assert_eq!(h.fill(32, 64), (true, None));
     assert_eq!(h.open_holes(), [(96, 128)]);
     // Wider than the hole: still filled.
-    assert_eq!(h.fill(90, 130), (true, Lost::default()));
+    assert_eq!(h.fill(90, 130), (true, None));
     assert!(h.open_holes().is_empty());
 }
 
@@ -34,8 +34,8 @@ fn a_packet_that_covers_a_hole_removes_it() {
 fn a_packet_beside_a_hole_fills_nothing() {
     let mut h = Holes::default();
     h.open(32, 64);
-    assert_eq!(h.fill(0, 32), (false, Lost::default()));
-    assert_eq!(h.fill(64, 96), (false, Lost::default()));
+    assert_eq!(h.fill(0, 32), (false, None));
+    assert_eq!(h.fill(64, 96), (false, None));
     assert_eq!(h.open_holes(), [(32, 64)]);
 }
 
@@ -43,9 +43,9 @@ fn a_packet_beside_a_hole_fills_nothing() {
 fn a_packet_over_one_end_of_a_hole_trims_it() {
     let mut h = Holes::default();
     h.open(32, 96);
-    assert_eq!(h.fill(20, 40), (true, Lost::default()));
+    assert_eq!(h.fill(20, 40), (true, None));
     assert_eq!(h.open_holes(), [(40, 96)]);
-    assert_eq!(h.fill(80, 100), (true, Lost::default()));
+    assert_eq!(h.fill(80, 100), (true, None));
     assert_eq!(h.open_holes(), [(40, 80)]);
 }
 
@@ -55,10 +55,10 @@ fn a_packet_over_two_holes_trims_both() {
     h.open(0, 32);
     h.open(64, 96);
     h.open(200, 300);
-    assert_eq!(h.fill(16, 80), (true, Lost::default()));
+    assert_eq!(h.fill(16, 80), (true, None));
     assert_eq!(h.open_holes(), [(0, 16), (80, 96), (200, 300)]);
     // Across one whole hole into the next.
-    assert_eq!(h.fill(10, 250), (true, Lost::default()));
+    assert_eq!(h.fill(10, 250), (true, None));
     assert_eq!(h.open_holes(), [(0, 10), (250, 300)]);
 }
 
@@ -68,7 +68,7 @@ fn a_packet_inside_a_hole_splits_it() {
     h.open(0, 32);
     h.open(64, 160);
     h.open(200, 232);
-    assert_eq!(h.fill(96, 128), (true, Lost::default()));
+    assert_eq!(h.fill(96, 128), (true, None));
     assert_eq!(h.open_holes(), [(0, 32), (64, 96), (128, 160), (200, 232)]);
 }
 
@@ -76,7 +76,7 @@ fn a_packet_inside_a_hole_splits_it() {
 fn a_full_set_loses_its_oldest_to_a_new_hole_or_a_split() {
     let mut h = Holes::default();
     for k in 0..HOLES as u64 {
-        assert_eq!(h.open(100 * k, 100 * k + 10), Lost::default());
+        assert_eq!(h.open(100 * k, 100 * k + 10), None);
     }
     assert_eq!(h.open_holes().len(), HOLES);
     // A 17th hole: the oldest (0..10) is lost.
@@ -101,10 +101,10 @@ fn a_hole_expires_once_its_end_is_at_the_playout_point() {
     let mut h = Holes::default();
     h.open(64, 96);
     h.open(160, 192);
-    assert_eq!(h.expire(95), Lost::default());
+    assert_eq!(h.expire(95), None);
     assert_eq!(h.expire(96), lost(1, 32));
     assert_eq!(h.open_holes(), [(160, 192)]);
-    assert_eq!(h.expire(96), Lost::default());
+    assert_eq!(h.expire(96), None);
     h.open(300, 301);
     assert_eq!(h.expire(10_000), lost(2, 33));
     assert!(h.open_holes().is_empty());
@@ -113,12 +113,12 @@ fn a_hole_expires_once_its_end_is_at_the_playout_point() {
 #[test]
 fn a_clear_loses_every_open_hole() {
     let mut h = Holes::default();
-    assert_eq!(h.clear(), Lost::default());
+    assert_eq!(h.clear(), None);
     h.open(0, 5);
     h.open(10, 30);
     assert_eq!(h.clear(), lost(2, 25));
     assert!(h.open_holes().is_empty());
-    assert_eq!(h.clear(), Lost::default());
+    assert_eq!(h.clear(), None);
 }
 
 #[test]
@@ -141,7 +141,7 @@ fn a_jump_opens_a_hole_and_its_filler_in_time_is_a_reorder() {
         Placed {
             out_of_order: true,
             reordered: true,
-            lost: Lost::default()
+            lost: None
         }
     );
     assert_eq!((end, h.open_holes().len()), (Some(128), 0));
@@ -177,11 +177,7 @@ fn a_jump_into_a_full_set_loses_the_oldest() {
     let (mut end, mut h) = (Some(0), Holes::default());
     for k in 0..=HOLES as u64 {
         let p = place(&mut end, &mut h, 64 * k + 32, 64 * k + 64, true);
-        let want = if k == HOLES as u64 {
-            lost(1, 32)
-        } else {
-            Lost::default()
-        };
+        let want = if k == HOLES as u64 { lost(1, 32) } else { None };
         assert_eq!(p.lost, want, "{k}");
     }
 }
@@ -195,13 +191,13 @@ fn a_flow_starts_over_when_the_clock_goes_back_a_ring() {
     let mut h = Holes::default();
     h.open(now + ring - 64, now + ring - 32);
     let mut end = Some(now + ring - 1);
-    assert_eq!(follow_clock(&mut end, &mut h, now, 0), Lost::default());
+    assert_eq!(follow_clock(&mut end, &mut h, now, 0), None);
     assert_eq!((end, h.open_holes().len()), (Some(now + ring - 1), 1));
     let mut end = Some(now + ring);
     assert_eq!(follow_clock(&mut end, &mut h, now, 0), lost(1, 32));
     assert_eq!((end, h.open_holes().len()), (None, 0));
     let mut none = None;
-    assert_eq!(follow_clock(&mut none, &mut h, now, 0), Lost::default());
+    assert_eq!(follow_clock(&mut none, &mut h, now, 0), None);
     assert_eq!(none, None);
 }
 
@@ -217,14 +213,11 @@ fn a_flow_starts_over_when_the_clock_goes_a_ring_past_its_end() {
     let mut h = Holes::default();
     h.open(now - ring - 64, now - ring - 32);
     let mut end = Some(now - ring + 1);
-    assert_eq!(follow_clock(&mut end, &mut h, now, 0), Lost::default());
+    assert_eq!(follow_clock(&mut end, &mut h, now, 0), None);
     assert_eq!((end, h.open_holes().len()), (Some(now - ring + 1), 1));
     // A silence of 3 rings, lived through by the reader: the same base.
     let mut end = Some(now - 3 * ring);
-    assert_eq!(
-        follow_clock(&mut end, &mut h, now, 2 * ring + 1),
-        Lost::default()
-    );
+    assert_eq!(follow_clock(&mut end, &mut h, now, 2 * ring + 1), None);
     assert_eq!((end, h.open_holes().len()), (Some(now - 3 * ring), 1));
     // The same distance with a ring less of the reader's time: a step.
     assert_eq!(follow_clock(&mut end, &mut h, now, 2 * ring), lost(1, 32));
@@ -245,15 +238,15 @@ fn a_loss_carries_its_newest_hole_s_start() {
     h.open(32, 64);
     h.open(96, 128);
     h.open(200, 232);
-    assert_eq!(h.expire(10).newest, None);
-    assert_eq!(h.expire(128).newest, Some(96));
-    assert_eq!(h.clear().newest, Some(200));
+    assert_eq!(h.expire(10), None);
+    assert_eq!(h.expire(128).unwrap().newest, Some(96));
+    assert_eq!(h.clear().unwrap().newest, Some(200));
     let mut h = Holes::default();
     for k in 0..HOLES as u64 {
         h.open(100 * k, 100 * k + 10);
     }
     assert_eq!(
-        h.open(5_000, 5_010).newest,
+        h.open(5_000, 5_010).unwrap().newest,
         Some(0),
         "the oldest pushed out"
     );
@@ -276,6 +269,21 @@ fn a_loss_carries_its_newest_hole_s_start() {
     assert_ne!(lost(1, 2), lost(2, 2));
 }
 
+/// dstack #658: `Lost` holds a list of [`HOLES`] runs, too much to build
+/// for each slot of a pass and for each packet: with nothing lost there is
+/// none, with holes open or not.
+#[test]
+fn nothing_lost_builds_no_list() {
+    let mut h = Holes::default();
+    assert!(h.expire(u64::MAX).is_none());
+    assert!(h.clear().is_none());
+    h.open(64, 96);
+    assert!(h.expire(95).is_none());
+    assert!(h.fill(64, 80).1.is_none());
+    let (mut end, mut h) = (Some(64), Holes::default());
+    assert!(place(&mut end, &mut h, 64, 96, true).lost.is_none());
+}
+
 /// dstack #524: each hole given up is listed, start..end in the order
 /// given up: by the playout point, a flow's end, a split and a full set.
 #[test]
@@ -284,23 +292,23 @@ fn each_lost_hole_is_listed_in_the_order_given_up() {
     h.open(10, 20);
     h.open(30, 45);
     h.open(60, 70);
-    let lost = h.expire(50);
+    let lost = h.expire(50).expect("two lost");
     assert_eq!(lost.runs(), [(10, 20), (30, 45)]);
     assert_eq!((lost.holes, lost.frames), (2, 25));
-    assert_eq!(h.clear().runs(), [(60, 70)]);
-    assert!(h.clear().runs().is_empty());
+    assert_eq!(h.clear().unwrap().runs(), [(60, 70)]);
+    assert_eq!(h.clear(), None);
     assert!(Lost::default().runs().is_empty());
     // A full set: the oldest is pushed out by a new hole and by a split.
     let mut h = Holes::default();
     for k in 0..HOLES as u64 {
         h.open(100 * k, 100 * k + 10);
     }
-    assert_eq!(h.open(5_000, 5_010).runs(), [(0, 10)]);
+    assert_eq!(h.open(5_000, 5_010).unwrap().runs(), [(0, 10)]);
     let (filled, lost) = h.fill(5_002, 5_004);
     assert!(filled);
-    assert_eq!(lost.runs(), [(100, 110)]);
+    assert_eq!(lost.unwrap().runs(), [(100, 110)]);
     // Every open hole at once: all HOLES listed.
-    let lost = h.clear();
+    let lost = h.clear().expect("all lost");
     assert_eq!(lost.runs().len(), HOLES);
     assert_eq!(lost.holes, HOLES as u64);
     assert_eq!(lost.runs()[0], (200, 210));
