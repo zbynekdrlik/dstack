@@ -988,4 +988,53 @@ mod tests {
             1
         );
     }
+
+    /// Reads of the output list one after another (the last one repeats),
+    /// and the seconds slept until [`await_any`] was satisfied.
+    fn awaited(reads: Vec<Result<Vec<Output>, String>>) -> (usize, u64) {
+        let (mut at, mut slept) = (0, 0);
+        await_any(
+            "test",
+            || {
+                let read = reads[at.min(reads.len() - 1)].clone();
+                at += 1;
+                read
+            },
+            |d| {
+                slept += d.as_secs();
+                assert!(slept < 1000, "it never ends");
+            },
+        );
+        (at, slept)
+    }
+
+    #[test]
+    fn a_start_with_an_output_listed_waits_for_nothing() {
+        assert_eq!(awaited(vec![Ok(outputs())]), (1, 0));
+    }
+
+    /// dstack #661: at logon the audio service is not up yet: no outputs,
+    /// or an error, then the endpoints one by one. The start goes on once
+    /// the list stayed the same for [`SETTLED_S`], counted from its last
+    /// change.
+    #[test]
+    fn a_start_before_the_audio_service_waits_until_the_outputs_settle() {
+        let all = outputs();
+        let mut reads = vec![Ok(vec![]); 100];
+        reads.push(Err("the audio service does not run".into()));
+        reads.extend(vec![Ok(all[..1].to_vec()); 4]);
+        reads.push(Ok(all));
+        assert_eq!(
+            awaited(reads),
+            (105 + 1 + SETTLED_S as usize, 105 + SETTLED_S)
+        );
+    }
+
+    /// The outputs gone again while they settle: the wait starts over.
+    #[test]
+    fn outputs_gone_again_are_waited_for_again() {
+        let some = outputs();
+        let reads = vec![Ok(vec![]), Ok(some.clone()), Ok(vec![]), Ok(some)];
+        assert_eq!(awaited(reads).1, 3 + SETTLED_S);
+    }
 }
