@@ -402,3 +402,46 @@ fn a_grandmaster_with_another_time_base_never_leaves_the_follower() {
         assert_eq!(linked.epoch(), moved);
     }
 }
+
+/// A device on its follower at round 0 beside a ready service, and the
+/// follower's model.
+fn on_its_follower() -> (Arc<FakeModel>, Arc<MonoClock>, Linked) {
+    let src = Arc::new(FakeModel(Mutex::new((model(M0, P0, 0, 0), true))));
+    let service = Arc::new(MonoClock::new());
+    let linked = Linked::new(
+        Some(Box::new(Absorbing::new(Arc::clone(&src)))),
+        Arc::clone(&service),
+        None,
+    );
+    assert_eq!(linked.tick_at(0), Source::Internal);
+    service.set_k(P0);
+    (src, service, linked)
+}
+
+const S: i64 = 1_000_000_000;
+
+fn unlocked() -> ClockModel {
+    ClockModel {
+        locked: false,
+        settled: false,
+        ..model(M0, P0, 0, 0)
+    }
+}
+
+/// dstack #666 (dasio, 23.12.2026): a follower that lost its lock and does
+/// not get it back keeps the device for 60 s, not for good, while the
+/// service is ready; a lock in between starts the time again.
+#[test]
+fn a_follower_that_does_not_lock_again_gives_way_to_the_service_after_60_s() {
+    let (src, _service, linked) = on_its_follower();
+    src.0.lock().unwrap().0 = unlocked();
+    assert_eq!(linked.tick_at(10 * S), Source::Internal);
+    assert_eq!(linked.tick_at(70 * S - 1), Source::Internal);
+    // Locked for one round: the time starts again.
+    src.0.lock().unwrap().0 = model(M0, P0, 0, 0);
+    assert_eq!(linked.tick_at(70 * S), Source::Internal);
+    src.0.lock().unwrap().0 = unlocked();
+    assert_eq!(linked.tick_at(71 * S), Source::Internal);
+    assert_eq!(linked.tick_at(131 * S - 1), Source::Internal);
+    assert_eq!(linked.tick_at(131 * S), Source::Service);
+}
