@@ -520,18 +520,17 @@ impl Linked {
             self.was_locked.store(true, Ordering::Release);
             self.locked_at.store(now_ns, Ordering::Relaxed);
         }
-        // An unlocked follower's time counts for UNLOCKED_MAX_NS, then only
-        // while it or the service just keeps one (dstack #666).
+        let service_ready = self.service.k_ns().is_some();
+        // Past UNLOCKED_MAX_NS an unlocked follower's time counts for
+        // nothing beside a service with a lock, unless PTP is out and both
+        // only keep theirs (dstack #666).
+        let service_locked = service_ready && !self.service.in_holdover();
         let unlocked_ns = now_ns.saturating_sub(self.locked_at.load(Ordering::Relaxed));
         let view = view.map(|v| View {
             anchored: v.anchored
-                && (v.locked
-                    || v.holdover
-                    || unlocked_ns < UNLOCKED_MAX_NS
-                    || self.service.in_holdover()),
+                && (v.locked || v.holdover || unlocked_ns < UNLOCKED_MAX_NS || !service_locked),
             ..v
         });
-        let service_ready = self.service.k_ns().is_some();
         let s = self.state();
         let before = s.source;
         let next = choose(
