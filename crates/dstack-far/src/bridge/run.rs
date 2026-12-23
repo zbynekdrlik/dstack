@@ -2,7 +2,7 @@
 
 //! A running bridge: the device, the socket and the two threads (thin glue:
 //! its decisions are `bridge.rs`'s, each unit-tested; this file is proven
-//! by `tests/whole_path.rs` and left out of the mutation gate, which runs
+//! by `tests/it/whole_path.rs` and left out of the mutation gate, which runs
 //! no whole-device test).
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};

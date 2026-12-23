@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+//! A program of its own: its filters block every program but this one on
+//! 127.0.0.1 while they hold.
+//!
 //! dleg's WFP calls on a real Windows (dstack #629), on the loopback
 //! interface: a trial (a dynamic session) and a persistent install of
 //! the plan approving this test binary only, each read back, a foreign
@@ -7,7 +10,7 @@
 //! traffic elsewhere untouched meanwhile. The hosted
 //! runner's process is elevated (the Base Filtering Engine needs it). The
 //! filters block TCP and UDP on 127.0.0.1 for every other program for a
-//! few seconds, so this is a test binary of its own: cargo runs one test
+//! few seconds, and cargo runs one test
 //! binary at a time, and the persistent install is removed on any exit of
 //! the test (a guard). Windows only (an empty binary elsewhere).
 #![cfg(windows)]

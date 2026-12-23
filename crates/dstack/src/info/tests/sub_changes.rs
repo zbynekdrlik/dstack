@@ -6,7 +6,7 @@
 //! share messages, the server answering the asker alone (a member's reply
 //! through its manager), and the client reading page after page. Each
 //! reply is read back with the independent walker
-//! (`tests/conformance/sub_changes.rs`), never only with our parser.
+//! (`tests/it/conformance/sub_changes.rs`), never only with our parser.
 
 use super::*;
 
@@ -17,7 +17,7 @@ use crate::info::sub_changes::{
     SubChangesError, after_of, is_request, page_body, parse_page, tag_of,
 };
 
-#[path = "../../../tests/conformance/sub_changes.rs"]
+#[path = "../../../tests/it/conformance/sub_changes.rs"]
 mod walk;
 
 const REQUEST: [u8; 8] = [0x07, 0x31, 0xd5, 0xb5, 0, 0, 0, 0];

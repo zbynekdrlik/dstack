@@ -5,11 +5,17 @@ members = ["crates/*"]
 exclude = ["vendor/mdns-sd", "vendor/cpal"]
 
 [workspace.package]
-version = "0.6.322"
+version = "0.6.323"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/zbynekdrlik/dstack"
 authors = ["zbynekdrlik"]
+
+# Backtraces keep file and line; a clean test build's target/debug is 4.1 GB
+# instead of 7.9 GB with full debug info (dstack #654). The test profile
+# inherits it.
+[profile.dev]
+debug = "line-tables-only"
 
 # cargo-mutants builds every mutant with this profile (.cargo/mutants.toml):
 # the test profile without debug info, so each mutant builds faster.

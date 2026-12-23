@@ -17,7 +17,7 @@
 # Restart the PC's dstack apps once after dmdns first runs: an app started
 # before it keeps its own mDNS (mdns_via: process).
 # Never PrivateNetwork= or IPAddressDeny=: the hub's sockets are the PC's
-# Dante legs. tests/dmdns_unit.rs checks the lines that matter.
+# Dante legs. tests/it/dmdns_unit.rs checks the lines that matter.
 
 [Unit]
 Description=dstack mDNS hub (dmdns)

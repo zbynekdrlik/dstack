@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) 2026 dstack contributors.
 
+//! A program of its own: it counts every 5353 socket of its process, and
+//! a daemon another test stopped closes its socket a moment later.
+//!
 //! dstack #1 (dasio#1): our mDNS daemon opens no IPv6 socket. mdns-sd
 //! always bound `[::]:5353`, which received every interface's mDNS; on a
 //! Windows 10 PC it was suspected of lengthening a WFP receive DPC. The

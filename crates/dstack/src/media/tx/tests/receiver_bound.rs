@@ -6,7 +6,7 @@
 
 use super::*;
 
-/// dstack #426 (`dlink/tests/tx_pull_counts.rs` on windows-2025, run
+/// dstack #426 (`dlink/tests/it/tx_pull_counts.rs` on windows-2025, run
 /// 44407677291): a TX thread whose sleep returned 8.5 ms late, on a sender
 /// that advertises 8.36 ms toward a receiver that plays the flow at 13.67
 /// ms, started its schedule again and threw away 27 packets the receiver

@@ -5,7 +5,7 @@
 //! requests' opcodes, the paging, the replies' bound and sequence, the
 //! share relay, the server answering the asker alone (a member's reply
 //! through its manager), and the client. Each reply is read back with the
-//! independent walker (`tests/conformance/resend_links.rs`), never only
+//! independent walker (`tests/it/conformance/resend_links.rs`), never only
 //! with our parser.
 
 use std::sync::Mutex as StdMutex;
@@ -21,7 +21,7 @@ use crate::info::resend_links::{
 };
 use crate::resend::asking::AskCounts;
 
-#[path = "../../../tests/conformance/resend_links.rs"]
+#[path = "../../../tests/it/conformance/resend_links.rs"]
 mod walk;
 
 const STATE_REQUEST: [u8; 8] = [0x07, 0x31, 0xd5, 0xb7, 0, 0, 0, 0];

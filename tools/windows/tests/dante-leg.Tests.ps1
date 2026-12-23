@@ -16,7 +16,7 @@
 # firewall cmdlet, and for real against the QoS store. The real part needs an
 # elevated shell, which the CI runner is; elsewhere it fails, never skips.
 # The port sets themselves are checked against the code by
-# crates/dstack/tests/dante_leg.rs.
+# crates/dstack/tests/it/dante_leg.rs.
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\dante-leg.ps1')

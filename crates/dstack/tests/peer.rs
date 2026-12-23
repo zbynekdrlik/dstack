@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) 2026 dstack contributors.
 
+//! A program of its own: its devices set the `normal` timing profile, one
+//! per process, and `it`'s devices set the low-latency one.
+//!
 //! dstack #305: the CI test peer (`dstack-dev peer`) on loopback
 //! (dstack #366). Two peers in this process, each on the TEST system clock with
 //! its own skew, send each other a tone: each hears the other's tone whole,
 //! and each one's play times show its own clock's skew against the app's
 //! clock. The binary's command line parses, runs and stops on SIGINT with
-//! its status written. A file of its own: its devices set the `normal`
-//! timing profile (one per process).
+//! its status written.
 
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;

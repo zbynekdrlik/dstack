@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+//! A program of its own: the `rtsan` CI job builds it alone, by name, with
+//! a sanitizer that aborts the process.
+//!
 //! The RX pull (dstack #307) and the TX pull (dstack #363) under
 //! RealtimeSanitizer: the RX pull runs on an output's callback, the TX
 //! pull on the device's TX thread, each the thread with the deadline. The

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+//! A program of its own: it changes an environment variable, and the usage
+//! recorder is the process's.
+//!
 //! dstack #579 on Windows: real Win32 controls in a window whose procedure
 //! hands every message to `dtray::usage_win::on_message`, as dtray's
 //! windows do; each use shows in the record's summary (the read
 //! `dtray-cli --usage` prints), labelled as the user saw it, and nothing a
 //! control does not do (focus, the list opening, typed text) is recorded.
-//! The Win32 stand-in of a Playwright test. One test: the recorder is the
-//! process's.
+//! The Win32 stand-in of a Playwright test.
 #![cfg(windows)]
 
 use std::ptr::null;

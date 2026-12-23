@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) 2026 dstack contributors.
 
+//! A program of its own: its process must never have had a signal handler
+//! (every `it` device test installs one for the life of its process).
+//!
 //! dstack #20: a device inside an app's own process ([`Embedded`]), on the
-//! loopback (dstack #366) and its own system clock. A file of its own: its
-//! process must never have had a signal handler, so that it can check
-//! that [`Embedded`] leaves none (the whole-device tests use
+//! loopback (dstack #366) and its own system clock. It checks that
+//! [`Embedded`] leaves no signal handler (the whole-device tests use
 //! `Signals::Report`, and tokio keeps a handler for the process's life).
-//! Cargo runs test files one after another, so it never meets their ports.
+//! Cargo runs test programs one after another, so it never meets their ports.
 
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::Arc;

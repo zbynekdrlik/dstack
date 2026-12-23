@@ -165,7 +165,7 @@ fn check_exact(blocks: u64) {
 }
 
 /// dstack #330: twenty simulated seconds (68 skipped calls) in the unit
-/// tests; `tests/rated_fixed.rs` runs ten minutes.
+/// tests; `tests/it/rated_fixed.rs` runs ten minutes.
 #[test]
 fn a_fixed_block_at_44_1_khz_stays_exact() {
     check_exact(20 * 96_000 / 128);
