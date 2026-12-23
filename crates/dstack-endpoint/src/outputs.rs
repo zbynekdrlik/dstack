@@ -1201,6 +1201,19 @@ mod tests {
         assert_eq!(awaited(&PLAIN, &reads).0, 3 + SETTLED_S);
     }
 
+    /// Another output that comes and goes for good does not hold the start:
+    /// a minute after the first list it takes what there is.
+    #[test]
+    fn a_list_that_never_settles_ends_the_wait_after_a_minute() {
+        let all = outputs();
+        let own = choice(Some("gone"), Fallback::Default);
+        let mut reads = vec![Ok(vec![]); 5];
+        for k in 0..200 {
+            reads.push(Ok(all[..1 + k / 5 % 2].to_vec()));
+        }
+        assert_eq!(awaited(&own, &reads), (5 + 60, all[..1].to_vec()));
+    }
+
     #[test]
     fn a_wait_is_logged_at_its_start_and_once_a_minute() {
         let logged: Vec<u64> = (0..=130).filter(|&s| log_due(s)).collect();
