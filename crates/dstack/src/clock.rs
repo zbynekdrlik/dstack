@@ -786,6 +786,8 @@ mod os {
         /// the epoch it began (0: none yet).
         step_ns: AtomicI64,
         step_epoch: AtomicU32,
+        /// The last poll gave no usable time: k is only kept.
+        holdover: AtomicBool,
     }
 
     impl Default for MonoClock {
@@ -802,6 +804,7 @@ mod os {
                 epoch: AtomicU32::new(0),
                 step_ns: AtomicI64::new(0),
                 step_epoch: AtomicU32::new(0),
+                holdover: AtomicBool::new(false),
             }
         }
 
@@ -809,6 +812,17 @@ mod os {
         pub fn k_ns(&self) -> Option<i64> {
             let k = self.k_ns.load(Ordering::Acquire);
             (k != NOT_READY).then_some(k)
+        }
+
+        /// Whether k is only kept: dsync gave no usable time at the last
+        /// poll.
+        pub fn in_holdover(&self) -> bool {
+            self.holdover.load(Ordering::Acquire)
+        }
+
+        /// The poller's only: whether its last poll gave no usable time.
+        pub fn set_holdover(&self, held: bool) {
+            self.holdover.store(held, Ordering::Release);
         }
 
         /// Sets k: the first makes the clock ready, a change re-anchors it
@@ -960,6 +974,7 @@ mod os {
             if let (Event::Ready { .. } | Event::ReAnchored { .. }, Some(k)) = (event, k_ns) {
                 clock.set_k(k);
             }
+            clock.set_holdover(event == Event::Holdover);
             Polled {
                 reading: reply.map(|(r, _, _)| r),
                 sample: s,

@@ -375,7 +375,7 @@ fn a_reply_from_another_address_is_skipped() {
 /// and the grandmaster's replaced by synthetic ones): disciplined,
 /// synchronized, stratum 159, -2443 ppb, one port following, word clock
 /// none.
-const FOLLOWER_CLOCK: [u8; 188] = [
+pub(super) const FOLLOWER_CLOCK: [u8; 188] = [
     0x00, 0x03, 0x00, 0x03, 0x00, 0x00, 0x00, 0x9f, 0xff, 0xff, 0xf6, 0x75, 0x02, 0x00, 0x00, 0x00,
     0x00, 0x02, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
     0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x34, 0x00, 0x09, 0x00, 0x00, 0x02, 0x94, 0x00, 0x00,
@@ -431,6 +431,7 @@ fn a_follower_s_clock_status_reads_as_netaudio_decodes_it() {
             clock_state: 3,
             servo_state: 3,
             stratum: 159,
+            preferred_leader: Some(false),
             frequency_ppb: -2443,
             device: [2, 0, 0, 0, 0, 2],
             master: GM,
@@ -458,6 +459,7 @@ fn the_leader_s_clock_status_reads_as_netaudio_decodes_it() {
             clock_state: 2,
             servo_state: 6,
             stratum: 121,
+            preferred_leader: Some(true),
             frequency_ppb: -7,
             device: GM,
             master: GM,

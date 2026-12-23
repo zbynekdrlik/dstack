@@ -217,9 +217,10 @@ fn request(op: u8) -> Vec<u8> {
 /// for a reason: the frequency, our own, the master's and the
 /// grandmaster's ids (0x08-0x21, 0x98-0xaf, masked in the fixture), and a
 /// count per clock port that is 2 on the UltimoX2 and 1 on the Brooklyn II
-/// our template is (0x6b, 0x7b, 0x8b).
+/// our template is (0x6b, 0x7b, 0x8b), and the capabilities' high byte: we
+/// have no preferred leader setting (0x2c, dstack #668).
 fn ours_by_device(at: usize) -> bool {
-    matches!(at, 0x08..=0x21 | 0x6b | 0x7b | 0x8b | 0x98..=0xaf)
+    matches!(at, 0x08..=0x21 | 0x2c | 0x6b | 0x7b | 0x8b | 0x98..=0xaf)
 }
 
 /// Every reply we send on the info group walks, and the network info and

@@ -97,7 +97,8 @@ pub struct View {
 /// already in use or without a ready service; the follower in use while
 /// it is unlocked but anchored (dstack #188, dsync#166: its core keeps
 /// steering on PTP through a GM handover; a swap to the service and back
-/// costs two re-aligns and takes the service's drift); else the service
+/// costs two re-aligns and takes the service's drift; [`UNLOCKED_MAX_NS`]
+/// bounds it); else the service
 /// when ready; else the follower with a time after a lock; else none.
 pub fn choose(
     internal: Option<View>,
@@ -119,6 +120,11 @@ pub fn choose(
         _ => Source::None,
     }
 }
+
+/// How long an unlocked follower keeps the device while the service has a
+/// lock (dstack #666): a grandmaster change ends in seconds, and dsync's
+/// own holdover after an outage is as long (`RECOVERY_HOLDOVER_MAX_NS`).
+pub const UNLOCKED_MAX_NS: i64 = 60_000_000_000;
 
 /// Two sources whose times differ by at most this hand over without a
 /// re-align (30 µs, dsync's settled bound: the follower takes over a ready
@@ -298,6 +304,9 @@ pub struct Linked {
     /// The wait's mark: the |offset| at its last progress, ns.
     best: AtomicU64,
     was_locked: AtomicBool,
+    /// When the follower was last locked, or the service last not,
+    /// monotonic (the selector's only).
+    kept_at: AtomicI64,
     /// Why the follower is not in use, and its minute (the selector's
     /// only; the status reads the reason).
     report: std::sync::Mutex<Report>,
@@ -346,6 +355,7 @@ impl Linked {
             waited: AtomicU32::new(0),
             best: AtomicU64::new(u64::MAX),
             was_locked: AtomicBool::new(false),
+            kept_at: AtomicI64::new(0),
             report: std::sync::Mutex::new(Report::default()),
             keep: keep.map_or_else(OnceLock::new, OnceLock::from),
         }
@@ -459,7 +469,7 @@ impl Linked {
     pub(crate) fn tick_at(&self, now_ns: i64) -> Source {
         self.try_start(now_ns);
         let view = self.internal.get().map(|f| f.view());
-        let selected = self.select(view);
+        let selected = self.select(now_ns, view);
         match (self.internal.get(), view) {
             (Some(f), Some(v)) => self.report(now_ns, &**f, v, &selected),
             _ => self.report_tries(now_ns, selected.source),
@@ -498,7 +508,7 @@ impl Linked {
     }
 
     /// [`Linked::tick`]'s choice for the follower's view `view`.
-    fn select(&self, view: Option<View>) -> Selected {
+    fn select(&self, now_ns: i64, view: Option<View>) -> Selected {
         let done = |source| Selected {
             source,
             wait_offset_ns: None,
@@ -507,6 +517,18 @@ impl Linked {
             self.was_locked.store(true, Ordering::Release);
         }
         let service_ready = self.service.k_ns().is_some();
+        // An unlocked follower's time counts for nothing once the service
+        // has had a lock for UNLOCKED_MAX_NS and the follower none (dstack
+        // #666). PTP out for both keeps the follower.
+        let service_locked = service_ready && !self.service.in_holdover();
+        if !service_locked || view.is_some_and(|v| v.locked) {
+            self.kept_at.store(now_ns, Ordering::Relaxed);
+        }
+        let kept = now_ns.saturating_sub(self.kept_at.load(Ordering::Relaxed)) < UNLOCKED_MAX_NS;
+        let view = view.map(|v| View {
+            anchored: v.anchored && kept,
+            ..v
+        });
         let s = self.state();
         let before = s.source;
         let next = choose(

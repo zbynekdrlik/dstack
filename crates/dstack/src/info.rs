@@ -656,6 +656,9 @@ pub fn clock_stats_body(own: [u8; 6], f: &Follower) -> Vec<u8> {
     c[0x0c..0x12].copy_from_slice(&own);
     c[0x14..0x1a].copy_from_slice(&f.master);
     c[0x1c..0x22].copy_from_slice(&f.grandmaster);
+    // Our device never leads: no preferred leader setting (dstack #668), or
+    // Dante Controller offers a tick box that does nothing.
+    c[0x2c] |= client::leader::NO_PREFERRED_LEADER.to_be_bytes()[0];
     c
 }
 
