@@ -902,7 +902,8 @@ impl Intake {
                 continue;
             }
             let limit = u64::from(lane.plan.latency) + reads_apart(lane.plan.block, self.gap);
-            count_lost(stats, lane.holes.expire(now.saturating_sub(limit)));
+            lane.holes
+                .expire(now.saturating_sub(limit), |a, b| count_lost(stats, a, b));
         }
     }
 
@@ -938,7 +939,7 @@ impl Intake {
                         stats.source.store(0, Ordering::Relaxed);
                         stats.heard.store(0, Ordering::Release);
                         // The old flow's open holes never fill now.
-                        count_lost(stats, lane.holes.clear());
+                        lane.holes.clear(|a, b| count_lost(stats, a, b));
                     }
                 }
                 lane.seen = Some(version);
@@ -1326,10 +1327,8 @@ fn place(p: PlaceArgs<'_>) -> Option<u64> {
     // (back a ring or more, or past its end a ring more than the reader's
     // clock moved since that end); start it over.
     let since = clock::to_samples(mono.saturating_sub(lane.end_mono), rate);
-    count_lost(
-        stats,
-        holes::follow_clock(&mut lane.end, &mut lane.holes, now, since),
-    );
+    let lost = |a, b| count_lost(stats, a, b);
+    holes::follow_clock(&mut lane.end, &mut lane.holes, now, since, lost);
     // dstack #447: packets came unplaced since the furthest end; it no
     // longer marks where this one follows (after the clock's check above,
     // so a time base gone back meanwhile still loses the old holes).
@@ -1343,7 +1342,7 @@ fn place(p: PlaceArgs<'_>) -> Option<u64> {
         holes::Placed::default()
     } else {
         let was = lane.end;
-        let placed = holes::place(&mut lane.end, &mut lane.holes, pos, end, !late);
+        let placed = holes::place(&mut lane.end, &mut lane.holes, pos, end, !late, lost);
         if lane.end != was {
             lane.end_mono = mono;
         }
@@ -1357,7 +1356,6 @@ fn place(p: PlaceArgs<'_>) -> Option<u64> {
     if placed.reordered {
         count(&stats.reordered);
     }
-    count_lost(stats, placed.lost);
     let mut read_before = false;
     let mut wrote = false;
     for &(s, rx) in &lane.targets {

@@ -22,51 +22,11 @@ use crate::media::ring::went_back;
 /// The most open holes a flow keeps; opening one more loses the oldest.
 pub const HOLES: usize = 16;
 
-/// Holes given up as lost, and their frames. Always handed on as an
-/// `Option`, `None` with nothing lost (dstack #658): with the list of runs
-/// it is about 290 bytes, and building one for each slot of a pass and for
-/// each packet cost a receiver a fifth of its instructions.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Lost {
-    pub holes: u64,
-    pub frames: u64,
-    /// The start of the newest hole lost here, samples (dstack #408: the
-    /// RX loss warning dates its loss by it); `None` with none lost. Not
-    /// part of the equality: it says when, not how much.
-    pub newest: Option<u64>,
-    /// Each hole lost here, `start..end` in the order given up (dstack
-    /// #524: the loss warning lists each run); see [`Lost::runs`]. One
-    /// call gives up at most [`HOLES`]. Not part of the equality either.
-    pub(super) listed: [(u64, u64); HOLES],
-    pub(super) len: usize,
-}
-
-impl PartialEq for Lost {
-    fn eq(&self, other: &Lost) -> bool {
-        (self.holes, self.frames) == (other.holes, other.frames)
-    }
-}
-
-impl Eq for Lost {}
-
-impl Lost {
-    fn add(&mut self, (start, end): (u64, u64)) {
-        self.holes += 1;
-        self.frames += end - start;
-        self.newest = Some(self.newest.map_or(start, |n| n.max(start)));
-        if let Some(slot) = self.listed.get_mut(self.len) {
-            *slot = (start, end);
-            self.len += 1;
-        }
-    }
-
-    /// The holes lost here, `start..end` each, in the order given up.
-    pub fn runs(&self) -> &[(u64, u64)] {
-        &self.listed[..self.len]
-    }
-}
-
-/// A flow's open holes, each `start..end` in samples, oldest first.
+/// A flow's open holes, each `start..end` in samples, oldest first. Each
+/// call that gives holes up hands them to its `lost(start, end)`, in the
+/// order given up, and returns no list of them: the set is walked for every
+/// slot of every pass, and a list built there with nothing lost was a
+/// fifth of the receiver's instructions (dstack #658).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Holes {
     open: [(u64, u64); HOLES],
@@ -80,20 +40,17 @@ impl Holes {
     }
 
     /// Opens the hole `start..end` (an empty one is none). With
-    /// [`HOLES`] open already, the oldest is lost to make room.
-    pub fn open(&mut self, start: u64, end: u64) -> Option<Lost> {
-        let mut lost = None;
+    /// [`HOLES`] open already, the oldest goes to `lost` to make room.
+    pub fn open(&mut self, start: u64, end: u64, lost: impl FnMut(u64, u64)) {
         if start < end {
-            self.insert(self.len, (start, end), &mut lost);
+            self.insert(self.len, (start, end), lost);
         }
-        lost
     }
 
     /// A packet of `start..end` landed: whatever part of an open hole it
-    /// covers is filled. Whether it filled any frame (a reorder), and the
-    /// oldest hole when a split needed its room.
-    pub fn fill(&mut self, start: u64, end: u64) -> (bool, Option<Lost>) {
-        let mut lost = None;
+    /// covers is filled. Whether it filled any frame (a reorder); the oldest
+    /// hole goes to `lost` when a split needed its room.
+    pub fn fill(&mut self, start: u64, end: u64, lost: impl FnMut(u64, u64)) -> bool {
         let mut filled = false;
         let mut i = 0;
         while i < self.len {
@@ -116,38 +73,34 @@ impl Holes {
                 // Inside this hole alone (holes never overlap): split it.
                 (true, true) => {
                     self.open[i].1 = start;
-                    self.insert(i + 1, (end, he), &mut lost);
+                    self.insert(i + 1, (end, he), lost);
                     break;
                 }
             }
         }
-        (filled, lost)
+        filled
     }
 
     /// Every hole that ends at or before `before` (the playout point: the
     /// flow's now less its latency and block) is lost.
-    pub fn expire(&mut self, before: u64) -> Option<Lost> {
-        let mut lost: Option<Lost> = None;
+    pub fn expire(&mut self, before: u64, mut lost: impl FnMut(u64, u64)) {
         let mut i = 0;
         while i < self.len {
             if self.open[i].1 <= before {
-                lost.get_or_insert_default().add(self.open[i]);
+                lost(self.open[i].0, self.open[i].1);
                 self.remove(i);
             } else {
                 i += 1;
             }
         }
-        lost
     }
 
     /// The flow ended: every open hole is lost.
-    pub fn clear(&mut self) -> Option<Lost> {
-        let mut lost: Option<Lost> = None;
-        for &h in self.open_holes() {
-            lost.get_or_insert_default().add(h);
+    pub fn clear(&mut self, mut lost: impl FnMut(u64, u64)) {
+        for &(start, end) in self.open_holes() {
+            lost(start, end);
         }
         self.len = 0;
-        lost
     }
 
     fn remove(&mut self, i: usize) {
@@ -158,10 +111,10 @@ impl Holes {
     /// Puts `hole` at index `at` (at least 1 when the set is full: the
     /// callers insert after a hole or at the end); with the set full the oldest
     /// is lost first.
-    fn insert(&mut self, at: usize, hole: (u64, u64), lost: &mut Option<Lost>) {
+    fn insert(&mut self, at: usize, hole: (u64, u64), mut lost: impl FnMut(u64, u64)) {
         let mut at = at;
         if self.len == HOLES {
-            lost.get_or_insert_default().add(self.open[0]);
+            lost(self.open[0].0, self.open[0].1);
             self.remove(0);
             at -= 1;
         }
@@ -178,8 +131,6 @@ pub struct Placed {
     pub out_of_order: bool,
     /// It filled (part of) an open hole in time: overtaken, not lost.
     pub reordered: bool,
-    /// Holes given up to make room.
-    pub lost: Option<Lost>,
 }
 
 /// Whether positions `a` and `b` are a whole ring ([`went_back`]'s
@@ -210,13 +161,14 @@ pub fn follow_clock(
     holes: &mut Holes,
     now: u64,
     since: u64,
-) -> Option<Lost> {
+    lost: impl FnMut(u64, u64),
+) {
     match *furthest {
         Some(e) if went_back(e, now) || went_back(now.saturating_sub(e), since) => {
             *furthest = None;
-            holes.clear()
+            holes.clear(lost);
         }
-        _ => None,
+        _ => {}
     }
 }
 
@@ -225,25 +177,25 @@ pub fn follow_clock(
 /// of the furthest packet so far, moved on by it. A jump past `furthest`
 /// opens a hole; a packet before it fills what it covers, a reorder only
 /// in time (a late one's frames were read already: lost, counted `late`).
-/// The flow's first packet opens nothing.
+/// The flow's first packet opens nothing. Holes given up to make room go
+/// to `lost`.
 pub fn place(
     furthest: &mut Option<u64>,
     holes: &mut Holes,
     start: u64,
     end: u64,
     in_time: bool,
+    lost: impl FnMut(u64, u64),
 ) -> Placed {
     let mut placed = Placed::default();
     match *furthest {
         Some(e) if start < e => {
             placed.out_of_order = true;
-            let (filled, lost) = holes.fill(start, end);
-            placed.reordered = filled && in_time;
-            placed.lost = lost;
+            placed.reordered = holes.fill(start, end, lost) && in_time;
             *furthest = Some(e.max(end));
         }
         Some(e) => {
-            placed.lost = holes.open(e, start);
+            holes.open(e, start, lost);
             *furthest = Some(end);
         }
         None => *furthest = Some(end),

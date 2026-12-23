@@ -10,7 +10,7 @@ use std::net::SocketAddrV4;
 use std::sync::atomic::Ordering;
 
 use super::counts::RxStats;
-use super::holes::{Holes, Lost};
+use super::holes::Holes;
 use super::plan::RxPlan;
 
 /// One flow slot as the ring writer ([`super::Intake`]) sees it.
@@ -149,25 +149,19 @@ pub(super) struct Keep {
     pub(super) next_keepalive: Option<u64>,
 }
 
-/// Holes given up as lost, counted as gaps of their frames; none lost
-/// touches no counter.
-pub(super) fn count_lost(stats: &RxStats, lost: Option<Lost>) {
-    let Some(lost) = lost else { return };
-    // dstack #524: each run for the loss warning, BEFORE its gap: the
-    // watch that reads a gap (then an acquire fence) sees its run.
-    for &(start, end) in lost.runs() {
-        stats.runs.record(start, end - start);
-    }
-    stats.gaps.fetch_add(lost.holes, Ordering::Release);
-    stats.gap_frames.fetch_add(lost.frames, Ordering::Relaxed);
+/// The hole `start..end` given up as lost, counted as one gap of its frames.
+pub(super) fn count_lost(stats: &RxStats, start: u64, end: u64) {
+    // dstack #524: the run for the loss warning, BEFORE its gap: the watch
+    // that reads a gap (then an acquire fence) sees its run.
+    stats.runs.record(start, end - start);
+    stats.gaps.fetch_add(1, Ordering::Release);
+    stats.gap_frames.fetch_add(end - start, Ordering::Relaxed);
     // dstack #408: the newest lost hole's start, plus 1 (0: none yet).
-    if let Some(start) = lost.newest {
-        let kept = stats.last_lost.load(Ordering::Relaxed).checked_sub(1);
-        if newer_loss(kept, start) {
-            stats
-                .last_lost
-                .store(start.saturating_add(1), Ordering::Relaxed);
-        }
+    let kept = stats.last_lost.load(Ordering::Relaxed).checked_sub(1);
+    if newer_loss(kept, start) {
+        stats
+            .last_lost
+            .store(start.saturating_add(1), Ordering::Relaxed);
     }
 }
 
