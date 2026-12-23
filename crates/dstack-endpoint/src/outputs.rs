@@ -121,7 +121,16 @@ pub fn await_choice<D>(
                     .iter()
                     .map(|o| (o.name.clone(), o.id.clone()))
                     .collect();
-                settled = if now == last { settled + 1 } else { 0 };
+                if now == last {
+                    settled += 1;
+                } else {
+                    settled = 0;
+                    tracing::info!(
+                        waited_s = waited,
+                        outputs = now.len(),
+                        "{app}: the outputs are coming up: waiting for its own, at most until they stay the same for {SETTLED_S} s"
+                    );
+                }
                 if settled == SETTLED_S {
                     return (devices, list);
                 }
@@ -140,12 +149,6 @@ pub fn await_choice<D>(
                 );
             }
             empty_for += 1;
-        } else if settled == 0 {
-            tracing::info!(
-                waited_s = waited,
-                outputs = last.len(),
-                "{app}: the outputs are coming up: waiting for its own, at most until they stay the same for {SETTLED_S} s"
-            );
         }
         sleep(Duration::from_secs(1));
         waited += 1;
