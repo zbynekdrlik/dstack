@@ -2,7 +2,7 @@
 
 ## 0.6.328
 
-- Windows: a program the app starts no longer holds the device's sockets (#664, from songplayer). Windows gives a cloned socket an inheritable handle, and the receiver clones its 32 flow sockets, so a program that outlived the app or the device kept those ports and the device could not open again ("RX flow port ...: Only one usage of each socket address"); at SNV on 23.12.2026 SongPlayer had no Dante sound for an hour. Now no clone is inherited: the flow ports, the resend port, the mDNS socket, the mDNS hub's links, the meter and the far bridge.
+- Windows: a program the app starts no longer holds the device's sockets (#664, from songplayer). Windows gives a cloned socket an inheritable handle, and the receiver clones its 32 flow sockets, so a program that outlived the app or the device kept those ports and the device could not open again ("RX flow port ...: Only one usage of each socket address"); at SNV on 23.12.2026 SongPlayer had no Dante sound for an hour. Now neither a clone nor an accepted connection is inherited: the flow ports, the resend port, the mDNS socket, the mDNS hub's links, the status connections, the meter and the far bridge. Windows cannot make a clone without the handle being inheritable for some microseconds, so a program another thread starts in just that moment can still hold a socket.
 - New: `dstack::winsock::ClonePrivate` and `not_inherited`, for an app's own sockets.
 - 0.6.327 has no release of its own; its changes are in this one.
 - No latency change.

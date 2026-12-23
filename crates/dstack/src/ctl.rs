@@ -698,6 +698,10 @@ pub mod local {
     pub async fn serve(listener: TcpListener, media: Arc<Media>) -> io::Result<()> {
         loop {
             let (stream, _) = listener.accept().await?;
+            // A program the app starts holds no connection (dstack #664).
+            if let Err(e) = crate::winsock::not_inherited(&stream) {
+                tracing::warn!(error = %e, "status: a started program inherits a connection");
+            }
             let media = Arc::clone(&media);
             tokio::spawn(async move { session(stream, &media).await });
         }

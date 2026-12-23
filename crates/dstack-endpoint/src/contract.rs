@@ -30,6 +30,7 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::serve::ListenerExt as _;
 use serde_json::{Map, Value, json};
 
 pub mod machine;
@@ -420,6 +421,12 @@ pub fn serve(
                         return;
                     }
                 };
+                // A program this one starts holds no connection (dstack #664).
+                let listener = listener.tap_io(|stream| {
+                    if let Err(e) = dstack::winsock::not_inherited(stream) {
+                        tracing::warn!(error = %e, "contract: a started program inherits a connection");
+                    }
+                });
                 let made = app.into_make_service_with_connect_info::<SocketAddr>();
                 if let Err(e) = axum::serve(listener, made).await {
                     tracing::error!(error = %e, "contract: the API stopped");
