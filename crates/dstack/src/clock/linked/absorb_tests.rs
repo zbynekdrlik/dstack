@@ -342,3 +342,60 @@ fn the_follower_s_latency_steps_come_from_its_model() {
     src.0.lock().unwrap().0.latency_steps = 4;
     assert_eq!(linked.follower_counts().unwrap().latency_steps, 4);
 }
+
+/// dstack #666 (iemmixer, 23.12.2026, v0.6.322 and v0.6.326): a card just
+/// powered on took over as the grandmaster with a time base of its own. The
+/// follower lost its lock with PTP running on (no holdover), had the new
+/// base 1.6 to 1.9 s later and its lock 2 s after that. The selector went to
+/// the service between the first two, and the media clock had the new base
+/// only on the service's third poll, 5.4 and 7.1 s after the follower. The
+/// follower stays in use, and the media clock moves by its step at once.
+#[test]
+fn a_grandmaster_with_another_time_base_never_leaves_the_follower() {
+    // The two records' steps, the follower's log ("re-anchored by").
+    for step in [79_332_409_899_960, 25_474_827_247_712] {
+        let src = Arc::new(FakeModel(Mutex::new((model(M0, P0, 0, 0), true))));
+        let service = Arc::new(MonoClock::new());
+        service.set_k(P0);
+        let linked = Linked::new(
+            Some(Box::new(Absorbing::new(Arc::clone(&src)))),
+            Arc::clone(&service),
+            None,
+        );
+        // The start waits to agree with the service, then re-aligns.
+        while linked.tick() != Source::Internal {}
+        let before = linked.epoch();
+
+        // "lock gate: Disengaged": it runs on in the old base.
+        let unlocked = |m: ClockModel| ClockModel {
+            locked: false,
+            settled: false,
+            holdover: false,
+            ..m
+        };
+        src.0.lock().unwrap().0 = unlocked(model(M0, P0, 0, 0));
+        assert_eq!(linked.tick(), Source::Internal, "unlocked, PTP runs on");
+        assert_eq!(linked.epoch(), before);
+
+        // "new time base", not locked yet.
+        let new = P0 + 2 * M0 + step;
+        src.0.lock().unwrap().0 = unlocked(model(3 * M0, new, 1, 1));
+        assert_eq!(linked.now_ns(), u64::try_from(new).ok());
+        assert_ne!(linked.epoch(), before, "the media threads re-anchor");
+        assert_eq!(
+            linked.last_re_anchor(),
+            Some(ReAnchor {
+                epoch: linked.epoch(),
+                step_ns: step
+            }),
+            "by a known step"
+        );
+        assert_eq!(linked.tick(), Source::Internal);
+
+        // "lock gate: Locked": nothing more moves.
+        let moved = linked.epoch();
+        src.0.lock().unwrap().0 = model(3 * M0, new, 1, 1);
+        assert_eq!(linked.tick(), Source::Internal);
+        assert_eq!(linked.epoch(), moved);
+    }
+}
