@@ -331,7 +331,7 @@ impl Manager {
     /// The transmitter of flow slot `slot` refused its fpp
     /// ([`status::FPP_REFUSED`]): its next request asks twice the fpp, up to
     /// [`FPP_STEP_MAX`], and this refusal counts no failure (the next
-    /// request comes after [`RETRY_NS`]); at [`FPP_STEP_MAX`] it is a
+    /// request comes after [`super::RETRY_NS`]); at [`FPP_STEP_MAX`] it is a
     /// failure as any refusal.
     pub(super) fn fpp_refused(&mut self, slot: usize, now: u64) {
         let Some(f) = &self.flows[slot] else { return };
@@ -365,7 +365,7 @@ impl Manager {
 
     /// The transmitter of flow slot `slot` refused more frames a packet
     /// than its record states (dstack #656): its next request, after
-    /// [`RETRY_NS`], asks for the record's most, and this refusal counts no
+    /// [`super::RETRY_NS`], asks for the record's most, and this refusal counts no
     /// failure.
     pub(super) fn past_record_refused(&mut self, slot: usize, now: u64) {
         let Some(f) = &self.flows[slot] else { return };
