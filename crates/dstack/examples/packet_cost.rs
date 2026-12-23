@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The RX and TX cost per packet (dstack #658), for callgrind: one receiver
 //! or one transmitter stepped by hand over loopback, 7 flows of 8 channels
 //! at 96 kHz, 114 000 packets/s of media time (iemmixer's load, where RX and
@@ -146,13 +147,11 @@ fn step_rx(ms: u64) {
         measured_rx(&mut rx, &sh, ns_of(now + 8, RATE));
     }
     let c: Vec<_> = (0..7).map(|f| sh.lane(f)).collect();
-    println!(
-        "rx packets {} passes {passes} late {} gaps {} ooo {}",
-        c.iter().map(|c| c.packets).sum::<u64>(),
-        c.iter().map(|c| c.late).sum::<u64>(),
-        c.iter().map(|c| c.gaps).sum::<u64>(),
-        c.iter().map(|c| c.out_of_order).sum::<u64>()
-    );
+    // A packet refused or late costs less: the figure would be for other work.
+    let bad: u64 = c.iter().map(|c| c.late + c.gaps + c.out_of_order).sum();
+    assert_eq!(bad, 0, "every packet in time and in order");
+    let packets: u64 = c.iter().map(|c| c.packets).sum();
+    println!("rx packets {packets} passes {passes}");
 }
 fn step_tx(ms: u64) {
     let (sh, sinks) = tx_shared();
@@ -178,12 +177,10 @@ fn step_tx(ms: u64) {
         }
     }
     let c: Vec<_> = (0..7).map(|f| sh.lane(f)).collect();
-    println!(
-        "tx packets {} passes {passes} errors {} holes {}",
-        c.iter().map(|c| c.packets).sum::<u64>(),
-        c.iter().map(|c| c.send_errors).sum::<u64>(),
-        c.iter().map(|c| c.holes).sum::<u64>()
-    );
+    let bad: u64 = c.iter().map(|c| c.send_errors + c.holes).sum();
+    assert_eq!(bad, 0, "every packet sent, from written audio");
+    let packets: u64 = c.iter().map(|c| c.packets).sum();
+    println!("tx packets {packets} passes {passes}");
 }
 fn main() {
     // Media time stepped through: 57 000 packets.
