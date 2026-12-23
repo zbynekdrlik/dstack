@@ -352,8 +352,11 @@ fn the_follower_s_latency_steps_come_from_its_model() {
 /// follower stays in use, and the media clock moves by its step at once.
 #[test]
 fn a_grandmaster_with_another_time_base_never_leaves_the_follower() {
-    // The two records' steps, the follower's log ("re-anchored by").
-    for step in [79_332_409_899_960, 25_474_827_247_712] {
+    /// Past both steps back, so the new base's time is not negative.
+    const P0: i64 = 500_000_000_000_000;
+    // The two records' steps back. (The follower's log names the change of
+    // its offset, "re-anchored by +...ns": its time goes the other way.)
+    for step in [-79_332_409_899_960, -25_474_827_247_712] {
         let src = Arc::new(FakeModel(Mutex::new((model(M0, P0, 0, 0), true))));
         let service = Arc::new(MonoClock::new());
         service.set_k(P0);
@@ -380,7 +383,7 @@ fn a_grandmaster_with_another_time_base_never_leaves_the_follower() {
         // "new time base", not locked yet.
         let new = P0 + 2 * M0 + step;
         src.0.lock().unwrap().0 = unlocked(model(3 * M0, new, 1, 1));
-        assert_eq!(linked.now_ns(), u64::try_from(new).ok());
+        assert_eq!(linked.now_ns(), Some(u64::try_from(new).unwrap()));
         assert_ne!(linked.epoch(), before, "the media threads re-anchor");
         assert_eq!(
             linked.last_re_anchor(),

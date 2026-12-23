@@ -2,7 +2,7 @@
 
 ## 0.6.329
 
-- A new grandmaster with a time base of its own no longer silences a device for 7 to 9 s (#666, from iemmixer; seen twice at SNV on 23.12.2026, when a card just powered on took over). The in-process follower had the new base after 3 s, but the device had left it for the dsync service, which took 5 to 7 s longer. The rule to keep an unlocked follower in use (#188, 0.6.84) had never worked live: the follower's state reached it wrongly. Now the media clock moves with the follower's own step. A device without the in-process follower takes as long as before.
+- A new grandmaster with a time base of its own no longer silences a device for 7 to 9 s (#666, from iemmixer; seen twice at SNV on 23.12.2026, when a card just powered on took over). The in-process follower had the new base after 3 s, but the device had left it for the dsync service, which took 5 to 7 s longer. The rule to keep an unlocked follower in use (#188, 0.6.84) had never worked live: the follower's state reached it wrongly. Now the media clock moves with the follower's own step. About 3 s remain, the follower's own way to the new base. A device not on its follower takes as long as before: one without it, or one just started whose follower is not settled yet (about a minute). A device with no dsync service beside its follower keeps its clock over the change too; before, it had none until the follower locked again.
 - No API change, no latency change.
 
 ## 0.6.328

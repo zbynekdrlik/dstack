@@ -1,6 +1,7 @@
 //! The linked clock (dstack #68, owner 2.11.2026): a dlink device's media
-//! clock is dsync's in-process follower (dsync-ptp) when it is locked, and
-//! the dsync service's (the DSYX poller's [`MonoClock`]) otherwise. It is
+//! clock is dsync's in-process follower (dsync-ptp) once it is locked, and
+//! as long as it keeps a time after that, and the dsync service's (the
+//! DSYX poller's [`MonoClock`]) otherwise. It is
 //! never worse than the service: when the follower cannot run (no
 //! capability for port 319 on Linux, no Npcap on Windows) or is not locked
 //! while the service is, the device runs on the service as before; and it
@@ -97,7 +98,7 @@ pub struct View {
 /// it is unlocked but anchored (dstack #188, dsync#166: its core keeps
 /// steering on PTP through a GM handover; a swap to the service and back
 /// costs two re-aligns and takes the service's drift); else the service
-/// when ready; else the follower in holdover after a lock; else none.
+/// when ready; else the follower with a time after a lock; else none.
 pub fn choose(
     internal: Option<View>,
     service_ready: bool,
