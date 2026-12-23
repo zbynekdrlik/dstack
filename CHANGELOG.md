@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.327
+
+- dsend's and dlisten's wait for their own output (#661) ends after 60 s with outputs listed, also when the list keeps changing; before, an endpoint that came and went every few seconds could hold the start for good.
+- No API change, no latency change.
+
 ## 0.6.326
 
 - dsend, and dlisten without `--output` and `--api`, wait for an audio output at their start (#661). Started at logon before Windows' audio was up, they found no output and ended until someone started them again (the FOH PC's dsend, 23.12.2026). Now they look again each second without a limit, and log it once and then once a minute.
