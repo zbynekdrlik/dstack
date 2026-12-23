@@ -51,13 +51,22 @@ TRY_SECONDS=240
 # fallback's `dpkg --configure -a` found the lock taken).
 install() {
     timeout --kill-after=10 "$TRY_SECONDS" "${APT[@]}" update --error-on=any &&
+        # A half-done install before this one: apt refuses any other until
+        # its missing packages are in (nothing to do on a whole system).
+        timeout --kill-after=10 "$TRY_SECONDS" "${APT[@]}" install -y --fix-broken --download-only &&
+        "${APT[@]}" install -y --fix-broken &&
         timeout --kill-after=10 "$TRY_SECONDS" "${APT[@]}" install -y --download-only "${PKGS[@]}" &&
         "${APT[@]}" install -y "${PKGS[@]}"
 }
 
 if compgen -G "$CACHE_DIR/*.deb" >/dev/null; then
     echo "ci-apt-deps: installing the cached packages from $CACHE_DIR (no mirror)" >&2
-    if sudo dpkg -i "$CACHE_DIR"/*.deb; then
+    # By apt, not `dpkg -i`: dpkg takes the files in the order given. On
+    # 23.12.2026 libasound2-data 0.6 came before libasound2t64 0.6, broke the
+    # image's 0.5 and was refused, and every job with the cache failed (PR
+    # #659). The cache holds the recommended packages of the
+    # first install too; apt must not look for others.
+    if "${APT[@]}" install -y --no-download --no-install-recommends "$CACHE_DIR"/*.deb; then
         exit 0
     fi
     echo "ci-apt-deps: the cached packages did not install; going to the mirrors" >&2
@@ -87,7 +96,7 @@ for fallback in "${FALLBACKS[@]}"; do
         echo "$fallback" | sudo tee "$mirrors" >/dev/null
     fi
     # A try stopped by its time limit may have left dpkg half done.
-    sudo dpkg --configure -a
+    sudo dpkg --configure -a || true # airuleset:script-ok what stays unconfigured is repaired by install's --fix-broken, which fails loudly itself
     for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
         if [ -f "$f" ]; then
             sudo sed -i -E "s#https?://([a-z0-9-]+\.)*archive\.ubuntu\.com/ubuntu/?#${fallback}#g; s#https?://security\.ubuntu\.com/ubuntu/?#${fallback}#g; s#https?://mirrors\.edge\.kernel\.org/ubuntu/?#${fallback}#g; s#https?://mirror\.math\.princeton\.edu/pub/ubuntu/?#${fallback}#g" "$f"
