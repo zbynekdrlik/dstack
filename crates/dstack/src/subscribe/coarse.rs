@@ -27,8 +27,13 @@ use std::net::SocketAddrV4;
 
 use tracing::info;
 
+use super::directory::FPP;
 use super::resolve::{Advertised, MulticastLookup, Resolver};
-use super::{Action, Answer, FlowId, MAX_CHANNELS, MAX_FLOWS, Manager, fpp_for};
+use super::{
+    Action, Answer, FlowId, MAX_CHANNELS, MAX_FLOWS, MAX_FPP_FLOORS, Manager, ROOM_PACKETS,
+    flow_latency, fpp_for,
+};
+use crate::clock::latency_samples;
 
 /// Transmitters whose channels stay on their multicast flow, kept at most
 /// (a full list keeps every transmitter's: no request).
@@ -42,16 +47,36 @@ impl Manager {
     }
 
     /// The frames per packet our unicast flow from `a`'s transmitter asks:
-    /// [`fpp_for`], raised to the step a transmitter that refused a smaller
-    /// fpp (0x0314) gets; `None` when no frame count fits. A step always
-    /// fits a datagram (the `const` assertion at `FPP_STEP_MAX`).
+    /// [`fpp_for`], at least [`FPP`] where [`Manager::room`] allows it, and
+    /// raised to the step a transmitter that refused a smaller fpp (0x0314)
+    /// gets; `None` when no frame count fits. A step always fits a datagram
+    /// (the `const` assertion at `FPP_STEP_MAX`).
     pub(super) fn unicast_fpp(&self, a: &Advertised) -> Option<u16> {
-        let fpp = fpp_for(a, self.flow_slots(a))?;
+        let mut ask = *a;
+        if self.room(a) {
+            ask.fpp_max = a.fpp_max.max(FPP);
+        }
+        let fpp = fpp_for(&ask, self.flow_slots(a))?;
         Some(
             self.fpp_floor
                 .get(&a.control)
                 .map_or(fpp, |&floor| floor.max(fpp)),
         )
+    }
+
+    /// Whether `a`'s transmitter may be asked for more frames a packet than
+    /// its record states (dstack #656): the flow's latency holds
+    /// [`ROOM_PACKETS`] packets of [`FPP`], the device config leaves
+    /// `arc_rx_fpp` out, and the transmitter has not refused it. An
+    /// Audinate card's record follows the card's own latency setting
+    /// (0.25 ms: `fpp=4,2`), and the card grants 16; at the record's 4 it
+    /// sends four times the packets.
+    fn room(&self, a: &Advertised) -> bool {
+        let latency = latency_samples(flow_latency(a.latency_ns, self.latency_ns), self.rate);
+        !self.own_unicast
+            && latency >= u64::from(FPP) * ROOM_PACKETS
+            && self.stated_fpp.len() < MAX_FPP_FLOORS
+            && !self.stated_fpp.contains(&a.control)
     }
 
     /// Whether a multicast flow of `fpp` frames a packet has more than our

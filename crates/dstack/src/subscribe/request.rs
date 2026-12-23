@@ -351,6 +351,36 @@ impl Manager {
             next, "RX flow refused (0x0314, its fpp): the next request asks a larger fpp"
         );
         self.fpp_floor.insert(to, next);
+        self.ask_again(slot, now);
+    }
+
+    /// Whether the request of flow slot `slot` asked for more frames a
+    /// packet than its transmitter's record states, by [`Manager::room`]
+    /// (not by a 0x0314 step).
+    pub(super) fn past_record(&self, slot: usize) -> bool {
+        self.flows[slot]
+            .as_ref()
+            .is_some_and(|f| f.fpp > f.advert.fpp_max && !self.fpp_floor.contains_key(&f.to))
+    }
+
+    /// The transmitter of flow slot `slot` refused more frames a packet
+    /// than its record states (dstack #656): its next request, after
+    /// [`RETRY_NS`], asks for the record's most, and this refusal counts no
+    /// failure.
+    pub(super) fn past_record_refused(&mut self, slot: usize, now: u64) {
+        let Some(f) = &self.flows[slot] else { return };
+        info!(
+            fpp = f.fpp,
+            next = f.advert.fpp_max,
+            "RX flow refused past its record's fpp: the next request asks the record's most"
+        );
+        self.stated_fpp.insert(f.to);
+        self.ask_again(slot, now);
+    }
+
+    /// Frees flow slot `slot`, its channels waiting for the next request
+    /// without a failed status.
+    fn ask_again(&mut self, slot: usize, now: u64) {
         for (route, failed) in self.routes.iter_mut().zip(self.failed.iter_mut()) {
             if route.as_ref().is_some_and(|r| r.flow.slot == slot) {
                 *route = None;

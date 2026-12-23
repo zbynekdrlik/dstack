@@ -185,3 +185,25 @@ fn two_flows_refused_in_one_round_both_ask_the_record_s_most() {
     });
     assert_eq!(got, [(0, 16), (0, 16), (9, 4), (9, 4)]);
 }
+
+#[test]
+fn at_most_64_refusals_are_kept_and_then_none_is_asked_past_its_record() {
+    let net = Fake::default();
+    let mut cfg = cfg();
+    cfg.latency_ns = 9 * MS;
+    let mut m = Manager::new(&cfg, "test-device", OUR_IP, ports());
+    let other = |i: u8| Ipv4Addr::new(10, 0, 1, i);
+    // Transmitters one after another on RX 1, each refusing 16.
+    let mut firsts = Vec::new();
+    for i in 0..66u8 {
+        let name = format!("card-{i}");
+        net.add(&name, "TX 1", card(other(i)));
+        m.set(0, Some(sub("TX 1", &name)));
+        let r = requests(&m.tick(u64::from(i) * S, &NONE, &net));
+        firsts.push(r[0].2.fpp);
+        m.answered(r[0].0, Answer::Refused(0x0302), u64::from(i) * S);
+    }
+    assert!(firsts[..64].iter().all(|&f| f == 16), "{firsts:?}");
+    // The 65th asks its record's 4; that refusal frees no other's place.
+    assert_eq!(firsts[64..], [4, 4], "{firsts:?}");
+}
