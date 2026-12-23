@@ -137,7 +137,7 @@ pub fn await_choice<D>(
                     tracing::info!(
                         waited_s = waited,
                         outputs = now.len(),
-                        "{app}: the outputs are coming up: waiting for its own, at most until they stay the same for {SETTLED_S} s"
+                        "{app}: the outputs are coming up: waiting for its own, at most until they stay the same for {SETTLED_S} s or {LISTED_S} s in all"
                     );
                 }
                 last = now;
@@ -1219,6 +1219,9 @@ mod tests {
             reads.push(Ok(all[..1 + k / 5 % 2].to_vec()));
         }
         assert_eq!(awaited(&own, &reads), (5 + 60, all[..1].to_vec()));
+        // No output at every other look: the looks that list one count on.
+        let gaps: Vec<_> = (0..200).map(|k| Ok(all[..1 - k % 2].to_vec())).collect();
+        assert_eq!(awaited(&own, &gaps), (2 * 60, all[..1].to_vec()));
     }
 
     #[test]
