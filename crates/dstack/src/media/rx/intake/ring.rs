@@ -50,7 +50,6 @@ use super::super::kring::{self, Live, active_pairs};
 use super::super::socket::Received;
 use super::super::split::{self, Act, Split};
 use super::super::{MAX_FLOWS, RxShared};
-use super::PUMP_DRAIN;
 
 /// The read bracket's socket of a ring read (`Lane::read_at`): no real
 /// handle is this.
@@ -103,7 +102,7 @@ pub(super) struct Batch {
     /// The wall clock, ns since 1970 (`None` before 1970).
     pub(super) wall_ns: Option<u64>,
     /// Every packet up to the head was routed (no slot stopped at
-    /// [`PUMP_DRAIN`]).
+    /// its cap).
     pub(super) whole: bool,
 }
 
@@ -370,7 +369,7 @@ impl RingSide {
 
     /// After the socket reads before the head (step 2): the head read and
     /// the packets published since the last drain routed, up to
-    /// [`PUMP_DRAIN`] a slot (the rest wait for the next drain), with the
+    /// `cap` a slot (the rest wait for the next drain), with the
     /// ring's clock and the wall clock the drain read (`now_100ns`,
     /// `wall_ns`). Counts a lap, a full ring, a head gone back, the slots
     /// that do not parse and the packets of no slot.
@@ -379,6 +378,7 @@ impl RingSide {
         shared: &kring::Shared,
         now_100ns: u64,
         wall_ns: Option<u64>,
+        cap: usize,
     ) -> Batch {
         let w = self.reader.window();
         #[cfg(test)]
@@ -392,7 +392,7 @@ impl RingSide {
         add(&counts.lost, w.lost);
         add(&counts.full_reads, u64::from(w.full));
         add(&counts.bad_slots, u64::from(w.back));
-        let upto = self.route_window(w, shared);
+        let upto = self.route_window(w, shared, cap);
         Batch {
             from: w.from,
             upto,
@@ -403,8 +403,8 @@ impl RingSide {
     }
 
     /// Routes packets `w.from..` to their slots until one slot would pass
-    /// [`PUMP_DRAIN`]; returns where it stopped.
-    fn route_window(&mut self, w: Window, shared: &kring::Shared) -> u64 {
+    /// `cap`; returns where it stopped.
+    fn route_window(&mut self, w: Window, shared: &kring::Shared, cap: usize) -> u64 {
         let counts = &shared.counts;
         let mut per = [0usize; MAX_FLOWS];
         for n in w.from..w.head {
@@ -431,7 +431,7 @@ impl RingSide {
                 self.routes[i] = NO_SLOT;
                 continue;
             };
-            if per[s] == PUMP_DRAIN {
+            if per[s] == cap {
                 return n;
             }
             per[s] += 1;

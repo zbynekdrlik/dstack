@@ -74,7 +74,7 @@
 //! each drain reads it beside the sockets (`intake/ring.rs`, whose doc has
 //! the order): every packet published, routed by its (destination, port)
 //! to the slot whose destination the filter's table holds, at most
-//! [`PUMP_DRAIN`] a slot. Such a slot reads its packets from the ring
+//! [`PUMP_DRAIN`] a slot (an app's drain [`APP_READS`] times that). Such a slot reads its packets from the ring
 //! through the same [`Intake::receive`] as a socket's, with the ring's
 //! receive time as each one's arrival, and drops what its socket got too
 //! (copy mode, counted `copies`, before the head is read); a slot moving
@@ -117,6 +117,13 @@ pub use shape::{DrainShape, SLOW_READ_NS};
 /// followed by another pass at once; the pump's is not).
 pub const PUMP_DRAIN: usize = 8 * DRAIN;
 const _: () = assert!(PUMP_DRAIN as u64 >= 2 * crate::stream::BLOCKS[4]);
+
+/// The most reads of [`PUMP_DRAIN`] datagrams an app's drain makes of one
+/// slot (dstack #660): a whole ring ([`crate::media::ring::SLOTS`]) of
+/// 4-frame packets. The app reads the rings up to now right after its
+/// drain, so a datagram left in the socket is a hole there and late at the
+/// next drain; the pump's next block reads on from where it was.
+const APP_READS: usize = crate::media::ring::SLOTS / 4 / PUMP_DRAIN;
 
 /// A test's hook run after each slot's reads of a drain, with the slot.
 #[cfg(test)]
@@ -428,11 +435,11 @@ impl Intake {
     /// `now_ns` (`None`: the clock is not ready; packets are read and
     /// counted `unplaced`):
     /// the plans and routes that changed, then every slot that has a flow
-    /// read until its socket is empty (at most [`PUMP_DRAIN`] datagrams),
-    /// the holes behind the playout given up. A slot whose flow is new is
+    /// read until its socket is empty (at most [`PUMP_DRAIN`] datagrams, an
+    /// app's at a known time 32 times that), the holes behind the playout given up. A slot whose flow is new is
     /// emptied first: what waited there came before the flow (counted
     /// `stray`). Never blocks. Returns `true` when every socket read was
-    /// left empty (`false`: a slot hit [`PUMP_DRAIN`] and has more; the
+    /// left empty (`false`: a slot hit its bound and has more; the
     /// pump drains it again at its next block, an idle drain at once).
     pub fn drain_into_rings(&mut self, now_ns: Option<u64>) -> bool {
         let gap = if self.app {
@@ -566,6 +573,11 @@ impl Intake {
         let mut got = [0usize; MAX_FLOWS];
         let mut capped = [false; MAX_FLOWS];
         let mut left = [false; MAX_FLOWS];
+        let reads = if self.app && now_ns.is_some() {
+            APP_READS
+        } else {
+            1
+        };
         // Before the ring's head is read (dstack #464), for the slots that
         // touch the ring only: the emptying of a new flow's slot, a ring
         // slot's socket copies dropped, a slot coming to the ring read from
@@ -612,17 +624,21 @@ impl Intake {
                     // only here; the ring's copies of them are dropped.
                     let read = |buf: &mut [u8]| shape.time(|| recv_handle(handle, buf));
                     left[slot] |=
-                        !self.receive(slot, (now_ns, mono, wall), handle, PUMP_DRAIN, read);
+                        !self.receive_all(slot, (now_ns, mono, wall), handle, reads, read);
                     self.lanes[slot].switch = SWITCH_DRAINS;
                 }
                 ring::Mode::Socket | ring::Mode::FromRing | ring::Mode::Away => {}
             }
             got[slot] = self.datagrams - start;
         }
-        let batch = ring
-            .as_deref_mut()
-            .filter(|_| prepared)
-            .map(|r| r.window(&self.shared.kring, ring_now.unwrap_or(0), wall));
+        let batch = ring.as_deref_mut().filter(|_| prepared).map(|r| {
+            r.window(
+                &self.shared.kring,
+                ring_now.unwrap_or(0),
+                wall,
+                reads * PUMP_DRAIN,
+            )
+        });
         for slot in 0..MAX_FLOWS {
             if modes[slot] == ring::Mode::Away
                 || self.lanes.get(slot).is_none_or(|l| l.plan.src.is_none())
@@ -638,7 +654,7 @@ impl Intake {
                 let mut cursor = b.from;
                 let read = |buf: &mut [u8]| r.read(slot, &mut cursor, b, buf);
                 let at = (now_ns, mono, b.wall_ns);
-                !intake.receive(slot, at, ring::RING_SOCKET, PUMP_DRAIN, read)
+                !intake.receive_all(slot, at, ring::RING_SOCKET, reads, read)
             };
             match modes[slot] {
                 ring::Mode::Ring | ring::Mode::ToRing => left[slot] |= from_ring(self),
@@ -651,7 +667,7 @@ impl Intake {
                     if let Some(handle) = handle.filter(|_| sp.is_none()) {
                         let read = |buf: &mut [u8]| shape.time(|| recv_handle(handle, buf));
                         left[slot] |=
-                            !self.receive(slot, (now_ns, mono, wall), handle, PUMP_DRAIN, read);
+                            !self.receive_all(slot, (now_ns, mono, wall), handle, reads, read);
                     }
                 }
                 ring::Mode::Away => {}
@@ -669,7 +685,7 @@ impl Intake {
                     }
                     let read = |buf: &mut [u8]| shape.time(|| recv_handle(handle, buf));
                     left[slot] |=
-                        !self.receive(slot, (now_ns, mono, wall), handle, PUMP_DRAIN, read);
+                        !self.receive_all(slot, (now_ns, mono, wall), handle, reads, read);
                 }
             }
             got[slot] += self.datagrams - start;
@@ -984,6 +1000,19 @@ impl Intake {
             *had = word;
         }
         self.routes_seen = Some(version);
+    }
+
+    /// [`Intake::receive`] of a drain: up to `reads` times [`PUMP_DRAIN`]
+    /// datagrams, all judged against the drain's one step.
+    fn receive_all(
+        &mut self,
+        slot: usize,
+        at: (Option<u64>, u64, Option<u64>),
+        socket: u64,
+        reads: usize,
+        mut read: impl FnMut(&mut [u8]) -> io::Result<Received>,
+    ) -> bool {
+        (0..reads).any(|_| self.receive(slot, at, socket, PUMP_DRAIN, &mut read))
     }
 
     /// Reads up to `cap` datagrams of flow slot `slot` with `read` from the

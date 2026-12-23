@@ -18,7 +18,8 @@
 //!   and drains the flow sockets into the RX rings itself
 //!   ([`Intake::drain_into_rings`]: the device's one ring writer, claimed
 //!   for the app at its start, dstack #326's single-writer rule;
-//!   [`crate::Link::start_pulling`]);
+//!   [`crate::Link::start_pulling`]), every packet that waited, however
+//!   long the consumer was held up (dstack #660; at most a ring of them);
 //! - reads the rings from where it stopped up to media now less the
 //!   device's latency P, the pump's own playout point (a block that covers
 //!   [kB, kB + B) runs once now >= kB + B + P), each channel later by its
