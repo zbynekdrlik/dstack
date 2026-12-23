@@ -1,9 +1,10 @@
 //! The linked clock (dstack #68, owner 2.11.2026): a dlink device's media
-//! clock is dsync's in-process follower (dsync-ptp) when it is locked, and
-//! the dsync service's (the DSYX poller's [`MonoClock`]) otherwise. It is
+//! clock is dsync's in-process follower (dsync-ptp) once it is locked, and
+//! as long as it keeps a time after that, and the dsync service's (the
+//! DSYX poller's [`MonoClock`]) otherwise. It is
 //! never worse than the service: when the follower cannot run (no
 //! capability for port 319 on Linux, no Npcap on Windows) or is not locked
-//! while the service is, the device runs on the service as before; and it
+//! yet while the service is, the device runs on the service as before; and it
 //! has a clock when the service does not run. A start that failed for a
 //! cause that can pass (no Npcap device for the adapter yet at boot) is
 //! tried again on the selector's round ([`Linked::start`], dstack #431).
@@ -82,7 +83,9 @@ pub struct View {
     /// Its boot fit is done and its recent error small (dsync's
     /// `FollowerState::settled`).
     pub settled: bool,
-    /// It has a PTP time (anchored; locked or in holdover).
+    /// It has a PTP time (dsync's `ClockModel::anchored`): locked, in
+    /// holdover, or unlocked with PTP running on, as over a grandmaster
+    /// change.
     pub anchored: bool,
     /// Its re-anchors and new time bases so far.
     pub epoch: u32,
@@ -95,7 +98,7 @@ pub struct View {
 /// it is unlocked but anchored (dstack #188, dsync#166: its core keeps
 /// steering on PTP through a GM handover; a swap to the service and back
 /// costs two re-aligns and takes the service's drift); else the service
-/// when ready; else the follower in holdover after a lock; else none.
+/// when ready; else the follower with a time after a lock; else none.
 pub fn choose(
     internal: Option<View>,
     service_ready: bool,
@@ -795,7 +798,9 @@ impl<M: Model> Follow for Absorbing<M> {
             alive: self.source.alive(),
             locked: m.locked,
             settled: m.settled,
-            anchored: m.locked || m.holdover,
+            // Not `locked || holdover`: over a grandmaster change PTP runs on
+            // and the model is neither, and keeps its time (dstack #666).
+            anchored: m.anchored,
             epoch: realigns,
         }
     }

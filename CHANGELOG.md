@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.329
+
+- A new grandmaster with a time base of its own no longer silences a device for 7 to 9 s (#666, from iemmixer; seen twice at SNV on 23.12.2026, when a card just powered on took over). The in-process follower had the new base after 3 s, but the device had left it for the dsync service, which took 5 to 7 s longer. The rule to keep an unlocked follower in use (#188, 0.6.84) had never worked live: the follower's state reached it wrongly. Now the media clock moves with the follower's own step. About 3 s remain, the follower's own way to the new base. A device not on its follower takes as long as before: one without it, or one just started whose follower is not settled yet (about a minute). A device with no dsync service beside its follower keeps its clock over the change too; before, it had none until the follower locked again.
+- No API change, no latency change.
+
 ## 0.6.328
 
 - Windows: a program the app starts no longer holds the device's sockets (#664, from songplayer). Windows gives a cloned socket an inheritable handle, and the receiver clones its 32 flow sockets, so a program that outlived the app or the device kept those ports and the device could not open again ("RX flow port ...: Only one usage of each socket address"); at SNV on 23.12.2026 SongPlayer had no Dante sound for an hour. Now neither a clone nor an accepted connection is inherited: the flow ports, the resend port, the mDNS socket, the mDNS hub's links, the status connections, the meter and the far bridge. Windows cannot make a clone without the handle being inheritable for some microseconds, so a program another thread starts in just that moment can still hold a socket.
