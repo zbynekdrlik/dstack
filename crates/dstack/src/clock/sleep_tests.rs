@@ -137,6 +137,7 @@ impl Follow for OnMonotonic {
             locked: true,
             settled: true,
             anchored: true,
+            holdover: false,
             epoch: 0,
         }
     }

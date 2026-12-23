@@ -114,6 +114,7 @@ fn a_linked_clock_on_the_follower_keeps_its_epoch_over_a_small_re_anchor() {
             locked: true,
             settled: true,
             anchored: true,
+            holdover: false,
             epoch: 0
         }
     );
@@ -444,4 +445,30 @@ fn a_follower_that_does_not_lock_again_gives_way_to_the_service_after_60_s() {
     assert_eq!(linked.tick_at(71 * S), Source::Internal);
     assert_eq!(linked.tick_at(131 * S - 1), Source::Internal);
     assert_eq!(linked.tick_at(131 * S), Source::Service);
+}
+
+/// dstack #666: past the 60 s an unlocked follower still stays while the
+/// service only keeps its own time too, and while its own holdover lasts.
+#[test]
+fn an_unlocked_follower_stays_past_60_s_while_either_is_in_holdover() {
+    let (src, service, linked) = on_its_follower();
+    src.0.lock().unwrap().0 = unlocked();
+    service.set_holdover(true);
+    assert_eq!(linked.tick_at(100 * S), Source::Internal);
+    service.set_holdover(false);
+    src.0.lock().unwrap().0.holdover = true;
+    assert_eq!(linked.tick_at(200 * S), Source::Internal);
+    src.0.lock().unwrap().0.holdover = false;
+    assert_eq!(linked.tick_at(201 * S), Source::Service);
+}
+
+/// dstack #666: with no service at all it keeps the device for good.
+#[test]
+fn an_unlocked_follower_stays_past_60_s_without_a_service() {
+    let src = Arc::new(FakeModel(Mutex::new((model(M0, P0, 0, 0), true))));
+    let f = Absorbing::new(Arc::clone(&src));
+    let linked = Linked::new(Some(Box::new(f)), Arc::new(MonoClock::new()), None);
+    assert_eq!(linked.tick_at(0), Source::Internal);
+    src.0.lock().unwrap().0 = unlocked();
+    assert_eq!(linked.tick_at(500 * S), Source::Internal);
 }

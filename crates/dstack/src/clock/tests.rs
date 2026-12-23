@@ -754,6 +754,7 @@ mod os {
             }
         );
         assert_eq!((clock.k_ns(), freq.load(Ordering::Relaxed)), (None, 12_000));
+        assert!(!clock.in_holdover());
 
         // Locked: the first k, the clock ready with it.
         let (p, sent) = step(&mut poller, &clock, &freq, &server, Some(locked_now)).await;
@@ -787,6 +788,11 @@ mod os {
             (clock.k_ns(), clock.epoch(), freq.load(Ordering::Relaxed)),
             (Some(k_ns), 0, -750)
         );
+        assert!(clock.in_holdover());
+
+        // Locked again: out of it.
+        step(&mut poller, &clock, &freq, &server, Some(locked_now)).await;
+        assert!(!clock.in_holdover());
     }
 
     /// No answer: the clock stays not ready and the poller keeps polling.

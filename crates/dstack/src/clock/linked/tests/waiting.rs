@@ -12,6 +12,7 @@ fn view(alive: bool, locked: bool, settled: bool) -> View {
         locked,
         settled,
         anchored: locked,
+        holdover: false,
         epoch: 0,
     }
 }
