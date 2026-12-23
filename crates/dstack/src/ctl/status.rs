@@ -736,8 +736,8 @@ fn rx_part(j: &mut Json, media: &Media) {
         j.num("reordered", lane.reordered);
         j.num("gaps", lane.gaps);
         j.num("gap_frames", lane.gap_frames);
-        if let Some(drops) = drops {
-            j.num("socket_drops", drops[slot]);
+        if let Some(drops) = drops.and_then(|d| d[slot]) {
+            j.num("socket_drops", drops);
         }
         j.num("late", lane.late);
         j.num("late_at_read", lane.late_at_read);

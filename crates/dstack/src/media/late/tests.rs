@@ -468,3 +468,16 @@ fn a_loss_has_a_date_and_drops_alone_have_none() {
     assert_eq!(loss(1).lost_unix_ms(None, 9), Some(9));
     assert_eq!(loss(0).lost_unix_ms(Some(7), 9), None);
 }
+
+/// dstack #673: a table read that misses a slot's row, or no table, leaves
+/// the slot's count: the next read adds nothing that did not drop.
+#[test]
+fn a_missed_row_keeps_the_slot_s_drops() {
+    let mut seen = [0; MAX_FLOWS];
+    (seen[0], seen[1]) = (500, 7);
+    let mut read = [Some(0); MAX_FLOWS];
+    (read[0], read[1]) = (None, Some(9));
+    let kept = kept_drops(Some(read), &seen);
+    assert_eq!((kept[0], kept[1], kept[2]), (500, 9, 0));
+    assert_eq!(kept_drops(None, &seen), seen);
+}

@@ -2993,7 +2993,7 @@ fn the_loss_figures_sum_the_flows_and_the_engine_that_owns_channels() {
             packets: 11,
             restarts: 22,
             send_errors: 33,
-            silent_frames: 44,
+            silent_samples: 44,
         }
     );
     assert_eq!(

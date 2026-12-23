@@ -35,13 +35,13 @@
 //! | 0x18 | u64 | `rx_packets` | packets received, every flow |
 //! | 0x20 | u64 | `rx_gaps` | runs of frames that never came |
 //! | 0x28 | u64 | `rx_lost_frames` | the frames of those runs, summed over the flows (a frame holds one sample of each of its flow's channels) |
-//! | 0x30 | u64 | `rx_last_lost_unix_ms` | when the newest of them would have been heard from its sender, ms since 1970; 0 = none yet |
-//! | 0x38 | u64 | `rx_socket_drops` | datagrams the kernel dropped at our sockets (Linux; each is also in `rx_gaps` unless a resend filled it), from the first second on; `u64::MAX` = not known |
+//! | 0x30 | u64 | `rx_last_lost_unix_ms` | when the newest of those runs began, ms since 1970; 0 = none since the device's first second. A long run can begin before the window it is counted in |
+//! | 0x38 | u64 | `rx_unicast_drops` | datagrams the kernel dropped at our unicast flows' sockets (Linux; each is also in `rx_gaps` unless a resend filled it). A multicast flow's are not read: they show in `rx_gaps` only. `u64::MAX` = not known |
 //! | 0x40 | u64 | `rx_late_packets` | packets that came after the engine or the app had read their place: heard as silence |
 //! | 0x48 | u64 | `tx_packets` | packets sent, every flow |
 //! | 0x50 | u64 | `tx_restarts` | flow schedules started again |
 //! | 0x58 | u64 | `tx_send_errors` | packets not sent: the socket refused them |
-//! | 0x60 | u64 | `tx_silent_frames` | frames sent as silence because no audio was there in time |
+//! | 0x60 | u64 | `tx_silent_samples` | samples (of one channel each) sent as silence because no audio was there: also while a channel's source has nothing yet |
 //! | 0x68 | u64 | `engine_missed` | blocks the engine skipped |
 //! | 0x70 | u64 | `engine_restarts` | the engine's re-bootstraps |
 //! | 0x78 | u64 | `app_missed` | the app's blocks that did not come in time after its start-up (dasio: the ASIO host's) |
@@ -50,12 +50,17 @@
 //!
 //! Every count only grows while the device runs. A restart shows as a new
 //! `run_start_unix_ms` and a `sequence` that falls: a window with one in it
-//! has no difference to take. `rx_last_lost_unix_ms` and `rx_socket_drops`
+//! has no difference to take. `rx_last_lost_unix_ms` and `rx_unicast_drops`
 //! are kept by the once-a-second loss watch ([`crate::media::late::RxWatch`]),
 //! so they follow `rx_gaps` by up to about 1 s; the app's part is its last
 //! hand-over. The rest is read at the request. The counts are read one by
 //! one while audio runs, so one reply may hold a packet in one count and
 //! not yet in another.
+//!
+//! **A flow that stops is no gap.** A run is counted when a later packet of
+//! the flow shows it. While a sender is silent, and for good when the flow
+//! is subscribed again meanwhile, only `rx_packets` tells: a reader checks
+//! that it moved as the window's length asks.
 //!
 //! One lost piece of audio can show in more than one count (a re-bootstrap
 //! and the blocks it skipped): the counts say where, they are not to be
@@ -96,12 +101,12 @@ mod at {
     pub const RX_GAPS: usize = 0x20;
     pub const RX_LOST_FRAMES: usize = 0x28;
     pub const RX_LAST_LOST: usize = 0x30;
-    pub const RX_SOCKET_DROPS: usize = 0x38;
+    pub const RX_UNICAST_DROPS: usize = 0x38;
     pub const RX_LATE_PACKETS: usize = 0x40;
     pub const TX_PACKETS: usize = 0x48;
     pub const TX_RESTARTS: usize = 0x50;
     pub const TX_SEND_ERRORS: usize = 0x58;
-    pub const TX_SILENT_FRAMES: usize = 0x60;
+    pub const TX_SILENT_SAMPLES: usize = 0x60;
     pub const ENGINE_MISSED: usize = 0x68;
     pub const ENGINE_RESTARTS: usize = 0x70;
     pub const APP_MISSED: usize = 0x78;
@@ -117,10 +122,11 @@ pub struct RxLosses {
     pub packets: u64,
     pub gaps: u64,
     pub lost_frames: u64,
-    /// `None` before any loss.
+    /// The newest run's start; `None` before any.
     pub last_lost_unix_ms: Option<u64>,
-    /// `None` where the kernel's drops cannot be read (off Linux).
-    pub socket_drops: Option<u64>,
+    /// The unicast flows' only; `None` where the kernel's drops cannot be
+    /// read (off Linux).
+    pub unicast_drops: Option<u64>,
     pub late_packets: u64,
 }
 
@@ -130,7 +136,7 @@ pub struct TxLosses {
     pub packets: u64,
     pub restarts: u64,
     pub send_errors: u64,
-    pub silent_frames: u64,
+    pub silent_samples: u64,
 }
 
 /// The stack's engine's part (the module's table, `engine_`).
@@ -229,7 +235,7 @@ pub fn figures_of(
     let seen = rx.losses_seen();
     let mut r = RxLosses {
         last_lost_unix_ms: seen.last_unix_ms,
-        socket_drops: seen.socket_drops,
+        unicast_drops: seen.socket_drops,
         ..RxLosses::default()
     };
     for lane in (0..RX_SLOTS).map(|slot| rx.lane(slot)) {
@@ -243,7 +249,7 @@ pub fn figures_of(
         t.packets += lane.packets;
         t.restarts += lane.rebootstraps;
         t.send_errors += lane.send_errors;
-        t.silent_frames += lane.holes;
+        t.silent_samples += lane.holes;
     }
     let pump = pump.filter(|p| p.owns_channels()).map(|p| {
         let v = p.view();
@@ -285,12 +291,15 @@ pub fn figures_body(f: &LossFigures) -> [u8; FIGURES_LEN] {
         (at::RX_GAPS, f.rx.gaps),
         (at::RX_LOST_FRAMES, f.rx.lost_frames),
         (at::RX_LAST_LOST, f.rx.last_lost_unix_ms.unwrap_or(0)),
-        (at::RX_SOCKET_DROPS, f.rx.socket_drops.unwrap_or(NOT_KNOWN)),
+        (
+            at::RX_UNICAST_DROPS,
+            f.rx.unicast_drops.unwrap_or(NOT_KNOWN),
+        ),
         (at::RX_LATE_PACKETS, f.rx.late_packets),
         (at::TX_PACKETS, f.tx.packets),
         (at::TX_RESTARTS, f.tx.restarts),
         (at::TX_SEND_ERRORS, f.tx.send_errors),
-        (at::TX_SILENT_FRAMES, f.tx.silent_frames),
+        (at::TX_SILENT_SAMPLES, f.tx.silent_samples),
         (at::ENGINE_MISSED, engine.missed),
         (at::ENGINE_RESTARTS, engine.restarts),
         (at::APP_MISSED, app.missed),
@@ -337,14 +346,14 @@ pub fn parse_figures(body: &[u8]) -> Result<LossFigures, LossFiguresError> {
             gaps: word(at::RX_GAPS),
             lost_frames: word(at::RX_LOST_FRAMES),
             last_lost_unix_ms: Some(word(at::RX_LAST_LOST)).filter(|&ms| ms != 0),
-            socket_drops: Some(word(at::RX_SOCKET_DROPS)).filter(|&n| n != NOT_KNOWN),
+            unicast_drops: Some(word(at::RX_UNICAST_DROPS)).filter(|&n| n != NOT_KNOWN),
             late_packets: word(at::RX_LATE_PACKETS),
         },
         tx: TxLosses {
             packets: word(at::TX_PACKETS),
             restarts: word(at::TX_RESTARTS),
             send_errors: word(at::TX_SEND_ERRORS),
-            silent_frames: word(at::TX_SILENT_FRAMES),
+            silent_samples: word(at::TX_SILENT_SAMPLES),
         },
         engine: flag(at::ENGINE)?.then(|| EngineLosses {
             missed: word(at::ENGINE_MISSED),

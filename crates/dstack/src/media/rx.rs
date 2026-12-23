@@ -471,8 +471,10 @@ impl RxShared {
 
     /// Each flow slot's datagrams the kernel dropped at its socket (a full
     /// receive buffer), from `/proc/net/udp` (Linux; `None` elsewhere or
-    /// when the table cannot be read).
-    pub fn socket_drops(&self) -> Option<[u64; MAX_FLOWS]> {
+    /// when the table cannot be read; a slot's `None`: its row is missing,
+    /// which one read of the table can do while other sockets close, dstack
+    /// #455). A group socket's drops are not among them.
+    pub fn socket_drops(&self) -> Option<[Option<u64>; MAX_FLOWS]> {
         #[cfg(target_os = "linux")]
         {
             let table = std::fs::read_to_string("/proc/net/udp").ok()?;
@@ -482,7 +484,7 @@ impl RxShared {
                 SocketAddr::V6(_) => return None,
             };
             Some(std::array::from_fn(|slot| {
-                udp_drops(&table, ip, ports[slot]).unwrap_or(0)
+                udp_drops(&table, ip, ports[slot])
             }))
         }
         #[cfg(not(target_os = "linux"))]

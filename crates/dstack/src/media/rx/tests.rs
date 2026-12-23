@@ -1187,7 +1187,7 @@ fn a_socket_s_drops_are_read_from_the_kernel_s_table() {
 #[test]
 fn our_slots_drops_read_zero_on_linux() {
     let s = shared(1);
-    assert_eq!(s.socket_drops(), Some([0; MAX_FLOWS]));
+    assert_eq!(s.socket_drops(), Some([Some(0); MAX_FLOWS]));
 }
 
 /// dstack #408: the loss warning dates the newest lost packet on the wall
@@ -1293,20 +1293,20 @@ fn the_loss_figures_sum_the_flows_and_carry_the_watch_s_date() {
             gaps: 22,
             lost_frames: 33,
             last_lost_unix_ms: Some(last),
-            socket_drops: cfg!(target_os = "linux").then_some(0),
+            unicast_drops: cfg!(target_os = "linux").then_some(0),
             late_packets: 44,
         }
     );
     assert_eq!(f.app, Some(app));
-    // The drops add up, an older date leaves the newest, a look without a
-    // drop table forgets nothing.
-    s.note_losses(Some(3), Some(last - 1));
+    // The drops add up, a look without a loss or a drop table forgets
+    // nothing, and a clock set back dates the next loss as it reads.
+    s.note_losses(Some(3), Some(last - 5));
     s.note_losses(Some(4), None);
-    s.note_losses(None, Some(last + 5));
+    s.note_losses(None, None);
     let f = figures();
     assert_eq!(
-        (f.rx.socket_drops, f.rx.last_lost_unix_ms),
-        (Some(7), Some(last + 5))
+        (f.rx.unicast_drops, f.rx.last_lost_unix_ms),
+        (Some(7), Some(last - 5))
     );
 }
 

@@ -23,12 +23,12 @@
 //! | 32 | 8 | rx_gaps |
 //! | 40 | 8 | rx_lost_frames |
 //! | 48 | 8 | rx_last_lost_unix_ms |
-//! | 56 | 8 | rx_socket_drops |
+//! | 56 | 8 | rx_unicast_drops |
 //! | 64 | 8 | rx_late_packets |
 //! | 72 | 8 | tx_packets |
 //! | 80 | 8 | tx_restarts |
 //! | 88 | 8 | tx_send_errors |
-//! | 96 | 8 | tx_silent_frames |
+//! | 96 | 8 | tx_silent_samples |
 //! | 104 | 8 | engine_missed |
 //! | 112 | 8 | engine_restarts |
 //! | 120 | 8 | app_missed |
@@ -36,7 +36,7 @@
 //! | 136 | 8 | app_startup_missed |
 //!
 //! `engine` and `app` are 0 or 1; at 0 every field of that part is 0.
-//! `rx_last_lost_unix_ms` 0 is no loss yet, `rx_socket_drops` u64::MAX not
+//! `rx_last_lost_unix_ms` 0 is no loss yet, `rx_unicast_drops` u64::MAX not
 //! known. Shared by the unit tests (`info/tests/loss_figures.rs`, in the
 //! mutation gate) through `#[path]` and the whole-device test
 //! (`tests/it/loss_figures.rs`).
@@ -60,12 +60,12 @@ pub const FIELDS: [(&str, usize, usize); 21] = [
     ("rx_gaps", 32, 8),
     ("rx_lost_frames", 40, 8),
     ("rx_last_lost_unix_ms", 48, 8),
-    ("rx_socket_drops", 56, 8),
+    ("rx_unicast_drops", 56, 8),
     ("rx_late_packets", 64, 8),
     ("tx_packets", 72, 8),
     ("tx_restarts", 80, 8),
     ("tx_send_errors", 88, 8),
-    ("tx_silent_frames", 96, 8),
+    ("tx_silent_samples", 96, 8),
     ("engine_missed", 104, 8),
     ("engine_restarts", 112, 8),
     ("app_missed", 120, 8),

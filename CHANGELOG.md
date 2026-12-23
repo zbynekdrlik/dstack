@@ -2,10 +2,11 @@
 
 ## 0.6.332
 
-- New: a device's loss figures over the info port (#673, for the rig test and dcontroller). `info::client::loss_figures` reads from any PC on the Dante network how much audio a dstack device lost since its start, and where: packets and frames that never came, the time of the newest loss, the kernel's drops, packets that came too late, packets not sent, frames sent as silence, blocks the engine skipped. Read it before and after a window and take the difference; a new `run_start_unix_ms` means the device started again in between. Every dstack device answers, with nothing to set up.
+- New: a device's loss figures over the info port (#673, for the rig test and dcontroller). `info::client::loss_figures` reads from any PC on the Dante network how much audio a dstack device lost since its start, and where: packets and frames that never came, the time of the newest loss, the kernel's drops, packets that came too late, packets not sent, samples sent as silence, blocks the engine skipped. Read it before and after a window and take the difference; a new `run_start_unix_ms` means the device started again in between, and `rx_packets` must have moved: a flow that stopped altogether is no gap. Every device on this version answers with nothing to set up; on a PC where another dstack app older than 0.6.280 holds port 8700, that app must move first.
+- Linux: a drop count no longer jumps by all its old drops after a read of the kernel's table missed a socket (the log line `RX packets missing from a flow` could name drops that never happened).
 - An app that knows blocks lost on its own side hands them over: `media.loss_figures().set_app(AppLosses { missed, late, startup_missed })` (dasio: the ASIO host's blocks). Totals since the device's start, never from the audio callback.
 - The NIC standard is version 15 (#672, from dasio): Receive URBs (`PendingReceives`) 64 on the RTL8156B under Windows, before 6. On mbc that took the moments where several flows lost packets together from 24 to 1 in the same hours. The value takes effect at the PC's next start.
-- API: new `info::{LossFigures, LossSlot, AppLosses}`, `Media::loss_figures`, `Kind::LossFigures`, `client::Ask::LossFigures` and two fields in `info::Sources`: code that matches those enums without a wildcard or builds `Sources` needs them. No latency change.
+- API: new `info::{LossFigures, LossSlot, AppLosses}`, `Media::loss_figures`, `Kind::LossFigures`, `client::Ask::LossFigures` and two fields in `info::Sources`; `RxShared::socket_drops` gives each slot's count or `None` for a slot the table missed: code that matches those enums without a wildcard or builds `Sources` needs them. No latency change.
 
 ## 0.6.331
 

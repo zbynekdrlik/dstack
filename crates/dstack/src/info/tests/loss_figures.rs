@@ -38,14 +38,14 @@ fn distinct() -> LossFigures {
             gaps: word(25),
             lost_frames: word(33),
             last_lost_unix_ms: Some(word(41)),
-            socket_drops: Some(word(49)),
+            unicast_drops: Some(word(49)),
             late_packets: word(57),
         },
         tx: TxLosses {
             packets: word(65),
             restarts: word(73),
             send_errors: word(81),
-            silent_frames: word(89),
+            silent_samples: word(89),
         },
         engine: Some(EngineLosses {
             missed: word(97),
@@ -74,12 +74,12 @@ fn keyed(f: &LossFigures) -> Vec<(&'static str, u64)> {
         ("rx_gaps", f.rx.gaps),
         ("rx_lost_frames", f.rx.lost_frames),
         ("rx_last_lost_unix_ms", f.rx.last_lost_unix_ms.unwrap_or(0)),
-        ("rx_socket_drops", f.rx.socket_drops.unwrap_or(u64::MAX)),
+        ("rx_unicast_drops", f.rx.unicast_drops.unwrap_or(u64::MAX)),
         ("rx_late_packets", f.rx.late_packets),
         ("tx_packets", f.tx.packets),
         ("tx_restarts", f.tx.restarts),
         ("tx_send_errors", f.tx.send_errors),
-        ("tx_silent_frames", f.tx.silent_frames),
+        ("tx_silent_samples", f.tx.silent_samples),
         ("engine_missed", e.missed),
         ("engine_restarts", e.restarts),
         ("app_missed", a.missed),
@@ -103,7 +103,7 @@ fn each_field_sits_at_its_key_and_reads_back() {
     let unknown = LossFigures {
         rx: RxLosses {
             last_lost_unix_ms: None,
-            socket_drops: None,
+            unicast_drops: None,
             ..full.rx
         },
         ..full
