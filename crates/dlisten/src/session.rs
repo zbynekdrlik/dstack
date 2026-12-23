@@ -30,7 +30,7 @@ use dlink::{Block, Link, Map, Process};
 use dlisten::cli::{self, Options};
 use dlisten::fifo::Fifo;
 use dlisten::follow::{self, Line, MissingLog, Step, Want};
-use dlisten::outputs::{self, Output};
+use dlisten::outputs::{self, Choice, Fallback, Output};
 use dlisten::player::{Player, Stats, fifo_for};
 use dlisten::settings::{self, Settings};
 use dlisten::status::{self, AppView, Snapshot};
@@ -180,8 +180,21 @@ impl Session {
             tracing::warn!("dlisten: {e}; starting without it");
             Settings::default()
         });
-        let (devices, outputs) = audio::outputs()?;
         let want = Want::of(o.output.as_deref());
+        // At logon Windows' audio may not be up yet (dstack #661). A named
+        // run starts without its output and waits for it itself (#506). A
+        // run with the contract API must answer it meanwhile, and its
+        // service manager starts it again: its start fails at once.
+        let (devices, outputs) = if want == Want::Free && o.api.is_none() {
+            let choice = Choice {
+                wanted: None,
+                saved: saved.output.as_deref(),
+                fallback: Fallback::Default,
+            };
+            outputs::await_choice("dlisten", &choice, audio::outputs, std::thread::sleep)
+        } else {
+            audio::outputs()?
+        };
         let (current, note) = follow::start(&outputs, &want, saved.output.as_deref())?;
         if let Some(note) = note {
             tracing::warn!("dlisten: {note}");

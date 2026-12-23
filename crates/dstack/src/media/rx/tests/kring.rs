@@ -45,6 +45,16 @@ fn rig(ring: &TestRing, device: &TestDevice) -> (Arc<RxShared>, Intake) {
 
 /// [`rig`] with slot 0's flow at `latency` samples.
 fn rig_at(ring: &TestRing, device: &TestDevice, latency: u32) -> (Arc<RxShared>, Intake) {
+    rig_for(ring, device, latency, |s| s.pump_intake().unwrap())
+}
+
+/// [`rig_at`] with the writer's side `claim`ed.
+fn rig_for(
+    ring: &TestRing,
+    device: &TestDevice,
+    latency: u32,
+    claim: impl Fn(&Arc<RxShared>) -> Intake,
+) -> (Arc<RxShared>, Intake) {
     let s = shared(3);
     // The test's transmitter is loopback, this device's own address: it
     // stands for another PC here (local traffic never reaches a ring,
@@ -64,7 +74,7 @@ fn rig_at(ring: &TestRing, device: &TestDevice, latency: u32) -> (Arc<RxShared>,
             (2, RxRoute { flow: 1, slot: 0 }),
         ],
     );
-    let mut intake = s.pump_intake().unwrap();
+    let mut intake = claim(&s);
     assert_eq!(s.kernel_ring_fallback(), None, "the open ring stays");
     set_clock(NOW_100NS);
     // The new flows' first drain (it empties their sockets).
@@ -277,6 +287,23 @@ fn a_drain_takes_at_most_pump_drain_a_slot_and_the_rest_next() {
     assert_eq!(ring.tail(), PUMP_DRAIN as u64, "the rest waits in the ring");
     assert!(intake.drain_into_rings(Some(ns_of(P0 + 32 * n, RATE))));
     assert_eq!(s.lane(0).packets, n);
+    assert_eq!(ring.tail(), n);
+}
+
+/// dstack #660: an app's consumer reads the rings up to now after its
+/// drain, so the drain leaves nothing in the ring.
+#[test]
+fn an_app_s_drain_reads_all_the_ring_holds() {
+    let ring = TestRing::new(MAX_SLOTS);
+    let device = TestDevice::default();
+    let latency = plan(LOOPBACK, 2, false, 1).latency;
+    let (s, mut intake) = rig_for(&ring, &device, latency, |s| s.app_intake().unwrap());
+    let n = 2 * PUMP_DRAIN as u64 + 5;
+    for k in 0..n {
+        ring.put_datagram(sender(), own(&s), NOW_100NS, &packet_at(P0 + 32 * k, 2, 32));
+    }
+    assert!(intake.drain_into_rings(Some(ns_of(P0 + 32 * n, RATE))));
+    assert_eq!((s.lane(0).packets, s.lane(0).late), (n, 0));
     assert_eq!(ring.tail(), n);
 }
 

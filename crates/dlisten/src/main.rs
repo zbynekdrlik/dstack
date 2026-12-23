@@ -8,8 +8,8 @@
 //! session (`session`: the dlink device and the output), the log (stderr
 //! and `<state file>.log`), Ctrl+C, and `--autostart`. On Windows it is a
 //! GUI-subsystem program: its output goes to the console it was started
-//! from, if any. Exit codes: 0 done, 1 a failure (no output device, the
-//! device did not start), 2 a usage error.
+//! from, if any. Exit codes: 0 done, 1 a failure (the
+//! device or the output did not start), 2 a usage error.
 
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};

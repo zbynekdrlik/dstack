@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.326
+
+- dsend, and dlisten without `--output` and `--api`, wait for an audio output at their start (#661). Started at logon before Windows' audio was up, they found no output and ended until someone started them again (the FOH PC's dsend, 23.12.2026). Now they look again each second without a limit, and log it once and then once a minute.
+- The same programs wait for their own output (`--output` of dsend, the saved one, dsend's own "Speakers (dsend)") while others are listed already, until the list has stayed the same for 10 s; so a start during a boot does not take the PC's speakers. A start with its output listed is unchanged; one whose output is gone takes 10 s longer.
+- `RxPull::pull` after a long hold-up of its thread loses no sound (#660, from vswitcher). One pull read at most 512 waiting packets a flow and took the rest for lost, although the FIFO had room: with 32 frames a packet at 96 kHz sound was missing after 170 ms, by the same count with 4 frames after 21 ms. Now it reads all that waited, so a hold-up up to the FIFO's length, at most 0.34 s at 96 kHz, loses nothing; after a longer one the pull starts again at now, as before. A pull from dasio's kernel ring reads all the ring holds too (4096 packets for all flows together). A pull that comes in time does the same work as before.
+- 0.6.325 has no release of its own; its changes are in this one.
+- No API change, no latency change.
+
 ## 0.6.325
 
 - Receiving costs about a fifth less CPU work (#658). Since 0.6.244 the receiver built a list of lost runs for each of its 32 flow slots, twice a pass, and once more for each packet, also with nothing lost. Now a lost run goes straight to the counters. At iemmixer's load (7 flows, 114 000 packets/s) a received packet takes 6380 user instructions instead of 7833 (counted by `scripts/packet-cost.sh`), and a pass with nothing to read 0.3 us instead of 1.4 us. The counters and warnings are the same.
