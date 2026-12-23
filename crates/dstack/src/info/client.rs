@@ -146,6 +146,8 @@ pub enum Ask {
     /// A port-mode write (netaudio's `set_dante_redundancy`, dstack #607,
     /// [`netconfig`]).
     SetPortMode(netconfig::PortMode),
+    /// The preferred leader setting written (dstack #668, [`leader`]).
+    SetPreferredLeader(bool),
     /// A bridge device's figures (dstack's own, [`super::bridge`]).
     BridgeFigures,
     /// A dstack device's clock figures (dstack's own,
@@ -182,7 +184,7 @@ impl Ask {
         match self {
             Ask::Product => [0x00, 0xc1],
             Ask::Board => [0x00, 0x61],
-            Ask::Clock => [0x00, 0x21],
+            Ask::Clock | Ask::SetPreferredLeader(_) => [0x00, 0x21],
             Ask::Network => [0x00, 0x13],
             Ask::SampleRate | Ask::SetSampleRate(_) => [0x00, 0x81],
             Ask::SetEncoding(_) => [0x00, 0x83],
@@ -204,7 +206,7 @@ impl Ask {
             Ask::SubChanges { .. } => (0, SUB_CHANGES_REQUEST_BODY),
             Ask::ResendState { .. } => (0, super::resend_links::STATE_ASK_LEN),
             Ask::ResendSwitch { .. } => (0, super::resend_links::SWITCH_LEN),
-            Ask::Clock => (0x64, CLOCK_REQUEST_BODY),
+            Ask::Clock | Ask::SetPreferredLeader(_) => (0x64, CLOCK_REQUEST_BODY),
             Ask::Network | Ask::SampleRate | Ask::SetSampleRate(_) | Ask::SetEncoding(_) => {
                 (0x64, NETWORK_REQUEST_BODY)
             }
@@ -230,14 +232,14 @@ impl Ask {
     /// the rest.
     fn request_group(self) -> u8 {
         match self {
-            Ask::SetAddressing { .. } | Ask::SetPortMode(_) => 0x3a,
+            Ask::SetAddressing { .. } | Ask::SetPortMode(_) | Ask::SetPreferredLeader(_) => 0x3a,
             Ask::Reboot => 0x3e,
             _ => 0x31,
         }
     }
 
-    /// The reply opcode's bytes 2 and 3; `None` for an encoding write, an
-    /// addressing write and a reboot, to which no reply is known.
+    /// The reply opcode's bytes 2 and 3; `None` for a write (but the sample
+    /// rate's) and a reboot, to which no reply is known.
     fn reply_code(self) -> Option<[u8; 2]> {
         match self {
             Ask::Product => Some([0x00, 0xc0]),
@@ -245,9 +247,11 @@ impl Ask {
             Ask::Clock => Some([0x00, 0x20]),
             Ask::Network => Some([0x00, 0x11]),
             Ask::SampleRate | Ask::SetSampleRate(_) => Some([0x00, 0x80]),
-            Ask::SetEncoding(_) | Ask::SetAddressing { .. } | Ask::Reboot | Ask::SetPortMode(_) => {
-                None
-            }
+            Ask::SetEncoding(_)
+            | Ask::SetAddressing { .. }
+            | Ask::Reboot
+            | Ask::SetPortMode(_)
+            | Ask::SetPreferredLeader(_) => None,
             Ask::BridgeFigures => Some(super::bridge::REPLY_CODE),
             Ask::ClockFigures => Some(super::clock_figures::REPLY_CODE),
             Ask::SubChanges { .. } => Some(super::sub_changes::REPLY_CODE),
@@ -310,9 +314,12 @@ pub struct ClockStatus {
     pub clock_state: u16,
     /// 3 synchronized, 6 none (a leader).
     pub servo_state: u16,
-    /// The stratum (the byte at 0x07; the byte before it is 1 at the
-    /// leader, 0 at a follower, its meaning unknown).
+    /// The stratum (the byte at 0x07).
     pub stratum: u8,
+    /// The device's "preferred leader" setting (the byte at 0x06,
+    /// [`leader`]); `None` where the device does not have it (Dante
+    /// Controller: N/A) or the byte is not known.
+    pub preferred_leader: Option<bool>,
     /// The clock's frequency offset, ppb.
     pub frequency_ppb: i32,
     /// The clock ids (PTPv1 UUIDs, a MAC each): the device's, its
@@ -494,6 +501,7 @@ pub fn request(seq: u16, from: [u8; 8], ask: Ask) -> Vec<u8> {
         }
         Ask::Reboot => out[HEADER_LEN..].copy_from_slice(&netconfig::REBOOT_BODY),
         Ask::SetPortMode(mode) => out[HEADER_LEN..].copy_from_slice(&netconfig::mode_body(mode)),
+        Ask::SetPreferredLeader(on) => out[HEADER_LEN..].copy_from_slice(&leader::write_body(on)),
         _ => {}
     }
     out
@@ -633,6 +641,7 @@ pub fn parse_clock(body: &[u8]) -> Option<ClockStatus> {
         clock_state: u16_at(body, 0x00)?,
         servo_state: u16_at(body, 0x02)?,
         stratum: *body.get(0x07)?,
+        preferred_leader: leader::preferred(*body.get(0x06)?, u16_at(body, after)?),
         frequency_ppb: i32::from_be_bytes(body.get(0x08..0x0c)?.try_into().ok()?),
         device: mac_at(body, 0x0c)?,
         master: mac_at(body, 0x14)?,
@@ -980,7 +989,9 @@ pub fn clock_figures(
 static TAG: AtomicU32 = AtomicU32::new(1);
 
 mod changes;
+pub mod leader;
 pub use changes::{Cursor, MAX_SUB_CHANGE_PAGES, SubChanges, sub_changes};
+pub use leader::set_preferred_leader;
 mod resend;
 pub use resend::{MAX_RESEND_PAGES, resend_state, resend_switch};
 pub mod netconfig;

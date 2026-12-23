@@ -1383,6 +1383,7 @@ fn clock_stats_are_answered_as_a_follower_once_a_grandmaster_is_known() {
     assert_eq!(c.frequency_ppb, -2_443);
     assert_eq!(c.ports, [9]);
     assert!(!c.is_leader() && !c.is_grandmaster());
+    assert_eq!((c.capabilities, c.preferred_leader), (0x0394, None));
     // Cleared again: no reply.
     mc.set_clock(None);
     assert_eq!(mc.answer(&ask), None);

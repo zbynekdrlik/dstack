@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.330
+
+- New: read and set a device's "preferred leader" (#668, from dcontroller). `ClockStatus::preferred_leader` is the setting, `None` for a device without it (Dante Controller: N/A); `info::client::set_preferred_leader` sets or clears it with one write and reads it back. It refuses, unsent, another device at the address and one without the setting. `examples/preferred_leader.rs` does both.
+- Our own devices say in their clock status that they have no such setting. They never lead the clock, but Dante Controller offered a tick box that did nothing.
+- A device whose in-process follower lost its lock goes to the dsync service after 60 s without one, when the service has a lock (#666, from dasio). Since 0.6.329 it stayed on the unlocked follower for good. A change of the grandmaster takes seconds and stays on the follower; so does an outage of PTP for both.
+- API: new fields `ClockStatus::preferred_leader` and `clock::linked::View::holdover`, a new `Ask::SetPreferredLeader`: code that builds these structs or matches `Ask` without a wildcard needs them. No latency change.
+
 ## 0.6.329
 
 - A new grandmaster with a time base of its own no longer silences a device for 7 to 9 s (#666, from iemmixer; seen twice at SNV on 23.12.2026, when a card just powered on took over). The in-process follower had the new base after 3 s, but the device had left it for the dsync service, which took 5 to 7 s longer. The rule to keep an unlocked follower in use (#188, 0.6.84) had never worked live: the follower's state reached it wrongly. Now the media clock moves with the follower's own step. About 3 s remain, the follower's own way to the new base. A device not on its follower takes as long as before: one without it, or one just started whose follower is not settled yet (about a minute). A device with no dsync service beside its follower keeps its clock over the change too; before, it had none until the follower locked again.

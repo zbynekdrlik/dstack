@@ -372,7 +372,7 @@ pub(super) fn write_body(port: NetPort, a: Addressing) -> [u8; WRITE_LEN] {
 
 /// `mac` can be a device's: not all zeros, not a group address (bit 0 of
 /// its first byte).
-fn device_mac(mac: [u8; 6], ask: Ask) -> Result<(), InfoError> {
+pub(super) fn device_mac(mac: [u8; 6], ask: Ask) -> Result<(), InfoError> {
     if mac == [0; 6] || mac[0] & 1 == 1 {
         return Err(InfoError::Invalid {
             ask,
@@ -410,7 +410,7 @@ pub(super) fn asker_of(iface: Ipv4Addr, ask: Ask) -> Result<Asker, InfoError> {
 }
 
 /// A header's 8-byte id: a MAC and two zeros.
-fn id_of(mac: [u8; 6]) -> [u8; 8] {
+pub(super) fn id_of(mac: [u8; 6]) -> [u8; 8] {
     let mut id = [0u8; 8];
     id[..6].copy_from_slice(&mac);
     id
