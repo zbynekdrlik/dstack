@@ -1960,4 +1960,5 @@ fn two_flows_that_stay_silent_count_one_failure_per_round() {
 mod coarse_multicast;
 mod handoff_lead;
 mod latency_write_352;
+mod record_fpp_656;
 mod resend;

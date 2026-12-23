@@ -40,8 +40,10 @@
 //! channel slots, filled with the TX channels its transmitter's waiting
 //! channels need (in RX order, one slot per TX channel however many RX
 //! channels ask for it), the rest empty; the frames per packet are the
-//! transmitter's most that fit one datagram; the latency is the larger of
-//! its record's and ours. A flow no channel uses any more is stopped; a
+//! transmitter's most that fit one datagram, or [`directory::FPP`] when
+//! that is more and the flow's latency has the room (dstack #656, an
+//! Audinate card at 0.25 ms states 4 and grants 16); the latency is the
+//! larger of its record's and ours. A flow no channel uses any more is stopped; a
 //! flow that has received nothing for [`SILENT_NS`] once it is
 //! [`YOUNG_NS`] old is stopped and its channels resolved again. A channel
 //! whose subscription changes leaves its flow; phase B sends no update
@@ -129,7 +131,12 @@ pub const FPP_STEP_MAX: u16 = crate::announce::FPP_MAX;
 /// Every fpp step fits one datagram in any flow [`fpp_for`] accepts (at
 /// most [`MAX_CHANNELS`] slots of at most 4 bytes).
 const _: () = assert!(MEDIA_HEADER + MAX_CHANNELS * 4 * FPP_STEP_MAX as usize <= MAX_DATAGRAM);
-/// Transmitters whose fpp step is kept at most.
+/// A flow has room for [`directory::FPP`] frames a packet when its latency
+/// holds this many such packets (2.7 ms at 96 kHz): the packet's own length
+/// is then a small part of it (dstack #656).
+pub const ROOM_PACKETS: u64 = 16;
+/// Transmitters whose fpp step is kept at most, and those that refused more
+/// than their record's fpp: with that many, no other is asked past its own.
 pub const MAX_FPP_FLOORS: usize = 64;
 /// The most time between two requests to a transmitter that keeps failing.
 pub const RETRY_MAX_NS: u64 = 72_000_000_000;
@@ -385,6 +392,10 @@ pub struct Manager {
     /// smaller one with [`status::FPP_REFUSED`] (at most [`MAX_FPP_FLOORS`]
     /// transmitters; kept while the manager lives).
     fpp_floor: BTreeMap<SocketAddrV4, u16>,
+    /// Transmitters that refused more frames a packet than their record
+    /// states (dstack #656): asked for their record's most, or their 0x0314
+    /// step, while the manager lives.
+    stated_fpp: BTreeSet<SocketAddrV4>,
     /// Requests given up on: a grant that comes after all is stopped. The
     /// flag marks one asked for channels on a multicast flow (dstack #297),
     /// whose answer changes nothing else.
@@ -476,6 +487,7 @@ impl Manager {
             generation: 0,
             peers: BTreeMap::new(),
             fpp_floor: BTreeMap::new(),
+            stated_fpp: BTreeSet::new(),
             abandoned: Vec::new(),
             multicast_kept: BTreeSet::new(),
             resend_asks: false,
@@ -739,6 +751,9 @@ impl Manager {
             }
             Answer::Refused(status::TOO_MANY_TX_FLOWS) => {
                 self.fail(flow.slot, SubStatus::TooManyTxFlows, now)
+            }
+            Answer::Refused(_) if self.past_record(flow.slot) => {
+                self.past_record_refused(flow.slot, now)
             }
             Answer::Refused(status::FPP_REFUSED) => self.fpp_refused(flow.slot, now),
             Answer::Refused(_) | Answer::Failed => self.fail(flow.slot, SubStatus::TxFail, now),

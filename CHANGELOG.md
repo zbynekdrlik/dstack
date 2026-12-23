@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.324
+
+- A receiver with room in its latency asks a transmitter for at least 16 frames a packet, also when the transmitter's channel record states less (#656). An Audinate card set to 0.25 ms states 4 and grants 16. Since 0.6.312 its record is read, so every receiver asked it for 4 and got 24 000 packets/s instead of 6 000; on strih-snv the intercom hub skipped blocks of audio under that load. Room means the flow's latency holds 16 such packets: 2.7 ms at 96 kHz, 5.3 ms at 48 kHz. A device below that, or one that sets `arc_rx_fpp`, keeps the record's most, as before.
+- A transmitter that refuses the larger packet is asked for its record's most in the next round, 9 s later, and the channel shows no failure for it.
+- No API change, no latency change. 0.6.323 (tests only) has no release of its own; its changes are in this one.
+
 ## 0.6.323
 
 - Tests: one integration test program a crate (#654). 59 test programs, each linking its crate again, are now 25; the same tests run. A test that needs a process of its own stays one, with the reason in its first line.

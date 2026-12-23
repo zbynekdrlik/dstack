@@ -331,7 +331,7 @@ impl Manager {
     /// The transmitter of flow slot `slot` refused its fpp
     /// ([`status::FPP_REFUSED`]): its next request asks twice the fpp, up to
     /// [`FPP_STEP_MAX`], and this refusal counts no failure (the next
-    /// request comes after [`RETRY_NS`]); at [`FPP_STEP_MAX`] it is a
+    /// request comes after [`super::RETRY_NS`]); at [`FPP_STEP_MAX`] it is a
     /// failure as any refusal.
     pub(super) fn fpp_refused(&mut self, slot: usize, now: u64) {
         let Some(f) = &self.flows[slot] else { return };
@@ -351,6 +351,37 @@ impl Manager {
             next, "RX flow refused (0x0314, its fpp): the next request asks a larger fpp"
         );
         self.fpp_floor.insert(to, next);
+        self.ask_again(slot, now);
+    }
+
+    /// Whether the request of flow slot `slot` asked for more frames a
+    /// packet than its transmitter's record states and than its 0x0314
+    /// step, so by [`Manager::room`].
+    pub(super) fn past_record(&self, slot: usize) -> bool {
+        self.flows[slot].as_ref().is_some_and(|f| {
+            let step = self.fpp_floor.get(&f.to).copied().unwrap_or(0);
+            f.fpp > f.advert.fpp_max.max(step)
+        })
+    }
+
+    /// The transmitter of flow slot `slot` refused more frames a packet
+    /// than its record states (dstack #656): its next request, after
+    /// [`super::RETRY_NS`], asks for the record's most, and this refusal counts no
+    /// failure.
+    pub(super) fn past_record_refused(&mut self, slot: usize, now: u64) {
+        let Some(f) = &self.flows[slot] else { return };
+        info!(
+            fpp = f.fpp,
+            record = f.advert.fpp_max,
+            "RX flow refused past its record's fpp: the transmitter is not asked past it again"
+        );
+        self.stated_fpp.insert(f.to);
+        self.ask_again(slot, now);
+    }
+
+    /// Frees flow slot `slot`, its channels waiting for the next request
+    /// without a failed status.
+    fn ask_again(&mut self, slot: usize, now: u64) {
         for (route, failed) in self.routes.iter_mut().zip(self.failed.iter_mut()) {
             if route.as_ref().is_some_and(|r| r.flow.slot == slot) {
                 *route = None;
