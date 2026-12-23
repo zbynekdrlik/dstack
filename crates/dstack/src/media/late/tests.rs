@@ -453,3 +453,18 @@ fn a_lost_packet_is_dated_on_the_wall_clock() {
         Some(wall - 30_000)
     );
 }
+
+/// dstack #673: a loss is dated for the loss figures by its media time or
+/// the look's; drops alone lost nothing yet.
+#[test]
+fn a_loss_has_a_date_and_drops_alone_have_none() {
+    let loss = |gaps| Loss {
+        slot: 0,
+        gaps,
+        frames: 32 * gaps,
+        drops: 1,
+    };
+    assert_eq!(loss(1).lost_unix_ms(Some(7), 9), Some(7));
+    assert_eq!(loss(1).lost_unix_ms(None, 9), Some(9));
+    assert_eq!(loss(0).lost_unix_ms(Some(7), 9), None);
+}

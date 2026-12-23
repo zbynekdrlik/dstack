@@ -25,8 +25,8 @@ use super::sendwatch::{self, Recover, SendWatch};
 use super::unanswered::Unanswered;
 use super::{
     Beat, Changes, ClockFigures, FigureSlot, Follower, HEARTBEAT_EVERY, HEARTBEAT_GROUP,
-    HEARTBEAT_PORT, INFO_GROUP, INFO_PORT, InfoBuilder, RECV_BUFFER, REQUEST_PORT, Records,
-    never_answered, peak_byte, share,
+    HEARTBEAT_PORT, INFO_GROUP, INFO_PORT, InfoBuilder, LossFigures, LossSlot, RECV_BUFFER,
+    REQUEST_PORT, Records, never_answered, peak_byte, share,
 };
 use crate::arc::who::Record;
 use crate::clock::{ClockStats, PtpClock};
@@ -68,6 +68,11 @@ pub struct Sources {
     /// saves there ([`crate::resend::links::switch`]). `None` (a switch
     /// unanswered) until the daemon gives it.
     pub device: Option<Arc<Mutex<crate::device::Device>>>,
+    /// The device's start and the app's own losses
+    /// ([`super::loss_figures`], dstack #673).
+    pub loss: Arc<LossSlot>,
+    /// The engine's pump once one is attached, for the loss figures.
+    pub engine: crate::daemon::media::Engine,
 }
 
 /// The channels' levels as meter bytes ([`crate::meter::level_of_peak`]),
@@ -124,6 +129,23 @@ impl Beat for Sources {
             crate::clock::monotonic_ns(),
         ))
     }
+
+    /// The device's losses (dstack #673): every running device counts them.
+    fn loss_figures(&self) -> Option<LossFigures> {
+        let pump = self
+            .engine
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        Some(super::loss_figures::figures_of(
+            &self.loss,
+            &self.rx,
+            &self.tx,
+            pump.as_deref(),
+            crate::stream::wake::unix_ms_now(),
+        ))
+    }
+
     /// The device's resend links (dstack #524): every running device
     /// states them, with none on.
     fn resend_state(&self) -> Option<super::resend_links::ResendState> {
@@ -542,7 +564,7 @@ pub(super) fn relay_of(datagram: &[u8], peer: std::net::SocketAddr) -> share::Ms
 }
 
 /// The reply for the asker alone to a dstack-own request in `datagram`
-/// from `asker` (bridge figures, then clock figures, then subscription
+/// from `asker` (bridge figures, then clock figures, then loss figures, then subscription
 /// changes, then the resend links' state and switch: each answers its own
 /// kind only), within `bound`; `None` for any other datagram.
 fn direct_reply(
@@ -554,6 +576,7 @@ fn direct_reply(
 ) -> Option<Vec<u8>> {
     mc.bridge_within(bound, Instant::now(), datagram, beat.bridge())
         .or_else(|| mc.clock_within(bound, Instant::now(), datagram, || beat.clock_figures()))
+        .or_else(|| mc.loss_within(bound, Instant::now(), datagram, || beat.loss_figures()))
         .or_else(|| mc.sub_changes_within(bound, Instant::now(), datagram, beat.sub_changes()))
         .or_else(|| mc.resend_state_within(bound, Instant::now(), datagram, || beat.resend_state()))
         .or_else(|| {

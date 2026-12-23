@@ -415,6 +415,16 @@ pub struct Loss {
     pub drops: u64,
 }
 
+impl Loss {
+    /// When its newest packet was lost, ms since the Unix epoch, for the
+    /// loss figures (dstack #673): `at`, or the look's `wall_ms` where the
+    /// media clock gave no date (it came since the last look). `None` for
+    /// drops alone: no gap, so nothing is lost yet.
+    pub fn lost_unix_ms(&self, at: Option<u64>, wall_ms: u64) -> Option<u64> {
+        (self.gaps > 0).then(|| at.unwrap_or(wall_ms))
+    }
+}
+
 /// The RX side's loss watch (iemmixer 1.11: one packet now and then missing
 /// from a flow): once a second, each flow whose gaps or socket drops rose
 /// gets one warning line. A gap without drops means the packet never
@@ -520,6 +530,8 @@ impl RxWatch {
         // The writer adds a gap after its run (release): every run whose
         // gap these counts hold is visible past this fence.
         std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        // dstack #673: the drops since the last look, for the loss figures.
+        rx.note_losses(drops.map(|_| losses.iter().map(|l| l.drops).sum()), None);
         for loss in losses {
             let (name, source) = transmitter(rx, loss.slot, &device);
             let wall_ms = crate::stream::wake::unix_ms_now();
@@ -529,6 +541,7 @@ impl RxWatch {
                 rx.rate(),
                 wall_ms,
             );
+            rx.note_losses(None, loss.lost_unix_ms(at, wall_ms));
             // The slot's runs only with a line: runs not taken wait in its
             // ring for the line that counts their gaps.
             let lost = self

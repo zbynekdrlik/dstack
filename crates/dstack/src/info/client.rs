@@ -153,6 +153,9 @@ pub enum Ask {
     /// A dstack device's clock figures (dstack's own,
     /// [`super::clock_figures`]).
     ClockFigures,
+    /// A dstack device's loss figures (dstack #673,
+    /// [`super::loss_figures`]).
+    LossFigures,
     /// A page of a dstack device's subscription changes after the serial
     /// `after`, marked with the asker's `tag` (dstack's own,
     /// [`super::sub_changes`]).
@@ -192,6 +195,7 @@ impl Ask {
             Ask::Reboot => [0x00, 0x90],
             Ask::BridgeFigures => super::bridge::REQUEST_CODE,
             Ask::ClockFigures => super::clock_figures::REQUEST_CODE,
+            Ask::LossFigures => super::loss_figures::REQUEST_CODE,
             Ask::SubChanges { .. } => super::sub_changes::REQUEST_CODE,
             Ask::ResendState { .. } => super::resend_links::STATE_REQUEST_CODE,
             Ask::ResendSwitch { .. } => super::resend_links::SWITCH_REQUEST_CODE,
@@ -202,7 +206,11 @@ impl Ask {
     /// netaudio's clock-stats request ends `.. 64` and carries 60 zeros.
     fn request_tail(self) -> (u8, usize) {
         match self {
-            Ask::Product | Ask::Board | Ask::BridgeFigures | Ask::ClockFigures => (0, 0),
+            Ask::Product
+            | Ask::Board
+            | Ask::BridgeFigures
+            | Ask::ClockFigures
+            | Ask::LossFigures => (0, 0),
             Ask::SubChanges { .. } => (0, SUB_CHANGES_REQUEST_BODY),
             Ask::ResendState { .. } => (0, super::resend_links::STATE_ASK_LEN),
             Ask::ResendSwitch { .. } => (0, super::resend_links::SWITCH_LEN),
@@ -254,6 +262,7 @@ impl Ask {
             | Ask::SetPreferredLeader(_) => None,
             Ask::BridgeFigures => Some(super::bridge::REPLY_CODE),
             Ask::ClockFigures => Some(super::clock_figures::REPLY_CODE),
+            Ask::LossFigures => Some(super::loss_figures::REPLY_CODE),
             Ask::SubChanges { .. } => Some(super::sub_changes::REPLY_CODE),
             Ask::ResendState { .. } => Some(super::resend_links::STATE_REPLY_CODE),
             Ask::ResendSwitch { .. } => Some(super::resend_links::SWITCH_REPLY_CODE),
@@ -913,7 +922,7 @@ pub fn set_encoding(iface: Ipv4Addr, device: Ipv4Addr, bits: u32) -> Result<(), 
     send_write(&sock, SocketAddrV4::new(device, REQUEST_PORT), write)
 }
 
-/// A socket for [`bridge_figures`] and [`clock_figures`]: UDP on our interface's address `iface`,
+/// A socket for [`bridge_figures`], [`clock_figures`] and [`loss_figures`]: UDP on our interface's address `iface`,
 /// a port of the OS's. The reply comes back to it alone (unicast), so one
 /// socket can ask every bridge device in turn.
 pub fn unicast_socket(iface: Ipv4Addr) -> io::Result<UdpSocket> {
@@ -981,6 +990,34 @@ pub fn clock_figures(
     )?;
     super::clock_figures::parse_figures(&body).map_err(|_| InfoError::Malformed {
         ask: Ask::ClockFigures,
+    })
+}
+
+/// The loss figures of the dstack device at `device` (with the device id
+/// `id`, when given: several devices share one address), asked as
+/// [`clock_figures`]. The fields, their keys and units are
+/// [`super::loss_figures`]'s table; a window's losses are the difference of
+/// two reads with one `run_start_unix_ms`.
+///
+/// [`InfoError::Timeout`] from a device that is no dstack device or runs a
+/// dstack older than dstack #673, or none within `wait`;
+/// [`InfoError::Malformed`] for a body [`super::loss_figures::parse_figures`]
+/// refuses.
+pub fn loss_figures(
+    sock: &UdpSocket,
+    device: Ipv4Addr,
+    id: Option<[u8; 8]>,
+    wait: Duration,
+) -> Result<super::LossFigures, InfoError> {
+    let body = ask(
+        sock,
+        SocketAddrV4::new(device, REQUEST_PORT),
+        id,
+        Ask::LossFigures,
+        wait,
+    )?;
+    super::loss_figures::parse_figures(&body).map_err(|_| InfoError::Malformed {
+        ask: Ask::LossFigures,
     })
 }
 

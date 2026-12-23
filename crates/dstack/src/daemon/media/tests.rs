@@ -1008,3 +1008,36 @@ async fn the_dump_ends_with_the_part_second_of_the_refusal() {
         "{log}"
     );
 }
+
+/// dstack #673: the running device's beat answers with the app's counts,
+/// the attached pump's and the device's own start.
+#[test]
+fn the_beat_carries_the_loss_figures() {
+    use crate::info::{AppLosses, Beat};
+    use crate::stream::{Cause, PumpStats, Timing};
+    let dir = tempfile::tempdir().unwrap();
+    let before = crate::stream::wake::unix_ms_now();
+    let media = media_with_engine(&device_at(dir.path()), Arc::new(Unready), &[0]);
+    let beat = media.beat();
+    let f = beat.loss_figures().expect("every device counts");
+    assert_eq!((f.engine, f.app), (None, None));
+    let now = crate::stream::wake::unix_ms_now();
+    assert!((before..=now).contains(&f.run_start_unix_ms), "{f:?}");
+    assert!(
+        (f.run_start_unix_ms..=now).contains(&f.read_unix_ms),
+        "{f:?}"
+    );
+    // What comes after the beat was made reaches it.
+    let stats = Arc::new(PumpStats::new(Timing::new(32, 96, 96), 96_000));
+    stats.rebootstrapped(4, Cause::Late);
+    media.attach_engine(stats);
+    let app = AppLosses {
+        missed: 1,
+        late: 2,
+        startup_missed: 3,
+    };
+    media.loss_figures().set_app(app);
+    let f = beat.loss_figures().unwrap();
+    assert_eq!(f.app, Some(app));
+    assert_eq!(f.engine.map(|e| (e.missed, e.restarts)), Some((4, 1)));
+}

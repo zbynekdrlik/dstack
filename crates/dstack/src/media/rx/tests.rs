@@ -1240,8 +1240,74 @@ fn the_loss_watch_dates_the_newest_lost_packet() {
         "{ms} against {before}..{after} less 1 s: {log}"
     );
     assert!(log.contains("gaps=2 frames=96"), "{log}");
+    assert_eq!(s.losses_seen().last_unix_ms, Some(ms), "kept (dstack #673)");
     let log = logged_warnings(|| dashed.watch(EVERY_NS, &s, |_| None));
     assert!(log.contains("last_lost_unix_ms=-"), "{log}");
+}
+
+/// dstack #673: the loss figures sum every slot's counts and carry what
+/// the watch kept: the newest loss's date, the drops where they are read.
+#[test]
+fn the_loss_figures_sum_the_flows_and_carry_the_watch_s_date() {
+    use crate::info::loss_figures::{AppLosses, LossSlot, RxLosses, figures_of};
+    use crate::media::late::{EVERY_NS, RxWatch};
+    let s = shared(1);
+    let cfg = crate::device::DeviceConfig::from_toml(include_str!(
+        "../../../../../config/test-device.toml"
+    ))
+    .unwrap();
+    let rings: Arc<[Ring]> = Vec::new().into();
+    let tx = crate::media::tx::TxShared::new(cfg, LOOPBACK, rings, 1, &[]).unwrap();
+    let slot = LossSlot::started_at(41);
+    let figures = || figures_of(&slot, &s, &tx, None, 43);
+    let f = figures();
+    assert_eq!((f.run_start_unix_ms, f.read_unix_ms), (41, 43));
+    assert_eq!(f.rx, RxLosses::default(), "no look yet: drops not known");
+    assert_eq!((f.engine, f.app), (None, None));
+    let mut watch = RxWatch::new();
+    watch.watch_at(0, None, &s, |_| None);
+    for (slot, k) in [(0, 1), (MAX_FLOWS - 1, 10)] {
+        let l = &s.lanes[slot];
+        l.packets.store(k, Ordering::Relaxed);
+        l.gaps.store(2 * k, Ordering::Relaxed);
+        l.gap_frames.store(3 * k, Ordering::Relaxed);
+        l.late_at_read.store(4 * k, Ordering::Relaxed);
+    }
+    let before = crate::stream::wake::unix_ms_now();
+    // No media clock: a loss with no date came since the last look.
+    watch.watch_at(EVERY_NS, None, &s, |_| None);
+    let after = crate::stream::wake::unix_ms_now();
+    let app = AppLosses {
+        missed: 5,
+        late: 6,
+        startup_missed: 7,
+    };
+    slot.set_app(app);
+    let f = figures();
+    let last = f.rx.last_lost_unix_ms.expect("a loss");
+    assert!((before..=after).contains(&last), "{last}");
+    assert_eq!(
+        f.rx,
+        RxLosses {
+            packets: 11,
+            gaps: 22,
+            lost_frames: 33,
+            last_lost_unix_ms: Some(last),
+            socket_drops: cfg!(target_os = "linux").then_some(0),
+            late_packets: 44,
+        }
+    );
+    assert_eq!(f.app, Some(app));
+    // The drops add up, an older date leaves the newest, a look without a
+    // drop table forgets nothing.
+    s.note_losses(Some(3), Some(last - 1));
+    s.note_losses(Some(4), None);
+    s.note_losses(None, Some(last + 5));
+    let f = figures();
+    assert_eq!(
+        (f.rx.socket_drops, f.rx.last_lost_unix_ms),
+        (Some(7), Some(last + 5))
+    );
 }
 
 /// dstack #524: the loss warning lists each lost run, its start on the
