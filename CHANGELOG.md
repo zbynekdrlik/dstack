@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.325
+
+- Receiving costs about a fifth less CPU work (#658). Since 0.6.244 the receiver built a list of lost runs for each of its 32 flow slots, twice a pass, and once more for each packet, also with nothing lost. Now a lost run goes straight to the counters. At iemmixer's load (7 flows, 114 000 packets/s) a received packet takes 6315 user instructions instead of 7715 (6085 in 0.6.227), and a pass with nothing to read 0.3 us instead of 1.4 us. The counters and warnings are the same.
+- CI counts the instructions of a received and a sent packet and fails above a budget (`scripts/packet-cost.sh`).
+- docs/linux-box.md: the RX thread's core must be free of other real-time threads above it, with iemmixer's figures.
+- No API change, no latency change.
+
 ## 0.6.324
 
 - A receiver with room in its latency asks a transmitter for at least 16 frames a packet, also when the transmitter's channel record states less (#656). An Audinate card set to 0.25 ms states 4 and grants 16. Since 0.6.312 its record is read, so every receiver asked it for 4 and got 24 000 packets/s instead of 6 000; on strih-snv the intercom hub skipped blocks of audio under that load. Room means the flow's latency holds 16 such packets: 2.7 ms at 96 kHz, 5.3 ms at 48 kHz. A device below that, or one that sets `arc_rx_fpp`, keeps the record's most, as before.

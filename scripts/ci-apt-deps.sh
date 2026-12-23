@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The Linux build's system headers (GTK, AppIndicator, ALSA: dtray's tray,
-# dlisten's output), one script for every CI and release job.
+# dlisten's output) and valgrind (scripts/packet-cost.sh), one script for
+# every CI and release job.
 #
 # On 11.11.2026 GitHub's Ubuntu runners reached neither azure.archive.ubuntu.com
 # (unresolved) nor archive.ubuntu.com (timeouts) for hours, while the rest of
@@ -9,7 +10,7 @@
 # it tries another public Ubuntu mirror before giving up.
 set -euo pipefail
 
-PKGS=(libgtk-3-dev libayatana-appindicator3-dev libasound2-dev)
+PKGS=(libgtk-3-dev libayatana-appindicator3-dev libasound2-dev valgrind)
 # Fallback mirrors, tried in order when the runner's own fail: on
 # 18-19.11.2026 mirrors.edge.kernel.org itself refused connections twice
 # while the runner's mirrors were slow.
