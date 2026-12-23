@@ -446,19 +446,31 @@ fn a_follower_that_does_not_lock_again_gives_way_to_the_service_after_60_s() {
     assert_eq!(linked.tick_at(120 * S), Source::Service);
 }
 
-/// dstack #666: past the 60 s an unlocked follower still stays while the
-/// service only keeps its own time too, and while its own holdover lasts.
+/// dstack #666: the 60 s run only while the service has a lock. PTP out for
+/// both, then the service back first: the follower has 60 s from there.
 #[test]
-fn an_unlocked_follower_stays_past_60_s_while_either_is_in_holdover() {
+fn the_60_s_start_again_when_the_service_gets_its_lock_back() {
     let (src, service, linked) = on_its_follower();
     src.0.lock().unwrap().0 = unlocked();
     service.set_holdover(true);
     assert_eq!(linked.tick_at(100 * S), Source::Internal);
     service.set_holdover(false);
-    src.0.lock().unwrap().0.holdover = true;
-    assert_eq!(linked.tick_at(200 * S), Source::Internal);
-    src.0.lock().unwrap().0.holdover = false;
-    assert_eq!(linked.tick_at(201 * S), Source::Service);
+    assert_eq!(linked.tick_at(101 * S), Source::Internal);
+    assert_eq!(linked.tick_at(160 * S - 1), Source::Internal);
+    assert_eq!(linked.tick_at(160 * S), Source::Service);
+}
+
+/// dstack #666: a follower that alone hears no PTP (its own holdover) gives
+/// way too.
+#[test]
+fn a_follower_alone_in_holdover_gives_way_to_the_service_after_60_s() {
+    let (src, _service, linked) = on_its_follower();
+    src.0.lock().unwrap().0 = ClockModel {
+        holdover: true,
+        ..unlocked()
+    };
+    assert_eq!(linked.tick_at(60 * S - 1), Source::Internal);
+    assert_eq!(linked.tick_at(60 * S), Source::Service);
 }
 
 /// dstack #666: with no service at all it keeps the device for good.
