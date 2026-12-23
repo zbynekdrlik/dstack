@@ -83,7 +83,7 @@ impl Manager {
 
     /// Whether `a`'s transmitter has not refused more than its record
     /// states, and there is room to note it when it does.
-    fn past_record_allowed(&self, a: &Advertised) -> bool {
+    pub(super) fn past_record_allowed(&self, a: &Advertised) -> bool {
         self.stated_fpp.len() < MAX_FPP_FLOORS && !self.stated_fpp.contains(&a.control)
     }
 
@@ -143,7 +143,8 @@ impl Manager {
 
     /// The answer to the request of a flow for channels on a multicast flow
     /// in `slot`: a grant is kept (its channels move once it delivers),
-    /// anything else keeps them on the multicast flow.
+    /// anything else keeps them on the multicast flow; a refused
+    /// `rx_fpp_override` once the record's size was asked for too (#670).
     pub(super) fn upgrade_answered(&mut self, slot: usize, answer: Answer, now: u64) {
         let why = match answer {
             Answer::Granted(handle) => {
@@ -151,6 +152,9 @@ impl Manager {
                     f.handle = Some(handle);
                 }
                 return;
+            }
+            Answer::Refused(_) if self.past_record(slot) => {
+                return self.past_record_refused(slot, now);
             }
             Answer::Refused(_) => "was refused",
             Answer::Failed => "got no answer",

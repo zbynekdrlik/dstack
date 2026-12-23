@@ -197,11 +197,10 @@ pub struct DeviceConfig {
     pub playout_override: BTreeMap<String, u32>,
     /// The frames per packet asked of a transmitter, by its device name
     /// (case aside): in place of its record's, `arc_rx_fpp` and the default
-    /// (dstack #670). A transmitter that refuses more than its record
-    /// states is asked for the record's from then on. Each name a valid
-    /// Dante device name, each value [`FPP_MIN`] to [`FPP_MAX`] and at most
-    /// the transmitter's playout here: its `playout_override`, else
-    /// `latency_ns`. It does not opt in to an own unicast flow over a
+    /// (dstack #670). A transmitter that refuses it is asked for the
+    /// record's from then on. Each name a valid Dante device name, once,
+    /// each value [`FPP_MIN`] to [`FPP_MAX`] and at most the transmitter's
+    /// playout here: its `playout_override` or `latency_ns`, the larger. It does not opt in to an own unicast flow over a
     /// multicast one (#297); only `arc_rx_fpp` does.
     #[serde(default)]
     pub rx_fpp_override: BTreeMap<String, u16>,
@@ -558,7 +557,11 @@ impl DeviceConfig {
                 );
             }
         }
+        let mut fpp_names = std::collections::BTreeSet::new();
         for (device, &fpp) in &self.rx_fpp_override {
+            if !fpp_names.insert(device.to_ascii_lowercase()) {
+                out.push("rx_fpp_override: a device named twice (case aside)".to_string());
+            }
             if !valid_device_name(device) || !(FPP_MIN..=FPP_MAX).contains(&fpp) {
                 out.push(format!(
                     "rx_fpp_override: a valid Dante device name and {FPP_MIN} to {FPP_MAX} frames"
@@ -568,10 +571,11 @@ impl DeviceConfig {
             let playout = self
                 .playout_override
                 .iter()
-                .find(|(d, _)| d.eq_ignore_ascii_case(device))
-                .map_or_else(
-                    || crate::clock::latency_samples(self.latency_ns, self.sample_rate),
-                    |(_, &samples)| u64::from(samples),
+                .filter(|(d, _)| d.eq_ignore_ascii_case(device))
+                .map(|(_, &samples)| u64::from(samples))
+                .fold(
+                    crate::clock::latency_samples(self.latency_ns, self.sample_rate),
+                    u64::max,
                 );
             if u64::from(fpp) > playout {
                 // No name: a problem may be logged.

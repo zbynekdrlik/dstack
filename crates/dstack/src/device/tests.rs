@@ -1449,26 +1449,33 @@ fn a_per_source_fpp_is_read_and_checked_against_its_playout() {
             "{bad}"
         );
     }
-    let playout = |samples: u32| {
-        with(&format!(
-            "playout_override = {{ \"MICS-01\" = {samples} }}\nrx_fpp_override = {{ \"mics-01\" = 8 }}"
-        ))
-    };
-    DeviceConfig::from_toml(&playout(8)).unwrap();
+    let twice = with("rx_fpp_override = { \"card\" = 8, \"Card\" = 16 }");
     assert_eq!(
-        problems(&playout(7)),
-        [
-            "rx_fpp_override: 8 frames a packet do not fit a playout of 7 samples \
-             (its first frame leaves only after its last)"
-        ]
+        problems(&twice),
+        ["rx_fpp_override: a device named twice (case aside)"]
     );
-    // No override: the device latency, 24 samples at 0.25 ms.
-    let short = |fpp: u16| {
-        let keys = format!("latency_ns = 250000\nrx_fpp_override = {{ \"a\" = {fpp} }}");
-        let all = problems(&config_with("latency_ns =", &keys));
-        all.iter().any(|p| p.starts_with("rx_fpp_override"))
+    // At 0.25 ms (24 samples), alone and with a playout of its own.
+    let too_big = "rx_fpp_override: 25 frames a packet do not fit a playout of 24 samples \
+                   (its first frame leaves only after its last)";
+    let fits = |keys: &str| {
+        let text = config_with("latency_ns =", &format!("latency_ns = 250000\n{keys}"));
+        let mut all = problems(&text);
+        all.retain(|p| p.starts_with("rx_fpp_override"));
+        assert!(all.is_empty() || all == [too_big], "{all:?}");
+        all.is_empty()
     };
-    assert_eq!((short(24), short(25)), (false, true));
+    assert!(fits("rx_fpp_override = { \"a\" = 24 }"));
+    assert!(!fits("rx_fpp_override = { \"a\" = 25 }"));
+    assert!(fits(
+        "playout_override = { \"A\" = 25 }\nrx_fpp_override = { \"a\" = 25 }"
+    ));
+    // A playout under the device latency is read at the device's.
+    assert!(fits(
+        "playout_override = { \"a\" = 7 }\nrx_fpp_override = { \"a\" = 24 }"
+    ));
+    assert!(!fits(
+        "playout_override = { \"a\" = 7 }\nrx_fpp_override = { \"a\" = 25 }"
+    ));
 }
 
 #[test]

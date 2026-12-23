@@ -65,17 +65,59 @@ fn only_the_named_transmitter_is_asked_for_its_value() {
 
 #[test]
 fn a_transmitter_that_refuses_it_is_asked_for_its_record_s() {
-    let (mut m, net) = receiver(card(2, 4), Some(4));
-    let got = asked(&mut m, &net, |fpp| {
-        if fpp > 4 {
-            Answer::Refused(0x0314)
-        } else {
-            Answer::Granted([0, 0, 0, 8, 0, 8])
+    // Past the record's most, under its least, and inside its range.
+    for (record, own) in [(card(2, 4), 4), (card(16, 16), 16), (card(2, 32), 32)] {
+        for code in [0x0302, 0x0314] {
+            let (mut m, net) = receiver(record, Some(4));
+            let got = asked(&mut m, &net, |fpp| {
+                if fpp == 8 {
+                    Answer::Refused(code)
+                } else {
+                    Answer::Granted([0, 0, 0, 8, 0, 8])
+                }
+            });
+            assert_eq!(got.1[0], 8);
+            let after = &got.1[1..];
+            assert!(
+                !after.is_empty() && after.iter().all(|&f| f == own),
+                "{got:?}"
+            );
         }
-    });
-    assert_eq!(got.1[0], 8);
-    assert!(
-        got.1.len() > 1 && got.1[1..].iter().all(|&f| f == 4),
-        "{got:?}"
+    }
+}
+
+/// The channel is on the transmitter's 32-frame multicast flow (#297): a
+/// refused override asks for the record's size once, then stays there.
+#[test]
+fn on_a_multicast_flow_a_refused_value_is_followed_by_the_record_s() {
+    let net = Shared::default();
+    net.records.add(
+        "peer-device",
+        "TX 1",
+        Advertised {
+            fpp_min: 4,
+            fpp_max: 4,
+            ..adv(PEER_IP, 1)
+        },
     );
+    net.set("peer-device", mics());
+    for (arc, want) in [(Some(4), vec![8, 4]), (None, vec![])] {
+        let mut cfg = cfg();
+        cfg.arc_rx_fpp = arc;
+        cfg.rx_fpp_override.insert("peer-device".to_string(), 8);
+        let mut m = Manager::new(&cfg, "test-device", OUR_IP, ports());
+        m.set(0, Some(sub("TX 1", "peer-device")));
+        let mut fpps = vec![];
+        let mut heard = NONE;
+        for t in 0..60 {
+            for (flow, _, req) in requests(&m.tick(t * S, &heard, &net)) {
+                fpps.push(req.fpp);
+                m.answered(flow, Answer::Refused(0x0302), t * S);
+            }
+            heard[0] += 1;
+        }
+        // Without `arc_rx_fpp` the key opts in to no unicast flow.
+        assert_eq!(fpps, want);
+        assert_eq!(m.status(0), Some(SubStatus::ReceivingMulticast));
+    }
 }

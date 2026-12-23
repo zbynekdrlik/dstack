@@ -352,16 +352,20 @@ impl Manager {
 
     /// Whether the request of flow slot `slot` asked for more frames a
     /// packet than its transmitter's record states and than its 0x0314
-    /// step, so by [`Manager::room`].
+    /// step, so by [`Manager::room`], or for an `rx_fpp_override` other
+    /// than what the record gives (dstack #670).
     pub(super) fn past_record(&self, slot: usize) -> bool {
         self.flows[slot].as_ref().is_some_and(|f| {
             let step = self.fpp_floor.get(&f.to).copied().unwrap_or(0);
-            f.fpp > f.advert.fpp_max.max(step)
+            let set = self.rx_fpp_override.contains_key(&f.device)
+                && self.past_record_allowed(&f.advert)
+                && fpp_for(&f.advert, self.flow_slots(&f.advert)) != Some(f.fpp);
+            set || f.fpp > f.advert.fpp_max.max(step)
         })
     }
 
     /// The transmitter of flow slot `slot` refused more frames a packet
-    /// than its record states (dstack #656): its next request, after
+    /// than its record states (dstack #656), or an override (#670): its next request, after
     /// [`super::RETRY_NS`], asks for the record's most, and this refusal counts no
     /// failure.
     pub(super) fn past_record_refused(&mut self, slot: usize, now: u64) {
@@ -369,7 +373,7 @@ impl Manager {
         info!(
             fpp = f.fpp,
             record = f.advert.fpp_max,
-            "RX flow refused past its record's fpp: the transmitter is not asked past it again"
+            "RX flow refused at an fpp other than its record's: the transmitter is asked for the record's from now on"
         );
         self.stated_fpp.insert(f.to);
         self.ask_again(slot, now);
