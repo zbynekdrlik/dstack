@@ -3,6 +3,7 @@
 ## 0.6.323
 
 - Tests: one integration test program a crate (#654). 59 test programs, each linking its crate again, are now 25; the same tests run. A test that needs a process of its own stays one, with the reason in its first line.
+- The dev and test profiles write line tables only: a backtrace keeps file and line, a debugger shows no variables. With both changes a clean test build takes 4.1 GB instead of 11.6 GB.
 - No API change, no latency change.
 
 ## 0.6.322
