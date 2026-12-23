@@ -44,9 +44,9 @@
 //! | 0x60 | u64 | `tx_silent_samples` | samples (of one channel each) sent as silence because no audio was there: also while a channel's source has nothing yet |
 //! | 0x68 | u64 | `engine_missed` | blocks the engine skipped |
 //! | 0x70 | u64 | `engine_restarts` | the engine's re-bootstraps |
-//! | 0x78 | u64 | `app_missed` | the app's blocks that did not come in time after its start-up (dasio: the ASIO host's) |
-//! | 0x80 | u64 | `app_late` | the app's blocks that came late but were used |
-//! | 0x88 | u64 | `app_startup_missed` | the blocks missed while the app started up: apart, no fault |
+//! | 0x78 | u64 | `app_missed` | blocks the app never got, after its start-up (dasio: the ASIO host's) |
+//! | 0x80 | u64 | `app_late` | blocks whose answer came too late to be used, sent as silence, after its start-up: a loss as well |
+//! | 0x88 | u64 | `app_startup_missed` | both of them while the app started up: apart, no fault |
 //!
 //! Every count only grows while the device runs. A restart shows as a new
 //! `run_start_unix_ms` and a `sequence` that falls: a window with one in it
@@ -63,7 +63,8 @@
 //! that it moved as the window's length asks.
 //!
 //! One lost piece of audio can show in more than one count (a re-bootstrap
-//! and the blocks it skipped): the counts say where, they are not to be
+//! and the blocks it skipped, a block the app never got and so answered
+//! too late): the counts say where, they are not to be
 //! added up. A flow's own figures are in the log (`RX packets missing from
 //! a flow`) and in the resend links ([`super::resend_links`]).
 //!
@@ -150,11 +151,12 @@ pub struct EngineLosses {
 /// totals since the device's start, in the app's blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AppLosses {
-    /// Blocks that did not come in time, after the start-up.
+    /// Blocks the app never got, after its start-up.
     pub missed: u64,
-    /// Blocks that came late but were used.
+    /// Blocks whose answer came too late to be used, sent as silence, after
+    /// the start-up: a loss as well. A block can be in both counts.
     pub late: u64,
-    /// Blocks missed while the app started up.
+    /// Both of them while the app started up.
     pub startup_missed: u64,
 }
 
