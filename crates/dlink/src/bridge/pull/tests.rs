@@ -267,7 +267,8 @@ fn a_pull_after_a_long_hold_up_reads_every_packet_that_waited() {
     assert_eq!(r.pull.pull(), 0);
     let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let mut out = [0u8; 1500];
-    let backlog = 2 * dstack::media::rx::PUMP_DRAIN + 40;
+    // No more than a default receive buffer holds (`rmem_max` 212 992).
+    let backlog = dstack::media::rx::PUMP_DRAIN + 40;
     for k in 0..backlog as u64 {
         let (secs, sub) = dstack::clock::stamp(T + k, RATE);
         let n =

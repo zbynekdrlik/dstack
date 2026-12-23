@@ -163,6 +163,31 @@ fn a_read_that_left_datagrams_brackets_nothing() {
     assert_eq!(s.take_max_lateness(0), NOW - (T1 - 100 + DRAIN as u64));
 }
 
+/// dstack #660: an app's drain reads a backlog past [`PUMP_DRAIN`] as one
+/// read: every packet of it is bracketed by the drain before and by the
+/// newest of them all, so the consumer's hold-up is no network lateness.
+#[test]
+fn an_app_s_long_backlog_is_bracketed_as_one_read() {
+    let s = shared(1);
+    s.set_stamps(false);
+    let mut intake = s.app_intake().unwrap();
+    flow_in_slot_0(&s);
+    assert!(intake.drain_into_rings(Some(ns_of(T1, RATE))));
+    let t = transmitter(LOOPBACK);
+    let n = PUMP_DRAIN as u64 + 40;
+    for k in 0..n {
+        t.send_to(
+            &packet_at(NOW - HALF_MS - (n - 1) + k, 1, 1),
+            slot_addr(&s, 0),
+        )
+        .unwrap();
+    }
+    settle();
+    assert!(intake.drain_into_rings(Some(ns_of(NOW, RATE))));
+    assert_eq!((s.lane(0).packets, s.lane(0).late), (n, 0));
+    assert_eq!(s.take_max_lateness(0), HALF_MS);
+}
+
 /// A new flow in the slot brackets nothing with the old flow's last read.
 #[test]
 fn a_new_flow_brackets_nothing_with_the_old_one_s_read() {
