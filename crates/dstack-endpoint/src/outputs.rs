@@ -41,60 +41,112 @@ impl Output {
 pub const NONE: &str = "no audio output device found (none is connected, or the audio \
                         service does not run)";
 
-/// How long the list must stay the same after a wait, seconds
-/// ([`await_any`]).
+/// How long the list must stay the same before a start takes another
+/// output than the one it would, seconds ([`await_choice`]).
 const SETTLED_S: u64 = 10;
 /// Every how many seconds a wait is logged again.
 const LOG_EVERY_S: u64 = 60;
 
-/// Waits until the PC lists an output (`read`: the list, `sleep`: the
-/// thread's; `app` names the program in the log). With one listed it
-/// returns at once.
+/// What a start picks its output by ([`choose`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Choice<'a> {
+    /// `--output`.
+    pub wanted: Option<&'a str>,
+    /// The saved choice.
+    pub saved: Option<&'a str>,
+    pub fallback: Fallback,
+}
+
+impl Choice<'_> {
+    /// Whether it names an output of its own, not just the system's
+    /// default.
+    fn named(&self) -> bool {
+        self.wanted.is_some() || self.saved.is_some() || self.fallback != Fallback::Default
+    }
+
+    /// Whether the output it names is in `list`.
+    fn listed(&self, list: &[Output]) -> bool {
+        match (self.wanted, self.saved, self.fallback) {
+            (Some(text), _, _) => matching(list, text).is_some(),
+            (None, Some(name), _) => saved_position(list, name).is_some(),
+            (None, None, Fallback::Prefer(part)) => {
+                matches!(
+                    fall_back(list, Fallback::Prefer(part)),
+                    Ok((_, Took::Holding(_)))
+                )
+            }
+            (None, None, Fallback::Default) => false,
+        }
+    }
+}
+
+/// Whether a wait that lasted `waited` seconds is logged now: at its start
+/// and once a minute.
+fn log_due(waited: u64) -> bool {
+    waited.is_multiple_of(LOG_EVERY_S)
+}
+
+/// The output list a start picks from (`read`: the devices and the list,
+/// `sleep`: the thread's; `app` names the program in the log).
 ///
 /// At logon a program starts before Windows' audio is up: the FOH PC's
 /// dsend found no output 7 s after the boot and ended for the day (dstack
 /// #661). So an empty list, or an audio system that does not answer, is
 /// read again each second, without a limit, as the device's address is
-/// (#225). The endpoints then come one by one: the wait ends once the list
-/// stayed the same for [`SETTLED_S`], so the choice after it sees the saved
-/// output, not only the first one up.
-pub fn await_any(
+/// (#225). The endpoints then come one by one. The output `choice` names
+/// ends the wait at once; without it (gone, or not up yet) the start waits
+/// until the same outputs were listed for 10 s, so it does not take the
+/// speakers a moment before its own output appears. A choice of the
+/// system's default takes the first list that is not empty, and after an
+/// empty one a list settled the same way.
+pub fn await_choice<D>(
     app: &str,
-    mut read: impl FnMut() -> Result<Vec<Output>, String>,
+    choice: &Choice<'_>,
+    mut read: impl FnMut() -> Result<(D, Vec<Output>), String>,
     mut sleep: impl FnMut(Duration),
-) {
-    let mut last = Vec::new();
+) -> (D, Vec<Output>) {
+    // The names and ids alone: a format that reads differently each time
+    // is no other list.
+    let mut last: Vec<(String, Option<String>)> = Vec::new();
     let mut waited = 0;
     let mut settled = 0;
+    let mut empty_for = 0;
     loop {
-        let (now, why) = match read() {
-            Ok(list) => (list, NONE.to_string()),
-            Err(e) => (Vec::new(), e),
+        let why = match read() {
+            Ok((devices, list)) if !list.is_empty() => {
+                if choice.listed(&list) || (waited == 0 && !choice.named()) {
+                    return (devices, list);
+                }
+                let now: Vec<_> = list
+                    .iter()
+                    .map(|o| (o.name.clone(), o.id.clone()))
+                    .collect();
+                settled = if now == last { settled + 1 } else { 0 };
+                if settled == SETTLED_S {
+                    return (devices, list);
+                }
+                last = now;
+                None
+            }
+            Ok(_) => Some(NONE.to_string()),
+            Err(e) => Some(e),
         };
-        if now.is_empty() {
-            settled = 0;
-            if waited % LOG_EVERY_S == 0 {
+        if let Some(why) = why {
+            last.clear();
+            if log_due(empty_for) {
                 tracing::warn!(
                     waited_s = waited,
                     "{app}: {why}: waiting for one (looked up every second, no time limit)"
                 );
             }
-        } else if waited == 0 {
-            return;
-        } else if now != last {
-            settled = 0;
-        } else {
-            settled += 1;
-            if settled == SETTLED_S {
-                tracing::info!(
-                    waited_s = waited,
-                    outputs = now.len(),
-                    "{app}: the outputs are there"
-                );
-                return;
-            }
+            empty_for += 1;
+        } else if settled == 0 {
+            tracing::info!(
+                waited_s = waited,
+                outputs = last.len(),
+                "{app}: the outputs are coming up: waiting for its own, at most until they stay the same for {SETTLED_S} s"
+            );
         }
-        last = now;
         sleep(Duration::from_secs(1));
         waited += 1;
     }
@@ -1050,52 +1102,105 @@ mod tests {
         );
     }
 
-    /// Reads of the output list one after another (the last one repeats),
-    /// and the seconds slept until [`await_any`] was satisfied.
-    fn awaited(reads: Vec<Result<Vec<Output>, String>>) -> (usize, u64) {
+    /// A choice without `--output`.
+    fn choice(saved: Option<&'static str>, fallback: Fallback) -> Choice<'static> {
+        Choice {
+            wanted: None,
+            saved,
+            fallback,
+        }
+    }
+
+    /// [`await_choice`] over reads of the output list one after another
+    /// (the last one repeats): the read it ended at (from 0) and its list.
+    fn awaited(choice: &Choice<'_>, reads: &[Result<Vec<Output>, String>]) -> (u64, Vec<Output>) {
         let (mut at, mut slept) = (0, 0);
-        await_any(
+        let (read, list) = await_choice(
             "test",
+            choice,
             || {
                 let read = reads[at.min(reads.len() - 1)].clone();
                 at += 1;
-                read
+                read.map(|list| (at as u64 - 1, list))
             },
             |d| {
                 slept += d.as_secs();
                 assert!(slept < 1000, "it never ends");
             },
         );
-        (at, slept)
+        assert_eq!(read, slept, "one second a read");
+        (read, list)
     }
 
+    const PLAIN: Choice<'static> = Choice {
+        wanted: None,
+        saved: None,
+        fallback: Fallback::Default,
+    };
+
     #[test]
-    fn a_start_with_an_output_listed_waits_for_nothing() {
-        assert_eq!(awaited(vec![Ok(outputs())]), (1, 0));
+    fn a_start_with_its_output_listed_waits_for_nothing() {
+        let all = [Ok(outputs())];
+        let own = Fallback::Prefer("hdmi");
+        for c in [
+            PLAIN,
+            choice(Some("Headphones"), Fallback::Default),
+            choice(Some("Headphones"), Fallback::Prefer("none such")),
+            choice(None, own),
+            Choice {
+                wanted: Some("realtek"),
+                ..choice(Some("gone"), own)
+            },
+        ] {
+            assert_eq!(awaited(&c, &all), (0, outputs()), "{c:?}");
+        }
     }
 
     /// dstack #661: at logon the audio service is not up yet: no outputs,
-    /// or an error, then the endpoints one by one. The start goes on once
-    /// the list stayed the same for [`SETTLED_S`], counted from its last
-    /// change.
+    /// or an error, then the endpoints one by one. The system's default is
+    /// taken once they stayed the same for [`SETTLED_S`].
     #[test]
     fn a_start_before_the_audio_service_waits_until_the_outputs_settle() {
         let all = outputs();
         let mut reads = vec![Ok(vec![]); 100];
         reads.push(Err("the audio service does not run".into()));
         reads.extend(vec![Ok(all[..1].to_vec()); 4]);
-        reads.push(Ok(all));
-        assert_eq!(
-            awaited(reads),
-            (105 + 1 + SETTLED_S as usize, 105 + SETTLED_S)
-        );
+        reads.push(Ok(all.clone()));
+        assert_eq!(awaited(&PLAIN, &reads), (105 + SETTLED_S, all));
     }
 
-    /// The outputs gone again while they settle: the wait starts over.
+    /// The speakers are up first (after no output, or at the first look):
+    /// the output the start names ends the wait as soon as it is there.
     #[test]
-    fn outputs_gone_again_are_waited_for_again() {
+    fn a_start_waits_for_its_own_output_among_those_coming_up() {
+        let all = outputs();
+        let first = all[..1].to_vec();
+        let own = choice(Some("Headphones"), Fallback::Default);
+        let reads = [Ok(vec![]), Ok(first.clone()), Ok(all.clone())];
+        assert_eq!(awaited(&own, &reads), (2, all.clone()));
+        assert_eq!(awaited(&own, &reads[1..]), (1, all.clone()));
+        let preferred = choice(None, Fallback::Prefer("headphones"));
+        assert_eq!(awaited(&preferred, &reads[1..]), (1, all));
+        // It never comes: the start goes on with what there is.
+        assert_eq!(awaited(&own, &[Ok(first.clone())]), (SETTLED_S, first));
+    }
+
+    /// The outputs gone again while they settle: the wait starts over. A
+    /// format that reads differently does not.
+    #[test]
+    fn a_settling_list_starts_over_only_when_its_outputs_change() {
         let some = outputs();
-        let reads = vec![Ok(vec![]), Ok(some.clone()), Ok(vec![]), Ok(some)];
-        assert_eq!(awaited(reads).1, 3 + SETTLED_S);
+        let mut reads = vec![Ok(vec![]), Ok(some.clone()), Ok(vec![]), Ok(some.clone())];
+        assert_eq!(awaited(&PLAIN, &reads).0, 3 + SETTLED_S);
+        let mut busy = some.clone();
+        busy[0].config = unknown_config("busy");
+        reads.extend([Ok(busy), Ok(some)]);
+        assert_eq!(awaited(&PLAIN, &reads).0, 3 + SETTLED_S);
+    }
+
+    #[test]
+    fn a_wait_is_logged_at_its_start_and_once_a_minute() {
+        let logged: Vec<u64> = (0..=130).filter(|&s| log_due(s)).collect();
+        assert_eq!(logged, [0, 60, 120]);
     }
 }

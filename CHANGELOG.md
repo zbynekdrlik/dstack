@@ -2,7 +2,8 @@
 
 ## 0.6.326
 
-- dsend, and dlisten without `--output`, wait for an audio output at their start (#661). Started at logon before Windows' audio was up, they found no output and ended until someone started them again (the FOH PC's dsend, 23.12.2026). Now they look again each second without a limit, log it once and then once a minute, and choose once the list has stayed the same for 10 s. A start with outputs listed is unchanged.
+- dsend, and dlisten without `--output` and `--api`, wait for an audio output at their start (#661). Started at logon before Windows' audio was up, they found no output and ended until someone started them again (the FOH PC's dsend, 23.12.2026). Now they look again each second without a limit, and log it once and then once a minute.
+- The same programs wait for their own output (`--output` of dsend, the saved one, dsend's own "Speakers (dsend)") while others are listed already, until the list has stayed the same for 10 s; so a start during a boot does not take the PC's speakers. A start with its output listed is unchanged; one whose output is gone takes 10 s longer.
 - 0.6.325 has no release of its own; its changes are in this one.
 - No API change, no latency change.
 

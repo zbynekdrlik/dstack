@@ -9,7 +9,7 @@
 //! and `<state file>.log`), Ctrl+C, and `--autostart`. On Windows it is a
 //! GUI-subsystem program: its output goes to the console it was started
 //! from, if any. Exit codes: 0 done, 1 a failure (the
-//! device did not start), 2 a usage error.
+//! device or the output did not start), 2 a usage error.
 
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -170,15 +170,6 @@ fn run(o: &Options) -> Result<(), String> {
         }
         None
     } else {
-        // At logon Windows' audio may not be up yet (dstack #661). A named
-        // run starts without its output and waits for it itself (#506).
-        if o.output.is_none() {
-            dstack_endpoint::outputs::await_any(
-                "dlisten",
-                || audio::outputs().map(|(_, o)| o),
-                std::thread::sleep,
-            );
-        }
         Some(Session::start(o, events.clone())?)
     };
     show(

@@ -36,7 +36,7 @@ use dsend::status::{self, AppView};
 use dsend::volume::Gain;
 use dstack_endpoint::fifo::Fifo;
 use dstack_endpoint::host;
-use dstack_endpoint::outputs::{self, Output, Refind};
+use dstack_endpoint::outputs::{self, Choice, Output, Refind};
 use dstack_endpoint::player::{Player, Stats, fifo_for};
 use dstack_endpoint::settings::{self, Settings};
 use dstack_endpoint::status::Snapshot;
@@ -333,12 +333,13 @@ impl Session {
             Settings::default()
         });
         // At logon Windows' audio may not be up yet (dstack #661).
-        outputs::await_any(
-            "dsend",
-            || audio::outputs().map(|(_, o)| o),
-            std::thread::sleep,
-        );
-        let (devices, outputs) = audio::outputs()?;
+        let choice = Choice {
+            wanted: o.output.as_deref(),
+            saved: saved.output.as_deref(),
+            fallback: outputs::DSEND,
+        };
+        let (devices, outputs) =
+            outputs::await_choice("dsend", &choice, audio::outputs, std::thread::sleep);
         let (current, note) = outputs::choose(
             &outputs,
             o.output.as_deref(),
