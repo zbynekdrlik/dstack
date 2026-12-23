@@ -40,8 +40,9 @@ impl Manager {
             let moves = match (&shared, f.group) {
                 // A multicast flow carries it now: it leaves its unicast flow
                 // (a transmitter slot freed) for that one.
-                (MulticastLookup::Found(m), None) => (fits(m, &now) && !self.coarser(m.fpp, &now))
-                    .then_some("a multicast flow carries it now, it moves there"),
+                (MulticastLookup::Found(m), None) => (fits(m, &now)
+                    && !self.coarser(m.fpp, &route.sub.tx_device, &now))
+                .then_some("a multicast flow carries it now, it moves there"),
                 // Its multicast flow is gone, or moved.
                 (MulticastLookup::None, Some(_)) => Some("its multicast flow is gone"),
                 (MulticastLookup::Found(m), Some(g)) if m.group != g => {
@@ -158,17 +159,15 @@ impl Manager {
         };
         let slots: Vec<Option<u16>> = m.channels.iter().map(|&c| Some(c)).collect();
         let at = slots.iter().position(|&c| c == Some(a.tx_channel_id));
+        let name = self.source_of(&[(rx, *a)]).to_string();
         info!(
             slot = slot + 1,
             channels = slots.len(),
             fpp = m.fpp,
-            our_fpp = self.unicast_fpp(a).unwrap_or(0),
+            our_fpp = self.unicast_fpp(&name, a).unwrap_or(0),
             group = %m.group,
             "RX multicast flow: a transmitter's multicast flow is received"
         );
-        let name = self.subs[rx]
-            .as_ref()
-            .map_or_else(String::new, |s| s.tx_device.clone());
         self.flows[slot] = Some(Flow {
             generation: id.generation,
             to: a.control,
@@ -248,7 +247,8 @@ impl Manager {
             return None;
         }
         let n = self.flow_slots(&first);
-        let Some(fpp) = self.unicast_fpp(&first) else {
+        let name = self.source_of(waiting).to_string();
+        let Some(fpp) = self.unicast_fpp(&name, &first) else {
             for (rx, _) in waiting {
                 self.failed[*rx] = Some(SubStatus::TxFail);
             }
@@ -270,10 +270,6 @@ impl Manager {
             slot,
             generation: self.generation,
         };
-        let name = waiting
-            .first()
-            .and_then(|(rx, _)| self.subs.get(*rx)?.as_ref())
-            .map_or_else(String::new, |s| s.tx_device.clone());
         self.flows[slot] = Some(Flow {
             generation: id.generation,
             to: first.control,

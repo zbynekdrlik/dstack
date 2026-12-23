@@ -46,14 +46,19 @@ impl Manager {
         usize::from(a.nchan).min(MAX_CHANNELS).min(self.subs.len())
     }
 
-    /// The frames per packet our unicast flow from `a`'s transmitter asks:
-    /// [`fpp_for`], at least [`FPP`] where [`Manager::room`] allows it, and
+    /// The frames per packet our unicast flow from `a`'s transmitter, the
+    /// device `device`, asks: [`fpp_for`], with the config's
+    /// `rx_fpp_override` for it (dstack #670) in place of the record's
+    /// range, else at least [`FPP`] where [`Manager::room`] allows it, and
     /// raised to the step a transmitter that refused a smaller fpp (0x0314)
     /// gets; `None` when no frame count fits. A step always fits a datagram
     /// (the `const` assertion at `FPP_STEP_MAX`).
-    pub(super) fn unicast_fpp(&self, a: &Advertised) -> Option<u16> {
+    pub(super) fn unicast_fpp(&self, device: &str, a: &Advertised) -> Option<u16> {
         let mut ask = *a;
-        if self.room(a) {
+        let set = self.rx_fpp_override.get(&device.to_ascii_lowercase());
+        if let Some(&set) = set.filter(|_| self.past_record_allowed(a)) {
+            (ask.fpp_min, ask.fpp_max) = (a.fpp_min.min(set), set);
+        } else if self.room(a) {
             ask.fpp_max = a.fpp_max.max(FPP);
         }
         let fpp = fpp_for(&ask, self.flow_slots(a))?;
@@ -73,17 +78,27 @@ impl Manager {
     /// sends four times the packets.
     fn room(&self, a: &Advertised) -> bool {
         let latency = latency_samples(flow_latency(a.latency_ns, self.latency_ns), self.rate);
-        !self.own_unicast
-            && latency >= u64::from(FPP) * ROOM_PACKETS
-            && self.stated_fpp.len() < MAX_FPP_FLOORS
-            && !self.stated_fpp.contains(&a.control)
+        !self.own_unicast && latency >= u64::from(FPP) * ROOM_PACKETS && self.past_record_allowed(a)
+    }
+
+    /// Whether `a`'s transmitter has not refused more than its record
+    /// states, and there is room to note it when it does.
+    fn past_record_allowed(&self, a: &Advertised) -> bool {
+        self.stated_fpp.len() < MAX_FPP_FLOORS && !self.stated_fpp.contains(&a.control)
     }
 
     /// Whether a multicast flow of `fpp` frames a packet has more than our
-    /// own unicast flow for `a` would carry, on a device that opts in (its
+    /// own unicast flow for `a` of `device` would carry, on a device that opts in (its
     /// config sets `arc_rx_fpp`); never on one that does not.
-    pub(super) fn coarser(&self, fpp: u16, a: &Advertised) -> bool {
-        self.own_unicast && self.unicast_fpp(a).is_some_and(|ours| fpp > ours)
+    pub(super) fn coarser(&self, fpp: u16, device: &str, a: &Advertised) -> bool {
+        self.own_unicast && self.unicast_fpp(device, a).is_some_and(|ours| fpp > ours)
+    }
+
+    /// The device name the first of the channels `list` is subscribed to.
+    pub(super) fn source_of(&self, list: &[(usize, Advertised)]) -> &str {
+        list.first()
+            .and_then(|(rx, _)| self.subs.get(*rx)?.as_ref())
+            .map_or("", |s| s.tx_device.as_str())
     }
 
     /// Whether the channels of the transmitter at `to` stay on its
@@ -222,7 +237,11 @@ impl Manager {
                 continue;
             };
             let asking = self.flows.iter().flatten().any(|f| f.upgrade && f.to == to);
-            if a.rate != self.rate || asking || self.kept(to) || !self.coarser(fpp, &a) {
+            if a.rate != self.rate
+                || asking
+                || self.kept(to)
+                || !self.coarser(fpp, &sub.tx_device, &a)
+            {
                 continue;
             }
             let MulticastLookup::Found(m) = resolver.multicast(&sub.tx_device, &sub.tx_channel, &a)
@@ -235,7 +254,9 @@ impl Manager {
             entry.2.push((rx, a));
         }
         for (to, (multicast, free, list)) in waiting {
-            let ours = self.unicast_fpp(&list[0].1).unwrap_or(0);
+            let ours = self
+                .unicast_fpp(self.source_of(&list), &list[0].1)
+                .unwrap_or(0);
             match free {
                 None => {
                     self.keep_multicast(

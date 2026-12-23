@@ -1429,6 +1429,48 @@ fn a_per_source_playout_override_is_read_and_checked() {
     .unwrap();
 }
 
+/// dstack #670: the value fits the transmitter's own playout, 96 samples at
+/// 1 ms and 96 kHz where it has no override.
+#[test]
+fn a_per_source_fpp_is_read_and_checked_against_its_playout() {
+    let with = |keys: &str| config_with("latency_ns =", &format!("latency_ns = 1000000\n{keys}"));
+    let cfg = DeviceConfig::from_toml(&with("rx_fpp_override = { \"mics-01\" = 8 }")).unwrap();
+    assert_eq!(cfg.rx_fpp_override.get("mics-01"), Some(&8));
+    let none = DeviceConfig::from_toml(TEST_DEVICE).unwrap();
+    assert!(none.rx_fpp_override.is_empty());
+    for bad in [
+        "{ \"mics-01\" = 1 }",
+        "{ \"mics-01\" = 33 }",
+        "{ \"no.dots\" = 8 }",
+    ] {
+        assert_eq!(
+            problems(&with(&format!("rx_fpp_override = {bad}"))),
+            ["rx_fpp_override: a valid Dante device name and 2 to 32 frames"],
+            "{bad}"
+        );
+    }
+    let playout = |samples: u32| {
+        with(&format!(
+            "playout_override = {{ \"MICS-01\" = {samples} }}\nrx_fpp_override = {{ \"mics-01\" = 8 }}"
+        ))
+    };
+    DeviceConfig::from_toml(&playout(8)).unwrap();
+    assert_eq!(
+        problems(&playout(7)),
+        [
+            "rx_fpp_override: 8 frames a packet do not fit a playout of 7 samples \
+             (its first frame leaves only after its last)"
+        ]
+    );
+    // No override: the device latency, 24 samples at 0.25 ms.
+    let short = |fpp: u16| {
+        let keys = format!("latency_ns = 250000\nrx_fpp_override = {{ \"a\" = {fpp} }}");
+        let all = problems(&config_with("latency_ns =", &keys));
+        all.iter().any(|p| p.starts_with("rx_fpp_override"))
+    };
+    assert_eq!((short(24), short(25)), (false, true));
+}
+
 #[test]
 fn the_timing_profile_is_read_low_latency_by_default() {
     assert_eq!(

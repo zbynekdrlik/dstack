@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.331
+
+- New config key `rx_fpp_override` (#670, from iemmixer): the frames per packet asked of one transmitter, by its device name, 2 to 32, beside `playout_override`. It goes before the transmitter's record, `arc_rx_fpp` and the default. A value above that transmitter's playout is refused at the config check; a transmitter that refuses more than its record states is asked for its record's from then on. It does not opt in to an own unicast flow over a multicast one, as `arc_rx_fpp` does.
+- Without the key nothing changes. API: a new field `DeviceConfig::rx_fpp_override`. No latency change.
+
 ## 0.6.330
 
 - New: read and set a device's "preferred leader" (#668, from dcontroller). `ClockStatus::preferred_leader` is the setting, `None` for a device without it (Dante Controller: N/A); `info::client::set_preferred_leader` sets or clears it with one write and reads it back. It refuses, unsent, another device at the address and one without the setting. `examples/preferred_leader.rs` does both.
