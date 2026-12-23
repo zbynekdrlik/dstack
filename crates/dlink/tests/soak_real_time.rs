@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+//! A program of its own: one minute in real time, which nothing beside it
+//! may load; the release gate leaves it out.
+//!
 //! The soak's real-time case (dstack #304): one minute of wall time, the
 //! pump on its own thread, the app on the test's thread at real 1024-frame
 //! ticks. Real wakes are what the simulation (`tests/soak.rs`) cannot

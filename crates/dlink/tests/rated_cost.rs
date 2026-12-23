@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+//! A program of its own: it holds a test in release builds only, where CI
+//! runs it by name.
+//!
 //! dstack #462: the 44.1 kHz conversion at a FOH-sized instance costs under
 //! a quarter of the device block. dasio's release bench shape (dasio#107):
 //! a 96 kHz device with 256-frame blocks (2.667 ms), 64 RX and 64 TX
@@ -11,7 +14,7 @@
 //! mean, a median of 613 µs at load 67). The assert holds #462's goal, a
 //! quarter of the block, not the half.
 //!
-//! Its own binary, run by CI's Linux test job in release (`cargo test
+//! Run by CI's Linux test job in release (`cargo test
 //! --release -p dlink --test rated_cost`): a cost is only meaningful
 //! optimised, and the debug build's `Rated` glue alone takes about 500 µs
 //! a block. In a debug build the file holds no test. On a loaded box run

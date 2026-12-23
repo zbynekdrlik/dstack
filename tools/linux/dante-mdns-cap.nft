@@ -10,7 +10,7 @@
 # besides the two caps.
 #
 # The two rules are dante-leg.nft's chain `out` caps, byte for byte
-# (crates/dstack/tests/dante_leg.rs checks it): change both together.
+# (crates/dstack/tests/it/dante_leg.rs checks it): change both together.
 # Queries (DNS QR bit 0, @th,80,1) 10/s past a burst of 50, then all mDNS
 # 50/s past a burst of 200. With no leg condition they hold on every
 # interface; a one-leg PC has only the one.

@@ -19,7 +19,7 @@
 //! none (#454's probe, run 44661855528). The socket stays non-blocking
 //! after the first read, sends on it included. Elsewhere the wait is the
 //! socket's read timeout, then one read: on Linux that loses nothing under
-//! the same load (`tests/recv_under_load.rs` runs on every OS).
+//! the same load (`tests/it/recv_under_load.rs` runs on every OS).
 
 use std::io;
 use std::net::{SocketAddr, UdpSocket};

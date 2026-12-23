@@ -9,7 +9,7 @@
 # not on the leg and leave the leg's packets tracked. And dante-mdns-cap.nft
 # (the one-leg PC's cap only, #288): it loads with no interface, reloads,
 # sits beside dante-leg.nft, and caps mDNS out on any interface.
-# The port sets themselves are checked by crates/dstack/tests/dante_leg.rs.
+# The port sets themselves are checked by crates/dstack/tests/it/dante_leg.rs.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"

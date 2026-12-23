@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+//! A program of its own: the `rtsan` CI job builds it alone, by name, with
+//! a sanitizer that aborts the process.
+//!
 //! The driver side's buffer switch with its to-ASIO pull (dstack #307)
 //! under RealtimeSanitizer: it runs on the ASIO driver's thread, the one
 //! with the deadline. The `rtsan` CI job builds this test with a pinned

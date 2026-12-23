@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The lossy, jittery stand-in's short runs (for the mutation gate; the
-//! long ones are `tests/lossy.rs`).
+//! long ones are `tests/it/lossy.rs`).
 
 use super::sim::{MS, Path, Plan, run, wifi};
 
-/// The stated bounds (`tests/lossy.rs`), 20 s: nothing concealed.
+/// The stated bounds (`tests/it/lossy.rs`), 20 s: nothing concealed.
 #[test]
 fn nothing_is_concealed_within_the_stated_loss_and_jitter_short() {
     let o = run(Plan {

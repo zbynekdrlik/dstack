@@ -5,7 +5,7 @@ use crate::send::Packets;
 use crate::wire::{Packet, from_i16};
 
 mod lossy;
-#[path = "../../tests/sim/harness.rs"]
+#[path = "../../tests/it/sim/harness.rs"]
 mod sim;
 mod variable;
 mod wifi_stall;

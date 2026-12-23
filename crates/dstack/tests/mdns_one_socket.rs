@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) 2026 dstack contributors.
 
+//! A program of its own: it counts every 5353 socket of its process, and
+//! a daemon another test stopped closes its socket a moment later.
+//!
 //! dstack #442: a process receives each mDNS datagram on ONE 5353 socket
 //! per address, whatever its devices there. Up to v0.6.192 every device
 //! had a daemon socket of its own, the process an mDNS meter's beside it,

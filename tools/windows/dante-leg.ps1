@@ -117,7 +117,7 @@
 #   dante-leg.ps1 -Mode mdns-hub-remove
 #       removes that group only (uninstall removes it too)
 #
-# The sets are read by crates/dstack/tests/dante_leg.rs, which checks them
+# The sets are read by crates/dstack/tests/it/dante_leg.rs, which checks them
 # against the ports the code binds: change both together.
 
 [CmdletBinding()]

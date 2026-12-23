@@ -19,7 +19,7 @@
 //! (18.11.2026) is the sum's case.
 //! The to-ASIO side pulls and plays in the same switch, so a late switch
 //! costs it nothing; only a gap over two periods (its catch-up switches
-//! run the FIFO dry, `tests/to_asio_pull.rs`' driver-thread witness) is
+//! run the FIFO dry, `tests/it/to_asio_pull.rs`' driver-thread witness) is
 //! the driver's there.
 //!
 //! The app's status loop calls [`UnderrunWatch::look`] with the counts it

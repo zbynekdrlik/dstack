@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+//! A program of its own: the release gate and the coverage job run it by
+//! name, and it loads every CPU for minutes.
+//!
 //! The release gate's soak (dstack #304, the owner's request of
 //! 14.11.2026): the whole path an app on its own clock runs, for minutes,
 //! with the clocks apart and the pump waking late, so a TX or RX timing

@@ -36,7 +36,7 @@
 //!   does the work. Otherwise the pump runs [`DanteSide`], which writes
 //!   each RX block into the FIFO at the network's clock, and a pump that
 //!   wakes late (2 to 20 ms on a loaded PC) lets it run dry before it
-//!   catches up (`tests/to_asio_pull.rs`: 13 underruns in 8 s under 31
+//!   catches up (`tests/it/to_asio_pull.rs`: 13 underruns in 8 s under 31
 //!   stalls of 10 to 20 ms, 0 pulled). The latency is the same either way
 //!   (the same P and target); pulled, the wait from a sample's due time to
 //!   its playing loses the half pump block it waited in the ring.
@@ -46,7 +46,7 @@
 //!   dstack #364, the TX pull of #363: no latency term), the device's TX
 //!   thread runs that player ([`FromAsio`]) and fills each block at the
 //!   pump's own due time and stamp just before it sends, so a late pump no
-//!   longer leaves sent stamps silent (`tests/from_asio_pull.rs`'s
+//!   longer leaves sent stamps silent (`tests/it/from_asio_pull.rs`'s
 //!   stalls of 10 to 20 ms: on the pump's path 20868 samples off and 17920
 //!   TX holes in 8 s under 22 stalls, 0 pulled). Otherwise [`DanteSide`] plays it on
 //!   the pump. The latency is the same either way (the same D, W, (c) TX

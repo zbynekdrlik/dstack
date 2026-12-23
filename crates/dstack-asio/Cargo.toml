@@ -29,10 +29,10 @@ serde = { version = "1", features = ["derive"], optional = true }
 serde = ["dep:serde"]
 
 [dev-dependencies]
-# The whole-device test's config files (tests/to_asio_pull.rs, dstack
+# The whole-device test's config files (tests/it/to_asio_pull.rs, dstack
 # #307); already in the lockfile through dlink.
 tempfile = "3"
-# The driver side's buffer switch allocates nothing (tests/to_asio_alloc.rs;
+# The driver side's buffer switch allocates nothing (tests/alloc/to_asio_alloc.rs;
 # already in the lockfile through dstack).
 assert_no_alloc = { version = "1.1.2", default-features = false, features = ["warn_debug", "warn_release"] }
 

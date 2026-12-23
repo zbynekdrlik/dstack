@@ -46,7 +46,7 @@
 //!   it is 5 s old, until dsend runs again with that state file.
 //!
 //! The thread loop is glue (`far/run.rs`, out of the mutation gate,
-//! proven by `tests/far_path.rs`); every decision it makes is a function
+//! proven by `tests/it/far_path.rs`); every decision it makes is a function
 //! here, each unit-tested.
 
 use std::ffi::OsString;

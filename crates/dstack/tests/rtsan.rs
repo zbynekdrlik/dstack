@@ -1,3 +1,6 @@
+//! A program of its own: the `rtsan` CI job builds it alone, by name, with
+//! a sanitizer that aborts the process.
+//!
 //! The engine's pump block under RealtimeSanitizer. The `rtsan` CI job
 //! builds this test with a pinned nightly, `-Zsanitizer=realtime`,
 //! `-Zbuild-std` and `--cfg iem_rtsan`; `stream::Pump::block` and

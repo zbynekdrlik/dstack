@@ -1066,7 +1066,7 @@ fn every_record_is_announced_twice_also_one_whose_name_has_upper_case() {
     // A token of the process in every name and a service type of its own:
     // parallel mutant jobs run this test at once on one box, each beside
     // the others' daemons on 5353, and a browse of a real type by any
-    // process would add answers to the count (`tests/mdns_answer_only.rs`).
+    // process would add answers to the count (`tests/it/mdns_answer_only.rs`).
     let pid = std::process::id();
     let ty: &'static str = Box::leak(format!("_d450{pid:08x}._udp.local.").into_boxed_str());
     let record = |instance: &str, host: &str| ServiceRecord {

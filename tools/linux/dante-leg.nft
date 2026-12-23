@@ -19,7 +19,7 @@
 # the inbound connection's, established). TCP out: 22 and 8092 only. UDP out:
 # Dante's ports and groups only (dstack #609), plus replies and DHCP.
 #
-# The port sets are read by crates/dstack/tests/dante_leg.rs, which checks
+# The port sets are read by crates/dstack/tests/it/dante_leg.rs, which checks
 # them against the ports the code binds: change both together.
 
 table inet dstack_dante_leg
