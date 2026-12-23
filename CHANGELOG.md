@@ -3,7 +3,8 @@
 ## 0.6.331
 
 - New config key `rx_fpp_override` (#670, from iemmixer): the frames per packet asked of one transmitter, by its device name, 2 to 32, beside `playout_override`. It goes before the transmitter's record, `arc_rx_fpp` and the default. A value above that transmitter's playout is refused at the config check; a transmitter that refuses it is asked for its record's from then on. It does not opt in to an own unicast flow over a multicast one, as `arc_rx_fpp` does.
-- Without the key nothing changes. API: a new field `DeviceConfig::rx_fpp_override`. No latency change.
+- `dsync-ptp` v1.35.31 (dsync#246, for #666): the in-process follower takes a new grandmaster's time base after 0.8 s instead of 2.8 s and keeps its lock meanwhile (in dsync's simulations; not measured live yet). So a change of the grandmaster to another time base should silence a device for under 1 s instead of about 3 s. A device on the dsync service sees no change.
+- Without the key `rx_fpp_override` no request changes. API: a new field `DeviceConfig::rx_fpp_override`. No latency change.
 
 ## 0.6.330
 
