@@ -114,7 +114,6 @@ fn a_linked_clock_on_the_follower_keeps_its_epoch_over_a_small_re_anchor() {
             locked: true,
             settled: true,
             anchored: true,
-            holdover: false,
             epoch: 0
         }
     );

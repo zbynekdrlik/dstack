@@ -12,7 +12,6 @@ const ALIVE_LOCKED: View = View {
     locked: true,
     settled: true,
     anchored: true,
-    holdover: false,
     epoch: 0,
 };
 const HOLDOVER: View = View {
@@ -20,7 +19,6 @@ const HOLDOVER: View = View {
     locked: false,
     settled: false,
     anchored: true,
-    holdover: true,
     epoch: 0,
 };
 /// Alive but its anchor lost: a follower in use that the selector leaves

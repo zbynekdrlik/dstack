@@ -165,7 +165,6 @@ impl Follow for Arc<Stepping> {
             locked: true,
             settled: true,
             anchored: true,
-            holdover: false,
             epoch: self.epoch.load(Ordering::SeqCst),
         }
     }

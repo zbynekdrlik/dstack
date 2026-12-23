@@ -4,8 +4,8 @@
 
 - New: read and set a device's "preferred leader" (#668, from dcontroller). `ClockStatus::preferred_leader` is the setting, `None` for a device without it (Dante Controller: N/A); `info::client::set_preferred_leader` sets or clears it with one write and reads it back. It refuses, unsent, another device at the address and one without the setting. `examples/preferred_leader.rs` does both.
 - Our own devices say in their clock status that they have no such setting. They never lead the clock, but Dante Controller offered a tick box that did nothing.
-- A device whose in-process follower lost its lock goes to the dsync service after 60 s without one, when the service has a lock (#666, from dasio). Since 0.6.329 it stayed on the unlocked follower for good. A change of the grandmaster takes seconds and stays on the follower; so does an outage of PTP for both.
-- API: new fields `ClockStatus::preferred_leader` and `clock::linked::View::holdover`, a new `Ask::SetPreferredLeader`: code that builds these structs or matches `Ask` without a wildcard needs them. No latency change.
+- A device whose in-process follower lost its lock goes to the dsync service when the service has had one for 60 s meanwhile (#666, from dasio). Since 0.6.329 it stayed on the unlocked follower for good. A change of the grandmaster takes seconds and stays on the follower; so does an outage of PTP for both.
+- API: a new field `ClockStatus::preferred_leader` and a new `Ask::SetPreferredLeader`: code that builds the struct or matches `Ask` without a wildcard needs them. No latency change.
 
 ## 0.6.329
 

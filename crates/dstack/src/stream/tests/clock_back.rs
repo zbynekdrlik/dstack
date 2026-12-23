@@ -99,7 +99,6 @@ impl Follow for Arc<BackFollower> {
             locked: true,
             settled: true,
             anchored: true,
-            holdover: false,
             epoch: self.epoch.load(Ordering::SeqCst),
         }
     }

@@ -87,9 +87,6 @@ pub struct View {
     /// holdover, or unlocked with PTP running on, as over a grandmaster
     /// change.
     pub anchored: bool,
-    /// That time is only kept: PTP is silent, or back without a lock yet
-    /// (dsync's `ClockModel::holdover`).
-    pub holdover: bool,
     /// Its re-anchors and new time bases so far.
     pub epoch: u32,
 }
@@ -307,9 +304,9 @@ pub struct Linked {
     /// The wait's mark: the |offset| at its last progress, ns.
     best: AtomicU64,
     was_locked: AtomicBool,
-    /// When the follower was last locked, monotonic (the selector's only;
-    /// read once it was).
-    locked_at: AtomicI64,
+    /// When the follower was last locked, or the service last not,
+    /// monotonic (the selector's only).
+    kept_at: AtomicI64,
     /// Why the follower is not in use, and its minute (the selector's
     /// only; the status reads the reason).
     report: std::sync::Mutex<Report>,
@@ -358,7 +355,7 @@ impl Linked {
             waited: AtomicU32::new(0),
             best: AtomicU64::new(u64::MAX),
             was_locked: AtomicBool::new(false),
-            locked_at: AtomicI64::new(0),
+            kept_at: AtomicI64::new(0),
             report: std::sync::Mutex::new(Report::default()),
             keep: keep.map_or_else(OnceLock::new, OnceLock::from),
         }
@@ -518,17 +515,18 @@ impl Linked {
         };
         if view.is_some_and(|v| v.alive && v.locked) {
             self.was_locked.store(true, Ordering::Release);
-            self.locked_at.store(now_ns, Ordering::Relaxed);
         }
         let service_ready = self.service.k_ns().is_some();
-        // Past UNLOCKED_MAX_NS an unlocked follower's time counts for
-        // nothing beside a service with a lock, unless PTP is out and both
-        // only keep theirs (dstack #666).
+        // An unlocked follower's time counts for nothing once the service
+        // has had a lock for UNLOCKED_MAX_NS and the follower none (dstack
+        // #666). PTP out for both keeps the follower.
         let service_locked = service_ready && !self.service.in_holdover();
-        let unlocked_ns = now_ns.saturating_sub(self.locked_at.load(Ordering::Relaxed));
+        if !service_locked || view.is_some_and(|v| v.locked) {
+            self.kept_at.store(now_ns, Ordering::Relaxed);
+        }
+        let kept = now_ns.saturating_sub(self.kept_at.load(Ordering::Relaxed)) < UNLOCKED_MAX_NS;
         let view = view.map(|v| View {
-            anchored: v.anchored
-                && (v.locked || v.holdover || unlocked_ns < UNLOCKED_MAX_NS || !service_locked),
+            anchored: v.anchored && kept,
             ..v
         });
         let s = self.state();
@@ -825,7 +823,6 @@ impl<M: Model> Follow for Absorbing<M> {
             // Not `locked || holdover`: over a grandmaster change PTP runs on
             // and the model is neither, and keeps its time (dstack #666).
             anchored: m.anchored,
-            holdover: m.holdover,
             epoch: realigns,
         }
     }
