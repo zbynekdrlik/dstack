@@ -103,7 +103,7 @@ pub struct Media {
     pub checks: Mutex<Checks>,
     /// The engine's pump once one is attached (phase C): the control
     /// socket's status shows it.
-    engine: Mutex<Option<Arc<PumpStats>>>,
+    engine: Engine,
     /// The channels' levels the heartbeat leaves for the meter frames.
     pub levels: Arc<crate::info::Levels>,
     /// The app's status hook, its thread and its cached part
@@ -123,6 +123,9 @@ pub struct Media {
     /// The device's bridge figures ([`Media::bridge_figures`], dstack
     /// #391).
     bridge: Arc<crate::info::FigureSlot>,
+    /// The device's start and its app's own losses
+    /// ([`Media::loss_figures`], dstack #673).
+    loss: Arc<crate::info::LossSlot>,
     /// Who changed the device's RX subscriptions (dstack #533): the ARC
     /// server adds, the info server reads ([`crate::info::sub_changes`]).
     pub who: Arc<crate::arc::who::Record>,
@@ -158,6 +161,10 @@ pub struct RxChannel {
     /// The samples written for this channel so far.
     pub written: u64,
 }
+
+/// The engine's pump's counts once one is attached
+/// ([`Media::attach_engine`]), shared with the device's info server.
+pub type Engine = Arc<Mutex<Option<Arc<PumpStats>>>>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -231,7 +238,7 @@ impl Media {
             manager: Arc::new(Mutex::new(manager)),
             requests: Arc::default(),
             checks: Mutex::new(Checks::new(cfg.rx.len(), cfg.sample_rate)),
-            engine: Mutex::new(None),
+            engine: Engine::default(),
             levels: Arc::default(),
             app: app::AppHook::default(),
             app_command: app::CommandHook::default(),
@@ -239,6 +246,7 @@ impl Media {
             mdns: Mutex::new(None),
             clients: Mutex::default(),
             bridge: Arc::default(),
+            loss: Arc::default(),
             who: Arc::default(),
             leg_load: crate::host::leg_load::Shown::default(),
             leg_filter: crate::host::leg_filter::Shown::default(),
@@ -329,6 +337,15 @@ impl Media {
     /// device answers nothing to it.
     pub fn bridge_figures(&self) -> &Arc<crate::info::FigureSlot> {
         &self.bridge
+    }
+
+    /// The device's loss figures' slot (dstack #673,
+    /// [`crate::info::loss_figures`]): every device answers its own losses
+    /// on 8700; an app that knows blocks lost on its own side (dasio: the
+    /// ASIO host's) hands them over with
+    /// [`crate::info::LossSlot::set_app`].
+    pub fn loss_figures(&self) -> &Arc<crate::info::LossSlot> {
+        &self.loss
     }
 
     /// Holds the process's mDNS meter on our address (dstack #289, the
@@ -516,6 +533,8 @@ impl Media {
             who: Arc::clone(&self.who),
             resend: Arc::clone(&self.resend_links),
             device: None,
+            loss: Arc::clone(&self.loss),
+            engine: Arc::clone(&self.engine),
         }
     }
 

@@ -17,6 +17,7 @@ mod clock_figures;
 mod conformance {
     pub(crate) mod bridge_figures;
     pub(crate) mod clock_figures;
+    pub(crate) mod loss_figures;
     pub(crate) mod sub_changes;
     pub(crate) mod walk;
 }
@@ -26,6 +27,8 @@ mod heartbeat_walk;
 mod leg_allow_linux;
 #[cfg(any(target_os = "linux", windows))]
 mod loopback;
+#[cfg(any(target_os = "linux", windows))]
+mod loss_figures;
 #[cfg(target_os = "linux")]
 mod mdns_answer_only;
 #[cfg(target_os = "linux")]

@@ -2963,3 +2963,50 @@ mod receiver_bound;
 mod resend;
 mod socket_stall;
 mod thread_split;
+
+/// dstack #673: the loss figures sum every slot's counts; the pump's are
+/// the engine's only when it owns a channel.
+#[test]
+fn the_loss_figures_sum_the_flows_and_the_engine_that_owns_channels() {
+    use crate::info::loss_figures::{EngineLosses, LossSlot, TxLosses, figures_of};
+    use crate::stream::{Cause, Map, PumpStats, Timing};
+    let shared = shared_with(Vec::new());
+    let rings: Arc<[Ring]> = Vec::new().into();
+    let rx = crate::media::rx::RxShared::new(96_000, Ipv4Addr::LOCALHOST, rings).unwrap();
+    for (slot, k) in [(0, 1), (MAX_FLOWS - 1, 10)] {
+        let l = &shared.lanes[slot];
+        l.packets.store(k, Ordering::Relaxed);
+        l.rebootstraps.store(2 * k, Ordering::Relaxed);
+        l.send_errors.store(3 * k, Ordering::Relaxed);
+        l.holes.store(4 * k, Ordering::Relaxed);
+    }
+    let timing = Timing::of(&cfg());
+    let counted = |stats: PumpStats| {
+        stats.rebootstrapped(6, Cause::Late);
+        stats.rebootstrapped(1, Cause::Reanchor);
+        figures_of(&LossSlot::default(), &rx, &shared, Some(&stats), 0)
+    };
+    let f = counted(PumpStats::new(timing, 96_000));
+    assert_eq!(
+        f.tx,
+        TxLosses {
+            packets: 11,
+            restarts: 22,
+            send_errors: 33,
+            silent_samples: 44,
+        }
+    );
+    assert_eq!(
+        f.engine,
+        Some(EngineLosses {
+            missed: 7,
+            restarts: 2,
+        })
+    );
+    let none = Map {
+        rx: Vec::new(),
+        tx: Vec::new(),
+    };
+    let f = counted(PumpStats::new(timing, 96_000).for_map(&none, 0));
+    assert_eq!(f.engine, None, "no channel, no loss");
+}

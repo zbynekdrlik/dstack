@@ -208,6 +208,20 @@ pub fn is_clock_reply(packet: &[u8]) -> bool {
         && packet[24..32] == super::clock_figures::REPLY_OPCODE
 }
 
+/// Whether `packet` is a loss-figures reply ([`super::loss_figures`],
+/// dstack #673): the info start code, its length field the datagram's, its
+/// opcode, and a body that reads as version 1.
+pub fn is_loss_reply(packet: &[u8]) -> bool {
+    use super::loss_figures as l;
+    let Some((head, body)) = packet.split_first_chunk::<{ super::HEADER_LEN }>() else {
+        return false;
+    };
+    head[0..2] == super::START_INFO.to_be_bytes()
+        && usize::from(u16::from_be_bytes([head[2], head[3]])) == packet.len()
+        && head[24..32] == l::REPLY_OPCODE
+        && l::parse_figures(body).is_ok()
+}
+
 /// Whether `packet` is a subscription-changes reply
 /// ([`super::sub_changes`], dstack #533): the info start code, its length
 /// field the datagram's, its opcode, and a body that reads as a page
@@ -254,7 +268,7 @@ pub fn is_own_request(opcode: &[u8; 8]) -> bool {
 /// is no known kind's reply. A known kind's reply passes only by its own
 /// check, whose body must read whole.
 fn is_newer_own_reply(packet: &[u8]) -> bool {
-    use super::{bridge, clock_figures, resend_links, sub_changes};
+    use super::{bridge, clock_figures, loss_figures, resend_links, sub_changes};
     let Some(head) = packet.first_chunk::<{ super::HEADER_LEN }>() else {
         return false;
     };
@@ -264,6 +278,7 @@ fn is_newer_own_reply(packet: &[u8]) -> bool {
         sub_changes::REPLY_CODE[1],
         resend_links::STATE_REPLY_CODE[1],
         resend_links::SWITCH_REPLY_CODE[1],
+        loss_figures::REPLY_CODE[1],
     ];
     head[0..2] == super::START_INFO.to_be_bytes()
         && usize::from(u16::from_be_bytes([head[2], head[3]])) == packet.len()
@@ -272,8 +287,8 @@ fn is_newer_own_reply(packet: &[u8]) -> bool {
 }
 
 /// Whether `packet` is a reply a member may hand to one asker
-/// ([`Msg::SendTo`]): a bridge, a clock, a subscription-changes or a
-/// resend-links reply, or a framed reply of a dstack-own code a newer
+/// ([`Msg::SendTo`]): a bridge, a clock, a subscription-changes, a
+/// resend-links or a loss-figures reply, or a framed reply of a dstack-own code a newer
 /// member knows (dstack #587: the info start code, its length field the
 /// datagram's, an even code in `d5 b0..=fe` that is no known kind's).
 pub fn is_direct_reply(packet: &[u8]) -> bool {
@@ -281,6 +296,7 @@ pub fn is_direct_reply(packet: &[u8]) -> bool {
         || is_clock_reply(packet)
         || is_sub_changes_reply(packet)
         || is_resend_reply(packet)
+        || is_loss_reply(packet)
         || is_newer_own_reply(packet)
 }
 

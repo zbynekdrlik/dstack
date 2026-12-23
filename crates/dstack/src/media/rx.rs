@@ -124,6 +124,7 @@ mod lane;
 // dstack #464: this PC's own addresses (local traffic never reaches the
 // kernel ring).
 mod local;
+mod losses;
 mod minute;
 mod netlat;
 mod plan;
@@ -141,6 +142,7 @@ pub use destinations::RxDestinations;
 use handles::Handles;
 pub use intake::{DrainShape, Intake, PUMP_DRAIN, SLOW_READ_NS};
 use lane::Keep;
+pub use losses::LossesSeen;
 mod socket;
 use intake::discard;
 pub use netlat::NetLatency;
@@ -278,6 +280,8 @@ pub struct RxShared {
     /// whose transmitter is on this PC ([`local`]), with a generation of
     /// its own.
     ring_destinations: Mutex<RxDestinations>,
+    /// What the loss watch keeps for the loss figures (dstack #673).
+    losses: losses::Seen,
     /// This PC's own addresses, read at the start (dstack #464, `rx/local.rs`):
     /// a flow from one of them is local traffic, which never passes a
     /// filter below the stack.
@@ -368,6 +372,7 @@ impl RxShared {
             kring: kring::Shared::default(),
             split: OnceLock::new(),
             ring_destinations: Mutex::new(RxDestinations::default()),
+            losses: losses::Seen::default(),
             local: local::Local::new(&local::this_pc(ip, local::interface_addrs())),
         })
     }
@@ -466,8 +471,10 @@ impl RxShared {
 
     /// Each flow slot's datagrams the kernel dropped at its socket (a full
     /// receive buffer), from `/proc/net/udp` (Linux; `None` elsewhere or
-    /// when the table cannot be read).
-    pub fn socket_drops(&self) -> Option<[u64; MAX_FLOWS]> {
+    /// when the table cannot be read; a slot's `None`: its row is missing,
+    /// which one read of the table can do while other sockets close, dstack
+    /// #455). A group socket's drops are not among them.
+    pub fn socket_drops(&self) -> Option<[Option<u64>; MAX_FLOWS]> {
         #[cfg(target_os = "linux")]
         {
             let table = std::fs::read_to_string("/proc/net/udp").ok()?;
@@ -477,7 +484,7 @@ impl RxShared {
                 SocketAddr::V6(_) => return None,
             };
             Some(std::array::from_fn(|slot| {
-                udp_drops(&table, ip, ports[slot]).unwrap_or(0)
+                udp_drops(&table, ip, ports[slot])
             }))
         }
         #[cfg(not(target_os = "linux"))]

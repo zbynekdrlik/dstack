@@ -622,6 +622,24 @@ fn the_tx_thread_keeps_the_fill_restarted_by_a_step_back_for_one_pass() {
     }
 }
 
+/// dstack #673: the loss figures take the pull's counts as the engine's,
+/// beside the pump's of a device with both.
+#[test]
+fn the_loss_figures_add_the_pull_s_counts_to_the_pump_s() {
+    use crate::info::loss_figures::{EngineLosses, LossSlot, figures_of};
+    let shared = shared();
+    assert!(shared.claim_fill(one_channel(Ramp::default())).is_ok());
+    let pull = shared.tx_fill_stats().unwrap();
+    pull.rebootstrapped(5);
+    pull.rebootstrapped(2);
+    let engine = |pump| figures_of(&LossSlot::default(), &rx(), &shared, pump, 0).engine;
+    let losses = |missed, restarts| Some(EngineLosses { missed, restarts });
+    assert_eq!(engine(None), losses(7, 2));
+    let pump = crate::stream::PumpStats::new(crate::stream::Timing::of(&cfg()), RATE);
+    pump.rebootstrapped(10, crate::stream::Cause::Late);
+    assert_eq!(engine(Some(&pump)), losses(17, 3));
+}
+
 /// dstack #476: the TX thread's fill hands nothing to an app's RX, so a
 /// leading device's timing reaches it without the lead: due at the same
 /// time, stamped at the same D (the TX path does not move).

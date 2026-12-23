@@ -12,9 +12,9 @@
 use super::*;
 
 /// A dstack-own request code no release answers yet.
-const UNKNOWN_REQUEST: [u8; 8] = [0x07, 0x31, 0xd5, 0xbb, 0, 0, 0, 0];
+const UNKNOWN_REQUEST: [u8; 8] = [0x07, 0x31, 0xd5, 0xfd, 0, 0, 0, 0];
 /// Its reply's opcode (the request's code minus 1).
-const UNKNOWN_REPLY: [u8; 8] = [0x07, 0x2a, 0xd5, 0xba, 0, 0, 0, 0];
+const UNKNOWN_REPLY: [u8; 8] = [0x07, 0x2a, 0xd5, 0xfc, 0, 0, 0, 0];
 
 fn packet(opcode: [u8; 8], body: &[u8]) -> Vec<u8> {
     let mut mc = InfoBuilder::new(identity());
@@ -61,7 +61,7 @@ fn every_dstack_own_request_code_is_relayed_with_its_asker() {
 
 #[test]
 fn a_framed_reply_of_an_unknown_dstack_own_code_is_handed_over() {
-    for code in [0xba, 0xbc, 0xbe, 0xc0, 0xfe] {
+    for code in [0xbc, 0xbe, 0xc0, 0xfc, 0xfe] {
         let p = packet(with_code(UNKNOWN_REPLY, code), &[1, 2, 3, 4]);
         assert!(share::is_direct_reply(&p), "d5 {code:02x}");
     }
