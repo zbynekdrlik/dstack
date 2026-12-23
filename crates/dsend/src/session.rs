@@ -332,6 +332,12 @@ impl Session {
             tracing::warn!("dsend: {e}; starting without it");
             Settings::default()
         });
+        // At logon Windows' audio may not be up yet (dstack #661).
+        outputs::await_any(
+            "dsend",
+            || audio::outputs().map(|(_, o)| o),
+            std::thread::sleep,
+        );
         let (devices, outputs) = audio::outputs()?;
         let (current, note) = outputs::choose(
             &outputs,

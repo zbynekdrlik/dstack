@@ -8,7 +8,7 @@
 //! (`session`: the capture and the dlink device), the log (stderr and `<state file>.log`) and Ctrl+C. On
 //! Windows it is a GUI-subsystem program: its output goes to the console
 //! it was started from, if any. Exit codes: 0 done, 1 a failure (not
-//! Windows, no output device, the device did not start), 2 a usage error.
+//! Windows, the device did not start), 2 a usage error.
 
 use std::process::ExitCode;
 

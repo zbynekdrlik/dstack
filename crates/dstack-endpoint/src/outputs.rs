@@ -4,6 +4,8 @@
 //! `--list-outputs` and the choice for `--output`. Pure: the binary reads
 //! the devices from cpal and passes their names in.
 
+use std::time::Duration;
+
 /// One output device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
@@ -38,6 +40,65 @@ impl Output {
 /// The error for a PC with no output device (a CI runner, a server).
 pub const NONE: &str = "no audio output device found (none is connected, or the audio \
                         service does not run)";
+
+/// How long the list must stay the same after a wait, seconds
+/// ([`await_any`]).
+const SETTLED_S: u64 = 10;
+/// Every how many seconds a wait is logged again.
+const LOG_EVERY_S: u64 = 60;
+
+/// Waits until the PC lists an output (`read`: the list, `sleep`: the
+/// thread's; `app` names the program in the log). With one listed it
+/// returns at once.
+///
+/// At logon a program starts before Windows' audio is up: the FOH PC's
+/// dsend found no output 7 s after the boot and ended for the day (dstack
+/// #661). So an empty list, or an audio system that does not answer, is
+/// read again each second, without a limit, as the device's address is
+/// (#225). The endpoints then come one by one: the wait ends once the list
+/// stayed the same for [`SETTLED_S`], so the choice after it sees the saved
+/// output, not only the first one up.
+pub fn await_any(
+    app: &str,
+    mut read: impl FnMut() -> Result<Vec<Output>, String>,
+    mut sleep: impl FnMut(Duration),
+) {
+    let mut last = Vec::new();
+    let mut waited = 0;
+    let mut settled = 0;
+    loop {
+        let (now, why) = match read() {
+            Ok(list) => (list, NONE.to_string()),
+            Err(e) => (Vec::new(), e),
+        };
+        if now.is_empty() {
+            settled = 0;
+            if waited % LOG_EVERY_S == 0 {
+                tracing::warn!(
+                    waited_s = waited,
+                    "{app}: {why}: waiting for one (looked up every second, no time limit)"
+                );
+            }
+        } else if waited == 0 {
+            return;
+        } else if now != last {
+            settled = 0;
+        } else {
+            settled += 1;
+            if settled == SETTLED_S {
+                tracing::info!(
+                    waited_s = waited,
+                    outputs = now.len(),
+                    "{app}: the outputs are there"
+                );
+                return;
+            }
+        }
+        last = now;
+        sleep(Duration::from_secs(1));
+        waited += 1;
+    }
+}
 
 /// `--list-outputs`' text: one line per output, `*` before the default.
 /// An error when there is none.
