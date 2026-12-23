@@ -123,16 +123,14 @@ fn a_refused_16_is_no_failure_of_the_channel() {
 }
 
 #[test]
-fn both_sizes_refused_was_not_the_size_and_16_is_asked_again() {
+fn both_sizes_refused_is_one_lasting_failure() {
     let (mut m, net) = receiver(9 * MS, None);
-    let got = asked(&mut m, &net, 40, |n, _| {
-        if n < 2 {
-            Answer::Refused(0x0302)
-        } else {
-            Answer::Granted([0, 0, 0, 9, 0, 9])
-        }
-    });
-    assert_eq!(&fpps(&got)[..3], [16, 4, 16], "{got:?}");
+    let got = asked(&mut m, &net, 60, |_, _| Answer::Refused(0x0302));
+    // 16 is not tried again: the status would change with every round.
+    assert_eq!(got[0].1, 16, "{got:?}");
+    assert!(got.len() > 2, "{got:?}");
+    assert!(got[1..].iter().all(|&(_, fpp)| fpp == 4), "{got:?}");
+    assert_eq!(m.status(0), Some(SubStatus::TxFail));
 }
 
 #[test]
@@ -206,4 +204,29 @@ fn at_most_64_refusals_are_kept_and_then_none_is_asked_past_its_record() {
     assert!(firsts[..64].iter().all(|&f| f == 16), "{firsts:?}");
     // The 65th asks its record's 4; that refusal frees no other's place.
     assert_eq!(firsts[64..], [4, 4], "{firsts:?}");
+}
+
+#[test]
+fn a_step_kept_from_a_low_latency_is_not_passed_for_good() {
+    // Takes 8 only: 4 is too small for it (0x0314), 16 refused otherwise.
+    let answer = |_: usize, fpp: u16| match fpp {
+        8 => Answer::Granted([0, 0, 0, 9, 0, 9]),
+        4 => Answer::Refused(0x0314),
+        _ => Answer::Refused(0x0302),
+    };
+    let (mut m, net) = receiver(MS, None);
+    let low = asked(&mut m, &net, 12, answer);
+    assert_eq!(&fpps(&low)[..2], [4, 8], "{low:?}");
+    // The device's latency is raised: 16 is tried once, then 8 again.
+    m.set_latency(9 * MS);
+    let mut high = Vec::new();
+    for tick in 0..=600 {
+        let t = 100 * S + tick * 100 * MS;
+        for (flow, _, req) in requests(&m.tick(t, &NONE, &net)) {
+            m.answered(flow, answer(0, req.fpp), t);
+            high.push(req.fpp);
+        }
+    }
+    assert_eq!(&high[..2], [16, 8], "{high:?}");
+    assert!(high[2..].iter().all(|&f| f == 8), "{high:?}");
 }
