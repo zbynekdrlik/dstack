@@ -258,6 +258,36 @@ fn an_idle_drain_keeps_the_flow_heard_and_the_next_pull_starts_afresh() {
     assert_eq!(stats.restarts(), 0);
 }
 
+/// dstack #660: the consumer held up for longer than `PUMP_DRAIN` packets
+/// last, with room in the FIFO for all of it: the next pull reads every
+/// packet that waited, none is late and none is a hole.
+#[test]
+fn a_pull_after_a_long_hold_up_reads_every_packet_that_waited() {
+    let mut r = rig(0);
+    assert_eq!(r.pull.pull(), 0);
+    let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let mut out = [0u8; 1500];
+    let backlog = 2 * dstack::media::rx::PUMP_DRAIN + 40;
+    for k in 0..backlog as u64 {
+        let (secs, sub) = dstack::clock::stamp(T + k, RATE);
+        let n =
+            dstack::media::packet::write(&mut out, secs, sub, 1, 3, 1, |_, _| (k as i32 + 1) << 8);
+        sender
+            .send_to(&out[..n], r.rx.local_addr(0).unwrap())
+            .unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    r.clock.sleep_until(ns_of(T + P + backlog as u64, RATE));
+    assert_eq!(r.pull.pull(), backlog);
+    let got = take(&r.fifo, backlog);
+    let wrong = (0..backlog).find(|&k| got[k] != to_f64((k as i32 + 1) << 8));
+    assert_eq!(wrong, None, "the first frame lost");
+    let c = r.rx.lane(0);
+    assert_eq!((c.packets, c.late), (backlog as u64, 0), "{c:?}");
+    assert_eq!(r.rings[0].counters().holes, 0);
+    assert_eq!(r.pull.stats().restarts(), 0);
+}
+
 #[test]
 fn an_idle_drain_empties_a_backlog_past_one_drain() {
     let mut r = rig(0);
