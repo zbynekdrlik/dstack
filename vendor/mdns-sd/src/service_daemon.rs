@@ -8646,3 +8646,28 @@ mod tests {
         ));
     }
 }
+
+/// dstack #664: Windows makes a socket's clone inheritable. Without the
+/// clearing in [`MyUdpSocket::new`] a program the app starts holds the port.
+#[cfg(all(test, windows))]
+#[allow(unsafe_code)] // one kernel32 call that reads a flag
+mod inherit_tests {
+    use super::*;
+    use std::os::windows::io::AsRawSocket;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetHandleInformation(handle: usize, flags: *mut u32) -> i32;
+    }
+
+    #[test]
+    fn the_polled_clone_is_not_inherited() {
+        let sock = new_socket(SocketAddr::from(([127, 0, 0, 1], 0)), true).unwrap();
+        let my = MyUdpSocket::new(sock).unwrap();
+        let mut flags = 0u32;
+        // SAFETY: a valid socket's handle; `flags` is a u32 the call writes.
+        let r = unsafe { GetHandleInformation(my.mio.as_raw_socket() as usize, &mut flags) };
+        assert_ne!(r, 0, "{}", io::Error::last_os_error());
+        assert_eq!(flags & 1, 0, "HANDLE_FLAG_INHERIT");
+    }
+}

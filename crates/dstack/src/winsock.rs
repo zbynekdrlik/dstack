@@ -149,54 +149,6 @@ mod tests {
         assert!(!inherited(&accepted));
     }
 
-    /// The sockets of this process on UDP port 5353, as inherited or not:
-    /// every handle value is tried, the ones that are no socket fail.
-    fn on_the_mdns_port() -> Vec<bool> {
-        use windows_sys::Win32::Networking::WinSock::{
-            AF_INET, SOCKADDR, SOCKADDR_IN, SOCKET, getsockname,
-        };
-        (4..65_536usize)
-            .step_by(4)
-            .filter_map(|handle| {
-                let mut at = SOCKADDR_IN::default();
-                let mut len = std::mem::size_of::<SOCKADDR_IN>() as i32;
-                // SAFETY: `at` has room for `len` bytes; the call fails on
-                // a handle that is no socket.
-                let r = unsafe {
-                    getsockname(
-                        handle as SOCKET,
-                        (&raw mut at).cast::<SOCKADDR>(),
-                        &raw mut len,
-                    )
-                };
-                if r != 0 || at.sin_family != AF_INET || u16::from_be(at.sin_port) != 5353 {
-                    return None;
-                }
-                let mut flags = 0u32;
-                // SAFETY: as in `inherited`; a handle closed meanwhile fails.
-                let r = unsafe { GetHandleInformation(handle as HANDLE, &raw mut flags) };
-                (r != 0).then_some(flags & HANDLE_FLAG_INHERIT != 0)
-            })
-            .collect()
-    }
-
-    /// The vendored mDNS daemon's socket and the clone it polls
-    /// (vendor/mdns-sd/DSTACK.md).
-    #[test]
-    fn the_mdns_daemon_s_sockets_are_not_inherited() {
-        let daemon = mdns_sd::ServiceDaemon::new().unwrap();
-        let from = std::time::Instant::now();
-        loop {
-            let seen = on_the_mdns_port();
-            if seen.len() >= 2 && !seen.contains(&true) {
-                break;
-            }
-            assert!(from.elapsed() < Duration::from_secs(5), "{seen:?}");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let _ = daemon.shutdown();
-    }
-
     /// A socket that sent to a closed port on loopback, then a datagram
     /// from a live peer: what its next receive gives.
     fn receive_after_a_closed_port(off: bool) -> std::io::Result<Vec<u8>> {

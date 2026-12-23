@@ -159,7 +159,8 @@ LICENSE-APACHE and LICENSE-MIT), copied unchanged except:
 
 - `src/service_daemon.rs` `MyUdpSocket::new`: the clone mio polls is not
   inheritable on Windows (dstack #664), so a program the app starts does
-  not hold port 5353.
+  not hold port 5353. Its test (`inherit_tests`) runs in CI on Windows, on
+  the versions of this folder's `Cargo.lock`, tracked for it.
 
 - `Cargo.toml`: an empty `[workspace]` table, so cargo never searches above
   this crate (a dstack checkout nested in another one, such as a git
