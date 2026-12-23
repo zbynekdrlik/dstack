@@ -373,6 +373,8 @@ pub struct Manager {
     process: u16,
     /// The config's `playout_override`, by lower-case device name.
     playout_override: BTreeMap<String, u32>,
+    /// The config's `rx_fpp_override`, by lower-case device name.
+    rx_fpp_override: BTreeMap<String, u16>,
     subs: Vec<Option<Subscription>>,
     routes: Vec<Option<Route>>,
     /// A channel's last request failed this way (until it is routed again
@@ -477,6 +479,11 @@ impl Manager {
                 .playout_override
                 .iter()
                 .map(|(d, &p)| (d.to_ascii_lowercase(), p))
+                .collect(),
+            rx_fpp_override: cfg
+                .rx_fpp_override
+                .iter()
+                .map(|(d, &f)| (d.to_ascii_lowercase(), f))
                 .collect(),
             subs: vec![None; n],
             routes: vec![None; n],

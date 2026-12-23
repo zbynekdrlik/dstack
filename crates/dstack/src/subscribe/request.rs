@@ -40,8 +40,9 @@ impl Manager {
             let moves = match (&shared, f.group) {
                 // A multicast flow carries it now: it leaves its unicast flow
                 // (a transmitter slot freed) for that one.
-                (MulticastLookup::Found(m), None) => (fits(m, &now) && !self.coarser(m.fpp, &now))
-                    .then_some("a multicast flow carries it now, it moves there"),
+                (MulticastLookup::Found(m), None) => (fits(m, &now)
+                    && !self.coarser(m.fpp, &route.sub.tx_device, &now))
+                .then_some("a multicast flow carries it now, it moves there"),
                 // Its multicast flow is gone, or moved.
                 (MulticastLookup::None, Some(_)) => Some("its multicast flow is gone"),
                 (MulticastLookup::Found(m), Some(g)) if m.group != g => {
@@ -158,17 +159,15 @@ impl Manager {
         };
         let slots: Vec<Option<u16>> = m.channels.iter().map(|&c| Some(c)).collect();
         let at = slots.iter().position(|&c| c == Some(a.tx_channel_id));
+        let name = self.source_of(&[(rx, *a)]).to_string();
         info!(
             slot = slot + 1,
             channels = slots.len(),
             fpp = m.fpp,
-            our_fpp = self.unicast_fpp(a).unwrap_or(0),
+            our_fpp = self.unicast_fpp(&name, a).unwrap_or(0),
             group = %m.group,
             "RX multicast flow: a transmitter's multicast flow is received"
         );
-        let name = self.subs[rx]
-            .as_ref()
-            .map_or_else(String::new, |s| s.tx_device.clone());
         self.flows[slot] = Some(Flow {
             generation: id.generation,
             to: a.control,
@@ -248,7 +247,8 @@ impl Manager {
             return None;
         }
         let n = self.flow_slots(&first);
-        let Some(fpp) = self.unicast_fpp(&first) else {
+        let name = self.source_of(waiting).to_string();
+        let Some(fpp) = self.unicast_fpp(&name, &first) else {
             for (rx, _) in waiting {
                 self.failed[*rx] = Some(SubStatus::TxFail);
             }
@@ -270,10 +270,6 @@ impl Manager {
             slot,
             generation: self.generation,
         };
-        let name = waiting
-            .first()
-            .and_then(|(rx, _)| self.subs.get(*rx)?.as_ref())
-            .map_or_else(String::new, |s| s.tx_device.clone());
         self.flows[slot] = Some(Flow {
             generation: id.generation,
             to: first.control,
@@ -356,16 +352,20 @@ impl Manager {
 
     /// Whether the request of flow slot `slot` asked for more frames a
     /// packet than its transmitter's record states and than its 0x0314
-    /// step, so by [`Manager::room`].
+    /// step, so by [`Manager::room`], or for an `rx_fpp_override` other
+    /// than what the record gives (dstack #670).
     pub(super) fn past_record(&self, slot: usize) -> bool {
         self.flows[slot].as_ref().is_some_and(|f| {
             let step = self.fpp_floor.get(&f.to).copied().unwrap_or(0);
-            f.fpp > f.advert.fpp_max.max(step)
+            let set = self.rx_fpp_override.contains_key(&f.device)
+                && self.past_record_allowed(&f.advert)
+                && fpp_for(&f.advert, self.flow_slots(&f.advert)) != Some(f.fpp);
+            set || f.fpp > f.advert.fpp_max.max(step)
         })
     }
 
     /// The transmitter of flow slot `slot` refused more frames a packet
-    /// than its record states (dstack #656): its next request, after
+    /// than its record states (dstack #656), or an override (#670): its next request, after
     /// [`super::RETRY_NS`], asks for the record's most, and this refusal counts no
     /// failure.
     pub(super) fn past_record_refused(&mut self, slot: usize, now: u64) {
@@ -373,7 +373,7 @@ impl Manager {
         info!(
             fpp = f.fpp,
             record = f.advert.fpp_max,
-            "RX flow refused past its record's fpp: the transmitter is not asked past it again"
+            "RX flow refused at an fpp other than its record's: the transmitter is asked for the record's from now on"
         );
         self.stated_fpp.insert(f.to);
         self.ask_again(slot, now);

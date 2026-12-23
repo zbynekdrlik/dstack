@@ -1429,6 +1429,55 @@ fn a_per_source_playout_override_is_read_and_checked() {
     .unwrap();
 }
 
+/// dstack #670: the value fits the transmitter's own playout, 96 samples at
+/// 1 ms and 96 kHz where it has no override.
+#[test]
+fn a_per_source_fpp_is_read_and_checked_against_its_playout() {
+    let with = |keys: &str| config_with("latency_ns =", &format!("latency_ns = 1000000\n{keys}"));
+    let cfg = DeviceConfig::from_toml(&with("rx_fpp_override = { \"mics-01\" = 8 }")).unwrap();
+    assert_eq!(cfg.rx_fpp_override.get("mics-01"), Some(&8));
+    let none = DeviceConfig::from_toml(TEST_DEVICE).unwrap();
+    assert!(none.rx_fpp_override.is_empty());
+    for bad in [
+        "{ \"mics-01\" = 1 }",
+        "{ \"mics-01\" = 33 }",
+        "{ \"no.dots\" = 8 }",
+    ] {
+        assert_eq!(
+            problems(&with(&format!("rx_fpp_override = {bad}"))),
+            ["rx_fpp_override: a valid Dante device name and 2 to 32 frames"],
+            "{bad}"
+        );
+    }
+    let twice = with("rx_fpp_override = { \"card\" = 8, \"Card\" = 16 }");
+    assert_eq!(
+        problems(&twice),
+        ["rx_fpp_override: a device named twice (case aside)"]
+    );
+    // At 0.25 ms (24 samples), alone and with a playout of its own.
+    let too_big = "rx_fpp_override: 25 frames a packet do not fit a playout of 24 samples \
+                   (its first frame leaves only after its last)";
+    let fits = |keys: &str| {
+        let text = config_with("latency_ns =", &format!("latency_ns = 250000\n{keys}"));
+        let mut all = problems(&text);
+        all.retain(|p| p.starts_with("rx_fpp_override"));
+        assert!(all.is_empty() || all == [too_big], "{all:?}");
+        all.is_empty()
+    };
+    assert!(fits("rx_fpp_override = { \"a\" = 24 }"));
+    assert!(!fits("rx_fpp_override = { \"a\" = 25 }"));
+    assert!(fits(
+        "playout_override = { \"A\" = 25 }\nrx_fpp_override = { \"a\" = 25 }"
+    ));
+    // A playout under the device latency is read at the device's.
+    assert!(fits(
+        "playout_override = { \"a\" = 7 }\nrx_fpp_override = { \"a\" = 24 }"
+    ));
+    assert!(!fits(
+        "playout_override = { \"a\" = 7 }\nrx_fpp_override = { \"a\" = 25 }"
+    ));
+}
+
 #[test]
 fn the_timing_profile_is_read_low_latency_by_default() {
     assert_eq!(

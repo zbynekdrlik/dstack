@@ -195,6 +195,15 @@ pub struct DeviceConfig {
     /// Each name a valid Dante device name, each value 1 to 65535.
     #[serde(default)]
     pub playout_override: BTreeMap<String, u32>,
+    /// The frames per packet asked of a transmitter, by its device name
+    /// (case aside): in place of its record's, `arc_rx_fpp` and the default
+    /// (dstack #670). A transmitter that refuses it is asked for the
+    /// record's from then on. Each name a valid Dante device name, once,
+    /// each value [`FPP_MIN`] to [`FPP_MAX`] and at most the transmitter's
+    /// playout here: its `playout_override` or `latency_ns`, the larger. It does not opt in to an own unicast flow over a
+    /// multicast one (#297); only `arc_rx_fpp` does.
+    #[serde(default)]
+    pub rx_fpp_override: BTreeMap<String, u16>,
     /// The timing profile (owner, 31.10.2026): `low_latency`, the tight
     /// timing iemmixer and dasio need (the default), or `normal`, for an
     /// application that needs no lowest latency (dlink: SongPlayer, OBS,
@@ -546,6 +555,34 @@ impl DeviceConfig {
                     "playout_override: a valid Dante device name and 1 to 65535 samples"
                         .to_string(),
                 );
+            }
+        }
+        let mut fpp_names = std::collections::BTreeSet::new();
+        for (device, &fpp) in &self.rx_fpp_override {
+            if !fpp_names.insert(device.to_ascii_lowercase()) {
+                out.push("rx_fpp_override: a device named twice (case aside)".to_string());
+            }
+            if !valid_device_name(device) || !(FPP_MIN..=FPP_MAX).contains(&fpp) {
+                out.push(format!(
+                    "rx_fpp_override: a valid Dante device name and {FPP_MIN} to {FPP_MAX} frames"
+                ));
+                continue;
+            }
+            let playout = self
+                .playout_override
+                .iter()
+                .filter(|(d, _)| d.eq_ignore_ascii_case(device))
+                .map(|(_, &samples)| u64::from(samples))
+                .fold(
+                    crate::clock::latency_samples(self.latency_ns, self.sample_rate),
+                    u64::max,
+                );
+            if u64::from(fpp) > playout {
+                // No name: a problem may be logged.
+                out.push(format!(
+                    "rx_fpp_override: {fpp} frames a packet do not fit a playout of {playout} \
+                     samples (its first frame leaves only after its last)"
+                ));
             }
         }
         if let Some(base) = self.rx_port_base {
@@ -1401,7 +1438,8 @@ fn sync_dir(_path: &Path) -> io::Result<()> {
 /// enum must not join the config as it is: toml lists its unexpected keys
 /// raw and unquoted (`unexpected keys in table: ...`), which [`redact`]
 /// cannot cut.
-/// `playout_override`'s keys are channel names (site data) and never here.
+/// The keys of `playout_override` and `rx_fpp_override` are device names
+/// (site data) and never here.
 const CONFIG_KEYS: &[&str] = &[
     "name",
     "manufacturer",
@@ -1426,6 +1464,7 @@ const CONFIG_KEYS: &[&str] = &[
     "io_cpu",
     "rx_cpu",
     "playout_override",
+    "rx_fpp_override",
     "timing",
     "arc_port",
     "cmc_port",
