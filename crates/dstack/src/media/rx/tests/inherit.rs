@@ -50,13 +50,13 @@ fn a_program_the_app_started_does_not_hold_the_flow_ports() {
     let rx = Receiver::new(Arc::new(s)).unwrap();
     let mut program = Program::start();
     drop(rx);
-    let held: Vec<u16> = (base..)
+    // The first one held ends the check: each waits 5 s.
+    let held = (base..)
         .take(MAX_FLOWS)
-        .filter(|port| UdpSocket::bind((LOOPBACK, *port)).is_err())
-        .collect();
+        .find(|port| !crate::winsock::comes_free((LOOPBACK, *port).into()));
     assert!(
         program.0.try_wait().unwrap().is_none(),
         "the program ran during the check"
     );
-    assert_eq!(held, Vec::<u16>::new(), "ports the program holds");
+    assert_eq!(held, None, "a port the program holds");
 }

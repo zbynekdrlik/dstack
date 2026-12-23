@@ -157,6 +157,10 @@ LICENSE-APACHE and LICENSE-MIT), copied unchanged except:
   end announces them twice (`announced_records` counts the names either
   way).
 
+- `src/service_daemon.rs` `MyUdpSocket::new`: the clone mio polls is not
+  inheritable on Windows (dstack #664), so a program the app starts does
+  not hold port 5353.
+
 - `Cargo.toml`: an empty `[workspace]` table, so cargo never searches above
   this crate (a dstack checkout nested in another one, such as a git
   worktree, found the outer workspace and refused this excluded path; dstack

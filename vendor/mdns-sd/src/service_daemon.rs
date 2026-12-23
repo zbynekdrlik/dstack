@@ -263,6 +263,10 @@ struct MyUdpSocket {
 impl MyUdpSocket {
     pub fn new(pktinfo: PktInfoUdpSocket) -> io::Result<Self> {
         let std_sock = pktinfo.try_clone_std()?;
+        // dstack #664: Windows makes the clone's handle inheritable, so a
+        // program the app starts would hold port 5353.
+        #[cfg(windows)]
+        socket2::SockRef::from(&std_sock).set_no_inherit(true)?;
         let mio = MioUdpSocket::from_std(std_sock);
 
         Ok(Self { pktinfo, mio })

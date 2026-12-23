@@ -63,6 +63,8 @@ use super::resolve::{Advertised, Resolver, instance, parse};
 use crate::announce::mdns::{self, Listener, Mdns};
 use crate::info::sendwatch::{Report, SendWatch};
 use crate::membership::{Lister, Membership, SEND_IF, send_on};
+#[cfg(test)]
+use crate::winsock::ClonePrivate as _;
 
 pub mod port;
 use port::{Port, Recv};
@@ -683,7 +685,7 @@ impl Instances {
         }
         #[cfg(test)]
         {
-            self.sock = port.socket().map(UdpSocket::try_clone).transpose()?;
+            self.sock = port.socket().map(UdpSocket::clone_private).transpose()?;
         }
         let out = Out {
             ip,

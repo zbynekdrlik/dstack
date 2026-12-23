@@ -495,7 +495,7 @@ fn live_discovery_sweeps_lists_a_device_and_drops_it_at_its_goodbye() {
     // The mDNS group stands in as a socket of the test's.
     let group = UdpSocket::bind((LOOPBACK, 0)).unwrap();
     let group_at = group.local_addr().unwrap();
-    let listener = group.try_clone().unwrap();
+    let listener = group.clone_private().unwrap();
     listener.set_read_timeout(Some(ROUND / 5)).unwrap();
     let (discovery, changes) = Discovery::start_to(LOOPBACK, mdns, Some(listener)).unwrap();
     let Change::Added(dev) = changes.recv_timeout(BOUND).unwrap() else {
@@ -557,7 +557,7 @@ fn a_goodbye_behind_a_busy_group_s_queue_is_read_within_a_second() {
     let (mdns, _) = responder(vec![card()]);
     let group = UdpSocket::bind((LOOPBACK, 0)).unwrap();
     let group_at = group.local_addr().unwrap();
-    let listener = group.try_clone().unwrap();
+    let listener = group.clone_private().unwrap();
     listener.set_read_timeout(Some(READ_WAIT)).unwrap();
     let (discovery, changes) = Discovery::start_to(LOOPBACK, mdns, Some(listener)).unwrap();
     let Change::Added(dev) = changes.recv_timeout(BOUND).unwrap() else {
@@ -899,7 +899,7 @@ fn live_discovery_keeps_two_devices_of_one_name_apart_by_source() {
     let (mdns, _) = responder(vec![card()]);
     let group = UdpSocket::bind((LOOPBACK, 0)).unwrap();
     let group_at = group.local_addr().unwrap();
-    let listener = group.try_clone().unwrap();
+    let listener = group.clone_private().unwrap();
     listener.set_read_timeout(Some(READ_WAIT)).unwrap();
     let (discovery, _changes) = Discovery::start_to(LOOPBACK, mdns, Some(listener)).unwrap();
     let second = Ipv4Addr::new(127, 0, 0, 2);
