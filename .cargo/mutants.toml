@@ -169,6 +169,10 @@ exclude_globs = [
 # process-wide profile's wrappers (its logic is `clock::ProfileCell`,
 # tested); setting the profile in a test would change every other test.
 exclude_re = [
+  # Windows' inherit flag on a socket (dstack #664): the gate runs on Linux,
+  # where the function is `Ok(())` already; its tests run on Windows
+  # (winsock.rs, media/rx/tests/inherit.rs).
+  "winsock.rs.*(not_inherited|tests::)",
   # The read of the state file's unused key `resend_from` (dstack #524):
   # the parser takes a value left unread, so `Ok(())` without the read is
   # the same.

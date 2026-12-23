@@ -290,7 +290,7 @@ fn a_link_registers_its_records_again_once_its_hub_is_back() {
     ])
     .unwrap();
     let (reg, _) = counts(&mdns);
-    let second = Hub::start(TcpListener::bind(addr).unwrap()).unwrap();
+    let second = Hub::start(listen_again(addr)).unwrap();
     assert!(
         within(Duration::from_secs(5), || link.up()),
         "back within 5 s"
@@ -302,7 +302,7 @@ fn a_link_registers_its_records_again_once_its_hub_is_back() {
     // And once more: each return counted.
     drop(second);
     assert!(within(Duration::from_secs(2), || !link.up()));
-    let third = Hub::start(TcpListener::bind(addr).unwrap()).unwrap();
+    let third = Hub::start(listen_again(addr)).unwrap();
     assert!(within(Duration::from_secs(5), || link.up()));
     assert_eq!(link.reconnects(), 2);
     let (_, unreg) = counts(&mdns);
@@ -391,4 +391,18 @@ fn a_reconnect_s_failure_is_told_once_until_it_changes_or_the_link_is_back() {
     assert!(!t.new_reason("protocol 2"));
     t.clear();
     assert!(t.new_reason("protocol 2"));
+}
+
+/// A listener on `addr`, which a hub dropped just before had: within 5 s, as
+/// a program another test starts holds a copy of the old one until its exec
+/// (dstack #664).
+fn listen_again(addr: std::net::SocketAddr) -> TcpListener {
+    let from = std::time::Instant::now();
+    loop {
+        match TcpListener::bind(addr) {
+            Ok(l) => return l,
+            Err(e) => assert!(from.elapsed() < Duration::from_secs(5), "{addr}: {e}"),
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }

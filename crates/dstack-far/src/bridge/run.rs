@@ -5,6 +5,7 @@
 //! by `tests/it/whole_path.rs` and left out of the mutation gate, which runs
 //! no whole-device test).
 
+use dstack::winsock::ClonePrivate as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -446,7 +447,7 @@ impl Renaming {
             Decision::Running => tracing::debug!("far bridge: that rename step is still running"),
             Decision::Run(job) => {
                 let handed = socket
-                    .try_clone()
+                    .clone_private()
                     .map_err(|e| format!("the stream socket's handle: {e}"))
                     .and_then(|socket| {
                         self.jobs

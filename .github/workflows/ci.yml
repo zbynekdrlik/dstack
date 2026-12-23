@@ -80,6 +80,14 @@ jobs:
           cargo test --locked -p cpal --lib dstack_tests 2>&1 | tee cpal-test.log
           # A renamed or cfg'd-out test would pass as "0 passed": require it ran.
           grep -q "test result: ok. 1 passed" cpal-test.log
+      # The same for the vendored mDNS (vendor/mdns-sd/DSTACK.md).
+      - name: vendored mDNS, a started program inherits no socket (dstack #664)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --manifest-path vendor/mdns-sd/Cargo.toml --lib inherit_tests 2>&1 | tee mdns-test.log
+          grep -q "test result: ok. 1 passed" mdns-test.log
       # Linux only: one release build of dlink, and the code path is the
       # same on Windows (the converter's FMA copy is chosen at run time).
       - name: The 44.1 kHz conversion's cost at 64 x 64 channels (dstack #462, optimised)

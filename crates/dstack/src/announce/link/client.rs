@@ -47,6 +47,7 @@ use super::wire::{Frames, MIN_PROTO, PROTO, ToDevice, ToHub, read_into, write_fr
 mod querier;
 use super::{CONNECT_WAIT, PING_EVERY, READ_WAIT, RECONNECT_EVERY, WELCOME_WAIT, WRITE_WAIT};
 use crate::discover::senders::{MINUTE_NS, Meter, browsers::Browsers};
+use crate::winsock::ClonePrivate as _;
 pub use querier::Querier;
 use querier::Queriers;
 
@@ -381,7 +382,7 @@ impl Link {
     ) -> Result<Link, String> {
         let ip = greeting.ip;
         let writer = stream
-            .try_clone()
+            .clone_private()
             .map_err(|e| format!("the mDNS hub link's socket: {e}"))?;
         let taps = Arc::new(Taps::default());
         let shared = Arc::new(Shared {
@@ -604,7 +605,7 @@ fn run(
             }
             let linked = handshake(to, greeting).and_then(|(stream, frames, proto)| {
                 let writer = stream
-                    .try_clone()
+                    .clone_private()
                     .map_err(|e| format!("the mDNS hub link's socket: {e}"))?;
                 shared.proto.store(proto, Ordering::Relaxed);
                 Ok((stream, frames, writer))

@@ -51,6 +51,7 @@ use super::relay::{self, Counts, QueryCounts, Rate, Refusal, Relay, Retry, Route
 use super::status::{Facts, Tally};
 use super::wire::{Frames, MIN_PROTO, PROTO, ToDevice, ToHub, read_into};
 use super::{LEASE, MAX_LINKS, MAX_RECORDS, WRITE_WAIT};
+use crate::winsock::ClonePrivate as _;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -497,6 +498,11 @@ fn accept_links(listener: &TcpListener, state: &Arc<State>) {
                 continue;
             }
         };
+        // Held by a program this one started, a link would not end for its
+        // device (dstack #664).
+        if let Err(e) = crate::winsock::not_inherited(&stream) {
+            warn!(error = %e, "mDNS hub: a program started here inherits a link");
+        }
         if lock(&state.links).len() >= MAX_LINKS {
             refuse(
                 &stream,
@@ -505,7 +511,7 @@ fn accept_links(listener: &TcpListener, state: &Arc<State>) {
             continue;
         }
         let id = state.next.fetch_add(1, Ordering::Relaxed);
-        let Ok(clone) = stream.try_clone() else {
+        let Ok(clone) = stream.clone_private() else {
             continue;
         };
         lock(&state.links).insert(id, clone);
@@ -616,7 +622,7 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
     let set = stream
         .set_read_timeout(Some(LEASE))
         .and_then(|()| stream.set_write_timeout(Some(WRITE_WAIT)))
-        .and_then(|()| stream.try_clone());
+        .and_then(|()| stream.clone_private());
     let writer = match set {
         Ok(w) => Arc::new(Mutex::new(w)),
         Err(e) => {

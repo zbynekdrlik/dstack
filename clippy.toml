@@ -1,0 +1,7 @@
+# dstack #664: on Windows a cloned socket is inherited by every program the app
+# starts, which then holds its port.
+disallowed-methods = [
+    { path = "std::net::UdpSocket::try_clone", reason = "use dstack::winsock::ClonePrivate::clone_private (dstack #664)" },
+    { path = "std::net::TcpStream::try_clone", reason = "use dstack::winsock::ClonePrivate::clone_private (dstack #664)" },
+    { path = "std::net::TcpListener::try_clone", reason = "its clone is inherited on Windows (dstack #664)" },
+]

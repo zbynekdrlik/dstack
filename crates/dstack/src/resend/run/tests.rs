@@ -73,9 +73,8 @@ fn flow(tx: &TxShared, rx: SocketAddrV4, fpp: u16) -> usize {
 /// The server's address in the test that checks its port is freed.
 const SERVER_IP: Ipv4Addr = Ipv4Addr::new(127, 0, 67, 1);
 /// Its ports: below every OS's range of chosen ports, so no other test's
-/// socket takes the freed one before the check (one on the wildcard address
-/// did in CI, 23.12.2026); a few, for a second run of the tests beside this
-/// one.
+/// socket takes the freed one before the check; a few, for a second run of
+/// the tests beside this one.
 const SERVER_PORTS: std::ops::Range<u16> = 27_100..27_116;
 
 #[test]
@@ -166,7 +165,10 @@ fn a_receiver_of_ours_gets_its_lost_packets_again_and_a_stranger_nothing() {
 
     server.stop();
     // The port is free again.
-    UdpSocket::bind(to_server).expect("the resend port released");
+    assert!(
+        crate::winsock::comes_free(to_server),
+        "the resend port released"
+    );
 }
 
 #[test]

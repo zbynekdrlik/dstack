@@ -72,6 +72,7 @@ use super::super::mdns::Listener;
 use super::wire::ToDevice;
 use crate::info::sendwatch::SendWatch;
 use crate::membership::{Lister, SEND_IF, send_on};
+use crate::winsock::ClonePrivate as _;
 
 /// The longest query relayed. simple-dns 0.12 compresses no name, so the
 /// stack's longest query, an instance's SRV and TXT of a 253-byte name (255
@@ -620,7 +621,7 @@ impl Relay {
         if to.ip().is_multicast() {
             send_on(&sock, ip)?;
         }
-        let reader = sock.try_clone()?;
+        let reader = sock.clone_private()?;
         let relay = Arc::new(Relay {
             to,
             ip,

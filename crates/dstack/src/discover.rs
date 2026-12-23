@@ -93,6 +93,8 @@ use crate::membership::{Lister, REJOINED, SEND_IF, Says, rejoin, send_on};
 use crate::subscribe::directory::DBC_SERVICE;
 use crate::subscribe::instance::port::Port;
 use crate::subscribe::instance::{Instances, MDNS, Srv};
+#[cfg(test)]
+use crate::winsock::ClonePrivate as _;
 
 pub use answers::{Answer, Answers, SameName};
 use reads::{Clock, drain, drain_tap, now_ns};
@@ -630,7 +632,7 @@ impl Discovery {
     ) -> Result<(Self, Receiver<Change>), DiscoverError> {
         let sweeper = Port::open(ip, mdns)?;
         #[cfg(test)]
-        let probe = sweeper.socket().map(UdpSocket::try_clone).transpose()?;
+        let probe = sweeper.socket().map(UdpSocket::clone_private).transpose()?;
         let clock = Clock::now();
         let answers = Arc::new(Mutex::new(Answers::default()));
         let mut records = Instances::with_max(MAX_NAMES);

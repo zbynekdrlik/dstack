@@ -29,6 +29,7 @@ use super::history::dest_word;
 use super::wire::MAX_RESENT_PACKET;
 use super::wire::Status;
 use crate::media::rx::MAX_FLOWS;
+use crate::winsock::ClonePrivate as _;
 
 /// The resent packets the queue holds at once: about 20 ms of a 96 kHz
 /// flow of 32-frame packets; the writer empties it at every drain.
@@ -394,7 +395,7 @@ pub fn state_of_code(b: u8) -> Option<State> {
 /// clone shares the original's file status, which stays blocking for the
 /// endpoint's timed read, and [`send_now`] asks `MSG_DONTWAIT` per send.
 pub fn lend(socket: &UdpSocket) -> io::Result<UdpSocket> {
-    let lent = socket.try_clone()?;
+    let lent = socket.clone_private()?;
     #[cfg(windows)]
     lent.set_nonblocking(true)?;
     Ok(lent)

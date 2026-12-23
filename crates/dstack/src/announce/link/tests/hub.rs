@@ -15,6 +15,7 @@ use super::super::wire::{Frames, MIN_PROTO, PROTO, ToDevice, ToHub, read_into, w
 use super::super::{LEASE, MAX_LINKS};
 use crate::announce::mdns::{GOODBYE_WAIT, Mdns};
 use crate::announce::{CHAN_SERVICE, ServiceRecord};
+use crate::winsock::ClonePrivate as _;
 
 const LO: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
@@ -691,7 +692,7 @@ fn a_refusal_drains_a_bounded_time_and_the_device_reads_its_reason() {
     let listener = TcpListener::bind((LO, 0)).unwrap();
     let mut device = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (hub_side, _) = listener.accept().unwrap();
-    let mut writer = device.try_clone().unwrap();
+    let mut writer = device.clone_private().unwrap();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let theirs = std::sync::Arc::clone(&stop);
     // A device that keeps sending while it is refused.

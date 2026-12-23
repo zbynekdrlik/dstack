@@ -43,6 +43,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::winsock::ClonePrivate as _;
 use tracing::{info, warn};
 
 /// The CMC start code.
@@ -288,7 +289,7 @@ impl Meter {
         let stop = Arc::new(AtomicBool::new(false));
         let (frames, rx) = mpsc::sync_channel(64);
         let thread = {
-            let sock = sock.try_clone()?;
+            let sock = sock.clone_private()?;
             let latest = Arc::clone(&latest);
             let stop = Arc::clone(&stop);
             let name = name.to_string();

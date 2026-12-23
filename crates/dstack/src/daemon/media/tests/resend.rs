@@ -93,7 +93,10 @@ async fn the_threads_serve_resends_on_the_device_s_port_and_end_the_server() {
     }
     assert!(threads.stop(&media, THREADS_WAIT).await);
     // The port is free again once the threads ended.
-    std::net::UdpSocket::bind(("127.0.0.1", port)).expect("the resend port released");
+    assert!(
+        crate::winsock::comes_free(([127, 0, 0, 1], port).into()),
+        "the resend port released"
+    );
 }
 
 /// dstack #524: a source serves on every profile unless told not to

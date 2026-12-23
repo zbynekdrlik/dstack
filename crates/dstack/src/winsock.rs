@@ -7,8 +7,61 @@
 //! end on a receive error, so one closed peer port would end the device.
 //! [`no_connreset`] turns that report off (`SIO_UDP_CONNRESET`) on every
 //! UDP socket the device opens; elsewhere it does nothing.
+//!
+//! And a clone's handle (dstack #664): Windows gives the clone of a socket
+//! an inheritable handle, whatever the original's was, so every program the
+//! app starts holds the clone, and its port, until that program ends.
+//! [`ClonePrivate`] clones without that; clippy refuses a plain `try_clone`
+//! (`clippy.toml`).
 
 use std::io;
+use std::net::{TcpStream, UdpSocket};
+
+/// A socket's second handle that no program the app starts inherits.
+///
+/// On Windows the flag is cleared just after the clone is made: Windows has
+/// no way to make a clone without it, so a program another thread starts
+/// within those microseconds still inherits the handle.
+pub trait ClonePrivate: Sized {
+    /// As `try_clone`, but not inherited.
+    fn clone_private(&self) -> io::Result<Self>;
+}
+
+impl ClonePrivate for UdpSocket {
+    #[allow(clippy::disallowed_methods)] // the one place that clears the flag
+    fn clone_private(&self) -> io::Result<Self> {
+        let s = self.try_clone()?;
+        not_inherited(&s)?;
+        Ok(s)
+    }
+}
+
+impl ClonePrivate for TcpStream {
+    #[allow(clippy::disallowed_methods)] // the one place that clears the flag
+    fn clone_private(&self) -> io::Result<Self> {
+        let s = self.try_clone()?;
+        not_inherited(&s)?;
+        Ok(s)
+    }
+}
+
+/// Keeps the socket `s` from the programs the app starts (Windows); a no-op
+/// elsewhere, where std opens and clones every socket close-on-exec.
+#[cfg(windows)]
+pub fn not_inherited(s: &impl std::os::windows::io::AsRawSocket) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+    // SAFETY: a valid socket's handle; the call changes its flag only.
+    if unsafe { SetHandleInformation(s.as_raw_socket() as HANDLE, HANDLE_FLAG_INHERIT, 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// A no-op off Windows.
+#[cfg(not(windows))]
+pub fn not_inherited<T>(_s: &T) -> io::Result<()> {
+    Ok(())
+}
 
 /// Turns off the connection-reset report on the UDP socket `s` (Windows);
 /// a no-op elsewhere.
@@ -45,12 +98,56 @@ pub fn no_connreset<T>(_s: &T) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether the UDP port `at` is free within 5 s, for a test that a socket is
+/// gone. Not at once: a program another test starts holds a copy of every
+/// socket of this process from its fork to its exec, up to 23 ms measured
+/// (dev1, 23.12.2026, dstack #664).
+#[cfg(test)]
+pub(crate) fn comes_free(at: std::net::SocketAddr) -> bool {
+    let from = std::time::Instant::now();
+    while UdpSocket::bind(at).is_err() {
+        if from.elapsed() > std::time::Duration::from_secs(5) {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    true
+}
+
 #[cfg(all(test, windows))]
 mod tests {
-    use std::net::UdpSocket;
+    use std::net::{TcpListener, TcpStream, UdpSocket};
+    use std::os::windows::io::AsRawSocket;
     use std::time::Duration;
 
-    use super::no_connreset;
+    use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
+
+    use super::{ClonePrivate, no_connreset, not_inherited};
+
+    /// Whether a program started now would hold `s`.
+    fn inherited(s: &impl AsRawSocket) -> bool {
+        let mut flags = 0u32;
+        // SAFETY: a valid socket's handle; `flags` is a u32 the call writes.
+        let r = unsafe { GetHandleInformation(s.as_raw_socket() as HANDLE, &raw mut flags) };
+        assert_ne!(r, 0, "{}", std::io::Error::last_os_error());
+        flags & HANDLE_FLAG_INHERIT != 0
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods)] // what the plain clone gives
+    fn a_private_clone_is_not_inherited_and_a_plain_one_is() {
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        assert!(!inherited(&udp));
+        assert!(inherited(&udp.try_clone().unwrap()));
+        assert!(!inherited(&udp.clone_private().unwrap()));
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        assert!(!inherited(&tcp.clone_private().unwrap()));
+        let (accepted, _) = listener.accept().unwrap();
+        not_inherited(&accepted).unwrap();
+        assert!(!inherited(&accepted));
+    }
 
     /// A socket that sent to a closed port on loopback, then a datagram
     /// from a live peer: what its next receive gives.

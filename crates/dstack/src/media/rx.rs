@@ -108,6 +108,7 @@ use super::packet::MEDIA_HEADER;
 use super::ring::{Counters, Ring};
 use super::tx::{Cell, MediaThread, Scheduling, place, take_priority};
 use crate::clock::PtpClock;
+use crate::winsock::ClonePrivate as _;
 use crate::wire::MAX_DATAGRAM;
 
 mod age;
@@ -808,7 +809,7 @@ impl Receiver {
         }
         let mut sockets = Vec::with_capacity(MAX_FLOWS);
         for (slot, s) in shared.sockets.iter().enumerate() {
-            let mut s = mio::net::UdpSocket::from_std(s.try_clone()?);
+            let mut s = mio::net::UdpSocket::from_std(s.clone_private()?);
             if intake.is_some() {
                 poll.registry()
                     .register(&mut s, Token(slot), Interest::READABLE)?;
