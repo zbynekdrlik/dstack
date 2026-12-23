@@ -72,6 +72,11 @@ fn flow(tx: &TxShared, rx: SocketAddrV4, fpp: u16) -> usize {
 
 /// The server's address in the test that checks its port is freed.
 const SERVER_IP: Ipv4Addr = Ipv4Addr::new(127, 0, 67, 1);
+/// Its ports: below every OS's range of chosen ports, so no other test's
+/// socket takes the freed one before the check (one on the wildcard address
+/// did in CI, 23.12.2026); a few, for a second run of the tests beside this
+/// one.
+const SERVER_PORTS: std::ops::Range<u16> = 27_100..27_116;
 
 #[test]
 fn a_receiver_of_ours_gets_its_lost_packets_again_and_a_stranger_nothing() {
@@ -81,11 +86,12 @@ fn a_receiver_of_ours_gets_its_lost_packets_again_and_a_stranger_nothing() {
     let asker = socket();
     let stranger = socket();
     let slot = flow(&tx, v4(&flow_rx), 32);
-    // On an address of its own: the port check at the end must not meet
-    // another test's socket that took the freed port on 127.0.0.1 (the lib
-    // run binds hundreds of OS-chosen ports there at once). A test's
-    // wildcard bind can still take it: narrowed, not gone.
-    let server = ResendServer::start(Arc::clone(&tx), SERVER_IP, 0).unwrap();
+    // On an address and a port of its own: the port check at the end must
+    // not meet another test's socket.
+    let server = SERVER_PORTS
+        .into_iter()
+        .find_map(|port| ResendServer::start(Arc::clone(&tx), SERVER_IP, port).ok())
+        .expect("a free port");
     let to_server = SocketAddr::from((SERVER_IP, server.port()));
     let flow_port = v4(&flow_rx).port();
 

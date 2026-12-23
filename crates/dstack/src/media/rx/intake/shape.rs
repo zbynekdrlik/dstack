@@ -16,7 +16,8 @@ pub const SLOW_READ_NS: u64 = 100_000;
 
 /// What one drain read (dstack #526): its datagrams, the slots it read,
 /// the most datagrams from one slot and whether that slot's read reached
-/// [`super::PUMP_DRAIN`] datagrams, and its reads' longest time and how
+/// its bound ([`super::PUMP_DRAIN`] datagrams, an app's a whole ring of
+/// 4-frame packets), and its reads' longest time and how
 /// many were slow ([`SLOW_READ_NS`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DrainShape {
@@ -26,10 +27,9 @@ pub struct DrainShape {
     pub slots: u64,
     /// The most datagrams it read from one slot. A new flow's slot is
     /// emptied first (up to [`super::PUMP_DRAIN`]) and then read (up to
-    /// as many again), so its count can reach twice the cap.
+    /// the drain's bound), so its count can pass the bound.
     pub slot_max: u64,
-    /// That slot's emptying or read reached [`super::PUMP_DRAIN`]
-    /// datagrams, so more may wait (the first slot of the largest count).
+    /// That slot's emptying or read reached its bound, so more may wait (the first slot of the largest count).
     pub capped: bool,
     /// Its longest single `recv` call, ns (the last one, that found the
     /// socket empty, included).
