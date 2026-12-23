@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The Linux build's system headers (GTK, AppIndicator, ALSA: dtray's tray,
-# dlisten's output), one script for every CI and release job.
+# dlisten's output) and valgrind (scripts/packet-cost.sh), one script for
+# every CI and release job.
 #
 # On 11.11.2026 GitHub's Ubuntu runners reached neither azure.archive.ubuntu.com
 # (unresolved) nor archive.ubuntu.com (timeouts) for hours, while the rest of
@@ -9,7 +10,7 @@
 # it tries another public Ubuntu mirror before giving up.
 set -euo pipefail
 
-PKGS=(libgtk-3-dev libayatana-appindicator3-dev libasound2-dev)
+PKGS=(libgtk-3-dev libayatana-appindicator3-dev libasound2-dev valgrind)
 # Fallback mirrors, tried in order when the runner's own fail: on
 # 18-19.11.2026 mirrors.edge.kernel.org itself refused connections twice
 # while the runner's mirrors were slow.
@@ -50,17 +51,29 @@ TRY_SECONDS=240
 # fallback's `dpkg --configure -a` found the lock taken).
 install() {
     timeout --kill-after=10 "$TRY_SECONDS" "${APT[@]}" update --error-on=any &&
+        # A half-done install before this one: apt refuses any other until
+        # its missing packages are in (nothing to do on a whole system).
+        timeout --kill-after=10 "$TRY_SECONDS" "${APT[@]}" install -y --fix-broken --download-only &&
+        "${APT[@]}" install -y --fix-broken &&
         timeout --kill-after=10 "$TRY_SECONDS" "${APT[@]}" install -y --download-only "${PKGS[@]}" &&
         "${APT[@]}" install -y "${PKGS[@]}"
 }
 
 if compgen -G "$CACHE_DIR/*.deb" >/dev/null; then
     echo "ci-apt-deps: installing the cached packages from $CACHE_DIR (no mirror)" >&2
-    if sudo dpkg -i "$CACHE_DIR"/*.deb; then
+    # By apt, not `dpkg -i`: dpkg takes the files in the order given. On
+    # 23.12.2026 libasound2-data 0.6 came before libasound2t64 0.6, broke the
+    # image's 0.5 and was refused, and every job with the cache failed (PR
+    # #659). A version the image's package lists know is taken from the
+    # mirror even when named as a file, unless apt's own archive holds it:
+    # so the files go there first. The cache holds the recommended packages
+    # of the first install too; apt must not look for others.
+    sudo cp "$CACHE_DIR"/*.deb /var/cache/apt/archives/
+    if "${APT[@]}" install -y --no-install-recommends "$CACHE_DIR"/*.deb; then
         exit 0
     fi
     echo "ci-apt-deps: the cached packages did not install; going to the mirrors" >&2
-    sudo dpkg --configure -a || true # airuleset:script-ok a failed dpkg -i leaves half-configured packages; the mirror install below repairs them and fails loudly itself
+    sudo dpkg --configure -a || true # airuleset:script-ok a failed install leaves half-configured packages; the mirror install below repairs them and fails loudly itself
 fi
 
 # The packages this install downloaded (the runner starts with an empty
@@ -86,7 +99,7 @@ for fallback in "${FALLBACKS[@]}"; do
         echo "$fallback" | sudo tee "$mirrors" >/dev/null
     fi
     # A try stopped by its time limit may have left dpkg half done.
-    sudo dpkg --configure -a
+    sudo dpkg --configure -a || true # airuleset:script-ok what stays unconfigured is repaired by install's --fix-broken, which fails loudly itself
     for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
         if [ -f "$f" ]; then
             sudo sed -i -E "s#https?://([a-z0-9-]+\.)*archive\.ubuntu\.com/ubuntu/?#${fallback}#g; s#https?://security\.ubuntu\.com/ubuntu/?#${fallback}#g; s#https?://mirrors\.edge\.kernel\.org/ubuntu/?#${fallback}#g; s#https?://mirror\.math\.princeton\.edu/pub/ubuntu/?#${fallback}#g" "$f"

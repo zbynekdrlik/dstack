@@ -87,6 +87,9 @@ jobs:
         run: |
           cargo clippy --release --locked -p dlink --test rated_cost -- -D warnings
           cargo test --release --locked -p dlink --test rated_cost -- --nocapture
+      - name: A packet's cost in instructions, RX and TX, against the budget (dstack #658)
+        if: runner.os == 'Linux'
+        run: scripts/packet-cost.sh
 
   windows-tools:
     # The PowerShell tools for Windows PCs (tools/windows, dstack #239), tested

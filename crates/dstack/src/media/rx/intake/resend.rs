@@ -276,7 +276,6 @@ fn place_resent(
     if late != 0 {
         return Resent::TooLate;
     }
-    let (_, lost) = lane.holes.fill(pos, end);
-    count_lost(stats, lost);
+    lane.holes.fill(pos, end, |a, b| count_lost(stats, a, b));
     Resent::Recovered
 }
