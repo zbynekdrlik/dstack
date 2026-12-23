@@ -82,7 +82,9 @@ pub struct View {
     /// Its boot fit is done and its recent error small (dsync's
     /// `FollowerState::settled`).
     pub settled: bool,
-    /// It has a PTP time (anchored; locked or in holdover).
+    /// It has a PTP time (dsync's `ClockModel::anchored`): locked, in
+    /// holdover, or unlocked with PTP running on, as over a grandmaster
+    /// change.
     pub anchored: bool,
     /// Its re-anchors and new time bases so far.
     pub epoch: u32,
@@ -795,7 +797,9 @@ impl<M: Model> Follow for Absorbing<M> {
             alive: self.source.alive(),
             locked: m.locked,
             settled: m.settled,
-            anchored: m.locked || m.holdover,
+            // Not `locked || holdover`: over a grandmaster change PTP runs on
+            // and the model is neither, and keeps its time (dstack #666).
+            anchored: m.anchored,
             epoch: realigns,
         }
     }
