@@ -44,6 +44,11 @@ Check 'PendingTransmits is 8, settled against 32, with the A/B as its evidence' 
     $v.expected -eq '8' -and (Get-NicProp $v 'status' 'settled') -eq 'settled' -and -not (Test-NicHasProp $v 'plan') -and
     $v.evidence -like '*issuecomment-7239847314*' -and $std.version -ge 6
 }
+# Version 15: dasio's count on mbc (22. and 23.12.2026) decided 64 against 6.
+Check 'PendingReceives is 64 on the RTL8156B, with the count as its evidence' {
+    $v = ValueSpec 'rtl8156b-windows' 'PendingReceives'
+    $v.expected -eq '64' -and $v.evidence -like '*dstack #672*' -and $std.version -ge 15
+}
 $standardText = Get-Content -LiteralPath $standardPath -Raw -Encoding UTF8
 # The repo file with one change: $true when Test-NicStandard refuses it.
 function Refused {
@@ -232,7 +237,7 @@ Check 'a row prints the evidence only when it is no PASS' {
 $resolumePp = [ordered]@{
     '*SpeedDuplex' = '0'; '*IPChecksumOffloadIPv4' = '3'; '*TCPChecksumOffloadIPv4' = '3'; '*UDPChecksumOffloadIPv4' = '3'
     '*TCPChecksumOffloadIPv6' = '3'; '*UDPChecksumOffloadIPv6' = '3'; '*PriorityVLANTag' = '3'; PnPCapabilities = '24'
-    EnableUSBInterrupt = '0'; PendingTransmits = '8'; TransmitBufferLen = '64'; PendingReceives = '6'; ReceiveBufferLen = '16'
+    EnableUSBInterrupt = '0'; PendingTransmits = '8'; TransmitBufferLen = '64'; PendingReceives = '64'; ReceiveBufferLen = '16'
     '*FlowControl' = '0'; '*EEE' = '0'; EEE = '0'; EnableGreenEthernet = '0'; AdvancedEEE = '0'; EnableExtraPowerSaving = '0'
     GigaLite = '0'; '*SelectiveSuspend' = '0'; NetworkAddress = $null; RegVlanID = $null
 }
