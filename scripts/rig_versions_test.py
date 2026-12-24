@@ -2,10 +2,12 @@
 """Tests of the live rig version read (dstack #616)."""
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rig_versions as rv
@@ -54,9 +56,45 @@ class ParseBrowse(unittest.TestCase):
         ours, other = rv.parse_browse("+;eth0;IPv4;x;_netaudio-arc._udp;local\n=;eth0;IPv4\n")
         self.assertEqual((ours, other), ({}, set()))
 
+    def test_a_device_on_lo_alone_is_no_device_of_the_network(self):
+        text = ('+;lo;IPv4;a-test;_netaudio-arc._udp;local\n'
+                '+;lo;IPv4;b-test;_netaudio-arc._udp;local\n'
+                '=;lo;IPv4;a-test;_netaudio-arc._udp;local;h;127.0.0.1;4440;"dstack_vers=0.6.280"\n'
+                '=;lo;IPv4;dev;_netaudio-arc._udp;local;h;127.0.0.1;4440;"dstack_vers=0.6.299"\n'
+                '=;eth0;IPv4;dev;_netaudio-arc._udp;local;h;192.0.2.1;4440;"dstack_vers=0.6.298"\n')
+        self.assertEqual(rv.parse_browse(text), ({"dev": (0, 6, 298)}, set()))
+        self.assertEqual(rv.not_read(text), [])
+
     def test_unescape(self):
         self.assertEqual(rv.unescape("a\\032b\\046c"), "a b.c")
         self.assertEqual(rv.unescape("a\\\\b"), "a\\b")
+
+
+class Browse(unittest.TestCase):
+    """The browse itself, against a stand-in `avahi-browse` on the PATH."""
+
+    def browse(self, body, timeout_s=15):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "avahi-browse")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\n" + body)
+            os.chmod(path, 0o755)
+            env = {"PATH": d + os.pathsep + os.environ["PATH"]}
+            with mock.patch.dict(os.environ, env), mock.patch.object(rv, "BROWSE_TIMEOUT_S", timeout_s):
+                return rv.browse()
+
+    def test_a_browse_that_ends_is_read_whole(self):
+        self.assertEqual(self.browse("echo '+;eth0;IPv4;a'\necho '+;eth0;IPv4;b'\n"),
+                         ("+;eth0;IPv4;a\n+;eth0;IPv4;b\n", False))
+
+    def test_a_browse_that_hangs_keeps_its_whole_lines(self):
+        # A device's goodbye while avahi resolves it (24.12.2026): it never ends.
+        text, cut = self.browse("echo '+;eth0;IPv4;a'\nprintf '=;eth0;IPv4;b'\nexec sleep 30\n", 1)
+        self.assertEqual((text, cut), ("+;eth0;IPv4;a\n", True))
+
+    def test_a_browse_that_fails_is_an_error(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.browse("exit 1\n")
 
 
 class Report(unittest.TestCase):
@@ -139,6 +177,15 @@ class Main(unittest.TestCase):
                 '=;eth1;IPv4;dev-a;_netaudio-arc._udp;local;h;192.0.2.1;4440;"dstack_vers=0.6.298"\n')
         code, _, _ = self.run_main(text, "--latest", "0.6.298")
         self.assertEqual(code, 0)
+
+    def test_a_browse_cut_short_says_so_and_keeps_exit_1(self):
+        text = '=;eth0;IPv4;dev;_netaudio-arc._udp;local;h;192.0.2.1;4440;"dstack_vers=0.6.298"\n'
+        out = io.StringIO()
+        for cut, status in [(False, 0), (True, 1)]:
+            with mock.patch.object(rv, "browse", return_value=(text, cut)), redirect_stdout(out):
+                self.assertEqual(rv.main(["--latest", "0.6.298", "--counts"]), status)
+        whole, short = out.getvalue().splitlines()
+        self.assertEqual(short, whole + "; the browse was cut short, read again")
 
     def test_a_bad_latest_is_refused(self):
         with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
