@@ -785,7 +785,7 @@ fn a_link_is_told_the_renamed_hosts_of_its_own_records_and_no_more_than_fit() {
                 ToDevice::Renamed(all) => all.into_iter().map(|x| x.now).collect(),
                 other => panic!("{other:?}"),
             })
-            .last()
+            .next_back()
             .unwrap_or_default()
     };
     assert_eq!(told(&mut r, 10), ["a-2.local.", "b-2.local."]);

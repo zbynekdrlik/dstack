@@ -165,12 +165,14 @@ LICENSE-APACHE and LICENSE-MIT), copied unchanged except:
   service registered again by then with other SRV or TXT data was renamed
   (resolume-snv, 24.12.2026: `songplayer-snv (2)`, 118 ms after its goodbye).
   Nor is a record the daemon multicast itself within the last second (the
-  rate limit's own list): its announcement heard back while new data is
+  rate limit's own list, and `note_defended` for the answers to a probe,
+  which skip that limit): its announcement heard back while new data is
   probed. A withdrawal forgets the service's records (probing and active, so
-  a later registration always probes, about 750 ms; upstream announced a
+  a later registration always probes, 0.75 to 1 s; upstream announced a
   record it had announced before at once, whoever holds the name by then)
   and its changed name, and its host's once no
-  other service names that host; upstream kept it for the daemon's life, so
+  other service names that host; a changed name that is another service's
+  own name or host keeps its entries (`used`); upstream kept it for the daemon's life, so
   every later registration was renamed too. The hook of `new_tapped_on` is
   told each change (with both records' data and the other's address) and its
   end (`announce::mdns::tests::rename`).

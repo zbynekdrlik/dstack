@@ -1175,6 +1175,11 @@ pub(crate) struct DnsRegistry {
 
     /// Same as [`Self::last_multicast_v4`] but for this interface's IPv6 group.
     pub(crate) last_multicast_v6: HashMap<String, Instant>,
+
+    /// dstack #680: the records multicast to answer a probe, which skip the
+    /// rate limit, kept as [`Self::last_multicast_v4`] is but never holding
+    /// a record back: only [`Self::just_multicast`] reads it.
+    defended: HashMap<String, Instant>,
 }
 
 impl DnsRegistry {
@@ -1186,6 +1191,7 @@ impl DnsRegistry {
             name_changes: HashMap::new(),
             last_multicast_v4: HashMap::new(),
             last_multicast_v6: HashMap::new(),
+            defended: HashMap::new(),
         }
     }
 
@@ -1240,8 +1246,11 @@ impl DnsRegistry {
 
     /// dstack #680: the withdrawn records of `name`, also under the name it
     /// was changed to, are probed and announced no more, and the change is
-    /// forgotten; whether there was one. Names compare without case.
-    pub(crate) fn forget_name(&mut self, name: &str) -> bool {
+    /// forgotten; whether there was one. Names compare without case. `used`
+    /// are the names of the services that stay (lower case): the name it was
+    /// changed to can be another's own, or what another's was changed to,
+    /// and then keeps its entries.
+    pub(crate) fn forget_name(&mut self, name: &str, used: &HashSet<String>) -> bool {
         let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
         let changed: Vec<String> = self
             .name_changes
@@ -1249,24 +1258,54 @@ impl DnsRegistry {
             .filter(|(original, _)| same(original, name))
             .map(|(_, now)| now.clone())
             .collect();
-        let gone = |n: &str| same(n, name) || changed.iter().any(|c| same(c, n));
+        let kept: Vec<String> = self
+            .name_changes
+            .iter()
+            .filter(|(original, _)| used.contains(&original.to_lowercase()))
+            .map(|(_, now)| now.clone())
+            .collect();
+        let gone = |n: &str| {
+            same(n, name)
+                || changed.iter().any(|c| same(c, n))
+                    && !used.contains(&n.to_lowercase())
+                    && !kept.iter().any(|k| same(k, n))
+        };
         self.name_changes.retain(|k, v| !gone(k) && !gone(v));
         self.probing.retain(|k, _| !gone(k));
         self.active.retain(|k, _| !gone(k));
         !changed.is_empty()
     }
 
+    /// dstack #680: `out`, an answer to a probe, is multicast `now`.
+    pub(crate) fn note_defended(&mut self, out: &mut DnsOutgoing, now: Instant) {
+        let defended = &mut self.defended;
+        defended.retain(|_, last| {
+            now.saturating_duration_since(*last)
+                < Duration::from_millis(MULTICAST_RATE_LIMIT_MILLIS)
+        });
+        let mut note = |record: &DnsRecordBox| {
+            defended.insert(rate_limit_key(record), now);
+            true
+        };
+        out.retain_answers(&mut note);
+        out.retain_additionals(&mut note);
+    }
+
     /// dstack #680: whether `record` is what this daemon multicast itself on
     /// this interface within the last second: its own packet heard back.
     pub(crate) fn just_multicast(&self, record: &DnsRecordBox, now: Instant) -> bool {
         let key = rate_limit_key(record);
-        [&self.last_multicast_v4, &self.last_multicast_v6]
-            .iter()
-            .filter_map(|sent| sent.get(&key))
-            .any(|last| {
-                now.saturating_duration_since(*last)
-                    < Duration::from_millis(MULTICAST_RATE_LIMIT_MILLIS)
-            })
+        [
+            &self.last_multicast_v4,
+            &self.last_multicast_v6,
+            &self.defended,
+        ]
+        .iter()
+        .filter_map(|sent| sent.get(&key))
+        .any(|last| {
+            now.saturating_duration_since(*last)
+                < Duration::from_millis(MULTICAST_RATE_LIMIT_MILLIS)
+        })
     }
 
     pub(crate) fn is_probing_done<T>(

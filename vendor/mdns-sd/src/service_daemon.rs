@@ -4158,6 +4158,8 @@ impl Zeroconf {
             if let Some(dns_registry) = self.dns_registry_map.get_mut(&if_index) {
                 dns_registry.apply_multicast_rate_limit(out, Instant::now(), is_ipv4);
             }
+        } else if let Some(dns_registry) = self.dns_registry_map.get_mut(&if_index) {
+            dns_registry.note_defended(out, Instant::now());
         }
 
         if out.answers_count() > 0 {
@@ -4661,19 +4663,25 @@ impl Zeroconf {
     /// on every interface, and its host's once no other service names that
     /// host, so the next registration probes the configured names again.
     fn forget_changed_names(&mut self, info: &ServiceInfo) {
-        let host = info.get_hostname();
-        let host_used = self
+        let used: HashSet<String> = self
             .my_services
             .values()
-            .any(|s| s.get_hostname().eq_ignore_ascii_case(host));
+            .flat_map(|s| {
+                vec![
+                    s.get_fullname().to_lowercase(),
+                    s.get_hostname().to_lowercase(),
+                ]
+            })
+            .collect();
+        let host = info.get_hostname();
         let mut names = vec![info.get_fullname()];
-        if !host_used {
+        if !used.contains(&host.to_lowercase()) {
             names.push(host);
         }
         for name in names {
             let mut forgotten = false;
             for registry in self.dns_registry_map.values_mut() {
-                forgotten |= registry.forget_name(name);
+                forgotten |= registry.forget_name(name, &used);
             }
             if let (true, Some(hook)) = (forgotten, self.names.as_mut()) {
                 hook(NameEvent::Forgotten {
