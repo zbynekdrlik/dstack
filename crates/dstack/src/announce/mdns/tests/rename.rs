@@ -271,3 +271,129 @@ fn a_renamed_record_s_withdrawal_leaves_the_device_named_so_alone() {
     assert_eq!(mdns.names().all(), [], "the neighbour keeps its host");
     mdns.withdraw(&mut b, GOODBYE_WAIT).unwrap();
 }
+
+/// The other order: the device whose own name it is withdraws, and the one
+/// announced under it keeps that name (its own is still another's), told as
+/// long as it lasts and no longer.
+#[test]
+fn a_device_s_withdrawal_leaves_the_one_renamed_to_its_name_alone() {
+    let _one = ONE_DAEMON.lock().unwrap_or_else(PoisonError::into_inner);
+    let ip = Ipv4Addr::LOCALHOST;
+    let mdns = Mdns::shared(ip).unwrap();
+    let wire = group_listener(ip);
+    let group = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353);
+    let host = |n: u32| format!("mdns-d680h-{}x-{n}.local.", std::process::id());
+    let mut neighbour = record("d680h", 4455, "id=1");
+    neighbour.host = host(2);
+    let mut rec = record("d680i", 4456, "id=1");
+    rec.host = host(1);
+    let mut b = Announcer::new(mdns.daemon().clone());
+    b.announce(std::slice::from_ref(&neighbour)).unwrap();
+    let mut a = Announcer::new(mdns.daemon().clone());
+    a.announce(std::slice::from_ref(&rec)).unwrap();
+    mdns.settle(GOODBYE_WAIT).unwrap();
+    let other = UdpSocket::bind((ip, 0)).unwrap();
+    other
+        .send_to(&host_held_by_another(&host(1)), group)
+        .unwrap();
+    assert!(heard(&wire, &rec, Duration::from_secs(5)).0 >= 1);
+    assert_eq!(mdns.names().all().len(), 1);
+    mdns.withdraw(&mut b, GOODBYE_WAIT).unwrap();
+    // Announced again with other data: still at the host it was changed to.
+    rec.port = 4458;
+    a.announce(std::slice::from_ref(&rec)).unwrap();
+    let (full, _) = names(&rec);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut at = None;
+    let mut buf = [0u8; 9000];
+    while at.is_none() && Instant::now() < deadline {
+        match wire.recv_from(&mut buf) {
+            Ok((n, _)) => {
+                at = crate::subscribe::instance::read(&buf[..n], &full)
+                    .and_then(|f| f.srv)
+                    .filter(|(port, _)| *port == 4458)
+                    .map(|(_, host)| host);
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(2)),
+        }
+    }
+    assert_eq!(at.as_deref(), Some(host(2).trim_end_matches('.')));
+    assert_eq!(mdns.names().all().len(), 1, "still told");
+    mdns.withdraw(&mut a, GOODBYE_WAIT).unwrap();
+    assert_eq!(mdns.names().all(), [], "and no longer");
+}
+
+/// A renamed record withdrawn while the device whose own name that is is
+/// still probed: a clash of that device then is that device's alone.
+#[test]
+fn a_withdrawn_record_is_not_renamed_with_the_device_named_so() {
+    let _one = ONE_DAEMON.lock().unwrap_or_else(PoisonError::into_inner);
+    let ip = Ipv4Addr::LOCALHOST;
+    let mdns = Mdns::shared(ip).unwrap();
+    let group = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353);
+    let host = |n: u32| format!("mdns-d680j-{}x-{n}.local.", std::process::id());
+    let mut rec = record("d680j", 4456, "id=1");
+    rec.host = host(1);
+    let mut neighbour = record("d680k", 4455, "id=1");
+    neighbour.host = host(2);
+    let mut a = Announcer::new(mdns.daemon().clone());
+    a.announce(std::slice::from_ref(&rec)).unwrap();
+    mdns.settle(GOODBYE_WAIT).unwrap();
+    let other = UdpSocket::bind((ip, 0)).unwrap();
+    let clash = |n: u32| {
+        let changed = || mdns.names().all().iter().any(|r| r.record == host(n));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        other
+            .send_to(&host_held_by_another(&host(n)), group)
+            .unwrap();
+        while !changed() {
+            assert!(Instant::now() < deadline, "{n} never renamed");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    clash(1);
+    let mut b = Announcer::new(mdns.daemon().clone());
+    b.announce(std::slice::from_ref(&neighbour)).unwrap();
+    mdns.withdraw(&mut a, GOODBYE_WAIT).unwrap();
+    clash(2);
+    let told: Vec<String> = mdns.names().all().into_iter().map(|r| r.record).collect();
+    assert_eq!(told, [host(2)], "the withdrawn one is nobody's");
+    mdns.withdraw(&mut b, GOODBYE_WAIT).unwrap();
+    assert_eq!(mdns.names().all(), []);
+}
+
+/// The daemon's answer to another's probe, heard back while the name is
+/// probed with new data, takes no name either: it skips the rate limit,
+/// whose list tells the daemon's own packets.
+#[test]
+fn the_daemon_s_own_answer_to_a_probe_takes_no_name() {
+    let _one = ONE_DAEMON.lock().unwrap_or_else(PoisonError::into_inner);
+    let ip = Ipv4Addr::LOCALHOST;
+    let mdns = Mdns::shared(ip).unwrap();
+    let wire = group_listener(ip);
+    socket2::SockRef::from(&wire)
+        .set_multicast_if_v4(&ip)
+        .unwrap();
+    let group = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353);
+    let before = record("d680l", 4455, "latency=1");
+    let mut a = Announcer::new(mdns.daemon().clone());
+    a.announce(std::slice::from_ref(&before)).unwrap();
+    assert_eq!(heard(&wire, &before, Duration::from_secs(4)), (2, 0));
+    // A probe: the question (ANY) and the proposed SRV as an authority.
+    let held = held_by_another(&before);
+    let name_end = 12 + held[12..].iter().position(|b| *b == 0).unwrap() + 1;
+    let mut probe = vec![0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0];
+    probe.extend_from_slice(&held[12..name_end]);
+    probe.extend_from_slice(&[0, 255, 0, 1]);
+    probe.extend_from_slice(&held[12..]);
+    wire.send_to(&probe, group).unwrap();
+    let own = first_announcement(&wire, &before);
+    let after = record("d680l", 4456, "latency=3");
+    a.announce(std::slice::from_ref(&after)).unwrap();
+    mdns.settle(GOODBYE_WAIT).unwrap();
+    let echo = UdpSocket::bind((ip, 0)).unwrap();
+    echo.send_to(&own, group).unwrap();
+    let (_, changed) = heard(&wire, &after, Duration::from_secs(3));
+    assert_eq!(changed, 0, "{:?}", mdns.names().all());
+    mdns.withdraw(&mut a, GOODBYE_WAIT).unwrap();
+}
