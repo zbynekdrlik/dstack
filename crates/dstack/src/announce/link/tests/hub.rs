@@ -11,7 +11,9 @@ use std::sync::{MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::super::hub::*;
-use super::super::wire::{Frames, MIN_PROTO, PROTO, ToDevice, ToHub, read_into, write_frame};
+use super::super::wire::{
+    Frames, MIN_PROTO, PROTO, RENAMED_MOST, ToDevice, ToHub, read_into, write_frame,
+};
 use super::super::{LEASE, MAX_LINKS};
 use crate::announce::mdns::{GOODBYE_WAIT, Mdns};
 use crate::announce::{CHAN_SERVICE, ServiceRecord};
@@ -744,4 +746,56 @@ fn a_dropped_hub_closes_its_links_and_withdraws() {
     assert_eq!(r.next(), None);
     assert!(TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err());
     let _ = r.s.write_all(&[0]);
+}
+
+/// dstack #680: the hosts a link is told of are those of the records it
+/// still holds, and one frame names at most [`RENAMED_MOST`].
+#[test]
+fn a_link_is_told_the_renamed_hosts_of_its_own_records_and_no_more_than_fit() {
+    use crate::announce::names::tests::changed;
+    use mdns_sd::RRType;
+    let _one = one_daemon();
+    let mdns = Mdns::shared(LO).unwrap();
+    let hub = hub();
+    let mut r = Raw::to(hub.addr());
+    r.send(&ToHub::Hello {
+        proto: PROTO,
+        version: "1.0.1".into(),
+        app: "obs".into(),
+        ip: LO,
+    });
+    assert!(matches!(r.answer(), Some(ToDevice::Welcome { .. })));
+    let recs: Vec<ServiceRecord> = (0..=RENAMED_MOST)
+        .map(|n| record(&format!("hub-test-r{n:03}"), LO))
+        .collect();
+    for rec in &recs {
+        r.send(&ToHub::Register(rec.clone()));
+    }
+    r.sync(1);
+    let names = mdns.names();
+    names.on(changed(&recs[0].host, "a-2.local.", RRType::A));
+    names.on(changed(&recs[1].host, "b-2.local.", RRType::A));
+    // The last list told by the frame after the next (the hub looks after
+    // each frame, so a change may already be told with the one before).
+    let told = |r: &mut Raw, id: u32| -> Vec<String> {
+        let mut got = r.sync(id);
+        got.extend(r.sync(id + 1));
+        got.into_iter()
+            .map(|m| match m {
+                ToDevice::Renamed(all) => all.into_iter().map(|x| x.now).collect(),
+                other => panic!("{other:?}"),
+            })
+            .last()
+            .unwrap_or_default()
+    };
+    assert_eq!(told(&mut r, 10), ["a-2.local.", "b-2.local."]);
+    let fullname = format!("{}.{}", recs[0].instance, recs[0].service);
+    r.send(&ToHub::Unregister { fullname });
+    assert_eq!(told(&mut r, 20), ["b-2.local."], "the first is gone");
+    r.send(&ToHub::Register(recs[0].clone()));
+    for rec in &recs {
+        names.on(changed(&rec.host, "z-2.local.", RRType::A));
+    }
+    assert_eq!(told(&mut r, 40).len(), RENAMED_MOST);
+    r.close();
 }

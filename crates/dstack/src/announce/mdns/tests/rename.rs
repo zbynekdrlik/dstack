@@ -215,3 +215,59 @@ fn a_record_announced_again_is_probed_again() {
     );
     mdns.withdraw(&mut a, GOODBYE_WAIT).unwrap();
 }
+
+/// Another responder's answer that holds `host` at another address.
+fn host_held_by_another(host: &str) -> Vec<u8> {
+    let mut out = vec![0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+    for l in host.trim_end_matches('.').split('.') {
+        out.push(u8::try_from(l.len()).unwrap());
+        out.extend_from_slice(l.as_bytes());
+    }
+    // The root, then A, IN with the cache-flush bit, TTL 120, 4 bytes.
+    out.extend_from_slice(&[0, 0, 1, 0x80, 1, 0, 0, 0, 120, 0, 4, 127, 0, 0, 9]);
+    out
+}
+
+/// `mdns-…-1` clashes and is announced as `mdns-…-2`, which is another
+/// device's own name on the same daemon. Its withdrawal leaves the other's
+/// host announced: it is not asked for again, so nobody can take it.
+#[test]
+fn a_renamed_record_s_withdrawal_leaves_the_device_named_so_alone() {
+    let _one = ONE_DAEMON.lock().unwrap_or_else(PoisonError::into_inner);
+    let ip = Ipv4Addr::LOCALHOST;
+    let mdns = Mdns::shared(ip).unwrap();
+    let wire = group_listener(ip);
+    let group = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353);
+    let host = |n: u32| format!("mdns-d680f-{}x-{n}.local.", std::process::id());
+    let mut neighbour = record("d680f", 4455, "id=1");
+    neighbour.host = host(2);
+    let mut rec = record("d680g", 4456, "id=1");
+    rec.host = host(1);
+    let mut b = Announcer::new(mdns.daemon().clone());
+    b.announce(std::slice::from_ref(&neighbour)).unwrap();
+    assert_eq!(heard(&wire, &neighbour, Duration::from_secs(4)), (2, 0));
+    let mut a = Announcer::new(mdns.daemon().clone());
+    a.announce(std::slice::from_ref(&rec)).unwrap();
+    mdns.settle(GOODBYE_WAIT).unwrap();
+    let other = UdpSocket::bind((ip, 0)).unwrap();
+    other
+        .send_to(&host_held_by_another(&host(1)), group)
+        .unwrap();
+    assert!(heard(&wire, &rec, Duration::from_secs(5)).0 >= 1);
+    let told = mdns.names().all();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!((&told[0].record, &told[0].now), (&host(1), &host(2)));
+    mdns.withdraw(&mut a, GOODBYE_WAIT).unwrap();
+    assert_eq!(mdns.names().all(), []);
+    // The neighbour again, its data unchanged but for the port: its host is
+    // still its own and announced, so no answer renames it.
+    neighbour.port = 4457;
+    b.announce(std::slice::from_ref(&neighbour)).unwrap();
+    mdns.settle(GOODBYE_WAIT).unwrap();
+    other
+        .send_to(&host_held_by_another(&host(2)), group)
+        .unwrap();
+    assert!(heard(&wire, &neighbour, Duration::from_secs(4)).0 >= 1);
+    assert_eq!(mdns.names().all(), [], "the neighbour keeps its host");
+    mdns.withdraw(&mut b, GOODBYE_WAIT).unwrap();
+}
