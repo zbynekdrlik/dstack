@@ -29,6 +29,7 @@ fn quiet(up_s: u64) -> Facts {
         apps: Vec::new(),
         addresses: Vec::new(),
         relayed: 0,
+        renamed: Vec::new(),
         no_daemon: Tally::default(),
         no_query_socket: Tally::default(),
         queries_refused: Tally::default(),
@@ -274,4 +275,32 @@ fn the_api_is_started_only_when_asked_and_its_failure_is_not_the_hub_s() {
     assert_eq!(cli::start_api(&asked, serves, &hub), Some(at));
     assert_eq!(cli::start_api(&asked, fails, &hub), None);
     assert_eq!(cli::start_api(&Options::with_api(None), never, &hub), None);
+}
+
+#[test]
+fn a_renamed_record_is_a_problem_as_long_as_it_lasts() {
+    use crate::announce::names::Renamed;
+    let f = Facts {
+        renamed: vec![Renamed {
+            record: "a.local.".into(),
+            now: "a-2.local.".into(),
+            by: "192.0.2.7:5353 (A 192.0.2.7)".into(),
+        }],
+        ..quiet(100_000)
+    };
+    let (health, problems) = judge(&f);
+    assert_eq!(health, Health::Warn);
+    assert_eq!(
+        problems,
+        ["a.local. is announced as a-2.local.: 192.0.2.7:5353 (A 192.0.2.7) holds its name"]
+    );
+    assert_eq!(
+        fields(&f)["renamed"],
+        json!([{
+            "record": "a.local.",
+            "now": "a-2.local.",
+            "by": "192.0.2.7:5353 (A 192.0.2.7)",
+        }])
+    );
+    assert_eq!(fields(&quiet(1))["renamed"], json!([]));
 }

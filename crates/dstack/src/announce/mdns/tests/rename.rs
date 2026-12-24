@@ -105,7 +105,14 @@ fn a_changed_name_ends_with_its_registration() {
     other.send_to(&held_by_another(&rec), group).unwrap();
     let (own, changed) = heard(&wire, &rec, Duration::from_secs(5));
     assert_eq!((own, changed), (0, 2), "the name is the other's");
+    let (full, now) = names(&rec);
+    let told = mdns.names().all();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!((&told[0].record, &told[0].now), (&full, &now));
+    let from = other.local_addr().unwrap().to_string();
+    assert!(told[0].by.starts_with(&from), "{told:?}");
     mdns.withdraw(&mut a, GOODBYE_WAIT).unwrap();
+    assert_eq!(mdns.names().all(), [], "told only as long as it lasts");
     a.announce(std::slice::from_ref(&rec)).unwrap();
     assert_eq!(
         heard(&wire, &rec, Duration::from_secs(5)),

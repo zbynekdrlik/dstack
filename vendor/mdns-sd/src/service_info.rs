@@ -1238,6 +1238,16 @@ impl DnsRegistry {
         }
     }
 
+    /// dstack #680: the change of `name` forgotten, with the entries the
+    /// changed names left under their own names; whether there was one.
+    pub(crate) fn forget_name_change(&mut self, name: &str) -> bool {
+        let Some(now) = self.name_changes.remove(name) else {
+            return false;
+        };
+        self.name_changes.retain(|_, v| *v != now);
+        true
+    }
+
     pub(crate) fn is_probing_done<T>(
         &mut self,
         answer: &T,

@@ -265,3 +265,29 @@ fn the_protocol_with_the_relay_is_2_and_the_hub_serves_1_too() {
     assert_eq!(PROTO, 2);
     assert_eq!(MIN_PROTO, 1);
 }
+
+#[test]
+fn the_renamed_records_are_read_back_and_only_a_device_that_knows_them_is_told() {
+    use crate::announce::names::Renamed;
+    let one = |n: u8| Renamed {
+        record: format!("a{n}"),
+        now: format!("a{n} (2)"),
+        by: "x".into(),
+    };
+    let msg = ToDevice::Renamed(vec![one(1)]);
+    let bytes = msg.encode().unwrap();
+    assert_eq!(
+        bytes,
+        [
+            0x87, 0, 1, 0, 2, b'a', b'1', 0, 6, b'a', b'1', b' ', b'(', b'2', b')', 0, 1, b'x'
+        ]
+    );
+    assert_eq!(ToDevice::decode(&bytes), Ok(msg));
+    for all in [Vec::new(), vec![one(1), one(2)]] {
+        let msg = ToDevice::Renamed(all);
+        assert_eq!(ToDevice::decode(&msg.encode().unwrap()), Ok(msg));
+    }
+    assert_eq!(ToDevice::decode(&bytes[..9]), Err(WireError::Short));
+    assert!(takes_renamed("1.0.1") && takes_renamed("1.1.0"));
+    assert!(!takes_renamed("1.0.0") && !takes_renamed("0.6.333") && !takes_renamed("x"));
+}

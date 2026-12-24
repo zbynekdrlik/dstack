@@ -418,6 +418,7 @@ impl<R: Registry> Announcer<R> {
 
 pub mod link;
 pub mod mdns;
+pub mod names;
 /// Test builds only: our records as an mDNS answer, and a loopback
 /// responder serving them (dstack #444: no production responder).
 #[cfg(test)]

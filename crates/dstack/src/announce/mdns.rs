@@ -78,6 +78,7 @@ use std::time::{Duration, Instant};
 use mdns_sd::{DaemonStatus, IfKind, IfPredicate, Metrics, Reopened, ServiceDaemon};
 use tracing::{debug, info, warn};
 
+use super::names::Names;
 use super::{AGAIN_TRIES, Announcer, Registry, retried};
 use crate::discover::senders::{MINUTE_NS, Meter, browsers::Browsers};
 use crate::membership::{Link, Lister, Membership};
@@ -380,6 +381,8 @@ fn running(all: &mut Vec<Entry>, ip: Ipv4Addr) -> Option<Arc<Mdns>> {
 pub struct Mdns {
     daemon: ServiceDaemon,
     taps: Arc<Taps>,
+    /// Its records announced under another name (dstack #680).
+    names: Arc<Names>,
     meter: Option<Arc<Meter>>,
     /// Its socket is bound to the address, not the wildcard (dstack #444).
     bound: bool,
@@ -440,9 +443,12 @@ impl Mdns {
         let taps = Arc::new(Taps::default());
         let feed = Arc::clone(&taps);
         let tap: mdns_sd::Tap = Box::new(move |bytes, from| feed.feed(bytes, from));
+        let names = Arc::new(Names::default());
+        let told = Arc::clone(&names);
+        let hook: mdns_sd::NameHook = Box::new(move |event| told.on(event));
         let bind = if bound { ip } else { Ipv4Addr::UNSPECIFIED };
-        let daemon =
-            ServiceDaemon::new_tapped_on(tap, bind).map_err(|e| format!("the mDNS daemon: {e}"))?;
+        let daemon = ServiceDaemon::new_tapped_on(tap, hook, bind)
+            .map_err(|e| format!("the mDNS daemon: {e}"))?;
         let every = u32::try_from(crate::membership::EVERY.as_secs()).unwrap_or(u32::MAX);
         let selected = daemon
             .disable_interface(IfKind::All)
@@ -456,6 +462,7 @@ impl Mdns {
         let mut m = Mdns {
             daemon,
             taps,
+            names,
             meter: match meter {
                 Ok(meter) => Some(Arc::new(meter)),
                 Err(e) => {
@@ -532,6 +539,12 @@ impl Mdns {
         &self.daemon
     }
 
+    /// Its records announced under another name than their own (dstack
+    /// #680).
+    pub fn names(&self) -> Arc<Names> {
+        Arc::clone(&self.names)
+    }
+
     /// The address's mDNS meter, when it started.
     pub fn meter(&self) -> Option<Arc<Meter>> {
         self.meter.clone()
@@ -564,7 +577,8 @@ impl Mdns {
     /// daemon sent them, at most `wait`. A name registered again within
     /// 120 ms on a daemon another device keeps running may see the
     /// withdrawal's repeated goodbye after its announcement; the daemon's
-    /// own repeat a second later announces it again.
+    /// own repeat a second later announces it again. That goodbye takes no
+    /// name (dstack #680).
     pub fn withdraw<R: Registry>(
         &self,
         announcer: &mut Announcer<R>,

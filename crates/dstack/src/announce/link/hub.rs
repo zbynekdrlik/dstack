@@ -45,11 +45,12 @@ use tracing::{info, warn};
 
 use super::super::mdns::warn_at;
 use super::super::mdns::{GOODBYE_WAIT, Heard, Mdns};
+use super::super::names::{Names, Renamed};
 use super::super::{AGAIN_TRIES, ServiceRecord, retried};
 use super::client::counted;
 use super::relay::{self, Counts, QueryCounts, Rate, Refusal, Relay, Retry, Route};
 use super::status::{Facts, Tally};
-use super::wire::{Frames, MIN_PROTO, PROTO, ToDevice, ToHub, read_into};
+use super::wire::{Frames, MIN_PROTO, PROTO, ToDevice, ToHub, read_into, takes_renamed};
 use super::{LEASE, MAX_LINKS, MAX_RECORDS, WRITE_WAIT};
 use crate::winsock::ClonePrivate as _;
 
@@ -270,6 +271,9 @@ struct State {
     relays: Mutex<HashMap<Ipv4Addr, Weak<Relay>>>,
     /// Each admitted link's app, address and relay counters.
     counts: Mutex<HashMap<u64, LinkCounts>>,
+    /// Each address's daemon's renamed records (dstack #680), kept with the
+    /// daemon.
+    names: Mutex<HashMap<Ipv4Addr, Weak<Names>>>,
     next: AtomicU64,
     stop: AtomicBool,
     /// The hub's failures since its start, for its status ([`Watch`]).
@@ -354,7 +358,12 @@ impl Watch {
             addresses.dedup();
             (apps, addresses)
         };
+        let names: Vec<Arc<Names>> = lock(&self.state.names)
+            .values()
+            .filter_map(Weak::upgrade)
+            .collect();
         Facts {
+            renamed: names.iter().flat_map(|n| n.all()).collect(),
             listening: self.addr,
             up_ns: u64::try_from(t.origin.elapsed().as_nanos()).unwrap_or(u64::MAX),
             links: lock(&self.state.links).len(),
@@ -397,6 +406,7 @@ impl Hub {
             query_to,
             relays: Mutex::default(),
             counts: Mutex::default(),
+            names: Mutex::default(),
             next: AtomicU64::new(1),
             stop: AtomicBool::new(false),
             totals: Totals::new(),
@@ -595,6 +605,14 @@ struct Link<'a> {
     writer: Arc<Mutex<TcpStream>>,
     /// The names it registered (lower case).
     owned: BTreeSet<String>,
+    /// The hosts its records name (lower case).
+    hosts: BTreeSet<String>,
+    /// Its device reads the renamed records' frame.
+    takes_renamed: bool,
+    /// The daemon's renamed records (dstack #680).
+    names: Arc<Names>,
+    /// Those of this link its device was last told.
+    renamed: Vec<Renamed>,
     forward: Option<Forward>,
     /// Its frames refused so far (warned at each power of two).
     refusals: AtomicU64,
@@ -661,8 +679,11 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
         version = device.version,
         "mDNS hub: a device linked"
     );
+    let names = mdns.names();
+    lock(&state.names).insert(device.ip, Arc::downgrade(&names));
     let counts = Arc::new(Counts::default());
     lock(&state.counts).insert(id, (device.app.clone(), device.ip, Arc::clone(&counts)));
+    let takes_renamed = takes_renamed(&device.version);
     let mut link = Link {
         state,
         id,
@@ -670,6 +691,10 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
         mdns,
         writer,
         owned: BTreeSet::new(),
+        hosts: BTreeSet::new(),
+        takes_renamed,
+        names,
+        renamed: Vec::new(),
         forward: None,
         refusals: AtomicU64::new(0),
         rate: Rate::default(),
@@ -680,7 +705,10 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
     };
     let why = loop {
         match next_frame(&mut stream, &mut frames) {
-            Ok(msg) => link.handle(msg),
+            Ok(msg) => {
+                link.handle(msg);
+                link.tell_renamed();
+            }
             Err(why) => break why,
         }
     };
@@ -707,6 +735,22 @@ impl Link<'_> {
             );
         }
         self.reply(&ToDevice::Refused { why });
+    }
+
+    /// The link's records announced under another name told to its device
+    /// when they changed (dstack #680): looked at after each of its frames,
+    /// so at the latest at its next ping.
+    fn tell_renamed(&mut self) {
+        if !self.takes_renamed {
+            return;
+        }
+        let now = self
+            .names
+            .among(|n| self.owned.contains(n) || self.hosts.contains(n));
+        if now != self.renamed {
+            self.reply(&ToDevice::Renamed(now.clone()));
+            self.renamed = now;
+        }
     }
 
     fn handle(&mut self, msg: ToHub) {
@@ -864,6 +908,7 @@ impl Link<'_> {
                 // link's (counted, withdrawn by its end or its withdrawal,
                 // a no-op for a name the daemon never took).
                 self.owned.insert(name);
+                self.hosts.insert(rec.host.to_lowercase());
                 registered
                     .map(|()| claim)
                     .map_err(|e| format!("the daemon refused a record: {e}"))

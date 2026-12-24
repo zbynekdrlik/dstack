@@ -20,7 +20,9 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4};
 
 use super::super::mdns::Datagram;
+use super::super::names::Renamed;
 use super::super::{ARC_SERVICE, CHAN_SERVICE, CMC_SERVICE, DBC_SERVICE, ServiceRecord};
+use crate::network_floor::Version;
 
 /// The link's protocol version (2: the query relay, dstack #612). A device
 /// takes a Welcome of this version only; the hub takes a Hello of
@@ -45,6 +47,19 @@ const HEARD: u8 = 0x83;
 const REFUSED: u8 = 0x84;
 const ANSWER: u8 = 0x85;
 const QUERY_REFUSED: u8 = 0x86;
+const RENAMED: u8 = 0x87;
+
+/// The first dstack whose device reads a [`ToDevice::Renamed`] (dstack
+/// #680). An older one ends its link at a frame it does not know, so the hub
+/// sends it none ([`takes_renamed`]); the protocol number stays, as an older
+/// hub would refuse a higher one.
+pub const RENAMED_SINCE: Version = Version::new(1, 0, 1);
+
+/// Whether a device of dstack `version` (its Hello's) reads a
+/// [`ToDevice::Renamed`].
+pub fn takes_renamed(version: &str) -> bool {
+    Version::parse(version).is_some_and(|v| v >= RENAMED_SINCE)
+}
 
 /// A device's frame to the hub.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +112,9 @@ pub enum ToDevice {
     /// The [`ToHub::Query`] of `tag` not sent, and why (the asker counts
     /// it as a failed send).
     QueryRefused { tag: u32, why: String },
+    /// The link's records announced under another name, all of them now
+    /// (dstack #680; only to a device that [`takes_renamed`]).
+    Renamed(Vec<Renamed>),
 }
 
 /// Why a frame cannot be read.
@@ -312,6 +330,14 @@ impl ToDevice {
                 .u16(from.port())
                 .bytes(dns),
             ToDevice::QueryRefused { tag, why } => Out::new(QUERY_REFUSED).u32(*tag).str(why),
+            ToDevice::Renamed(all) => {
+                let count = u16::try_from(all.len()).map_err(|_| WireError::TooLong)?;
+                let mut out = Out::new(RENAMED).u16(count);
+                for r in all {
+                    out = out.str(&r.record).str(&r.now).str(&r.by);
+                }
+                out
+            }
         }
         .done()
     }
@@ -349,6 +375,17 @@ impl ToDevice {
                 tag: r.u32()?,
                 why: r.str()?,
             },
+            RENAMED => {
+                let count = r.u16()?;
+                let one = |r: &mut In<'_>| {
+                    Ok(Renamed {
+                        record: r.str()?,
+                        now: r.str()?,
+                        by: r.str()?,
+                    })
+                };
+                ToDevice::Renamed((0..count).map(|_| one(&mut r)).collect::<Result<_, _>>()?)
+            }
             other => return Err(WireError::Tag(other)),
         };
         r.end(msg)
