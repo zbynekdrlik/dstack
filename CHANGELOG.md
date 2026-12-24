@@ -4,6 +4,7 @@
 
 - Two devices of one process, or behind one `dmdns`, where one is announced for a clash under the other's own name (`stage-1` as `stage-2`), no longer disturb each other when one of them is withdrawn (#680, the reviews of 1.0.1). Before, the withdrawal of the first had the second's name asked for again, so an answer in that second could rename it; the withdrawal of the second gave the first its clashing name back. Not seen live.
 - The daemon's own answer to a probe, heard back, takes no name either.
+- A channel removed or renamed on a running device no longer sends a goodbye for the device's address (#680). Every other device on the network dropped the address then and had to ask for it again; now the address goes with the device's last record.
 - No API change, no latency change.
 
 ## 1.0.1

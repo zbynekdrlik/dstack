@@ -448,3 +448,24 @@ fn a_record_s_goodbye_leaves_the_address_its_device_still_uses() {
     let (last, _) = names(&first);
     assert_eq!(goodbyes(&wire, &first.host, &last, wait), (2, 2));
 }
+
+/// The daemon's own end withdraws what is still registered, the shared
+/// address with the last record.
+#[test]
+fn the_daemon_s_end_withdraws_the_address_with_the_last_record() {
+    let _one = ONE_DAEMON.lock().unwrap_or_else(PoisonError::into_inner);
+    let ip = Ipv4Addr::LOCALHOST;
+    let mdns = Mdns::shared(ip).unwrap();
+    let wire = group_listener(ip);
+    let first = record("d680n", 4455, "id=1");
+    let mut second = first.clone();
+    second.instance = format!("TX 2@{}", first.instance);
+    for rec in [&first, &second] {
+        mdns.daemon().register(rec.info().unwrap()).unwrap();
+    }
+    assert_eq!(heard(&wire, &second, Duration::from_secs(4)), (2, 0));
+    mdns.daemon().shutdown().unwrap();
+    let (full, _) = names(&first);
+    let wait = Duration::from_millis(700);
+    assert_eq!(goodbyes(&wire, &first.host, &full, wait), (1, 1));
+}
