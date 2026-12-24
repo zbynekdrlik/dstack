@@ -6,6 +6,7 @@
 
 use super::*;
 
+mod rename;
 mod select;
 
 #[cfg(target_os = "linux")]
