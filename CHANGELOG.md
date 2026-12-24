@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1
+
+- A device no longer keeps a name like `songplayer (2)` for good (#680, from songplayer). A record withdrawn and announced again within 120 ms with other data met its own repeated goodbye, took it for another device with the same name, and was announced under a new one; no console finds the device by its own name then. And a changed name, whatever its cause, stayed until the mDNS process started again (`dmdns`, or the app without it). Now a goodbye never takes a name, and a withdrawal forgets the changed one: the next announcement asks for the configured name again. The fix works in the process that announces: on a PC with `dmdns`, that is `dmdns`.
+- A real clash with another device still renames (RFC 6762), but no longer silently: a WARN names the record, its new name and who holds the old one (address and data). It lasts in the device's status as `mdns_renamed` and in `dmdns`'s status as `renamed`, a warning there. A device behind `dmdns` learns of it when both are on 1.0.1.
+- No API break, no latency change.
+
 ## 1.0.0
 
 - The new numbering (#678, the owner, 24.12.2026): 1.0.0 follows 0.6.333. It is no break: nothing of the API changed since 0.6.333, and a consumer moves its tag as before. From here on a fix raises the last number, a new function the middle one, a big rebuild the first.
