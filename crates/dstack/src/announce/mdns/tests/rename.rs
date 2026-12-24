@@ -397,3 +397,54 @@ fn the_daemon_s_own_answer_to_a_probe_takes_no_name() {
     assert_eq!(changed, 0, "{:?}", mdns.names().all());
     mdns.withdraw(&mut a, GOODBYE_WAIT).unwrap();
 }
+
+/// How many goodbyes (TTL 0) of `host`'s address and of `full`'s SRV `wire`
+/// reads within `wait`.
+fn goodbyes(wire: &UdpSocket, host: &str, full: &str, wait: Duration) -> (usize, usize) {
+    use simple_dns::{Packet, rdata::RData};
+    let same = |a: String, b: &str| a.eq_ignore_ascii_case(b.trim_end_matches('.'));
+    let deadline = Instant::now() + wait;
+    let (mut address, mut srv) = (0, 0);
+    let mut buf = [0u8; 9000];
+    while Instant::now() < deadline {
+        let Ok((n, _)) = wire.recv_from(&mut buf) else {
+            std::thread::sleep(Duration::from_millis(2));
+            continue;
+        };
+        let Ok(p) = Packet::parse(&buf[..n]) else {
+            continue;
+        };
+        for a in p.answers.iter().filter(|a| a.ttl == 0) {
+            match a.rdata {
+                RData::A(_) if same(a.name.to_string(), host) => address += 1,
+                RData::SRV(_) if same(a.name.to_string(), full) => srv += 1,
+                _ => {}
+            }
+        }
+    }
+    (address, srv)
+}
+
+/// A channel taken away from a running device: its record's goodbye leaves
+/// the device's address, which its other records name; the last record's
+/// goodbye takes it. Each goodbye goes out twice.
+#[test]
+fn a_record_s_goodbye_leaves_the_address_its_device_still_uses() {
+    let _one = ONE_DAEMON.lock().unwrap_or_else(PoisonError::into_inner);
+    let ip = Ipv4Addr::LOCALHOST;
+    let mdns = Mdns::shared(ip).unwrap();
+    let wire = group_listener(ip);
+    let first = record("d680m", 4455, "id=1");
+    let mut second = first.clone();
+    second.instance = format!("TX 2@{}", first.instance);
+    let mut a = Announcer::new(mdns.daemon().clone());
+    a.announce(&[first.clone(), second.clone()]).unwrap();
+    assert_eq!(heard(&wire, &second, Duration::from_secs(4)), (2, 0));
+    let wait = Duration::from_millis(700);
+    a.announce(std::slice::from_ref(&first)).unwrap();
+    let (gone, _) = names(&second);
+    assert_eq!(goodbyes(&wire, &first.host, &gone, wait), (0, 2));
+    mdns.withdraw(&mut a, GOODBYE_WAIT).unwrap();
+    let (last, _) = names(&first);
+    assert_eq!(goodbyes(&wire, &first.host, &last, wait), (2, 2));
+}
