@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.333
+
+- New config key `tx_priority` (#676, from iemmixer): the TX thread's `SCHED_FIFO` priority on Linux under the real-time profile, 47 to 98, 47 when left out. For a box whose NIC runs threaded NAPI above 47 and whose TX thread has a CPU of its own: there a send could wait up to 4.3 ms for the NIC's transmit lock whenever other traffic left the box; with the TX thread above the NAPI thread the longest wait was 26 us. The process's `RLIMIT_RTPRIO` (`LimitRTPRIO` in its unit) must allow the value; a refused one is logged and the thread runs at 47 as before. `docs/linux-box.md` says where to leave it out.
+- Without the key nothing changes. API: a new field `DeviceConfig::tx_priority`: code that builds the struct field by field needs it. No latency change.
+
 ## 0.6.332
 
 - New: a device's loss figures over the info port (#673, for the rig test and dcontroller). `info::client::loss_figures` reads from any PC on the Dante network how much audio a dstack device lost since its start, and where: packets and frames that never came, the time of the newest loss, the kernel's drops, packets that came too late, packets not sent, samples sent as silence, blocks the engine skipped. Read it before and after a window and take the difference; a new `run_start_unix_ms` means the device started again in between, and `rx_packets` must have moved: a flow that stopped altogether is no gap. Every device on this version answers with nothing to set up; on a PC where another dstack app older than 0.6.280 holds port 8700, that app must move first.

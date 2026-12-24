@@ -1556,6 +1556,26 @@ fn the_ports_and_the_process_id_are_read_the_defaults_when_left_out() {
     );
 }
 
+/// dstack #676: it can only rise, so TX stays above RX and the pump.
+#[test]
+fn the_tx_thread_s_priority_is_47_or_the_higher_one_named() {
+    let with = |value: &str| {
+        config_with(
+            "latency_ns =",
+            &format!("latency_ns = 1000000\ntx_priority = {value}"),
+        )
+    };
+    let none = DeviceConfig::from_toml(TEST_DEVICE).unwrap();
+    assert_eq!((none.tx_priority, none.tx_thread_priority()), (None, 47));
+    for good in [47, 61, 98] {
+        let cfg = DeviceConfig::from_toml(&with(&good.to_string())).unwrap();
+        assert_eq!(cfg.tx_thread_priority(), good);
+    }
+    for bad in ["46", "99", "0", "-1"] {
+        assert_eq!(problems(&with(bad)), ["tx_priority: 47 to 98"], "{bad}");
+    }
+}
+
 #[test]
 fn the_rx_thread_takes_its_own_cpu_when_one_is_named() {
     let cfg = DeviceConfig::from_toml(&config_with(
