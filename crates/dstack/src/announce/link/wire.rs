@@ -55,6 +55,10 @@ const RENAMED: u8 = 0x87;
 /// hub would refuse a higher one.
 pub const RENAMED_SINCE: Version = Version::new(1, 0, 1);
 
+/// The most records one [`ToDevice::Renamed`] names: DNS names are at most
+/// 255 bytes, so they always fit a frame ([`MAX_FRAME`]).
+pub const RENAMED_MOST: usize = 64;
+
 /// Whether a device of dstack `version` (its Hello's) reads a
 /// [`ToDevice::Renamed`].
 pub fn takes_renamed(version: &str) -> bool {
@@ -112,8 +116,8 @@ pub enum ToDevice {
     /// The [`ToHub::Query`] of `tag` not sent, and why (the asker counts
     /// it as a failed send).
     QueryRefused { tag: u32, why: String },
-    /// The link's records announced under another name, all of them now
-    /// (dstack #680; only to a device that [`takes_renamed`]).
+    /// The link's records announced under another name, all of them now or
+    /// the first [`RENAMED_MOST`] (dstack #680; only to a device that [`takes_renamed`]).
     Renamed(Vec<Renamed>),
 }
 

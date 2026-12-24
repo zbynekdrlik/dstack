@@ -291,3 +291,16 @@ fn the_renamed_records_are_read_back_and_only_a_device_that_knows_them_is_told()
     assert!(takes_renamed("1.0.1") && takes_renamed("1.1.0"));
     assert!(!takes_renamed("1.0.0") && !takes_renamed("0.6.333") && !takes_renamed("x"));
 }
+
+/// The longest names a link can hold, as many as the hub tells: one frame.
+#[test]
+fn the_most_renamed_records_fit_a_frame() {
+    use crate::announce::names::Renamed;
+    let r = Renamed {
+        record: "a".repeat(255),
+        now: "a".repeat(255),
+        by: "é".repeat(170),
+    };
+    let msg = ToDevice::Renamed(vec![r; RENAMED_MOST]);
+    assert!(msg.encode().is_ok_and(|f| f.len() <= MAX_FRAME));
+}

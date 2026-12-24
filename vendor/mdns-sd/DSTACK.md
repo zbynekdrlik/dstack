@@ -159,12 +159,17 @@ LICENSE-APACHE and LICENSE-MIT), copied unchanged except:
 
 - `src/service_daemon.rs` `conflict_handler`, `forget_changed_names`,
   `NameHook`, `NameEvent` (exported), `src/service_info.rs`
-  `forget_name_change`: a record's name (dstack #680). A goodbye is no
+  `forget_name`, `just_multicast`: a record's name (dstack #680). A goodbye is no
   conflict: it gives a name up. Upstream repeats a goodbye 120 ms after the
   withdrawal, hears it itself and compared it with what is being probed, so a
   service registered again by then with other SRV or TXT data was renamed
   (resolume-snv, 24.12.2026: `songplayer-snv (2)`, 118 ms after its goodbye).
-  A withdrawal forgets the record's changed name, and its host's once no
+  Nor is a record the daemon multicast itself within the last second (the
+  rate limit's own list): its announcement heard back while new data is
+  probed. A withdrawal forgets the service's records (probing and active, so
+  a later registration always probes, about 750 ms; upstream announced a
+  record it had announced before at once, whoever holds the name by then)
+  and its changed name, and its host's once no
   other service names that host; upstream kept it for the daemon's life, so
   every later registration was renamed too. The hook of `new_tapped_on` is
   told each change (with both records' data and the other's address) and its

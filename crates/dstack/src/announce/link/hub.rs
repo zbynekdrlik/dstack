@@ -50,7 +50,9 @@ use super::super::{AGAIN_TRIES, ServiceRecord, retried};
 use super::client::counted;
 use super::relay::{self, Counts, QueryCounts, Rate, Refusal, Relay, Retry, Route};
 use super::status::{Facts, Tally};
-use super::wire::{Frames, MIN_PROTO, PROTO, ToDevice, ToHub, read_into, takes_renamed};
+use super::wire::{
+    Frames, MIN_PROTO, PROTO, RENAMED_MOST, ToDevice, ToHub, read_into, takes_renamed,
+};
 use super::{LEASE, MAX_LINKS, MAX_RECORDS, WRITE_WAIT};
 use crate::winsock::ClonePrivate as _;
 
@@ -605,8 +607,9 @@ struct Link<'a> {
     writer: Arc<Mutex<TcpStream>>,
     /// The names it registered (lower case).
     owned: BTreeSet<String>,
-    /// The hosts its records name (lower case).
-    hosts: BTreeSet<String>,
+    /// The host each of its records names, by the record's name (both lower
+    /// case).
+    hosts: HashMap<String, String>,
     /// Its device reads the renamed records' frame.
     takes_renamed: bool,
     /// The daemon's renamed records (dstack #680).
@@ -691,7 +694,7 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
         mdns,
         writer,
         owned: BTreeSet::new(),
-        hosts: BTreeSet::new(),
+        hosts: HashMap::new(),
         takes_renamed,
         names,
         renamed: Vec::new(),
@@ -744,9 +747,10 @@ impl Link<'_> {
         if !self.takes_renamed {
             return;
         }
-        let now = self
+        let mut now = self
             .names
-            .among(|n| self.owned.contains(n) || self.hosts.contains(n));
+            .among(|n| self.owned.contains(n) || self.hosts.values().any(|h| h == n));
+        now.truncate(RENAMED_MOST);
         if now != self.renamed {
             self.reply(&ToDevice::Renamed(now.clone()));
             self.renamed = now;
@@ -907,8 +911,8 @@ impl Link<'_> {
                 // Held either way: a name the daemon refused stays the
                 // link's (counted, withdrawn by its end or its withdrawal,
                 // a no-op for a name the daemon never took).
+                self.hosts.insert(name.clone(), rec.host.to_lowercase());
                 self.owned.insert(name);
-                self.hosts.insert(rec.host.to_lowercase());
                 registered
                     .map(|()| claim)
                     .map_err(|e| format!("the daemon refused a record: {e}"))
@@ -934,6 +938,7 @@ impl Link<'_> {
         if !self.owned.remove(&name) {
             return self.refused("a withdrawal of a record this link does not hold".into());
         }
+        self.hosts.remove(&name);
         // Withdrawn, then released, under the address's lock: the name is
         // nobody else's until its goodbye went (another address's link
         // cannot announce it first); a name a newer link of the app took

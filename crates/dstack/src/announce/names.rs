@@ -14,6 +14,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use mdns_sd::NameEvent;
 use tracing::{info, warn};
 
+/// The most characters of the other record's data that are kept.
+const DATA_SHOWN: usize = 120;
+
 /// A record announced under another name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Renamed {
@@ -61,6 +64,8 @@ impl Names {
             } => {
                 let ty = ty.to_string();
                 let ty = ty.trim_start_matches("TYPE_");
+                // A TXT record's data can be long.
+                let theirs: String = theirs.chars().take(DATA_SHOWN).collect();
                 let r = Renamed {
                     by: format!("{from} ({ty} {theirs})"),
                     record: original,

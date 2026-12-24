@@ -3725,6 +3725,11 @@ impl Zeroconf {
             if answer.get_record().get_ttl() <= 1 {
                 continue;
             }
+            // Nor does the daemon's own last announcement, heard back while
+            // the name is probed with new data.
+            if dns_registry.just_multicast(answer, Instant::now()) {
+                continue;
+            }
 
             let mut new_records = Vec::new();
 
@@ -4652,12 +4657,15 @@ impl Zeroconf {
         }
     }
 
-    /// dstack #680: the withdrawn `info`'s changed name forgotten on every
-    /// interface, and its host's once no other service names that host, so
-    /// the next registration probes the configured names again.
+    /// dstack #680: the withdrawn `info`'s records and changed name forgotten
+    /// on every interface, and its host's once no other service names that
+    /// host, so the next registration probes the configured names again.
     fn forget_changed_names(&mut self, info: &ServiceInfo) {
         let host = info.get_hostname();
-        let host_used = self.my_services.values().any(|s| s.get_hostname() == host);
+        let host_used = self
+            .my_services
+            .values()
+            .any(|s| s.get_hostname().eq_ignore_ascii_case(host));
         let mut names = vec![info.get_fullname()];
         if !host_used {
             names.push(host);
@@ -4665,7 +4673,7 @@ impl Zeroconf {
         for name in names {
             let mut forgotten = false;
             for registry in self.dns_registry_map.values_mut() {
-                forgotten |= registry.forget_name_change(name);
+                forgotten |= registry.forget_name(name);
             }
             if let (true, Some(hook)) = (forgotten, self.names.as_mut()) {
                 hook(NameEvent::Forgotten {

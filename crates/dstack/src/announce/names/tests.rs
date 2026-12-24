@@ -45,6 +45,19 @@ fn a_change_is_told_once_with_who_holds_the_name() {
 }
 
 #[test]
+fn a_long_txt_record_is_told_by_its_start() {
+    undecided();
+    let n = Names::default();
+    let mut event = changed("A", "A (2)", RRType::TXT);
+    if let NameEvent::Changed { theirs, .. } = &mut event {
+        *theirs = "é".repeat(4000);
+    }
+    n.on(event);
+    let by = format!("192.0.2.7:5353 (TXT {})", "é".repeat(120));
+    assert_eq!(n.all()[0].by, by);
+}
+
+#[test]
 fn a_withdrawn_record_leaves_the_list() {
     undecided();
     let n = Names::default();
