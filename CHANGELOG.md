@@ -3,8 +3,8 @@
 ## 0.6.333
 
 - New config key `tx_priority` (#676, from iemmixer): the TX thread's `SCHED_FIFO` priority on Linux under the real-time profile, 47 to 98, 47 when left out. For a box whose NIC runs threaded NAPI above 47 and whose TX thread has a CPU of its own: there a send could wait up to 4.3 ms for the NIC's transmit lock whenever other traffic left the box; with the TX thread above the NAPI thread the longest wait was 26 us. The process's `RLIMIT_RTPRIO` (`LimitRTPRIO` in its unit) must allow the value; a refused one is logged and the thread runs at 47 as before. `docs/linux-box.md` says where to leave it out.
-- `scripts/rig_versions.py` (#652) keeps what it read when `avahi-browse` hangs, says the browse was cut short (exit status 1), and leaves out devices heard on `lo` alone.
 - Without the key nothing changes. API: a new field `DeviceConfig::tx_priority`: code that builds the struct field by field needs it. No latency change.
+- `scripts/rig_versions.py` (#652) keeps what it read when `avahi-browse` hangs, says the browse was cut short (exit status 1), and leaves out devices heard on `lo` alone.
 
 ## 0.6.332
 
