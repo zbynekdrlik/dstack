@@ -10,7 +10,8 @@ so `avahi-browse` on a box on a site's Dante network lists every dstack
 device there with the version it runs. A device behind the latest release
 is named, and the exit status is 1, so the sync issue closes only on a
 read with none behind. A device the browse saw but that did not answer in
-time is named too (`not read`), also with exit status 1.
+time is named too (`not read`), also with exit status 1, as is a browse
+that had to be cut short.
 
 Device names are site data: they are printed here, on the box, and never
 written to the public repo or its issues (`--counts` prints the summary
@@ -33,7 +34,7 @@ SERVICE = "_netaudio-arc._udp"
 KEY = "dstack_vers"
 REPO = "zbynekdrlik/dstack"
 # How long avahi-browse waits for answers (`-t` ends after the cache dump
-# and the first answers; the timeout only bounds a hung daemon).
+# and the first answers; the timeout only bounds a hung browse).
 BROWSE_TIMEOUT_S = 15
 
 Version = tuple[int, int, int]
@@ -51,6 +52,13 @@ def show(v: Version) -> str:
     return "v{}.{}.{}".format(*v)
 
 
+def rows_of(text: str) -> list[list[str]]:
+    """The fields of each line, without those heard on `lo`: only a program
+    of this box's own is there (a test's devices), none of the network's."""
+    rows = [line.split(";") for line in text.splitlines()]
+    return [fields for fields in rows if fields[1:2] != ["lo"]]
+
+
 def parse_browse(text: str) -> tuple[dict[str, Version | None], set[str]]:
     """The dstack devices of an `avahi-browse -rpt` output, by name, with
     the version each announces (`None`: a `dstack_vers` that does not
@@ -61,8 +69,7 @@ def parse_browse(text: str) -> tuple[dict[str, Version | None], set[str]]:
     wins (a record cached from before a restart may still be heard)."""
     ours: dict[str, Version | None] = {}
     other: set[str] = set()
-    for line in text.splitlines():
-        fields = line.split(";")
+    for fields in rows_of(text):
         if len(fields) < 10 or fields[0] != "=":
             continue
         name = unescape(fields[3])
@@ -81,8 +88,7 @@ def not_read(text: str) -> list[str]:
     """The names the browse saw (`+`) that no interface or family resolved
     (`=`): nobody can tell what they run, or whose they are."""
     seen: dict[str, set[str]] = {"+": set(), "=": set()}
-    for line in text.splitlines():
-        fields = line.split(";")
+    for fields in rows_of(text):
         if len(fields) >= (10 if fields[0] == "=" else 4) and fields[0] in seen:
             seen[fields[0]].add(unescape(fields[3]))
     return sorted(seen["+"] - seen["="], key=str.lower)
@@ -112,11 +118,18 @@ def report(ours: dict[str, Version | None], other: set[str], latest: Version) ->
     return lines, summary, n_behind
 
 
-def browse() -> str:
-    """`avahi-browse -rpt` of the ARC service, run now."""
-    done = subprocess.run(["avahi-browse", "-rpt", SERVICE], capture_output=True, text=True,
-                          timeout=BROWSE_TIMEOUT_S, check=True)
-    return done.stdout
+def browse() -> tuple[str, bool]:
+    """`avahi-browse -rpt` of the ARC service, run now, and whether it was
+    cut short: it never ends when a device says goodbye while avahi resolves
+    it (24.12.2026, a device restarting during the read). Its whole lines up
+    to then are kept; `stdbuf` makes it write each one as it comes."""
+    command = ["stdbuf", "-oL", "avahi-browse", "-rpt", SERVICE]
+    try:
+        done = subprocess.run(command, capture_output=True, timeout=BROWSE_TIMEOUT_S, check=True)
+    except subprocess.TimeoutExpired as e:
+        read = e.stdout or b""
+        return read[:read.rfind(b"\n") + 1].decode(), True
+    return done.stdout.decode(), False
 
 
 def latest_release() -> Version:
@@ -141,11 +154,12 @@ def main(argv: list[str] | None = None) -> int:
             ap.error(f"--latest {a.latest!r} is not a version")
     else:
         latest = latest_release()
+    cut = False
     if a.source:
         with open(a.source, encoding="utf-8") as f:
             text = f.read()
     else:
-        text = browse()
+        text, cut = browse()
     ours, other = parse_browse(text)
     missed = not_read(text)
     if not ours and not missed:
@@ -157,10 +171,12 @@ def main(argv: list[str] | None = None) -> int:
     if missed:
         lines = [f"{name}  not read" for name in missed] + lines
         summary += f"; {len(missed)} seen but not read, read again"
+    if cut:
+        summary += "; the browse was cut short, read again"
     if not a.counts:
         print("\n".join(lines))
     print(summary)
-    return 1 if n_behind or missed else 0
+    return 1 if n_behind or missed or cut else 0
 
 
 if __name__ == "__main__":
