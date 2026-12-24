@@ -533,6 +533,16 @@ class Judging(unittest.TestCase):
         passed = nsc.format_row("rig0", ("PASS", "ring:rx", "4096", "4096", "evidence"))
         self.assertEqual(passed, "PASS  rig0  ring:rx  expected=4096  actual=4096")
 
+    def test_the_rtl8153_hands_each_received_frame_over_at_once(self):
+        # dstack#498: with its receive aggregation on, the chip held a PTP
+        # Sync for about 1 ms. A driver install takes the hidden value away,
+        # so an absent one must fail (no "absent": "pass").
+        std = nsc.load_standard(STANDARD)
+        v = next(v for v in entry(std, "rtl8153-windows")["values"] if v["key"] == "EnableRxAggregation")
+        self.assertEqual(v["expected"], "0")
+        self.assertNotIn("absent", v)
+        self.assertGreaterEqual(std["version"], 16)
+
     def test_the_rtl8153_windows_entry(self):
         # alex-nb's RTL8153 (version 8, dasio#234): the driver's own minimum,
         # *FlowControl 0, the known limit and the reset in its text.
