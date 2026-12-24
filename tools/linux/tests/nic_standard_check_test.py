@@ -540,12 +540,14 @@ class Judging(unittest.TestCase):
         std = nsc.load_standard(STANDARD)
         v = next(v for v in entry(std, "rtl8153-windows")["values"] if v["key"] == "EnableRxAggregation")
         self.assertEqual(v["expected"], "0")
-        self.assertNotIn("absent", v)
+        for read, verdict in (({}, "FAIL"), ({"EnableRxAggregation": "1"}, "FAIL"), ({"EnableRxAggregation": "0"}, "PASS")):
+            row = rows_by_key(nsc.check(entry(std, "rtl8153-windows"), read, "normal"))["EnableRxAggregation"]
+            self.assertEqual(row[0], verdict, read)
         self.assertGreaterEqual(std["version"], 16)
 
     def test_the_rtl8153_windows_entry(self):
         # alex-nb's RTL8153 (version 8, dasio#234): the driver's own minimum,
-        # *FlowControl 0, the known limit and the reset in its text.
+        # *FlowControl 0, the receive aggregation and the reset in its text.
         std = load()
         e = entry(std, "rtl8153-windows")
         self.assertEqual(e["match"], {"hardware_id": ["USB\\VID_0BDA&PID_8153"]})
@@ -557,7 +559,7 @@ class Judging(unittest.TestCase):
         self.assertEqual(values["*FlowControl"]["expected"], "0")
         flow = rows_by_key(nsc.check(e, {"*FlowControl": "3"}, "normal"))["*FlowControl"]
         self.assertEqual(flow[:4], ("FAIL", "*FlowControl", "0", "3"))
-        self.assertIn("silent RX flow", e["covers"])
+        self.assertIn("EnableRxAggregation", e["covers"])
         self.assertIn("resets", e["covers"])
 
     def test_windows_negotiated_link_speed_and_duplex(self):

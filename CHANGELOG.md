@@ -3,7 +3,7 @@
 ## 1.0.0
 
 - The new numbering (#678, the owner, 24.12.2026): 1.0.0 follows 0.6.333. It is no break: nothing of the API changed since 0.6.333, and a consumer moves its tag as before. From here on a fix raises the last number, a new function the middle one, a big rebuild the first.
-- The NIC standard is version 16 (#498): `EnableRxAggregation` 0 on the RTL8153 under Windows, a value Realtek's driver reads and does not show. The chip held received frames for about 1 ms when little came in, so the PC's media clock ran that far behind the network and its audio arrived late. On the one PC with this chip the packets now arrive 0.27 ms after their stamp instead of 1.32 ms, and its phase error is 9 us (p90) instead of 160 us. The value takes effect when the adapter starts again; a driver install removes it. No other chip's entry changed.
+- The NIC standard is version 16 (#498): `EnableRxAggregation` 0 on the RTL8153 under Windows, a value Realtek's driver reads and does not show. The chip held received frames for about 1 ms when little came in, so the PC's media clock ran that far behind the network and its audio arrived late. On the one PC with this chip the packets now arrive 0.27 ms after their stamp instead of 1.32 ms with only PTP coming in, and 0.28 instead of 0.46 ms with one RX flow; with that flow the phase error's p90 is 9 us instead of 160 us. The value takes effect when the adapter starts again; a driver install removes it. No other chip's entry changed.
 - No API change, no latency change.
 
 ## 0.6.333
