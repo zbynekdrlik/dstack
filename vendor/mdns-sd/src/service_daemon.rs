@@ -1885,16 +1885,18 @@ impl Zeroconf {
         // 1. Unregister all services - send goodbye packets
         let service_names: Vec<String> = self.my_services.keys().cloned().collect();
         for fullname in service_names {
-            if let Some(info) = self.my_services.get(&fullname) {
+            // dstack #680: taken out first, so the last one's goodbye
+            // carries the host's address.
+            if let Some(info) = self.my_services.remove(&fullname) {
                 debug!("Unregistering service during shutdown: {}", &fullname);
 
                 for intf in self.my_intfs.values() {
                     if let Some(sock) = self.ipv4_sock.as_ref() {
-                        self.unregister_service(info, intf, &sock.pktinfo);
+                        self.unregister_service(&info, intf, &sock.pktinfo);
                     }
 
                     if let Some(sock) = self.ipv6_sock.as_ref() {
-                        self.unregister_service(info, intf, &sock.pktinfo);
+                        self.unregister_service(&info, intf, &sock.pktinfo);
                     }
                 }
             }
@@ -2999,7 +3001,19 @@ impl Zeroconf {
             return vec![];
         }
 
-        for address in if_addrs {
+        // dstack #680: the address stays while another service names the host
+        // (the name it has on this interface): upstream withdrew the whole
+        // device's address with each of its records.
+        let resolved = |name| match self.dns_registry_map.get(&intf.index) {
+            Some(dns_registry) => dns_registry.resolve_name(name),
+            None => name,
+        };
+        let host_used = self.my_services.values().any(|s| {
+            !s.get_fullname().eq_ignore_ascii_case(info.get_fullname())
+                && resolved(s.get_hostname()).eq_ignore_ascii_case(hostname)
+        });
+
+        for address in if_addrs.into_iter().filter(|_| !host_used) {
             out.add_answer_record(DnsAddress::new(
                 hostname,
                 ip_address_rr_type(&address),
@@ -4158,6 +4172,8 @@ impl Zeroconf {
             if let Some(dns_registry) = self.dns_registry_map.get_mut(&if_index) {
                 dns_registry.apply_multicast_rate_limit(out, Instant::now(), is_ipv4);
             }
+        } else if let Some(dns_registry) = self.dns_registry_map.get_mut(&if_index) {
+            dns_registry.note_defended(out, Instant::now());
         }
 
         if out.answers_count() > 0 {
@@ -5983,10 +5999,9 @@ fn handle_expired_probes(
         // send notifications about name changes
         for record in probe.records.iter() {
             if let Some(new_name) = record.get_record().get_new_name() {
-                dns_registry
-                    .name_changes
-                    .insert(name.clone(), new_name.to_string());
-
+                // dstack #680: upstream noted `name`, the changed one, as
+                // changed to itself here: over the change of a service whose
+                // own name that is. `conflict_handler` noted the change.
                 let event = DnsNameChange {
                     original: record.get_record().get_original_name().to_string(),
                     new_name: new_name.to_string(),

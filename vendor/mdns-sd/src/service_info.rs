@@ -1175,6 +1175,11 @@ pub(crate) struct DnsRegistry {
 
     /// Same as [`Self::last_multicast_v4`] but for this interface's IPv6 group.
     pub(crate) last_multicast_v6: HashMap<String, Instant>,
+
+    /// dstack #680: the records multicast to answer a probe, which skip the
+    /// rate limit, kept as [`Self::last_multicast_v4`] is but never holding
+    /// a record back: only [`Self::just_multicast`] reads it.
+    defended: HashMap<String, Instant>,
 }
 
 impl DnsRegistry {
@@ -1186,6 +1191,7 @@ impl DnsRegistry {
             name_changes: HashMap::new(),
             last_multicast_v4: HashMap::new(),
             last_multicast_v6: HashMap::new(),
+            defended: HashMap::new(),
         }
     }
 
@@ -1238,35 +1244,58 @@ impl DnsRegistry {
         }
     }
 
-    /// dstack #680: the withdrawn records of `name`, also under the name it
-    /// was changed to, are probed and announced no more, and the change is
-    /// forgotten; whether there was one. Names compare without case.
+    /// dstack #680: the withdrawn records whose own (original) name is `name`
+    /// are probed and announced no more, under whatever name they are now,
+    /// and their change of name is forgotten; whether there was one. Another
+    /// service's records under the same name stay: a record is told by its
+    /// original name ([`DnsRecordExt::matches`]), so each has its own.
     pub(crate) fn forget_name(&mut self, name: &str) -> bool {
-        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
-        let changed: Vec<String> = self
-            .name_changes
-            .iter()
-            .filter(|(original, _)| same(original, name))
-            .map(|(_, now)| now.clone())
-            .collect();
-        let gone = |n: &str| same(n, name) || changed.iter().any(|c| same(c, n));
-        self.name_changes.retain(|k, v| !gone(k) && !gone(v));
-        self.probing.retain(|k, _| !gone(k));
-        self.active.retain(|k, _| !gone(k));
-        !changed.is_empty()
+        let others = |records: &mut Vec<DnsRecordBox>| {
+            records.retain(|r| {
+                !r.get_record()
+                    .get_original_name()
+                    .eq_ignore_ascii_case(name)
+            });
+            !records.is_empty()
+        };
+        self.probing.retain(|_, probe| others(&mut probe.records));
+        self.active.retain(|_, records| others(records));
+        let before = self.name_changes.len();
+        self.name_changes
+            .retain(|original, _| !original.eq_ignore_ascii_case(name));
+        self.name_changes.len() < before
+    }
+
+    /// dstack #680: `out`, an answer to a probe, is multicast `now`.
+    pub(crate) fn note_defended(&mut self, out: &mut DnsOutgoing, now: Instant) {
+        let defended = &mut self.defended;
+        defended.retain(|_, last| {
+            now.saturating_duration_since(*last)
+                < Duration::from_millis(MULTICAST_RATE_LIMIT_MILLIS)
+        });
+        let mut note = |record: &DnsRecordBox| {
+            defended.insert(rate_limit_key(record), now);
+            true
+        };
+        out.retain_answers(&mut note);
+        out.retain_additionals(&mut note);
     }
 
     /// dstack #680: whether `record` is what this daemon multicast itself on
     /// this interface within the last second: its own packet heard back.
     pub(crate) fn just_multicast(&self, record: &DnsRecordBox, now: Instant) -> bool {
         let key = rate_limit_key(record);
-        [&self.last_multicast_v4, &self.last_multicast_v6]
-            .iter()
-            .filter_map(|sent| sent.get(&key))
-            .any(|last| {
-                now.saturating_duration_since(*last)
-                    < Duration::from_millis(MULTICAST_RATE_LIMIT_MILLIS)
-            })
+        [
+            &self.last_multicast_v4,
+            &self.last_multicast_v6,
+            &self.defended,
+        ]
+        .iter()
+        .filter_map(|sent| sent.get(&key))
+        .any(|last| {
+            now.saturating_duration_since(*last)
+                < Duration::from_millis(MULTICAST_RATE_LIMIT_MILLIS)
+        })
     }
 
     pub(crate) fn is_probing_done<T>(

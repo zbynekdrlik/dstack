@@ -1,8 +1,15 @@
 # Changelog
 
+## 1.0.2
+
+- Two devices of one process, or behind one `dmdns`, where one is announced for a clash under the other's own name (`stage-1` as `stage-2`), no longer disturb each other when one of them is withdrawn (#680, the reviews of 1.0.1). Before, the withdrawal of the first had the second's name asked for again, so an answer in that second could rename it; the withdrawal of the second gave the first its clashing name back. Not seen live.
+- The daemon's own answer to a probe, heard back, takes no name either.
+- A channel removed or renamed on a running device no longer sends a goodbye for the device's address (#680). Every other device on the network dropped the address then and had to ask for it again; now the address goes with the device's last record.
+- No API change, no latency change.
+
 ## 1.0.1
 
-- A device no longer keeps a name like `songplayer (2)` for good (#680, from songplayer). A record withdrawn and announced again within 120 ms with other data met its own repeated goodbye, took it for another device with the same name, and was announced under a new one (its own last announcement could do the same); no console finds the device by its own name then. And a changed name, whatever its cause, stayed until the mDNS process started again (`dmdns`, or the app without it). Now a goodbye never takes a name, nor does the device's own announcement, and a withdrawal forgets the record: the next announcement always asks for the configured name again, which takes about 0.75 s also when nothing changed (before, unchanged data went out at once, also when another device had the name by then). The fix works in the process that announces: on a PC with `dmdns`, that is `dmdns`.
+- A device no longer keeps a name like `songplayer (2)` for good (#680, from songplayer). A record withdrawn and announced again within 120 ms with other data met its own repeated goodbye, took it for another device with the same name, and was announced under a new one (its own last announcement could do the same); no console finds the device by its own name then. And a changed name, whatever its cause, stayed until the mDNS process started again (`dmdns`, or the app without it). Now a goodbye never takes a name, nor does the device's own announcement, and a withdrawal forgets the record: the next announcement always asks for the configured name again, which takes 0.75 to 1 s also when nothing changed (before, unchanged data went out at once, also when another device had the name by then). The fix works in the process that announces: on a PC with `dmdns`, that is `dmdns`.
 - A real clash with another device still renames (RFC 6762), but no longer silently: a WARN names the record, its new name and who holds the old one (address and data). It lasts in the device's status as `mdns_renamed` and in `dmdns`'s status as `renamed`, a warning there. A device behind `dmdns` learns of it when both are on 1.0.1.
 - API: only the hub's own types grew (`announce::link::status::Facts::renamed`, `announce::link::wire::ToDevice::Renamed`): code that builds or matches those needs them. No latency change.
 
