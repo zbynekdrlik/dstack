@@ -361,8 +361,9 @@ pub(crate) fn take_priority_asked(
     asked: ThreadPriority,
 ) {
     let wanted = windows_priority_for(asked, priority);
-    let (granted, priority) = match asked {
-        ThreadPriority::Realtime => granted_at(priority, |p| ask_priority(asked, p)),
+    // Windows gives 47 and above one level: nothing lower to ask there.
+    let (granted, priority) = match (asked, Os::current()) {
+        (ThreadPriority::Realtime, Os::Other) => granted_at(priority, |p| ask_priority(asked, p)),
         _ => (ask_priority(asked, priority), priority),
     };
     let joined = wants_mmcss(asked).then(join_mmcss);

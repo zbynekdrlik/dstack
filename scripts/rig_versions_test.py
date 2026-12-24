@@ -89,6 +89,10 @@ class Browse(unittest.TestCase):
 
     def test_a_browse_that_hangs_keeps_its_whole_lines(self):
         # A device's goodbye while avahi resolves it (24.12.2026): it never ends.
+        # avahi-browse writes through C's stdio, which holds lines back from a
+        # pipe; grep does too.
+        text, cut = self.browse("{ echo '+;eth0;IPv4;a'; sleep 3; } | grep .\n", 1)
+        self.assertEqual((text, cut), ("+;eth0;IPv4;a\n", True))
         text, cut = self.browse("echo '+;eth0;IPv4;a'\nprintf '=;eth0;IPv4;b'\nexec sleep 30\n", 1)
         self.assertEqual((text, cut), ("+;eth0;IPv4;a\n", True))
 

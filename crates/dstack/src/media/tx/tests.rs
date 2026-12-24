@@ -2157,14 +2157,26 @@ fn the_tx_thread_and_its_relay_run_at_the_config_s_priority() {
             got
         });
         let clock = StepClock::at(T);
-        let tx = priority_after(|| run_with(clock.as_ref(), Arc::clone(&shared), false));
+        let mut log = String::new();
+        let tx = priority_after(|| {
+            log = warned(|| {
+                run_with(clock.as_ref(), Arc::clone(&shared), false);
+            });
+        });
         assert_eq!(tx, granted.unwrap_or(0), "TX, {asked} asked");
+        // A box that grants no real-time priority still shows what was asked.
+        let refused = format!("asked={asked}");
+        let told = |log: &str| log.contains("tx_priority was refused") && log.contains(&refused);
+        assert_eq!(told(&log), granted != Some(asked), "{log}");
         let relay = relay::Relay::new();
         relay.stop();
         let relayed = priority_after(|| {
-            run_relay(clock.as_ref(), &relay, asked, &Scheduling::new(), None);
+            log = warned(|| {
+                run_relay(clock.as_ref(), &relay, asked, &Scheduling::new(), None);
+            });
         });
         assert_eq!(relayed, tx, "the relay, {asked} asked");
+        assert_eq!(told(&log), granted != Some(asked), "{log}");
     }
 }
 

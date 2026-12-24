@@ -125,7 +125,7 @@ def browse() -> tuple[str, bool]:
     to then are kept; `stdbuf` makes it write each one as it comes."""
     command = ["stdbuf", "-oL", "avahi-browse", "-rpt", SERVICE]
     try:
-        done = subprocess.run(command, capture_output=True, timeout=BROWSE_TIMEOUT_S, check=True)
+        done = subprocess.run(command, stdout=subprocess.PIPE, timeout=BROWSE_TIMEOUT_S, check=True)
     except subprocess.TimeoutExpired as e:
         read = e.stdout or b""
         return read[:read.rfind(b"\n") + 1].decode(), True
