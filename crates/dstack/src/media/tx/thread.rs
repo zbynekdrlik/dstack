@@ -16,8 +16,8 @@ use tracing::{info, warn};
 
 use super::{
     DSCP_EF, EVENTS_EVERY_NS, FPP_MAX, KEEPALIVE_DRAIN, MAX_CHANNELS, MAX_FLOWS, MediaThread,
-    PassClock, Plan, SEND_BUFFER_BYTES, Schedule, Scheduling, TX_PRIORITY, TxShared, account, host,
-    place, receiver_lag, relay, send_clock, send_timed, shift, source_from, split, take_priority,
+    PassClock, Plan, SEND_BUFFER_BYTES, Schedule, Scheduling, TxShared, account, host, place,
+    receiver_lag, relay, send_clock, send_timed, shift, source_from, split, take_priority,
 };
 use crate::clock::{self, PtpClock};
 use crate::media::bypass::{self, Direct, HEADROOM};
@@ -526,7 +526,8 @@ fn run(clock: &dyn PtpClock, shared: Arc<TxShared>) {
 /// [`run`] with the bounded escape on (`escape`, `clock::escape_on`) or
 /// off: only with it on does a relay thread start.
 pub(super) fn run_with(clock: &dyn PtpClock, shared: Arc<TxShared>, escape: bool) {
-    take_priority(MediaThread::Tx, TX_PRIORITY, &shared.scheduling);
+    let priority = shared.cfg.tx_thread_priority();
+    take_priority(MediaThread::Tx, priority, &shared.scheduling);
     place("TX thread", shared.cfg.io_cpu);
     info!(
         bytes = shared.send_buffer(),
@@ -551,7 +552,8 @@ pub(super) fn run_with(clock: &dyn PtpClock, shared: Arc<TxShared>, escape: bool
         let started = std::thread::Builder::new()
             .name("dstack-tx-relay".to_string())
             .spawn_scoped(scope, || {
-                run_relay(clock, &relay, &shared.scheduling, sends.then_some(&*shared));
+                let sends = sends.then_some(&*shared);
+                run_relay(clock, &relay, priority, &shared.scheduling, sends);
             });
         match started {
             Ok(_) => {
@@ -675,14 +677,16 @@ pub(super) fn escape_through(
 /// their times, spinning without an escape (dstack #141); with `sends` (a
 /// frame-sender host's device), the socket packets the passes queued
 /// (dstack #485), between escapes as they come (none while it covers: they
-/// wait for the hand-back).
+/// wait for the hand-back). It asks the TX thread's `priority`: it stands in
+/// for it.
 pub(super) fn run_relay(
     clock: &dyn PtpClock,
     relay: &relay::Relay<Transmitter>,
+    priority: i32,
     scheduling: &Scheduling,
     sends: Option<&TxShared>,
 ) {
-    take_priority(MediaThread::TxRelay, TX_PRIORITY, scheduling);
+    take_priority(MediaThread::TxRelay, priority, scheduling);
     #[cfg(any(target_os = "linux", windows))]
     crate::clock::relay_spin();
     let outbox = sends.and_then(|s| s.outbox().filter(|o| o.serve_here()).map(|o| (s, o)));

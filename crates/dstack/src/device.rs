@@ -187,6 +187,22 @@ pub struct DeviceConfig {
     /// land on is a natural choice.
     #[serde(default)]
     pub rx_cpu: Option<usize>,
+    /// The TX thread's `SCHED_FIFO` priority on Linux under the real-time
+    /// profile, [`TX_PRIORITY`] (47, also when left out) to
+    /// [`TX_PRIORITY_MAX`]; elsewhere it changes nothing (dstack #676). For
+    /// a box whose NIC runs threaded NAPI above 47 and whose TX thread has a
+    /// CPU of its own: a send takes the NIC's transmit lock, and on
+    /// PREEMPT_RT its holder runs only at the TX thread's priority, so the
+    /// NAPI thread on the holder's CPU keeps the send waiting (4.3 ms at 47
+    /// under NAPI at 60, 26 us at 61; iemmixer#177). Where TX shares a CPU
+    /// with NAPI or dsync, a raised pass goes before them: leave it out
+    /// there. The process's `RLIMIT_RTPRIO` must allow it; a refused one
+    /// runs at 47.
+    ///
+    /// [`TX_PRIORITY`]: crate::media::tx::TX_PRIORITY
+    /// [`TX_PRIORITY_MAX`]: crate::media::tx::TX_PRIORITY_MAX
+    #[serde(default)]
+    pub tx_priority: Option<i32>,
     /// A playout point below a transmitter's advertised latency, samples,
     /// by its device name (case aside). Only with the owner's approval per
     /// device (dstack #1, 31.10.2026: by default an advertised latency is
@@ -387,6 +403,11 @@ impl DeviceConfig {
         self.tx_latency_ns.unwrap_or(self.latency_ns)
     }
 
+    /// The TX thread's `SCHED_FIFO` priority: `tx_priority`, else 47.
+    pub fn tx_thread_priority(&self) -> i32 {
+        self.tx_priority.unwrap_or(crate::media::tx::TX_PRIORITY)
+    }
+
     /// The CPU the RX thread runs on: `rx_cpu`, else `io_cpu`.
     pub fn rx_thread_cpu(&self) -> Option<usize> {
         self.rx_cpu.or(self.io_cpu)
@@ -490,6 +511,14 @@ impl DeviceConfig {
             if cpu.is_some_and(|c| c >= limit) {
                 out.push(format!("{field}: 0 to {}", limit - 1));
             }
+        }
+        let priorities = crate::media::tx::TX_PRIORITY..=crate::media::tx::TX_PRIORITY_MAX;
+        if !priorities.contains(&self.tx_thread_priority()) {
+            out.push(format!(
+                "tx_priority: {} to {}",
+                priorities.start(),
+                priorities.end()
+            ));
         }
         if !BLOCKS.contains(&self.block) {
             out.push("block: 16, 32, 64, 128 or 256 frames".to_string());
@@ -1463,6 +1492,7 @@ const CONFIG_KEYS: &[&str] = &[
     "pump_cpu",
     "io_cpu",
     "rx_cpu",
+    "tx_priority",
     "playout_override",
     "rx_fpp_override",
     "timing",

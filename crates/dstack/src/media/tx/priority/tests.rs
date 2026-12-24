@@ -400,3 +400,22 @@ fn an_ignored_or_refused_slice_warns_once_a_device() {
     assert_eq!(all.matches("EEVDF").count(), 6, "{all}");
     assert_eq!(all.matches("WARN").count(), 1, "{all}");
 }
+
+/// dstack #676: a raised priority the box refuses falls to the TX thread's
+/// own, never to none; a refusal at or under that is not asked twice.
+#[test]
+fn a_refused_raised_priority_is_asked_again_at_the_tx_thread_s_own() {
+    let with_limit = |limit: i32, priority: i32| {
+        let mut asked = Vec::new();
+        let got = granted_at(priority, |p| {
+            asked.push(p);
+            p <= limit
+        });
+        (got, asked)
+    };
+    assert_eq!(with_limit(98, 61), ((true, 61), vec![61]));
+    assert_eq!(with_limit(49, 61), ((true, 47), vec![61, 47]));
+    assert_eq!(with_limit(0, 61), ((false, 47), vec![61, 47]));
+    assert_eq!(with_limit(0, 47), ((false, 47), vec![47]));
+    assert_eq!(with_limit(0, 44), ((false, 44), vec![44]));
+}

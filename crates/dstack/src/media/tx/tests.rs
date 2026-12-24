@@ -2004,7 +2004,15 @@ fn the_relay_thread_sends_the_tx_packets_while_the_tx_thread_blocks() {
     tx.step(Some(T), 0);
     let end = T + 2 * MS;
     let mut tx = std::thread::scope(|scope| {
-        scope.spawn(|| run_relay(clock.as_ref(), &relay, &Scheduling::new(), None));
+        scope.spawn(|| {
+            run_relay(
+                clock.as_ref(),
+                &relay,
+                TX_PRIORITY,
+                &Scheduling::new(),
+                None,
+            )
+        });
         let mut misses = 0;
         let mut blocked = 0;
         let tx = escape_through(
@@ -2111,6 +2119,64 @@ fn the_tx_loop_starts_a_relay_thread_only_with_the_escape_on() {
         });
         stopper.join().unwrap();
         assert_eq!(log.contains("TX relay thread started"), escape, "{log}");
+    }
+}
+
+/// dstack #676: the TX thread and its relay ask the config's `tx_priority`,
+/// and run at the TX thread's own where this box refuses it.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_tx_thread_and_its_relay_run_at_the_config_s_priority() {
+    use crate::clock::ThreadPriority as Asked;
+    /// The `SCHED_FIFO` priority `f`'s own thread ends with, 0 without one.
+    fn priority_after(f: impl FnOnce() + Send) -> i32 {
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                f();
+                let mut param = libc::sched_param { sched_priority: 0 };
+                // SAFETY: a valid sched_param to write; pid 0 is this thread.
+                assert_eq!(unsafe { libc::sched_getparam(0, &mut param) }, 0);
+                param.sched_priority
+            })
+            .join()
+            .unwrap()
+        })
+    }
+    for asked in [TX_PRIORITY + 1, TX_PRIORITY_MAX] {
+        let cfg = DeviceConfig {
+            tx_priority: Some(asked),
+            ..cfg()
+        };
+        let shared =
+            Arc::new(TxShared::new(cfg, Ipv4Addr::LOCALHOST, Vec::new().into(), 1, &[]).unwrap());
+        shared.stop();
+        // What this box grants, asked directly.
+        let granted = [asked, TX_PRIORITY].into_iter().find(|&p| {
+            let mut got = false;
+            priority_after(|| got = super::priority::ask_priority(Asked::Realtime, p));
+            got
+        });
+        let clock = StepClock::at(T);
+        let mut log = String::new();
+        let tx = priority_after(|| {
+            log = warned(|| {
+                run_with(clock.as_ref(), Arc::clone(&shared), false);
+            });
+        });
+        assert_eq!(tx, granted.unwrap_or(0), "TX, {asked} asked");
+        // A box that grants no real-time priority still shows what was asked.
+        let refused = format!("asked={asked}");
+        let told = |log: &str| log.contains("tx_priority was refused") && log.contains(&refused);
+        assert_eq!(told(&log), granted != Some(asked), "{log}");
+        let relay = relay::Relay::new();
+        relay.stop();
+        let relayed = priority_after(|| {
+            log = warned(|| {
+                run_relay(clock.as_ref(), &relay, asked, &Scheduling::new(), None);
+            });
+        });
+        assert_eq!(relayed, tx, "the relay, {asked} asked");
+        assert_eq!(told(&log), granted != Some(asked), "{log}");
     }
 }
 

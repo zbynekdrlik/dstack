@@ -119,7 +119,12 @@ pub const KEEPALIVE_DRAIN: usize = 64;
 /// and above the RX thread's, so a received flood on a shared core never
 /// holds a send (gen3 at 250 µs, 31.10.2026: 168 k packets/s received at
 /// one priority delayed sends by up to 247 µs).
+/// A box whose TX thread has a CPU of its own may raise it
+/// ([`DeviceConfig::tx_priority`], dstack #676).
 pub const TX_PRIORITY: i32 = 47;
+/// The highest `SCHED_FIFO` priority a config may give the TX thread: 99
+/// is the kernel's own (its migration and watchdog threads).
+pub const TX_PRIORITY_MAX: i32 = 98;
 /// The DSCP of our audio packets: Expedited Forwarding, as Dante hardware
 /// marks its audio (PTP is CS7, 56; dsync's). A switch with QoS ranks
 /// them above bulk traffic.

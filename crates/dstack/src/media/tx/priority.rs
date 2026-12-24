@@ -361,7 +361,11 @@ pub(crate) fn take_priority_asked(
     asked: ThreadPriority,
 ) {
     let wanted = windows_priority_for(asked, priority);
-    let granted = ask_priority(asked, priority);
+    // Windows gives 47 and above one level: nothing lower to ask there.
+    let (granted, priority) = match (asked, Os::current()) {
+        (ThreadPriority::Realtime, Os::Other) => granted_at(priority, |p| ask_priority(asked, p)),
+        _ => (ask_priority(asked, priority), priority),
+    };
     let joined = wants_mmcss(asked).then(join_mmcss);
     let read = thread_priority();
     let (mmcss, task) = joined
@@ -420,6 +424,26 @@ pub(crate) fn take_priority_asked(
             "the asked priority was refused, or read back under it after the MMCSS join: runs at the priority read"
         ),
     }
+}
+
+/// Asks a real-time `priority` through `ask`: whether it was granted, and
+/// the priority asked last. One raised above [`TX_PRIORITY`] and refused (the
+/// process's `RLIMIT_RTPRIO` is lower) is asked again at [`TX_PRIORITY`]: a
+/// thread left at normal priority would be worse off than without the key
+/// (dstack #676).
+fn granted_at(priority: i32, mut ask: impl FnMut(i32) -> bool) -> (bool, i32) {
+    if ask(priority) {
+        return (true, priority);
+    }
+    if priority <= TX_PRIORITY {
+        return (false, priority);
+    }
+    warn!(
+        asked = priority,
+        instead = TX_PRIORITY,
+        "tx_priority was refused (the process's RLIMIT_RTPRIO, LimitRTPRIO in its unit, must allow it)"
+    );
+    (ask(TX_PRIORITY), TX_PRIORITY)
 }
 
 /// Logs `thread`'s slice request `asked` (dstack #302): info when short or

@@ -572,7 +572,14 @@ fn the_relay_thread_sends_no_socket_packet_while_it_covers_an_escape() {
     tx.step(Some(T), 0);
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            run_relay(clock.as_ref(), &relay, &Scheduling::new(), Some(&*shared));
+            let scheduling = Scheduling::new();
+            run_relay(
+                clock.as_ref(),
+                &relay,
+                TX_PRIORITY,
+                &scheduling,
+                Some(&*shared),
+            );
         });
         let _stop = OnDrop(|| relay.stop());
         let deadline = Instant::now() + Duration::from_secs(5);
