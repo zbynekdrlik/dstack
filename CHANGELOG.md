@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0
+
+- The new numbering (#678, the owner, 24.12.2026): 1.0.0 follows 0.6.333. It is no break: nothing of the API changed since 0.6.333, and a consumer moves its tag as before. From here on a fix raises the last number, a new function the middle one, a big rebuild the first.
+- The NIC standard is version 16 (#498): `EnableRxAggregation` 0 on the RTL8153 under Windows, a value Realtek's driver reads and does not show. The chip held received frames for about 1 ms when little came in, so the PC's media clock ran that far behind the network and its audio arrived late. On the one PC with this chip the packets now arrive 0.27 ms after their stamp instead of 1.32 ms with only PTP coming in, and 0.28 instead of 0.46 ms with one RX flow; with that flow the phase error's p90 is 9 us instead of 160 us. The value takes effect when the adapter starts again; a driver install removes it. No other chip's entry changed.
+- No API change, no latency change.
+
 ## 0.6.333
 
 - New config key `tx_priority` (#676, from iemmixer): the TX thread's `SCHED_FIFO` priority on Linux under the real-time profile, 47 to 98, 47 when left out. For a box whose NIC runs threaded NAPI above 47 and whose TX thread has a CPU of its own: there a send could wait up to 4.3 ms for the NIC's transmit lock whenever other traffic left the box; with the TX thread above the NAPI thread the longest wait was 26 us. The process's `RLIMIT_RTPRIO` (`LimitRTPRIO` in its unit) must allow the value; a refused one is logged and the thread runs at 47 as before. `docs/linux-box.md` says where to leave it out.

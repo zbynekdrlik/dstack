@@ -49,6 +49,13 @@ Check 'PendingReceives is 64 on the RTL8156B, with the count as its evidence' {
     $v = ValueSpec 'rtl8156b-windows' 'PendingReceives'
     $v.expected -eq '64' -and $v.evidence -like '*dstack #672*' -and $std.version -ge 15
 }
+# Version 16: the RTL8153 held a PTP Sync for about 1 ms (24.12.2026).
+Check 'EnableRxAggregation is 0 on the RTL8153, and an absent value fails' {
+    $v = ValueSpec 'rtl8153-windows' 'EnableRxAggregation'
+    (Test-NicValue $v @{}).Verdict -eq 'FAIL' -and (Test-NicValue $v @{ EnableRxAggregation = '1' }).Verdict -eq 'FAIL' -and
+    (Test-NicValue $v @{ EnableRxAggregation = '0' }).Verdict -eq 'PASS' -and
+    $v.evidence -like '*dstack #498*' -and $std.version -ge 16
+}
 $standardText = Get-Content -LiteralPath $standardPath -Raw -Encoding UTF8
 # The repo file with one change: $true when Test-NicStandard refuses it.
 function Refused {
