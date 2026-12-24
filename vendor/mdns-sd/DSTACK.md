@@ -182,6 +182,9 @@ LICENSE-APACHE and LICENSE-MIT), copied unchanged except:
 - `src/service_daemon.rs` `unregister_service`: a goodbye carries the host's
   address only when no other service names that host (dstack #680). Upstream
   withdrew the address of the whole device with each of its records.
+  Only the host's name is compared: two services at one host with different
+  addresses would keep the first one's address until its TTL (no dstack
+  device: all its records are at its one address).
 
 - `src/service_daemon.rs` `MyUdpSocket::new`: the clone mio polls is not
   inheritable on Windows (dstack #664), so a program the app starts does
