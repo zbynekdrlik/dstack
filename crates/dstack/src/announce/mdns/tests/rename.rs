@@ -121,3 +121,97 @@ fn a_changed_name_ends_with_its_registration() {
     );
     mdns.withdraw(&mut a, GOODBYE_WAIT).unwrap();
 }
+
+/// The first announcement of `rec`'s own name, as it came.
+fn first_announcement(wire: &UdpSocket, rec: &ServiceRecord) -> Vec<u8> {
+    let (full, _) = names(rec);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut buf = [0u8; 9000];
+    while Instant::now() < deadline {
+        match wire.recv_from(&mut buf) {
+            Ok((n, _))
+                if crate::subscribe::instance::read(&buf[..n], &full)
+                    .is_some_and(|f| f.srv.is_some()) =>
+            {
+                return buf[..n].to_vec();
+            }
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(2)),
+        }
+    }
+    panic!("never announced");
+}
+
+/// The daemon hears its own announcement too. One read while the same name
+/// is probed with new data (a setting changed right after it) is no other
+/// holder of the name.
+#[test]
+fn the_daemon_s_own_last_announcement_takes_no_name() {
+    let _one = ONE_DAEMON.lock().unwrap_or_else(PoisonError::into_inner);
+    let ip = Ipv4Addr::LOCALHOST;
+    let mdns = Mdns::shared(ip).unwrap();
+    let wire = group_listener(ip);
+    let group = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353);
+    let before = record("d680c", 4455, "latency=1");
+    let mut a = Announcer::new(mdns.daemon().clone());
+    a.announce(std::slice::from_ref(&before)).unwrap();
+    let own = first_announcement(&wire, &before);
+    let after = record("d680c", 4456, "latency=3");
+    a.announce(std::slice::from_ref(&after)).unwrap();
+    mdns.settle(GOODBYE_WAIT).unwrap();
+    // The same bytes again, as the loop would read them late.
+    let echo = UdpSocket::bind((ip, 0)).unwrap();
+    echo.send_to(&own, group).unwrap();
+    let (own, changed) = heard(&wire, &after, Duration::from_secs(5));
+    assert_eq!(changed, 0, "{:?}", mdns.names().all());
+    assert!(own >= 1, "announced under its own name");
+    mdns.withdraw(&mut a, GOODBYE_WAIT).unwrap();
+}
+
+/// A record withdrawn while it is probed is probed no more: another
+/// holder's answer after that changes no name.
+#[test]
+fn a_record_withdrawn_while_probed_is_no_longer_renamed() {
+    let _one = ONE_DAEMON.lock().unwrap_or_else(PoisonError::into_inner);
+    let ip = Ipv4Addr::LOCALHOST;
+    let mdns = Mdns::shared(ip).unwrap();
+    let wire = group_listener(ip);
+    let group = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353);
+    let rec = record("d680d", 4455, "id=1");
+    let mut a = Announcer::new(mdns.daemon().clone());
+    a.announce(std::slice::from_ref(&rec)).unwrap();
+    mdns.withdraw(&mut a, GOODBYE_WAIT).unwrap();
+    let other = UdpSocket::bind((ip, 0)).unwrap();
+    other.send_to(&held_by_another(&rec), group).unwrap();
+    assert_eq!(heard(&wire, &rec, Duration::from_secs(1)), (0, 0));
+    assert_eq!(mdns.names().all(), [], "nobody announces it");
+    a.announce(std::slice::from_ref(&rec)).unwrap();
+    assert_eq!(heard(&wire, &rec, Duration::from_secs(5)), (2, 0));
+    mdns.withdraw(&mut a, GOODBYE_WAIT).unwrap();
+}
+
+/// A record announced before is asked for again after its withdrawal: the
+/// name may be another's by then.
+#[test]
+fn a_record_announced_again_is_probed_again() {
+    let _one = ONE_DAEMON.lock().unwrap_or_else(PoisonError::into_inner);
+    let ip = Ipv4Addr::LOCALHOST;
+    let mdns = Mdns::shared(ip).unwrap();
+    let wire = group_listener(ip);
+    let group = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353);
+    let rec = record("d680e", 4455, "id=1");
+    let mut a = Announcer::new(mdns.daemon().clone());
+    a.announce(std::slice::from_ref(&rec)).unwrap();
+    assert_eq!(heard(&wire, &rec, Duration::from_secs(4)), (2, 0));
+    mdns.withdraw(&mut a, GOODBYE_WAIT).unwrap();
+    a.announce(std::slice::from_ref(&rec)).unwrap();
+    mdns.settle(GOODBYE_WAIT).unwrap();
+    let other = UdpSocket::bind((ip, 0)).unwrap();
+    other.send_to(&held_by_another(&rec), group).unwrap();
+    assert_eq!(
+        heard(&wire, &rec, Duration::from_secs(5)),
+        (0, 2),
+        "the name is the other's"
+    );
+    mdns.withdraw(&mut a, GOODBYE_WAIT).unwrap();
+}
