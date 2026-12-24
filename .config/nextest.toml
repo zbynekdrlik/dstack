@@ -42,6 +42,7 @@ filter = '''
     | test(/^status::tests::a_cut_list_keeps_the_one_playing/)
     | test(/^flows::server::tests::ready_race::/)
     | test(/^announce::mdns::tests::every_record_is_announced_twice/)
+    | test(/^announce::mdns::tests::rename::/)
 '''
 priority = -50
 
@@ -51,22 +52,24 @@ priority = -50
 # 127.0.0.1:5353 between two processes' SO_REUSEPORT sockets. A mutant run
 # of #444's reopen line: the direct-query test, run beside the reopen
 # test, failed first (its queries went to the other process's daemon).
+# In the default profile, which every other one inherits (dstack #680): run
+# there without the group, one to four of them failed in four runs of five.
 [test-groups]
 mdns-bound = { max-threads = 1 }
 
-[[profile.mutants.overrides]]
-filter = 'test(/^announce::mdns::tests::a_(daemon_bound_to_its_address|bound_daemon_(answers|opens))/)'
+[[profile.default.overrides]]
+filter = 'test(/^announce::mdns::tests::(rename::|a_(daemon_bound_to_its_address|bound_daemon_(answers|opens)))/)'
 test-group = 'mdns-bound'
 
 # The mDNS hub's tests (dstack #612) run the process's daemon on
 # 127.0.0.1 (`announce::link::tests::{hub,link,relay}`, and the status's
 # watch test, which links and relays; the relay's also
 # its query socket and a process link on 127.0.0.1): the same group.
-[[profile.mutants.overrides]]
+[[profile.default.overrides]]
 filter = 'test(/^announce::link::tests::(hub|link|relay)::/) | test(/^announce::link::tests::status::a_running_hub/)'
 test-group = 'mdns-bound'
 
 # The direct queries' listener on the process's daemon on 127.0.0.1 (#637).
-[[profile.mutants.overrides]]
+[[profile.default.overrides]]
 filter = 'test(/^subscribe::instance::tests::queries_to_the_group_listen/)'
 test-group = 'mdns-bound'
