@@ -2,7 +2,7 @@
 
 ## 1.0.2
 
-- A device withdrawn while it was announced under a changed name no longer disturbs the device whose own name that is (#680, the second review of 1.0.1): with `stage-1` announced as `stage-2` for a clash, its withdrawal made the PC's mDNS ask for the real `stage-2`'s host again, and an answer in that second could rename it. Two devices of one process or behind one `dmdns` with such names are needed for it; not seen live.
+- Two devices of one process, or behind one `dmdns`, where one is announced for a clash under the other's own name (`stage-1` as `stage-2`), no longer disturb each other when one of them is withdrawn (#680, the reviews of 1.0.1). Before, the withdrawal of the first had the second's name asked for again, so an answer in that second could rename it; the withdrawal of the second gave the first its clashing name back. Not seen live.
 - The daemon's own answer to a probe, heard back, takes no name either.
 - No API change, no latency change.
 

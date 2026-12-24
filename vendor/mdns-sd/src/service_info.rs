@@ -1244,36 +1244,26 @@ impl DnsRegistry {
         }
     }
 
-    /// dstack #680: the withdrawn records of `name`, also under the name it
-    /// was changed to, are probed and announced no more, and the change is
-    /// forgotten; whether there was one. Names compare without case. `used`
-    /// are the names of the services that stay (lower case): the name it was
-    /// changed to can be another's own, or what another's was changed to,
-    /// and then keeps its entries.
-    pub(crate) fn forget_name(&mut self, name: &str, used: &HashSet<String>) -> bool {
-        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
-        let changed: Vec<String> = self
-            .name_changes
-            .iter()
-            .filter(|(original, _)| same(original, name))
-            .map(|(_, now)| now.clone())
-            .collect();
-        let kept: Vec<String> = self
-            .name_changes
-            .iter()
-            .filter(|(original, _)| used.contains(&original.to_lowercase()))
-            .map(|(_, now)| now.clone())
-            .collect();
-        let gone = |n: &str| {
-            same(n, name)
-                || changed.iter().any(|c| same(c, n))
-                    && !used.contains(&n.to_lowercase())
-                    && !kept.iter().any(|k| same(k, n))
+    /// dstack #680: the withdrawn records whose own (original) name is `name`
+    /// are probed and announced no more, under whatever name they are now,
+    /// and their change of name is forgotten; whether there was one. Another
+    /// service's records under the same name stay: a record is told by its
+    /// original name ([`DnsRecordExt::matches`]), so each has its own.
+    pub(crate) fn forget_name(&mut self, name: &str) -> bool {
+        let others = |records: &mut Vec<DnsRecordBox>| {
+            records.retain(|r| {
+                !r.get_record()
+                    .get_original_name()
+                    .eq_ignore_ascii_case(name)
+            });
+            !records.is_empty()
         };
-        self.name_changes.retain(|k, v| !gone(k) && !gone(v));
-        self.probing.retain(|k, _| !gone(k));
-        self.active.retain(|k, _| !gone(k));
-        !changed.is_empty()
+        self.probing.retain(|_, probe| others(&mut probe.records));
+        self.active.retain(|_, records| others(records));
+        let before = self.name_changes.len();
+        self.name_changes
+            .retain(|original, _| !original.eq_ignore_ascii_case(name));
+        self.name_changes.len() < before
     }
 
     /// dstack #680: `out`, an answer to a probe, is multicast `now`.

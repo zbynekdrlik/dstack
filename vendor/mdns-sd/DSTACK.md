@@ -171,8 +171,8 @@ LICENSE-APACHE and LICENSE-MIT), copied unchanged except:
   a later registration always probes, 0.75 to 1 s; upstream announced a
   record it had announced before at once, whoever holds the name by then)
   and its changed name, and its host's once no
-  other service names that host; a changed name that is another service's
-  own name or host keeps its entries (`used`); upstream kept it for the daemon's life, so
+  other service names that host; only the records whose own (original) name is
+  withdrawn go, never another service's under the same name, in either order; upstream kept it for the daemon's life, so
   every later registration was renamed too. The hook of `new_tapped_on` is
   told each change (with both records' data and the other's address) and its
   end (`announce::mdns::tests::rename`).

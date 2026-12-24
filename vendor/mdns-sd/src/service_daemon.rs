@@ -4663,25 +4663,19 @@ impl Zeroconf {
     /// on every interface, and its host's once no other service names that
     /// host, so the next registration probes the configured names again.
     fn forget_changed_names(&mut self, info: &ServiceInfo) {
-        let used: HashSet<String> = self
+        let host = info.get_hostname();
+        let host_used = self
             .my_services
             .values()
-            .flat_map(|s| {
-                vec![
-                    s.get_fullname().to_lowercase(),
-                    s.get_hostname().to_lowercase(),
-                ]
-            })
-            .collect();
-        let host = info.get_hostname();
+            .any(|s| s.get_hostname().eq_ignore_ascii_case(host));
         let mut names = vec![info.get_fullname()];
-        if !used.contains(&host.to_lowercase()) {
+        if !host_used {
             names.push(host);
         }
         for name in names {
             let mut forgotten = false;
             for registry in self.dns_registry_map.values_mut() {
-                forgotten |= registry.forget_name(name, &used);
+                forgotten |= registry.forget_name(name);
             }
             if let (true, Some(hook)) = (forgotten, self.names.as_mut()) {
                 hook(NameEvent::Forgotten {
@@ -5991,10 +5985,9 @@ fn handle_expired_probes(
         // send notifications about name changes
         for record in probe.records.iter() {
             if let Some(new_name) = record.get_record().get_new_name() {
-                dns_registry
-                    .name_changes
-                    .insert(name.clone(), new_name.to_string());
-
+                // dstack #680: upstream noted `name`, the changed one, as
+                // changed to itself here: over the change of a service whose
+                // own name that is. `conflict_handler` noted the change.
                 let event = DnsNameChange {
                     original: record.get_record().get_original_name().to_string(),
                     new_name: new_name.to_string(),
