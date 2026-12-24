@@ -41,6 +41,7 @@ use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
 use super::super::mdns::{Heard, Listener, Taps, warn_at};
+use super::super::names::Names;
 use super::super::{Announcer, Registry, ServiceRecord};
 use super::wire::{Frames, MIN_PROTO, PROTO, ToDevice, ToHub, read_into, write_frame};
 
@@ -175,6 +176,8 @@ struct Shared {
     /// The protocol the hub welcomed the link with (1: an older `dmdns`
     /// that relays no query).
     proto: AtomicU16,
+    /// Its records the hub announces under another name (dstack #680).
+    names: Arc<Names>,
 }
 
 impl Shared {
@@ -193,6 +196,7 @@ impl Shared {
                 self.queriers.refuse(tag, why);
             }
             ToDevice::Answer { tag, from, dns } => self.queriers.deliver(tag, from, dns),
+            ToDevice::Renamed(all) => self.names.replace(all),
             ToDevice::Welcome { .. } => {}
         }
     }
@@ -225,6 +229,8 @@ impl Shared {
     fn lost(&self) {
         self.up.store(false, Ordering::Relaxed);
         lock(&self.inner).writer = None;
+        // No hub announces them now; the next registration asks anew.
+        self.names.replace(Vec::new());
     }
 }
 
@@ -395,6 +401,7 @@ impl Link {
             reconnects: AtomicU64::new(0),
             queriers: Queriers::default(),
             proto: AtomicU16::new(proto),
+            names: Arc::default(),
         });
         shared.restore(writer);
         let meter = match Meter::start(taps.listen(Heard::All), MINUTE_NS, Browsers::default()) {
@@ -442,6 +449,11 @@ impl Link {
     /// Connected to the hub now.
     pub fn up(&self) -> bool {
         self.shared.up.load(Ordering::Relaxed)
+    }
+
+    /// Its records the hub announces under another name (dstack #680).
+    pub fn names(&self) -> Arc<Names> {
+        Arc::clone(&self.shared.names)
     }
 
     /// The flag [`Link::up`] reads (the status reads it, holding no link).

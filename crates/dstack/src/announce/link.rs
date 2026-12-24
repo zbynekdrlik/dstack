@@ -64,6 +64,7 @@ pub mod service;
 pub mod status;
 pub mod wire;
 
+use super::names::{Names, Renamed};
 pub use client::Link;
 
 /// The hub's loopback TCP port: just below `info::share`'s loopback ports
@@ -230,6 +231,8 @@ pub const DOWN: &str = "the PC's mDNS service (dmdns) is not linked: this device
 #[derive(Debug, Default)]
 pub struct Shown {
     source: Mutex<Option<Source>>,
+    /// The renamed records of its daemon, or of its link (dstack #680).
+    names: Mutex<Option<Arc<Names>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -248,6 +251,19 @@ impl Shown {
     /// `up` tells ([`Link::up_flag`]).
     pub fn set_hub(&self, up: Arc<AtomicBool>) {
         *self.source.lock().unwrap_or_else(PoisonError::into_inner) = Some(Source::Hub(up));
+    }
+
+    /// Its records announced under another name are read from `names`: its
+    /// daemon's ([`super::mdns::Mdns::names`]) or its link's
+    /// ([`Link::names`]).
+    pub fn set_names(&self, names: Arc<Names>) {
+        *self.names.lock().unwrap_or_else(PoisonError::into_inner) = Some(names);
+    }
+
+    /// The process's records announced under another name now.
+    pub fn renamed(&self) -> Vec<Renamed> {
+        let names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
+        names.as_ref().map(|n| n.all()).unwrap_or_default()
     }
 
     /// Where it runs now; `None` before the device's start.

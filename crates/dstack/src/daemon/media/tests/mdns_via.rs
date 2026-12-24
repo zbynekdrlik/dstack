@@ -37,6 +37,24 @@ async fn the_status_shows_the_mdns_via_and_the_tick_warns_while_not_the_hub() {
     // Never repeated while it stays.
     let log = capture_warnings(|| driver.tick(&records));
     assert!(!log.contains(PROCESS), "{log}");
+    // A record announced under another name (dstack #680), while it is.
+    let names = Arc::new(crate::announce::names::Names::default());
+    media.mdns_via.set_names(Arc::clone(&names));
+    assert!(!crate::ctl::status(&media).contains("mdns_renamed"));
+    let r = |record: &str| crate::announce::names::Renamed {
+        record: record.into(),
+        now: "b".into(),
+        by: "c".into(),
+    };
+    names.replace(vec![r("a"), r("d")]);
+    let status = crate::ctl::status(&media);
+    assert!(
+        status.contains(
+            "\"mdns_renamed\":[{\"record\":\"a\",\"now\":\"b\",\"by\":\"c\"},\
+             {\"record\":\"d\",\"now\":\"b\",\"by\":\"c\"}]"
+        ),
+        "{status}"
+    );
     // The hub, linked: no warning; its link down: the other one.
     let up = Arc::new(AtomicBool::new(true));
     media.mdns_via.set_hub(Arc::clone(&up));

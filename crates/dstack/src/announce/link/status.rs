@@ -18,12 +18,15 @@
 //!   lookups got no query socket (the relay's socket not bound).
 //! - `warn`: a device's lookup refused ([`super::relay::Refusal`]: not
 //!   ours, too fast, the relay busy, not sent), a link refused at its
-//!   Hello, or a connection not accepted.
+//!   Hello, or a connection not accepted; and, as long as it lasts, a
+//!   record announced under another name (dstack #680).
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
+
+use super::super::names::Renamed;
 
 /// A failure's problem stays in the status this long after its last time.
 pub const RECENT: Duration = Duration::from_secs(60);
@@ -62,6 +65,8 @@ pub struct Facts {
     pub addresses: Vec<Ipv4Addr>,
     /// Queries relayed since the start.
     pub relayed: u64,
+    /// The records announced under another name now (dstack #680).
+    pub renamed: Vec<Renamed>,
     /// A link's address got no mDNS daemon (5353 not bound).
     pub no_daemon: Tally,
     /// A link's lookups got no query socket.
@@ -136,6 +141,13 @@ pub fn judge(f: &Facts) -> (Health, Vec<String>) {
             problems.push(format!("{text}: {} times, last {ago} s ago", tally.count));
         }
     }
+    for r in &f.renamed {
+        health = health.max(Health::Warn);
+        problems.push(format!(
+            "{} is announced as {}: {} holds its name",
+            r.record, r.now, r.by
+        ));
+    }
     (health, problems)
 }
 
@@ -167,6 +179,11 @@ pub fn fields(f: &Facts) -> Map<String, Value> {
     m.insert("links".into(), json!(f.links));
     m.insert("apps".into(), json!(f.apps));
     m.insert("addresses".into(), json!(f.addresses));
+    let renamed = |r: &Renamed| json!({"record": r.record, "now": r.now, "by": r.by});
+    m.insert(
+        "renamed".into(),
+        json!(f.renamed.iter().map(renamed).collect::<Vec<_>>()),
+    );
     m.insert(
         "counts".into(),
         json!({

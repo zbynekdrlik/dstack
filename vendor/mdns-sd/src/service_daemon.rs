@@ -311,6 +311,29 @@ const SIGNAL_SOCK_EVENT_KEY: usize = usize::MAX - 1; // avoid to overlap with zc
 /// It runs on the daemon's thread: it must not block.
 pub type Tap = Box<dyn FnMut(&[u8], SocketAddr) + Send>;
 
+/// dstack #680: what a daemon opened with it tells about its records' names
+/// ([`NameEvent`]). It runs on the daemon's thread: it must not block.
+pub type NameHook = Box<dyn FnMut(NameEvent) + Send>;
+
+/// dstack #680: a change of a record's name on an interface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NameEvent {
+    /// Another responder holds the name of a record being probed: it is
+    /// probed again under a new one (RFC 6762 section 9). `ours` and
+    /// `theirs` are the two records' data, `from` the other's address.
+    Changed {
+        original: String,
+        now: String,
+        ty: RRType,
+        ours: String,
+        theirs: String,
+        from: SocketAddr,
+    },
+    /// The record was withdrawn: its next registration probes the original
+    /// name again.
+    Forgotten { original: String },
+}
+
 /// A daemon thread for mDNS
 ///
 /// This struct provides a handle and an API to the daemon. It is cloneable.
@@ -379,7 +402,7 @@ impl ServiceDaemon {
     /// reported by this constructor — listen for such failures via
     /// [`monitor`](Self::monitor).
     pub fn new_with_port(port: u16) -> Result<Self> {
-        Self::start(port, None, Ipv4Addr::UNSPECIFIED)
+        Self::start(port, None, None, Ipv4Addr::UNSPECIFIED)
     }
 
     /// dstack #442: [`ServiceDaemon::new`] whose thread hands `tap` every
@@ -388,7 +411,7 @@ impl ServiceDaemon {
     /// socket on port 5353 to hear the group. On Linux the socket is also
     /// handed only its own memberships (`IP_MULTICAST_ALL` off).
     pub fn new_tapped(tap: Tap) -> Result<Self> {
-        Self::start(MDNS_PORT, Some(tap), Ipv4Addr::UNSPECIFIED)
+        Self::start(MDNS_PORT, Some(tap), None, Ipv4Addr::UNSPECIFIED)
     }
 
     /// dstack #444 (a field trial): [`ServiceDaemon::new_tapped`] whose IPv4
@@ -400,9 +423,10 @@ impl ServiceDaemon {
     /// no multicast query. The bound socket is opened here, on the caller's
     /// thread: a bind that fails (an address not on the host, a port held
     /// exclusively) is this call's error, never a daemon running without a
-    /// socket.
-    pub fn new_tapped_on(tap: Tap, bind: Ipv4Addr) -> Result<Self> {
-        Self::start(MDNS_PORT, Some(tap), bind)
+    /// socket. `names` is told every change of a record's name (dstack
+    /// #680).
+    pub fn new_tapped_on(tap: Tap, names: NameHook, bind: Ipv4Addr) -> Result<Self> {
+        Self::start(MDNS_PORT, Some(tap), Some(names), bind)
     }
 
     /// dstack #444: a daemon bound to an address ([`ServiceDaemon::new_tapped_on`])
@@ -431,7 +455,7 @@ impl ServiceDaemon {
         Ok(resp_r)
     }
 
-    fn start(port: u16, tap: Option<Tap>, bind: Ipv4Addr) -> Result<Self> {
+    fn start(port: u16, tap: Option<Tap>, names: Option<NameHook>, bind: Ipv4Addr) -> Result<Self> {
         // dstack #444: a socket bound to an address is opened before the
         // thread, so its failure is returned (the wildcard's stays the
         // thread's, as upstream).
@@ -477,6 +501,7 @@ impl ServiceDaemon {
                     cmd_sender,
                     signal_addr,
                     tap,
+                    names,
                     bound,
                 )
             })
@@ -953,9 +978,11 @@ impl ServiceDaemon {
         cmd_sender: Sender<Command>,
         signal_addr: SocketAddr,
         tap: Option<Tap>,
+        names: Option<NameHook>,
         bound: Option<(SocketAddr, MyUdpSocket)>,
     ) {
         let mut zc = Zeroconf::new_bound(signal_sock, poller, port, cmd_sender, signal_addr, bound);
+        zc.names = names;
         if let Some(tap) = tap {
             zc.set_tap(tap);
         }
@@ -1343,6 +1370,9 @@ struct Zeroconf {
     /// dstack #442: hears every datagram read (see [`Tap`]).
     tap: Option<Tap>,
 
+    /// dstack #680: told every change of a record's name (see [`NameHook`]).
+    names: Option<NameHook>,
+
     #[cfg(test)]
     test_down_interfaces: HashSet<String>,
 }
@@ -1619,6 +1649,7 @@ impl Zeroconf {
             cmd_sender,
             signal_addr,
             tap: None,
+            names: None,
 
             #[cfg(test)]
             test_down_interfaces: HashSet::new(),
@@ -3194,7 +3225,7 @@ impl Zeroconf {
                     let direct = !pktinfo.addr_dst.is_multicast();
                     self.handle_query(msg, pkt_if_index, querier_addr, direct);
                 } else if msg.is_response() {
-                    self.handle_response(msg, pkt_if_index);
+                    self.handle_response(msg, pkt_if_index, pktinfo.addr_src);
                 } else {
                     debug!("Invalid message: not query and not response");
                 }
@@ -3505,7 +3536,7 @@ impl Zeroconf {
 
     /// Deal with incoming response packets.  All answers
     /// are held in the cache, and listeners are notified.
-    fn handle_response(&mut self, mut msg: DnsIncoming, if_index: u32) {
+    fn handle_response(&mut self, mut msg: DnsIncoming, if_index: u32, from: SocketAddr) {
         let now = Instant::now();
 
         // remove records that are expired.
@@ -3533,7 +3564,7 @@ impl Zeroconf {
         }
 
         // check possible conflicts and handle them.
-        self.conflict_handler(&msg, if_index);
+        self.conflict_handler(&msg, if_index, from);
 
         // check if the message is for us.
         let mut is_for_us = true; // assume it is for us.
@@ -3676,7 +3707,7 @@ impl Zeroconf {
         self.resolve_updated_instances(&updated_instances);
     }
 
-    fn conflict_handler(&mut self, msg: &DnsIncoming, if_index: u32) {
+    fn conflict_handler(&mut self, msg: &DnsIncoming, if_index: u32, from: SocketAddr) {
         let Some(my_intf) = self.my_intfs.get(&if_index) else {
             debug!("handle_response: no intf found for index {if_index}");
             return;
@@ -3687,6 +3718,19 @@ impl Zeroconf {
         };
 
         for answer in msg.answers().iter() {
+            // dstack #680: a goodbye (TTL 0, read as 1: `read_rr_records`)
+            // gives a name up, it never holds it. The daemon hears its own,
+            // repeated 120 ms after the withdrawal: a service registered
+            // again by then with other data was renamed by it.
+            if answer.get_record().get_ttl() <= 1 {
+                continue;
+            }
+            // Nor does the daemon's own last announcement, heard back while
+            // the name is probed with new data.
+            if dns_registry.just_multicast(answer, Instant::now()) {
+                continue;
+            }
+
             let mut new_records = Vec::new();
 
             let name = answer.get_name();
@@ -3757,6 +3801,17 @@ impl Zeroconf {
             let waiting_services = probe.waiting_services.clone();
 
             for record in new_records {
+                if let Some(names) = self.names.as_mut() {
+                    names(NameEvent::Changed {
+                        original: record.get_record().get_original_name().to_string(),
+                        now: record.get_name().to_string(),
+                        ty: record.get_type(),
+                        ours: record.rdata_print(),
+                        theirs: answer.rdata_print(),
+                        from,
+                    });
+                }
+
                 if dns_registry.update_hostname(name, record.get_name(), create_time) {
                     self.timers.push(Reverse(create_time));
                 }
@@ -4592,12 +4647,39 @@ impl Zeroconf {
                     self.add_timer(t);
                 }
 
+                self.forget_changed_names(&info);
                 self.increase_counter(Counter::Unregister, 1);
                 UnregisterStatus::OK
             }
         };
         if let Err(e) = resp_s.send(response) {
             debug!("unregister: failed to send response: {}", e);
+        }
+    }
+
+    /// dstack #680: the withdrawn `info`'s records and changed name forgotten
+    /// on every interface, and its host's once no other service names that
+    /// host, so the next registration probes the configured names again.
+    fn forget_changed_names(&mut self, info: &ServiceInfo) {
+        let host = info.get_hostname();
+        let host_used = self
+            .my_services
+            .values()
+            .any(|s| s.get_hostname().eq_ignore_ascii_case(host));
+        let mut names = vec![info.get_fullname()];
+        if !host_used {
+            names.push(host);
+        }
+        for name in names {
+            let mut forgotten = false;
+            for registry in self.dns_registry_map.values_mut() {
+                forgotten |= registry.forget_name(name);
+            }
+            if let (true, Some(hook)) = (forgotten, self.names.as_mut()) {
+                hook(NameEvent::Forgotten {
+                    original: name.to_string(),
+                });
+            }
         }
     }
 
@@ -8354,7 +8436,11 @@ mod tests {
         }
         for packet in out.to_data_on_wire(MAX_PKT_DEFAULT, true) {
             let msg = DnsIncoming::new(packet, interface_id.clone()).unwrap();
-            zc.handle_response(msg, index);
+            zc.handle_response(
+                msg,
+                index,
+                std::net::SocketAddr::from(([127, 0, 0, 1], MDNS_PORT)),
+            );
         }
         assert_eq!(zc.cache.get_ptr(ty).map(|v| v.len()).unwrap_or(0), 12);
         let (sender, receiver) = flume::bounded(10);

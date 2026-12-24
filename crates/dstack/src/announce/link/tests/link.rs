@@ -406,3 +406,55 @@ fn listen_again(addr: std::net::SocketAddr) -> TcpListener {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+/// dstack #680: a record the hub's daemon announces under another name is in
+/// the hub's facts, and told to the link that holds it (its name or its
+/// host) at its next ping, never to another link or to an older device.
+#[test]
+fn a_renamed_record_is_told_to_the_device_that_holds_it_and_to_no_other() {
+    use super::super::wire::ToHub;
+    use super::hub::Raw;
+    use crate::announce::names::tests::changed;
+    use mdns_sd::{NameEvent, RRType};
+    let _one = one_daemon();
+    let mdns = Mdns::shared(LO).unwrap();
+    let hub = hub();
+    let link = Link::shared(LO, hub.addr(), "renamed-test").unwrap();
+    let mut ours = Announcer::new(Records::Hub(Arc::clone(&link)));
+    let rec = record("Renamed-Ours", LO);
+    ours.announce(std::slice::from_ref(&rec)).unwrap();
+    // A device of 0.6.297: it would end its link at a frame it cannot read.
+    let mut old = Raw::linked_as(hub.addr(), "old");
+    old.send(&ToHub::Register(record("renamed-old", LO)));
+    assert_eq!(old.sync(1), []);
+    link.settle(GOODBYE_WAIT).unwrap();
+    let full = |r: &ServiceRecord| format!("{}.{}", r.instance, r.service);
+    let names = mdns.names();
+    names.on(changed(&full(&rec), "x (2)", RRType::SRV));
+    names.on(changed(&rec.host, "x-2.local.", RRType::A));
+    names.on(changed(
+        &full(&record("renamed-old", LO)),
+        "y (2)",
+        RRType::SRV,
+    ));
+    assert_eq!(hub.watch().facts().renamed.len(), 3);
+    let told = || -> Vec<String> { link.names().all().into_iter().map(|r| r.now).collect() };
+    assert!(within(PING_EVERY * 5, || told().len() == 2), "{:?}", told());
+    let mut now = told();
+    now.sort();
+    assert_eq!(now, ["x (2)", "x-2.local."]);
+    assert_eq!(old.sync(2), [], "never told to the older device");
+    names.on(NameEvent::Forgotten {
+        original: full(&rec),
+    });
+    names.on(NameEvent::Forgotten {
+        original: rec.host.clone(),
+    });
+    assert!(within(PING_EVERY * 5, || told().is_empty()), "{:?}", told());
+    names.on(changed(&rec.host, "x-2.local.", RRType::A));
+    assert!(within(PING_EVERY * 5, || told().len() == 1));
+    // The link's end: no hub announces them any more.
+    old.close();
+    drop(hub);
+    assert!(within(Duration::from_secs(5), || told().is_empty()));
+}

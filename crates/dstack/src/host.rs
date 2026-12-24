@@ -730,12 +730,15 @@ fn mdns_side(ip: Ipv4Addr, to: Option<SocketAddr>, media: &Media) -> Result<Mdns
     let side = match linked {
         Ok(l) => {
             media.mdns_via.set_hub(l.up_flag());
+            media.mdns_via.set_names(l.names());
             MdnsSide::Hub(l)
         }
         Err(why) => {
             link::log_process(to, &why);
             media.mdns_via.set_process();
-            MdnsSide::Process(Mdns::shared(ip).map_err(run_failed)?)
+            let m = Mdns::shared(ip).map_err(run_failed)?;
+            media.mdns_via.set_names(m.names());
+            MdnsSide::Process(m)
         }
     };
     let meter = match &side {

@@ -366,6 +366,11 @@ impl Json {
 ///   `service_down` (linked to the hub, whose link is down now: the
 ///   device's records are off the network until it is back) or `process`
 ///   (the app's own daemon: no hub at the start; a WARN once a minute).
+/// - `mdns_renamed` (dstack #680), only while a record of the device's
+///   process is announced under another name, as another responder holds its
+///   own: a list of `record` (its own name), `now` (the announced one) and
+///   `by` (the other's address and data). No console finds the device by its
+///   own name then; its next start asks for it again.
 /// - `app` (dstack #104), only once the app set a hook
 ///   ([`Media::set_app_status`]), its thread's first call returned, and
 ///   while it returns a JSON object: that object, compact (the cached part:
@@ -394,10 +399,22 @@ pub fn status(media: &Media) -> String {
 }
 
 /// Where the device's mDNS runs (dstack #612, see [`status`]): absent
-/// before the device's start.
+/// before the device's start; and its renamed records (dstack #680).
 fn mdns_via_part(j: &mut Json, media: &Media) {
     if let Some(v) = media.mdns_via.now() {
         j.word("mdns_via", v.word());
+    }
+    let renamed = media.mdns_via.renamed();
+    if !renamed.is_empty() {
+        j.open(Some("mdns_renamed"), '[');
+        for r in &renamed {
+            j.open(None, '{');
+            j.text("record", &r.record);
+            j.text("now", &r.now);
+            j.text("by", &r.by);
+            j.close('}');
+        }
+        j.close(']');
     }
 }
 

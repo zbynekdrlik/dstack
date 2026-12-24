@@ -1238,6 +1238,37 @@ impl DnsRegistry {
         }
     }
 
+    /// dstack #680: the withdrawn records of `name`, also under the name it
+    /// was changed to, are probed and announced no more, and the change is
+    /// forgotten; whether there was one. Names compare without case.
+    pub(crate) fn forget_name(&mut self, name: &str) -> bool {
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        let changed: Vec<String> = self
+            .name_changes
+            .iter()
+            .filter(|(original, _)| same(original, name))
+            .map(|(_, now)| now.clone())
+            .collect();
+        let gone = |n: &str| same(n, name) || changed.iter().any(|c| same(c, n));
+        self.name_changes.retain(|k, v| !gone(k) && !gone(v));
+        self.probing.retain(|k, _| !gone(k));
+        self.active.retain(|k, _| !gone(k));
+        !changed.is_empty()
+    }
+
+    /// dstack #680: whether `record` is what this daemon multicast itself on
+    /// this interface within the last second: its own packet heard back.
+    pub(crate) fn just_multicast(&self, record: &DnsRecordBox, now: Instant) -> bool {
+        let key = rate_limit_key(record);
+        [&self.last_multicast_v4, &self.last_multicast_v6]
+            .iter()
+            .filter_map(|sent| sent.get(&key))
+            .any(|last| {
+                now.saturating_duration_since(*last)
+                    < Duration::from_millis(MULTICAST_RATE_LIMIT_MILLIS)
+            })
+    }
+
     pub(crate) fn is_probing_done<T>(
         &mut self,
         answer: &T,
