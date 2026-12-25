@@ -319,6 +319,7 @@ pub struct Config {
     block: u64,
     frame_sender: Sender,
     test_clock_ppm: Option<TestClockPpm>,
+    main_audio: bool,
 }
 
 /// The host's frame sender in a [`Config`] (compared by identity).
@@ -378,6 +379,7 @@ impl Config {
             block: BLOCK,
             frame_sender: Sender::default(),
             test_clock_ppm: None,
+            main_audio: false,
         }
     }
 
@@ -454,6 +456,18 @@ impl Config {
     /// `dstack::stream::MAX_WORK_MARGIN`, is refused by [`Config::device`].
     pub fn work_margin_ns(mut self, ns: u64) -> Self {
         self.work_margin_ns = Some(ns);
+        self
+    }
+
+    /// Whether the app is its computer's main audio (dstack #692), such as
+    /// a mixer. On Windows with the MMCSS service switched off its media
+    /// threads then keep THREAD_PRIORITY_HIGHEST within the app's process
+    /// class; the default (`false`) leaves them at the class's own level
+    /// there, so an app beside the main audio takes no CPU from it. It
+    /// changes nothing with MMCSS on, nor on Linux. What each thread got
+    /// is in the status (`engine.threads[]`).
+    pub fn main_audio(mut self, main_audio: bool) -> Self {
+        self.main_audio = main_audio;
         self
     }
 
@@ -673,6 +687,7 @@ impl Config {
         // dstack #476: H is at most (b), so no flow is read under (a).
         t.insert("network_latency_ns".into(), to_int(network_ns).into());
         t.insert("timing".into(), "normal".into());
+        t.insert("main_audio".into(), self.main_audio.into());
         t.insert(
             "state_file".into(),
             self.state_file.to_string_lossy().into_owned().into(),

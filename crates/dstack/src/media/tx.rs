@@ -610,7 +610,7 @@ impl TxShared {
             "TX flow sockets bound"
         );
         Ok(TxShared {
-            scheduling: Arc::new(Scheduling::new()),
+            scheduling: Arc::new(Scheduling::of(cfg.main_audio)),
             send_buffer,
             ports,
             ip,

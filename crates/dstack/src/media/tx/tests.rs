@@ -3076,3 +3076,18 @@ fn the_loss_figures_sum_the_flows_and_the_engine_that_owns_channels() {
     let f = counted(PumpStats::new(timing, 96_000).for_map(&none, 0));
     assert_eq!(f.engine, None, "no channel, no loss");
 }
+
+/// dstack #692: the media threads' record takes the config's word.
+#[test]
+fn the_threads_record_knows_the_main_audio() {
+    let of = |main_audio| {
+        let cfg = DeviceConfig {
+            main_audio,
+            ..cfg()
+        };
+        let tx = TxShared::new(cfg, Ipv4Addr::LOCALHOST, Vec::new().into(), 1, &[]).unwrap();
+        tx.scheduling().is_main_audio()
+    };
+    assert!(of(true));
+    assert!(!of(false));
+}

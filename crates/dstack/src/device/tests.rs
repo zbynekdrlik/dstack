@@ -509,6 +509,13 @@ fn the_block_is_16_to_256_and_the_work_margin_at_least_one_block() {
         let cfg = DeviceConfig::from_toml(&with(&format!("rx_work_margin = {m}"))).unwrap();
         assert_eq!(cfg.rx_work_margin, Some(m));
     }
+    // dstack #692: off when left out.
+    assert!(!DeviceConfig::from_toml(&with("")).unwrap().main_audio);
+    assert!(
+        DeviceConfig::from_toml(&with("main_audio = true"))
+            .unwrap()
+            .main_audio
+    );
     for m in [95, 4097] {
         assert_eq!(
             problems(&with(&format!("rx_work_margin = {m}"))),
