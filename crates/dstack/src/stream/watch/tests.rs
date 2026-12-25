@@ -673,3 +673,35 @@ fn a_second_without_a_drain_shows_every_worst_field_as_a_dash() {
         assert_eq!(word, "-");
     }
 }
+
+/// dstack #526: how long the pump's thread waited for a CPU, beside the
+/// oversleep; a dash before the thread is known (and off Linux).
+#[test]
+fn the_warning_says_how_long_the_thread_waited_for_a_cpu() {
+    undecided();
+    let s = stats();
+    let mut w = PumpWatch::new();
+    w.watch(0, "d1", Some(&s));
+    s.rebootstrapped(1, Cause::Late);
+    let log = capture_warnings(|| w.watch(S, "d1", Some(&s)));
+    assert!(
+        log.contains(" runq_wait_max_us=- oversleep_max_us=0 "),
+        "{log}"
+    );
+
+    s.on_this_thread();
+    w.watch(S + S / 4, "d1", Some(&s));
+    w.watch(S + S / 2, "d1", Some(&s));
+    s.rebootstrapped(1, Cause::Late);
+    let log = capture_warnings(|| w.watch(2 * S, "d1", Some(&s)));
+    let word = log
+        .split("runq_wait_max_us=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .expect("the field");
+    if cfg!(target_os = "linux") {
+        word.parse::<u64>().expect("whole µs");
+    } else {
+        assert_eq!(word, "-");
+    }
+}

@@ -54,6 +54,7 @@ pub fn spawn<P: Process + 'static>(
 fn run<P: Process>(clock: &dyn PtpClock, mut pump: Pump<P>, stop: &AtomicBool) {
     take_priority(MediaThread::Pump, ENGINE_PRIORITY, pump.tx.scheduling());
     place("engine pump", pump.tx.cfg.pump_cpu);
+    pump.stats.on_this_thread();
     let rate = pump.tx.cfg.sample_rate;
     // The bounded escape (dstack #1, Windows): only when W covers its block.
     let escapes = crate::clock::pump_may_escape(pump.timing.margin, pump.timing.block, rate);

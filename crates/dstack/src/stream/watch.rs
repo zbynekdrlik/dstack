@@ -30,7 +30,10 @@
 //! wake (`behind_max_us`, [`super::wake`], dstack #281), split by cause
 //! (dstack #354, [`super::split`]): that second's latest sleep return past
 //! its target (`oversleep_max_us`: near `behind_max_us`, the scheduler ran
-//! the thread late), longest socket drain and most datagrams one drain read
+//! the thread late), the longest that thread was ready and not run between
+//! two of the daemon's ticks (`runq_wait_max_us`, [`super::split::runq`],
+//! dstack #526, `-` off Linux: under `oversleep_max_us`, no other work held
+//! its CPU, nothing woke it), longest socket drain and most datagrams one drain read
 //! (`drain_max_us`, `drain_max_datagrams`) and largest block's thread CPU
 //! time (`max_process_cpu_us`, `-` where unmeasured: far under
 //! `max_process_us`, the block was not run in its middle) and longest
@@ -54,6 +57,7 @@
 use tracing::{info, warn};
 
 use super::app_offset::REJECTED_LINE;
+use super::split::runq::RunWait;
 use super::split::worst::WorstDrain;
 use super::{PumpStats, PumpView, SecondSplit};
 use crate::media::late::{EVERY_NS, MINUTE_NS};
@@ -162,6 +166,8 @@ pub struct PumpWatch {
     engine: usize,
     /// The engine's `play_at_rejected` when the minute started.
     rejected: u64,
+    /// The pump thread's waits for a CPU, read at every tick (dstack #526).
+    runq: RunWait,
 }
 
 impl PumpWatch {
@@ -181,6 +187,7 @@ impl PumpWatch {
             minute_ns: None,
             engine: 0,
             rejected: 0,
+            runq: RunWait::new(),
         }
     }
 
@@ -257,7 +264,9 @@ impl PumpWatch {
             self.engine = engine;
             self.next_ns = None;
             self.minute_ns = None;
+            self.runq = RunWait::new();
         }
+        self.runq.read(super::split::runq::wait_ns(stats.thread()));
         let view = stats.view();
         let Some(grew) = self.looked(now_ns, &view) else {
             return;
@@ -266,6 +275,7 @@ impl PumpWatch {
         // wake afresh.
         let second_max_us = stats.take_second_max_us();
         let behind_max_us = stats.wakes().take_second_max_us();
+        let runq_wait_us = self.runq.take();
         let split: SecondSplit = stats.take_second_split();
         let first_minute = self.minute_ns.is_none();
         if self.minute_ends(now_ns) {
@@ -304,6 +314,7 @@ impl PumpWatch {
                 offset = timing.offset(),
                 cause = %cause_word(&grew),
                 behind_max_us,
+                runq_wait_max_us = %cpu_word(runq_wait_us),
                 oversleep_max_us = split.oversleep_us,
                 drain_max_us = split.drain_us,
                 drain_max_datagrams = split.drain_datagrams,
@@ -336,6 +347,7 @@ impl PumpWatch {
             offset = timing.offset(),
             cause = %cause_word(&grew),
             behind_max_us,
+            runq_wait_max_us = %cpu_word(runq_wait_us),
             oversleep_max_us = split.oversleep_us,
             drain_max_us = split.drain_us,
             drain_max_datagrams = split.drain_datagrams,

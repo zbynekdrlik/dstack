@@ -13,7 +13,8 @@
 //!   after the sleep returned less the time it was asked to end
 //!   ([`oversleep_ns`], [`super::PumpStats::slept`]). Large here and the
 //!   late wake was the scheduler's: the thread was not run when its timer
-//!   fired.
+//!   fired. Whether other work held its CPUs or nothing woke it, the
+//!   kernel's count of its waits says ([`runq`], dstack #526).
 //! - **The drain ran long** (`drain`, `drain_datagrams`): each socket drain
 //!   before a block ([`crate::media::rx::Intake::drain_into_rings`]), its
 //!   wall time and the datagrams it read. It grows with the backlog (about
@@ -175,6 +176,7 @@ pub fn unmeasured_thread_cpu() -> Option<u64> {
     None
 }
 
+pub mod runq;
 pub mod tsc;
 pub mod worst;
 

@@ -194,6 +194,10 @@
 //! unmeasured). A late wake with a small `oversleep_max_us` and a
 //! `pass_max_us` near its lateness lost the time in the pass before it;
 //! far over `pass_max_cpu_us`, the thread was not run there.
+//! Since 1.0.3 it carries `runq_wait_max_us` (dstack #526, Linux, `-`
+//! elsewhere): the longest the pump's thread was ready and got no CPU
+//! between two ticks of 250 ms. Under `oversleep_max_us`, the thread was
+//! blocked or not woken, not starved by other work.
 //! A pump that owns no channels (every TX channel pulled by the TX thread,
 //! no RX channel: dsend's) loses no audio when it re-bootstraps or
 //! overruns, so since dstack #461 its second is an info line, `engine pump
