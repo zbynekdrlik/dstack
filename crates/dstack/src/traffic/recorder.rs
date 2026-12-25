@@ -7,11 +7,11 @@
 //! filled its send path at that second: the [`super::TrafficWatch`] looks
 //! once a minute.
 //!
-//! The control tick feeds [`Recorder::record`] once a second (the NIC's
+//! The PC watches' tick feeds [`Recorder::record`] once a second (the NIC's
 //! sent-bytes counter, this device's audio bytes, the CPU times), with no
 //! thread of its own and nothing on the media path. The TX thread only
 //! raises a slot's flag on a refusal ([`crate::media::tx::nic_refusal`]);
-//! the control tick takes the flags and, at the first refusal of a burst
+//! the PC watches' tick takes the flags and, at the first refusal of a burst
 //! ([`Recorder::refused`]: none in the [`BURST_QUIET_NS`] before; once a
 //! [`REDUMP_NS`] in a burst that never goes quiet), takes a sample of the
 //! part second that held the refusal ([`Recorder::record_now`]) and logs

@@ -18,6 +18,9 @@
 //! - a small part of it: not starved, woken late;
 //! - in between: both.
 //!
+//! Reads further apart than [`APART_NS`] give no growth (dstack #686): the
+//! sum of minutes of short waits reads like one long starvation.
+//!
 //! A growth is a whole tick's, the ordinary short waits too (about 15 ms in
 //! 250 ms on a busy box), so beside a small oversleep it says nothing about
 //! the wake.
@@ -50,11 +53,16 @@ pub fn waited(schedstat: &str) -> Option<u64> {
     (ran > 0).then_some(wait)
 }
 
+/// The furthest two reads may lie apart for their growth to count: four of
+/// the daemon's ticks.
+pub const APART_NS: u64 = 1_000_000_000;
+
 /// The largest growth of a thread's wait between two reads, since the last
 /// [`RunWait::take`].
 #[derive(Debug, Default)]
 pub struct RunWait {
-    seen: Option<u64>,
+    /// When the count was last read, and the count.
+    seen: Option<(u64, u64)>,
     peak: Option<u64>,
 }
 
@@ -66,13 +74,16 @@ impl RunWait {
         }
     }
 
-    /// A read of the count: its growth since the read before is a new peak
-    /// when larger. After an unread one (`None`) the next read is a first.
-    pub fn read(&mut self, _now_ns: u64, wait_ns: Option<u64>) {
-        if let (Some(now), Some(seen)) = (wait_ns, self.seen) {
+    /// A read of the count at `now_ns`: its growth since the read before is
+    /// a new peak when larger. After an unread one (`None`), or one more
+    /// than [`APART_NS`] ago, the read is a first.
+    pub fn read(&mut self, now_ns: u64, wait_ns: Option<u64>) {
+        if let (Some(now), Some((at, seen))) = (wait_ns, self.seen)
+            && now_ns.saturating_sub(at) <= APART_NS
+        {
             self.peak = self.peak.max(Some(now.saturating_sub(seen)));
         }
-        self.seen = wait_ns;
+        self.seen = wait_ns.map(|w| (now_ns, w));
     }
 
     /// The peak since the last call, whole µs, and a fresh start for the

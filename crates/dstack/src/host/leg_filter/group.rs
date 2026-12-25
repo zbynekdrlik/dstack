@@ -11,7 +11,7 @@
 //! profiles are read. No PowerShell and no CIM: a firewall cmdlet costs a
 //! process and ~0.7 s of CPU (`.claude/rules/windows-pcs.md`, #312); the
 //! device reads the registry in its own process once a minute
-//! (`leg_filter/windows.rs`, on the daemon's tick, never a media thread).
+//! (`leg_filter/windows.rs`, on the PC watches' tick (dstack #686), never a media thread).
 //!
 //! Where Windows keeps it (read on a PC with the group, 17.12.2026):
 //! - every rule of the local store is one REG_SZ value of

@@ -54,7 +54,7 @@ pub const EVERY_NS: u64 = 60_000_000_000;
 /// Other traffic past this average, bytes per second, is warned about.
 pub const OTHER_BYTES_PER_S: u64 = 100_000;
 /// How long reading every neighbour may take at a look, together: the
-/// watch runs on the daemon's control tick, which a stuck neighbour holds
+/// watch runs on the PC watches' tick, which a stuck neighbour holds
 /// this long at most, once a minute (and once more when the discovery has
 /// first listed them, [`TrafficWatch::restart`]). A healthy one answers
 /// within a millisecond on 127.0.0.1.

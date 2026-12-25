@@ -2,7 +2,7 @@
 // Copyright (C) 2026 dstack contributors.
 
 //! The RX multicast flows' groups joined again after an interface change
-//! (dstack #282). The daemon's tick keeps the interface watch
+//! (dstack #282). The PC watches' tick keeps the interface watch
 //! ([`crate::membership::Membership`]) and asks; the RX thread acts at its
 //! next pass (one atomic load a pass otherwise) and reports a join that
 //! failed, so the daemon asks again.

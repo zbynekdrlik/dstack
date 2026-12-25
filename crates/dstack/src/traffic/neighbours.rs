@@ -19,7 +19,7 @@
 //!   device's process.
 //! - [`Neighbours`]: the list for a look ([`Neighbours::list`], empty while
 //!   nothing runs), the start or stop after it ([`Neighbours::after`]), and
-//!   the watch's step at each control tick ([`Neighbours::tick`]).
+//!   the watch's step at each tick of the PC watches ([`Neighbours::tick`]).
 //!
 //! The first warning of a loud NIC names no neighbour (the discovery starts
 //! after it). At the first tick the started discovery lists any (within
@@ -192,7 +192,7 @@ impl Neighbours {
         on_address(&self.finder.devices(), ip, self.own)
     }
 
-    /// The watch's step at a control tick at `now_ns` on `ip`, with the
+    /// The watch's step at a tick of the PC watches at `now_ns` on `ip`, with the
     /// NIC's sent bytes from `nic` and this device's audio bytes `ours`.
     /// The first tick a started discovery lists a neighbour, within the
     /// window after its start, the window starts again with them read

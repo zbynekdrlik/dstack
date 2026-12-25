@@ -9,18 +9,21 @@ use std::net::Ipv4Addr;
 use super::Driver;
 
 impl Driver {
+    /// The PC watches, set before they are on their own thread.
+    fn pc_watch(&mut self) -> &mut super::pc::PcWatch {
+        self.pc.pc().expect("set before Driver::watch_apart")
+    }
+
     /// The interface list both watches read (tests: a fake list and
     /// period), each watch started again on it.
     pub(crate) fn set_lister(&mut self, lister: crate::membership::Lister) {
-        self.membership = lister.watch(self.media.ip);
-        self.send_if = lister.watch(self.media.ip);
-        self.lister = lister;
+        self.pc_watch().set_lister(lister);
     }
 
     /// The NIC's sent-bytes counter the traffic watch reads (tests: a fake
     /// one, the same on every OS).
     pub(crate) fn set_nic(&mut self, nic: fn(Ipv4Addr) -> Option<u64>) {
-        self.nic = nic;
+        self.pc_watch().nic = nic;
     }
 
     /// The leg-load watch's read (dstack #425; tests: a fake one, the same
@@ -29,7 +32,7 @@ impl Driver {
         &mut self,
         read: fn(Ipv4Addr) -> Option<crate::host::leg_load::Reading>,
     ) {
-        self.leg_read = read;
+        self.pc_watch().leg_read = read;
     }
 
     /// The leg filter's check (dstack #609; tests: a fake one, the same on
@@ -38,11 +41,11 @@ impl Driver {
         &mut self,
         check: fn(Ipv4Addr) -> crate::host::leg_filter::Look,
     ) {
-        self.filter_check = check;
+        self.pc_watch().filter_check = check;
         // The first look only arms the watch; a test's tick probes at once.
         #[cfg(test)]
         {
-            self.filter = crate::host::leg_filter::FilterWatch::armed();
+            self.pc_watch().filter = crate::host::leg_filter::FilterWatch::armed();
         }
     }
 
@@ -50,7 +53,7 @@ impl Driver {
     /// held kept (tests: a second check without a minute's wait).
     #[cfg(test)]
     pub(crate) fn rearm_filter(&mut self) {
-        self.filter.rearm();
+        self.pc_watch().filter.rearm();
     }
 
     /// The mDNS-via warning's watch due at the next tick (dstack #612; its
@@ -67,14 +70,14 @@ impl Driver {
         cpu: fn() -> Option<crate::traffic::recorder::CpuTimes>,
         processes: fn(Ipv4Addr) -> String,
     ) {
-        self.cpu = cpu;
-        self.processes = processes;
+        self.pc_watch().cpu = cpu;
+        self.pc_watch().processes = processes;
     }
 
     /// The traffic watch's discovery of our other devices (tests: their own
     /// [`crate::traffic::neighbours::Finder`]); set before
     /// [`Driver::set_status_port`].
     pub(crate) fn set_finder(&mut self, finder: Box<dyn crate::traffic::neighbours::Finder>) {
-        self.neighbours = crate::traffic::neighbours::Neighbours::new(finder);
+        self.pc_watch().neighbours = crate::traffic::neighbours::Neighbours::new(finder);
     }
 }

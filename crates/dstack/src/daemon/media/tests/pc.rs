@@ -9,6 +9,7 @@ use std::sync::mpsc as std_mpsc;
 
 use super::*;
 use crate::membership::{Link, Lister};
+use crate::test_log::Captured;
 
 /// How long the test's read hangs unless let go: past every bound here.
 const HANG: Duration = Duration::from_secs(4);
@@ -59,4 +60,66 @@ async fn a_flow_is_asked_for_while_the_interface_list_s_read_hangs() {
         .await
         .expect("the stop ends within the bound");
     t.task.abort();
+}
+
+/// The words of the warning when the thread is left to end.
+const LEFT: &str = "the PC watches' thread did not end within the wait";
+
+/// Whether the watches' thread has ended by `within`: its list, and with it
+/// the sender of the reads, is gone.
+fn ended(begins: &std_mpsc::Receiver<()>, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    loop {
+        match begins.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(()) => {}
+            Err(e) => return e == std_mpsc::RecvTimeoutError::Disconnected,
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_stop_ends_the_watches_thread_but_never_waits_for_a_hanging_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let device = device_at(dir.path());
+    let media = media_on(&device, Arc::new(Unready));
+    for hangs in [false, true] {
+        let (mut driver, _answers, _changes) = driver_of(&media);
+        driver.set_nic(|_| Some(0));
+        let (lister, let_go, begins) = hanging();
+        let mut let_go = Some(let_go);
+        if !hangs {
+            let_go = None;
+        }
+        driver.set_lister(lister);
+        driver.watch_apart().unwrap();
+        begins.recv_timeout(BOUND).expect("the read began");
+        let log = Captured::start(tracing::Level::INFO);
+        let start = Instant::now();
+        driver.stop().await;
+        let took = start.elapsed();
+        let text = log.text();
+        assert_eq!(text.contains(LEFT), hangs, "{text}");
+        assert!(took < HANG / 2, "{took:?}");
+        if !hangs {
+            assert!(ended(&begins, Duration::ZERO), "the thread ended");
+        }
+        drop(let_go);
+        assert!(ended(&begins, BOUND), "it ends once the read returns");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_dropped_driver_leaves_no_watches_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let device = device_at(dir.path());
+    let media = media_on(&device, Arc::new(Unready));
+    let (mut driver, _answers, _changes) = driver_of(&media);
+    driver.set_nic(|_| Some(0));
+    let (lister, let_go, begins) = hanging();
+    drop(let_go);
+    driver.set_lister(lister);
+    driver.watch_apart().unwrap();
+    begins.recv_timeout(BOUND).expect("the read began");
+    drop(driver);
+    assert!(ended(&begins, BOUND));
 }
