@@ -419,3 +419,106 @@ fn a_refused_raised_priority_is_asked_again_at_the_tx_thread_s_own() {
     assert_eq!(with_limit(0, 47), ((false, 47), vec![47]));
     assert_eq!(with_limit(0, 44), ((false, 44), vec![44]));
 }
+
+/// A Windows thread as MMCSS leaves it: its level, and how often it was
+/// asked one.
+struct FakeThread {
+    level: std::cell::Cell<i32>,
+    asks: std::cell::Cell<u32>,
+}
+
+/// [`raise`] on a [`FakeThread`] whose join answers `joined` and leaves the
+/// thread at `after_join`; what it got, and how often it asked.
+fn raised(
+    asked: Asked,
+    main_audio: bool,
+    ask_ok: bool,
+    joined: Result<u32, MmcssError>,
+    after_join: i32,
+) -> (Raised, u32) {
+    let thread = FakeThread {
+        level: std::cell::Cell::new(0),
+        asks: std::cell::Cell::new(0),
+    };
+    let wanted = windows_priority_for(asked, 40);
+    let raised = raise(
+        asked,
+        wanted,
+        main_audio,
+        || {
+            thread.asks.set(thread.asks.get() + 1);
+            if ask_ok {
+                thread.level.set(wanted.unwrap_or(0));
+            }
+            ask_ok
+        },
+        || {
+            thread.level.set(after_join);
+            joined
+        },
+        || Some(thread.level.get()),
+    );
+    (raised, thread.asks.get())
+}
+
+/// dstack #692: MMCSS switched off answers the join with
+/// [`NO_MMCSS_TASK`] and takes HIGHEST back. The threads of an app that is
+/// its computer's main audio ask it once more and keep it.
+#[test]
+fn the_main_audio_keeps_its_priority_where_mmcss_is_off() {
+    let (got, asks) = raised(Asked::Highest, true, true, Ok(NO_MMCSS_TASK), 0);
+    assert_eq!(asks, 2);
+    assert_eq!(got.outcome, Priority::Highest);
+    assert_eq!(got.read, Some(WINDOWS_HIGHEST));
+    assert_eq!(got.task, None);
+}
+
+/// dstack #692: when Windows refuses it the second time too, the thread's
+/// outcome says so, at the level read last.
+#[test]
+fn the_main_audio_s_refused_second_ask_is_told() {
+    let (got, asks) = raised(Asked::Highest, true, false, Ok(NO_MMCSS_TASK), 0);
+    assert_eq!(asks, 2);
+    assert_eq!(got.outcome, Priority::Refused);
+    assert_eq!(got.read, Some(0));
+}
+
+/// The owner's ruling on #461 (dsend and dlisten on FOH): an app that does
+/// not say it is the main audio asks once, and stays where the join left
+/// it.
+#[test]
+fn any_other_app_takes_no_priority_back_where_mmcss_is_off() {
+    let (got, asks) = raised(Asked::Highest, false, true, Ok(NO_MMCSS_TASK), 0);
+    assert_eq!(asks, 1);
+    assert_eq!(got.outcome, Priority::Refused);
+    assert_eq!(got.read, Some(0));
+}
+
+/// The main audio asks once where nothing was taken back: in MMCSS (a
+/// second ask would end its raise), at HIGHEST after a refused join, and
+/// where the profile joins no MMCSS.
+#[test]
+fn the_main_audio_asks_once_where_the_join_took_nothing() {
+    let (got, asks) = raised(Asked::Highest, true, true, Ok(135), 19);
+    assert_eq!((asks, got.outcome), (1, Priority::Mmcss));
+    assert_eq!((got.task, got.read), (Some(135), Some(19)));
+    // MMCSS holds a thread whose own ask was refused.
+    let (got, asks) = raised(Asked::Highest, true, false, Ok(135), 19);
+    assert_eq!((asks, got.outcome), (1, Priority::Mmcss));
+    let refused = MmcssError::Join(std::io::Error::other("the service is stopped"));
+    let (got, asks) = raised(Asked::Highest, true, true, Err(refused), WINDOWS_HIGHEST);
+    assert_eq!((asks, got.outcome), (1, Priority::Highest));
+    let (got, asks) = raised(Asked::Realtime, true, false, Ok(135), 19);
+    assert_eq!((asks, got.outcome), (1, Priority::Refused));
+    assert!(got.joined.is_none());
+    let (got, asks) = raised(Asked::Normal, true, false, Ok(135), 19);
+    assert_eq!((asks, got.outcome), (1, Priority::Normal));
+}
+
+/// The device's config says it to its media threads' record.
+#[test]
+fn a_record_keeps_the_main_audio_word() {
+    assert!(Scheduling::of(true).is_main_audio());
+    assert!(!Scheduling::of(false).is_main_audio());
+    assert!(!Scheduling::new().is_main_audio());
+}

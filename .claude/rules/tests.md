@@ -45,7 +45,7 @@ The full text of this rule is in `.claude/rules-reference/tests.md`, which is no
 - 33: Warnings from a background thread:
 - 34: dtray's Linux tray on dev1:
 - 35: Windows GUI checks from dev1:
-- 36: Live tests on dev1's Dante NIC
+- 36: **Live tests on dev1's Dante NIC:** the device is named `development-test` (#691); the rest of the recipe in the reference
 - 37: **Unreachable guards:** a run-time check that can never be false, given what the code before it already limits, is a mutant no test can…
 - 38: Windows-only code and the gate:
 - 39: Latency verdict = a real receiver's records, never our counters

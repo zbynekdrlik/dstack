@@ -266,6 +266,9 @@ pub struct Scheduling {
     slice_reads: [AtomicU64; 4],
     /// A slice request was ignored or refused and warned (dstack #302).
     slice_warned: AtomicBool,
+    /// The app is its computer's main audio (dstack #692,
+    /// [`crate::device::DeviceConfig::main_audio`]).
+    main_audio: bool,
 }
 
 /// A [`Scheduling`] level with no read-back: outside `i32`'s range.
@@ -274,6 +277,20 @@ const UNREAD: i64 = i64::MIN;
 impl Scheduling {
     pub fn new() -> Self {
         Scheduling::default()
+    }
+
+    /// The record of a device whose app is its computer's main audio, or
+    /// not (`main_audio`, dstack #692).
+    pub fn of(main_audio: bool) -> Self {
+        Scheduling {
+            main_audio,
+            ..Scheduling::default()
+        }
+    }
+
+    /// Whether the app is its computer's main audio (dstack #692).
+    pub fn is_main_audio(&self) -> bool {
+        self.main_audio
     }
 
     /// `thread` got `outcome` (and MMCSS's task index `task`), and its
@@ -342,9 +359,10 @@ impl Scheduling {
 /// back after the join ([`thread_priority`], dstack #461): a join MMCSS
 /// raised nothing for is no join ([`mmcss_of`]), and the outcome follows
 /// the read-back ([`held`]). A priority found under the one asked is
-/// reported, never set again (owner ROZHODNUTÉ 20.11.2026, #461: a
+/// reported and not set again (owner ROZHODNUTÉ 20.11.2026, #461: a
 /// fallback app such as dsend takes no CPU priority from the PC's main
-/// audio work where MMCSS is off). On Linux the pump and the TX thread then
+/// audio work where MMCSS is off), except for the app that says it is that
+/// main audio ([`Scheduling::of`], dstack #692: once more, [`raise`]). On Linux the pump and the TX thread then
 /// ask a short EEVDF slice when they run `SCHED_OTHER` ([`slice`], dstack
 /// #302), recorded and logged with it.
 pub(crate) fn take_priority(thread: MediaThread, priority: i32, scheduling: &Scheduling) {
@@ -361,17 +379,29 @@ pub(crate) fn take_priority_asked(
     asked: ThreadPriority,
 ) {
     let wanted = windows_priority_for(asked, priority);
-    // Windows gives 47 and above one level: nothing lower to ask there.
-    let (granted, priority) = match (asked, Os::current()) {
-        (ThreadPriority::Realtime, Os::Other) => granted_at(priority, |p| ask_priority(asked, p)),
-        _ => (ask_priority(asked, priority), priority),
+    let mut priority = priority;
+    let ask = || match (asked, Os::current()) {
+        (ThreadPriority::Realtime, Os::Other) => {
+            let granted;
+            (granted, priority) = granted_at(priority, |p| ask_priority(asked, p));
+            granted
+        }
+        // Windows gives 47 and above one level: nothing lower to ask there.
+        _ => ask_priority(asked, priority),
     };
-    let joined = wants_mmcss(asked).then(join_mmcss);
-    let read = thread_priority();
-    let (mmcss, task) = joined
-        .as_ref()
-        .map_or((Mmcss::Out, None), |j| mmcss_of(j, read));
-    let outcome = priority_outcome(asked, held(granted, wanted, read), mmcss);
+    let Raised {
+        outcome,
+        task,
+        read,
+        joined,
+    } = raise(
+        asked,
+        wanted,
+        scheduling.main_audio,
+        ask,
+        join_mmcss,
+        thread_priority,
+    );
     // After the priority: a SCHED_FIFO grant is never asked a slice.
     #[cfg(target_os = "linux")]
     let sliced = slice::ask(thread);
@@ -423,6 +453,51 @@ pub(crate) fn take_priority_asked(
             read = ?read,
             "the asked priority was refused, or read back under it after the MMCSS join: runs at the priority read"
         ),
+    }
+}
+
+/// What [`raise`] got for a thread.
+struct Raised {
+    outcome: Priority,
+    /// MMCSS's task index, when the thread is in MMCSS.
+    task: Option<u32>,
+    /// The thread's priority read back last.
+    read: Option<i32>,
+    /// The join's answer, when one was asked.
+    joined: Option<Result<u32, MmcssError>>,
+}
+
+/// The steps of a thread that asks `asked` (Windows' level `wanted`), over
+/// the system's calls: `ask` it, `join` MMCSS ([`wants_mmcss`]), `read`
+/// the priority back. A join that raised nothing also takes the asked
+/// level back (dstack #461); the computer's main audio (`main_audio`,
+/// dstack #692) then asks it once more, any other app stays there. Pure,
+/// so MMCSS being off is tested on every OS.
+fn raise(
+    asked: ThreadPriority,
+    wanted: Option<i32>,
+    main_audio: bool,
+    mut ask: impl FnMut() -> bool,
+    join: impl FnOnce() -> Result<u32, MmcssError>,
+    mut read: impl FnMut() -> Option<i32>,
+) -> Raised {
+    let mut granted = ask();
+    let joined = wants_mmcss(asked).then(join);
+    let mut level = read();
+    let (mmcss, task) = joined
+        .as_ref()
+        .map_or((Mmcss::Out, None), |j| mmcss_of(j, level));
+    // Never in MMCSS: a priority set there ends its raise.
+    let taken_back = joined.is_some() && mmcss == Mmcss::Out && !held(granted, wanted, level);
+    if main_audio && taken_back {
+        granted = ask();
+        level = read();
+    }
+    Raised {
+        outcome: priority_outcome(asked, held(granted, wanted, level), mmcss),
+        task,
+        read: level,
+        joined,
     }
 }
 

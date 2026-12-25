@@ -90,6 +90,8 @@ fn the_defaults_are_a_1_ms_network_latency_normal_timing_and_a_6_ms_margin() {
     assert_eq!(cfg.latency_ns, 9_000_000);
     assert_eq!(dstack::clock::latency_samples(cfg.latency_ns, 48_000), 432);
     assert_eq!(cfg.timing, TimingProfile::Normal);
+    // dstack #692: only an app that says so is the main audio.
+    assert!(!cfg.main_audio);
     assert_eq!(cfg.sample_rate, 48_000);
     assert_eq!(cfg.work_margin, 288);
     let s = config().split().unwrap();
@@ -491,4 +493,18 @@ fn at_the_default_margin_a_pump_5_ms_late_still_runs_its_block() {
             );
         }
     }
+}
+
+/// dstack #692: the app's word reaches the device's config.
+#[test]
+fn an_app_says_that_it_is_the_main_audio() {
+    let cfg = |main| {
+        Config::new("mixer", "/tmp/mixer.json")
+            .tx(["L"])
+            .main_audio(main)
+            .device()
+            .unwrap()
+    };
+    assert!(cfg(true).main_audio);
+    assert!(!cfg(false).main_audio);
 }

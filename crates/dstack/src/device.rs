@@ -95,6 +95,14 @@ pub struct DeviceConfig {
     /// dlink sets it on a device with both directions.
     #[serde(default)]
     pub rx_work_margin: Option<u64>,
+    /// The app is its computer's main audio (dstack #692): on Windows with
+    /// MMCSS switched off its media threads keep THREAD_PRIORITY_HIGHEST,
+    /// which the MMCSS join takes back there. False when left out: such an
+    /// app takes no CPU priority from the main audio (the owner's ruling on
+    /// #461). It changes nothing elsewhere: with MMCSS on, on Linux and
+    /// under the `low_latency` profile.
+    #[serde(default)]
+    pub main_audio: bool,
     /// The engine pump hands each RX block the lead H (30 % of P, at most
     /// P - `network_latency_ns`, [`crate::stream::handoff_lead`]) before
     /// its play time (dstack
@@ -1495,6 +1503,7 @@ const CONFIG_KEYS: &[&str] = &[
     "block",
     "work_margin",
     "rx_work_margin",
+    "main_audio",
     "rx_handoff_lead",
     "network_latency_ns",
     "tx_latency_ns",

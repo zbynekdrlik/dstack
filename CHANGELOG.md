@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0
+
+- `dlink::Config::main_audio(true)`: an app says that it is its computer's main audio, such as a mixer (#692, requested by smixer). On a Windows PC with the MMCSS service switched off, joining MMCSS takes a media thread's raised priority back; such an app's threads now ask for it once more and run at THREAD_PRIORITY_HIGHEST within the process's class. smixer measured the pump beside Ableton Live: late in 45 to 48 seconds of a minute without it (up to 12.1 ms), 0 to 4 with it (up to 4.6 ms). An app that says nothing runs as before, and nothing changes with MMCSS on or on Linux.
+- Do not set it in an app that runs beside another program that is the main audio: it would take CPU time from it.
+- What each thread got stands in the status as before (`engine.threads[]`: `highest`, or `refused` with the level read back).
+- API: `DeviceConfig` has a new field `main_audio: bool` (false when left out of the config); only code that builds it field by field needs it. No latency change.
+
 ## 1.0.7
 
 - A device that receives and sends keeps its received audio while its pump is up to 15 ms late (#688, reported by obs). Until now it skipped the received blocks as soon as the pump was more than its TX margin W (6 ms) late, although the samples stood in the receive buffer; an RX-only device has had 15 ms since v0.6.32. On stream-snv seven of the eight losses in 33 h (24. and 25.12.2026) were under 15 ms. Now such a wake runs the late blocks: the app gets every sample, and only the outputs whose time has passed are lost. A pump over 15 ms late still loses both sides.
