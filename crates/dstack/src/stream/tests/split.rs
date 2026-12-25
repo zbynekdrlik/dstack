@@ -190,6 +190,8 @@ fn the_pump_thread_records_its_sleeps() {
     stop.store(true, std::sync::atomic::Ordering::Release);
     thread.join().unwrap();
     assert!(slept, "no sleep recorded: {:?}", stats.view());
+    // dstack #526: the thread named itself, so its waits can be read.
+    assert_eq!(stats.thread() != 0, cfg!(target_os = "linux"));
 }
 
 /// dstack #370: each late wake in the recent ring carries the oversleep

@@ -507,6 +507,7 @@ fn a_pump_without_channels_logs_its_growth_as_no_loss() {
         "margin=303",
         "pass_max_us=7000",
         "pass_max_cpu_us=6500",
+        "runq_wait_max_us=-",
     ] {
         assert!(log.contains(part), "{part} in {log}");
     }
@@ -704,4 +705,10 @@ fn the_warning_says_how_long_the_thread_waited_for_a_cpu() {
     } else {
         assert_eq!(word, "-");
     }
+
+    // Another engine's count is learnt afresh: no growth to show yet.
+    let other = stats();
+    other.on_this_thread();
+    w.watch(3 * S, "d1", Some(&other));
+    assert_eq!(w.runq.take(), None);
 }

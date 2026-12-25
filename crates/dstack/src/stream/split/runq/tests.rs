@@ -3,8 +3,11 @@ use super::*;
 #[test]
 fn the_wait_is_the_line_s_second_number() {
     assert_eq!(waited("3960328 2124576 34421512\n"), Some(2_124_576));
+    assert_eq!(waited("3960328 0 1"), Some(0));
     assert_eq!(waited("3960328"), None);
+    assert_eq!(waited("3960328 5"), None);
     assert_eq!(waited("3960328 x 1"), None);
+    assert_eq!(waited("0 0 0"), None, "a kernel that does not count");
     assert_eq!(waited(""), None);
 }
 
@@ -42,27 +45,29 @@ fn a_thread_that_is_no_thread_of_ours_has_no_wait() {
 }
 
 /// The count is the kernel's wait for a CPU: two busy threads on one CPU
-/// each wait while the other runs, and a sleep is no wait.
+/// each wait while the other runs.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_thread_kept_off_its_cpu_counts_the_wait_and_a_sleep_does_not() {
+fn a_thread_kept_off_its_cpu_counts_the_wait() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
-    /// This thread on the first CPU it may use, alone of all.
-    fn on_one_cpu() {
+    /// This thread on the first CPU it may use; whether it is.
+    fn on_one_cpu() -> bool {
         // SAFETY: `set` is a valid, writable cpu_set_t of the size given;
         // pid 0 is the calling thread.
         unsafe {
             let mut set: libc::cpu_set_t = std::mem::zeroed();
             let size = std::mem::size_of::<libc::cpu_set_t>();
-            assert_eq!(libc::sched_getaffinity(0, size, &mut set), 0);
-            let first = (0..1024)
-                .find(|&cpu| libc::CPU_ISSET(cpu, &set))
-                .expect("a CPU to run on");
+            if libc::sched_getaffinity(0, size, &mut set) != 0 {
+                return false;
+            }
+            let Some(first) = (0..1024).find(|&cpu| libc::CPU_ISSET(cpu, &set)) else {
+                return false;
+            };
             libc::CPU_ZERO(&mut set);
             libc::CPU_SET(first, &mut set);
-            assert_eq!(libc::sched_setaffinity(0, size, &set), 0);
+            libc::sched_setaffinity(0, size, &set) == 0
         }
     }
 
@@ -73,25 +78,32 @@ fn a_thread_kept_off_its_cpu_counts_the_wait_and_a_sleep_does_not() {
         }
     }
 
+    // Nothing in the scope panics: a panic there would leave the busy
+    // thread running and the scope waiting for it.
     let stop = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        let starved = scope.spawn(|| {
-            on_one_cpu();
-            scope.spawn(|| {
-                on_one_cpu();
-                while !stop.load(Ordering::Relaxed) {
-                    spin(Duration::from_millis(1));
-                }
-            });
-            let me = thread();
-            assert_ne!(me, 0);
-            let before = wait_ns(me).expect("read on Linux");
-            spin(Duration::from_millis(400));
-            let grew = wait_ns(me).expect("read on Linux") - before;
-            stop.store(true, Ordering::Relaxed);
-            grew
+    let (pinned, reads) = std::thread::scope(|scope| {
+        let busy = scope.spawn(|| {
+            let pinned = on_one_cpu();
+            while !stop.load(Ordering::Relaxed) {
+                spin(Duration::from_millis(1));
+            }
+            pinned
         });
-        let grew = starved.join().expect("the starved thread");
-        assert!(grew > 40_000_000, "waited {grew} ns of 400 ms");
+        let starved = scope.spawn(|| {
+            let pinned = on_one_cpu();
+            let before = wait_ns(thread());
+            spin(Duration::from_millis(400));
+            let after = wait_ns(thread());
+            stop.store(true, Ordering::Relaxed);
+            (pinned, before, after)
+        });
+        let (pinned, before, after) = starved.join().unwrap_or_default();
+        (busy.join().unwrap_or(false) && pinned, (before, after))
     });
+    assert!(pinned, "both threads on one CPU");
+    let (Some(before), Some(after)) = reads else {
+        panic!("read on Linux: {reads:?}");
+    };
+    let grew = after - before;
+    assert!(grew > 40_000_000, "waited {grew} ns of 400 ms");
 }

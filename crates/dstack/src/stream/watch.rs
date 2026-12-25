@@ -30,16 +30,17 @@
 //! wake (`behind_max_us`, [`super::wake`], dstack #281), split by cause
 //! (dstack #354, [`super::split`]): that second's latest sleep return past
 //! its target (`oversleep_max_us`: near `behind_max_us`, the scheduler ran
-//! the thread late), the longest that thread was ready and not run between
-//! two of the daemon's ticks (`runq_wait_max_us`, [`super::split::runq`],
-//! dstack #526, `-` off Linux: under `oversleep_max_us`, no other work held
-//! its CPU, nothing woke it), longest socket drain and most datagrams one drain read
+//! the thread late), longest socket drain and most datagrams one drain read
 //! (`drain_max_us`, `drain_max_datagrams`) and largest block's thread CPU
 //! time (`max_process_cpu_us`, `-` where unmeasured: far under
 //! `max_process_us`, the block was not run in its middle) and longest
 //! pass with its thread CPU time (`pass_max_us`, `pass_max_cpu_us`,
 //! dstack #408: from a pass's clock read to its sleep's ask, so a late
 //! wake whose sleep measured no oversleep shows where it lost the time).
+//! Before the oversleep stands `runq_wait_max_us` (dstack #526, `-` off
+//! Linux): the pump thread's largest wait for a CPU within one of the
+//! daemon's ticks. How to read it beside a large oversleep:
+//! [`super::split::runq`].
 //! Both lines end with that second's worst drain (dstack #526,
 //! [`super::split::worst`]): every field from the ONE drain with the
 //! longest wall time, never two drains' maxima (`worst_drain_us`,
@@ -266,8 +267,9 @@ impl PumpWatch {
             self.minute_ns = None;
             self.runq = RunWait::new();
         }
-        self.runq.read(super::split::runq::wait_ns(stats.thread()));
         let view = stats.view();
+        // After the counts: a late wake they hold had its wait before it.
+        self.runq.read(super::split::runq::wait_ns(stats.thread()));
         let Some(grew) = self.looked(now_ns, &view) else {
             return;
         };

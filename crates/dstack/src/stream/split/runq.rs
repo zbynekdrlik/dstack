@@ -6,12 +6,21 @@
 //! and never by the pump thread.
 //!
 //! A sleep that returned late ([`super::oversleep_ns`]) has two very
-//! different causes: the thread was woken and other work held its CPUs
-//! (starved), or it was not woken at all (a kernel lock, a CPU with its
-//! interrupts off). The growth of this count over the ticks of a second
-//! tells them apart: under the oversleep, the thread was not starved. A
-//! tick's growth holds all of its waits, the ordinary short ones too, so a
-//! growth at or over the oversleep makes starvation likely, not certain.
+//! different causes: the thread was woken and other work held its CPU
+//! (starved), or it was woken late (a kernel lock, a CPU with its
+//! interrupts off, which holds the timer itself). This count grows only in
+//! the first. Read its growth by size beside a large oversleep:
+//!
+//! - close to it: starved. The count runs from the wake-up to the CPU, the
+//!   oversleep from the timer's target to the clock read after the sleep, so
+//!   the growth of one starved wake is a little SMALLER (about 60 us on
+//!   dev1, 76 of 76 wakes): never read "under" as "not starved";
+//! - a small part of it: not starved, woken late;
+//! - in between: both.
+//!
+//! A growth is a whole tick's, the ordinary short waits too (about 15 ms in
+//! 250 ms on a busy box), so beside a small oversleep it says nothing about
+//! the wake.
 //!
 //! Linux only: elsewhere no thread is named and nothing is read.
 
@@ -25,15 +34,20 @@ pub fn thread() -> u32 {
 }
 
 /// The time `thread` of this process was ready and not run since its start,
-/// ns; `None` where the kernel does not say (off Linux, an ended thread).
+/// ns; `None` where the kernel does not say (off Linux, an ended thread, a
+/// kernel that does not count).
 pub fn wait_ns(thread: u32) -> Option<u64> {
     waited(&std::fs::read_to_string(format!("/proc/self/task/{thread}/schedstat")).ok()?)
 }
 
 /// The wait in a `schedstat` line: its second number (the time run, the
-/// time waited for a CPU, the times run).
+/// time waited for a CPU, the times run). `None` when it says the thread
+/// never ran: a kernel with the count switched off prints zeros.
 pub fn waited(schedstat: &str) -> Option<u64> {
-    schedstat.split_whitespace().nth(1)?.parse().ok()
+    let mut words = schedstat.split_whitespace().skip(1);
+    let wait = words.next()?.parse().ok()?;
+    let ran: u64 = words.next()?.parse().ok()?;
+    (ran > 0).then_some(wait)
 }
 
 /// The largest growth of a thread's wait between two reads, since the last
