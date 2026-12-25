@@ -955,6 +955,17 @@ try {
         Remove-NetQosPolicy -Name $script:MdnsCap -Confirm:$false
     }
 }
+# The script as a user starts it, in a process of its own: a parameter is a
+# script-scope variable, so an internal variable of the same name replaces it
+# (songs-snv, 25.12.2026: -DtrayCli never had an effect). The check only reads.
+Check '-DtrayCli given on the command line is the dtray-cli the check asks' {
+    $alias = @(Get-NetAdapter | Select-Object -First 1)[0].Name
+    $script = Join-Path $PSScriptRoot '..\dante-leg.ps1'
+    $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Mode mdns-hub-check `
+        -InterfaceAlias $alias -DtrayCli 'C:\no such folder\dtray-cli.exe'
+    foreach ($line in @($out)) { Write-Host "     $line" }
+    (@($out) -join "`n") -like "*dtray-cli is not at 'C:\no such folder\dtray-cli.exe'*"
+}
 Check 'the test group and the test cap are gone from the runner' {
     @(Get-NetFirewallRule -Group $script:Group -ErrorAction SilentlyContinue).Count -eq 0 -and
     @(Get-NetFirewallRule -Group $script:HubGroup -ErrorAction SilentlyContinue).Count -eq 0 -and
