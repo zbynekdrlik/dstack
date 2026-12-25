@@ -376,8 +376,8 @@ impl<R: Registry> Announcer<R> {
     /// The records moved to the registry's [`Registry::next`], when it names
     /// one now: withdrawn from the old one, which is then left, and nothing
     /// registered in the new one yet (`true`: announce the set again now).
-    /// A withdrawal that fails is warned about and the move goes on: the
-    /// old registry's end takes its records with it.
+    /// A withdrawal that fails is warned about and the move goes on: what is
+    /// left ends with the old daemon, at the last device's move from it.
     pub fn follow(&mut self) -> bool {
         let Some(next) = self.registry.next() else {
             return false;

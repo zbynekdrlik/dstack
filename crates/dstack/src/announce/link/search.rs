@@ -7,6 +7,7 @@
 //! It never waits on the device, and the device never on it: a hub that
 //! accepts but does not welcome holds the thread only.
 
+use std::cell::RefCell;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -18,6 +19,8 @@ use super::Link;
 /// waited for (at most a connect and a welcome wait late).
 pub struct Search {
     found: Receiver<Arc<Link>>,
+    /// The link found while its hub was gone again.
+    kept: RefCell<Option<Arc<Link>>>,
     /// Never sent on: its drop stops the thread.
     _stop: Sender<()>,
 }
@@ -44,11 +47,23 @@ impl Search {
                     }
                 }
             })?;
-        Ok(Search { found, _stop: stop })
+        Ok(Search {
+            found,
+            kept: RefCell::default(),
+            _stop: stop,
+        })
     }
 
-    /// The hub's link, once it was found (given once).
+    /// The hub's link, once it was found and while it is up (given once).
+    /// A hub gone again meanwhile (another device's link of this process
+    /// that lost it counts too) is no hub to move to: the link is kept, and
+    /// given once it is back at the hub, which it tries by itself.
     pub fn found(&self) -> Option<Arc<Link>> {
-        self.found.try_recv().ok()
+        let link = self.kept.take().or_else(|| self.found.try_recv().ok())?;
+        if link.up() {
+            return Some(link);
+        }
+        self.kept.replace(Some(link));
+        None
     }
 }

@@ -123,7 +123,9 @@ impl Registry for MdnsSide {
     }
 
     /// The hub, once the search found it: what listened on the process's
-    /// daemon hears the hub from now on.
+    /// daemon hears the hub from now on. While another device is still on
+    /// that daemon (until its own move, a search apart) its listeners hear a
+    /// datagram twice: lookups take that, the mDNS rate reads high so long.
     fn next(&self) -> Option<MdnsSide> {
         let l = self.search.as_ref()?.found()?;
         if let At::Process(m) = &self.at {

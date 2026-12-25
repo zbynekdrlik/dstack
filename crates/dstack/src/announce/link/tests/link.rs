@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use super::super::client::{Link, Told, older_hub, ping_due, read_ended, welcomed};
 use super::super::hub::Hub;
 use super::super::wire::{MIN_PROTO, PROTO, ToDevice};
-use super::super::{PING_EVERY, WELCOME_WAIT};
+use super::super::{PING_EVERY, Search, WELCOME_WAIT};
 use super::hub::{counts, hub, one_daemon, within};
 use crate::announce::mdns::{GOODBYE_WAIT, Heard, Mdns, Taps};
 use crate::announce::{Announcer, CHAN_SERVICE, ServiceRecord};
@@ -462,4 +462,31 @@ fn a_renamed_record_is_told_to_the_device_that_holds_it_and_to_no_other() {
     old.close();
     drop(hub);
     assert!(within(Duration::from_secs(5), || told().is_empty()));
+}
+
+/// dstack #612: a link another device of the process still holds, its hub
+/// gone, is no hub to move to; the same link is given once it is back.
+#[test]
+fn a_search_gives_no_link_while_its_hub_is_gone() {
+    let _one = one_daemon();
+    let first = hub();
+    let at = first.addr();
+    let held = Link::shared(LO, at, "link-test").unwrap();
+    drop(first);
+    assert!(within(Duration::from_secs(3), || !held.up()));
+    let every = Duration::from_millis(20);
+    let search = Search::start(LO, at, "link-test".into(), every).unwrap();
+    let until = Instant::now() + 15 * every;
+    while Instant::now() < until {
+        assert!(search.found().is_none(), "its hub is gone");
+        std::thread::sleep(every);
+    }
+    let _again = Hub::start(TcpListener::bind(at).unwrap()).unwrap();
+    let mut found = None;
+    assert!(within(Duration::from_secs(5), || {
+        found = search.found();
+        found.is_some()
+    }));
+    assert!(Arc::ptr_eq(&found.unwrap(), &held));
+    assert!(search.found().is_none(), "given once");
 }

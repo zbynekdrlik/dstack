@@ -761,7 +761,7 @@ function Get-DtrayViewProblems {
         $name = ($line -split ':', 2)[0]
         if ($line -match '; mDNS via (\S+)$') {
             if ($Matches[1] -ne 'service') {
-                [void]$problems.Add("the device '$name' has its mDNS '$($Matches[1])', not through the hub: restart it once dmdns runs")
+                [void]$problems.Add("the device '$name' has its mDNS '$($Matches[1])', not through the hub: it moves there within 10 s of dmdns running, an app older than v1.0.5 only at a restart")
             }
         } else {
             [void]$problems.Add("the device '$name' does not say how its mDNS runs (a dstack before v0.6.299): update it")
