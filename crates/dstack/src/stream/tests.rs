@@ -1655,6 +1655,7 @@ mod drain;
 mod lead;
 mod play_at;
 mod re_anchor_sleep;
+mod rx_margin;
 mod split;
 
 /// dstack #332: a reader (the status, dasio's shm probe) never sees

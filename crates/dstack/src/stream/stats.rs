@@ -30,6 +30,7 @@ pub struct PumpStats {
     pub(super) playout: AtomicU64,
     /// W, samples: fixed for the pump's life (a new latency moves P and D).
     pub(super) margin: u64,
+    pub(super) rx_margin: u64,
     /// The pump leads ([`Timing::leads`], dstack #476) under (a)
     /// ([`Timing::network`]): fixed for its life (a new latency moves H with
     /// P).
@@ -207,6 +208,7 @@ impl PumpStats {
             offset: AtomicU64::new(timing.offset()),
             playout: AtomicU64::new(timing.playout),
             margin: timing.margin,
+            rx_margin: timing.rx_margin,
             leads: timing.leads,
             network: timing.network,
             period_ns: period,
@@ -468,6 +470,7 @@ impl PumpStats {
             block: u64::from(self.frames),
             playout: self.playout.load(Ordering::Relaxed),
             margin: self.margin,
+            rx_margin: self.rx_margin,
             leads: self.leads,
             network: self.network,
         }

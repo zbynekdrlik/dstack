@@ -59,6 +59,27 @@ fn obs_on_the_editing_pc_keeps_p_13_041666_ms_in_named_terms() {
     );
 }
 
+/// dstack #688: a device with both directions keeps its received audio as
+/// late as an RX-only one, 15 ms, whatever its TX margin W; no path moves.
+#[test]
+fn a_device_with_both_directions_keeps_its_rx_as_late_as_an_rx_only_one() {
+    let base = || Config::new("rx-margin", "/tmp/never-written.toml").sample_rate(48_000);
+    let margins = |c: Config| {
+        let cfg = c.device().unwrap();
+        (cfg.work_margin, cfg.rx_work_margin)
+    };
+    let both = base().rx(["In"]).tx(["Out"]);
+    assert_eq!(margins(both.clone()), (288, Some(720)));
+    assert_eq!(
+        margins(both.clone().network_rate(96_000)),
+        (576, Some(1_440))
+    );
+    // A W of the app's over it stays the only one.
+    assert_eq!(margins(both.work_margin_ns(20_000_000)), (960, Some(960)));
+    assert_eq!(margins(base().rx(["In"])), (720, None));
+    assert_eq!(margins(base().tx(["Out"])), (288, None));
+}
+
 /// dstack #244: an app that sets no receive buffer keeps the P of v0.6.105
 /// (the old 15 ms budget's split; dstack #1's tables), for both directions
 /// and RX only, every common rate pair, blocks 128 and 256: (b) = P - 1 ms,

@@ -185,6 +185,12 @@ pub struct Timing {
     pub playout: u64,
     /// W: the work margin (the device's `work_margin`).
     pub margin: u64,
+    /// How late a block may still run, samples, W or more (the device's
+    /// `rx_work_margin`, dstack #688): between W and this its inputs, which
+    /// stand in the RX rings, reach the app, and only its outputs come
+    /// after their stamps were sent ([`PumpView::writes_after_send`]). In
+    /// no path: D stays on W.
+    pub rx_margin: u64,
     /// Whether the pump hands each block the lead H ([`handoff_lead`] of
     /// P) before its play time (dstack #476: the device's
     /// `rx_handoff_lead`, every dlink device whose pump reads RX). H
@@ -204,6 +210,7 @@ impl Timing {
             block,
             playout,
             margin,
+            rx_margin: margin,
             leads: false,
             network: 0,
         }
@@ -216,6 +223,7 @@ impl Timing {
     /// sample off the RX's playout point.
     pub fn of(cfg: &crate::device::DeviceConfig) -> Timing {
         Timing {
+            rx_margin: cfg.rx_work_margin.unwrap_or(0).max(cfg.work_margin),
             leads: cfg.rx_handoff_lead,
             network: network_samples(cfg.network_latency_ns, cfg.sample_rate),
             ..Timing::new(
@@ -331,6 +339,7 @@ impl Blocks {
         Blocks {
             timing: Timing {
                 margin,
+                rx_margin: margin,
                 ..self.timing
             },
             ..self

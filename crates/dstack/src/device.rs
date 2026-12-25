@@ -88,6 +88,13 @@ pub struct DeviceConfig {
     /// [`MAX_WORK_MARGIN`], [`WORK_MARGIN`] when the config leaves it out.
     #[serde(default = "default_work_margin")]
     pub work_margin: u64,
+    /// How late the pump may still run a block, samples: W to
+    /// [`MAX_WORK_MARGIN`], W when the config leaves it out (dstack #688,
+    /// [`crate::stream::Timing::rx_margin`]). A block between W and this
+    /// late still hands its inputs on; its outputs are lost. In no path.
+    /// dlink sets it on a device with both directions.
+    #[serde(default)]
+    pub rx_work_margin: Option<u64>,
     /// The engine pump hands each RX block the lead H (30 % of P, at most
     /// P - `network_latency_ns`, [`crate::stream::handoff_lead`]) before
     /// its play time (dstack
@@ -532,6 +539,13 @@ impl DeviceConfig {
         };
         if !(least..=MAX_WORK_MARGIN).contains(&self.work_margin) {
             out.push(format!("work_margin: {least} to {MAX_WORK_MARGIN} samples"));
+        }
+        if let Some(m) = self.rx_work_margin
+            && !(self.work_margin..=MAX_WORK_MARGIN).contains(&m)
+        {
+            out.push(format!(
+                "rx_work_margin: work_margin to {MAX_WORK_MARGIN} samples"
+            ));
         }
         if self.timing == TimingProfile::Normal {
             if self.latency_ns < NORMAL_MIN_LATENCY_NS {
@@ -1480,6 +1494,7 @@ const CONFIG_KEYS: &[&str] = &[
     "latency_ns",
     "block",
     "work_margin",
+    "rx_work_margin",
     "rx_handoff_lead",
     "network_latency_ns",
     "tx_latency_ns",
