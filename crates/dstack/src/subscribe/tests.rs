@@ -1303,58 +1303,7 @@ fn an_advertised_latency_is_honoured_and_an_override_goes_below_it_marked() {
 }
 
 #[test]
-fn a_changed_record_restarts_the_flow_from_it() {
-    // iemmixer, 31.10.2026: the mic's flow went up from its ARC read (fpp
-    // 4, no latency); its channel record (1 ms, fpp 32) came later and
-    // never replaced it.
-    let net = Fake::default();
-    let arc = Advertised {
-        latency_ns: 0,
-        ..mic(1)
-    };
-    net.add("mic", "Vox", arc);
-    let mut m = manager();
-    m.set(0, Some(sub("Vox", "mic")));
-    let r = requests(&m.tick(0, &NONE, &net));
-    assert_eq!(r[0].2.fpp, 4);
-    let h = handle(0, 5);
-    m.answered(r[0].0, Answer::Granted(h), MS);
-    let mut heard = [1; MAX_FLOWS];
-    assert_eq!(
-        m.tick(100 * MS, &heard, &net),
-        [],
-        "the same record: nothing"
-    );
-    // A lookup that finds nothing for a moment changes nothing.
-    let empty = Fake::default();
-    heard[0] += 1;
-    assert_eq!(m.tick(200 * MS, &heard, &empty), []);
-    assert!(m.rx_route(0).is_some());
-    // The record changes: the flow stops, and is asked for again from it.
-    net.add("mic", "Vox", advertised_mic());
-    heard[0] += 1;
-    let out = m.tick(300 * MS, &heard, &net);
-    assert!(
-        out.contains(&Action::Stop {
-            to: SocketAddrV4::new(MIC_IP, 4455),
-            handle: h
-        }),
-        "{out:?}"
-    );
-    let mut asked = requests(&out);
-    let mut t = 400 * MS;
-    while asked.is_empty() && t < 20 * S {
-        asked = requests(&m.tick(t, &heard, &net));
-        t += 100 * MS;
-    }
-    assert_eq!(asked.len(), 1, "asked again");
-    assert_eq!(asked[0].2.fpp, 32, "from the record");
-    let v = m.flow(asked[0].0.slot).unwrap();
-    assert_eq!(v.advertised_ns, 1_000_000);
-}
-
-#[test]
-fn a_changed_record_gives_up_a_flow_still_asked_for() {
+fn a_changed_address_gives_up_a_flow_still_asked_for() {
     let net = Fake::default();
     net.add(
         "mic",
@@ -1367,7 +1316,14 @@ fn a_changed_record_gives_up_a_flow_still_asked_for() {
     let mut m = manager();
     m.set(0, Some(sub("Vox", "mic")));
     let r = requests(&m.tick(0, &NONE, &net));
-    net.add("mic", "Vox", advertised_mic());
+    net.add(
+        "mic",
+        "Vox",
+        Advertised {
+            control: SocketAddrV4::new(MIC_IP, 4456),
+            ..mic(1)
+        },
+    );
     m.tick(100 * MS, &NONE, &net);
     assert_eq!(m.flow(r[0].0.slot), None, "given up");
     // Its grant, late, is stopped at once.
@@ -1381,7 +1337,7 @@ fn a_changed_record_gives_up_a_flow_still_asked_for() {
 }
 
 #[test]
-fn a_changed_record_gives_up_its_own_flow_whatever_other_flows_carry() {
+fn a_changed_address_gives_up_its_own_flow_whatever_other_flows_carry() {
     let net = peer_network();
     net.add(
         "mic",
@@ -1399,7 +1355,14 @@ fn a_changed_record_gives_up_its_own_flow_whatever_other_flows_carry() {
     let mic_flow = r.iter().find(|(_, to, _)| *to.ip() == MIC_IP).unwrap().0;
     let peer_flow = r.iter().find(|(_, to, _)| *to.ip() == PEER_IP).unwrap().0;
     m.answered(peer_flow, Answer::Granted(handle(0, 1)), MS);
-    net.add("mic", "Vox", advertised_mic());
+    net.add(
+        "mic",
+        "Vox",
+        Advertised {
+            control: SocketAddrV4::new(MIC_IP, 4456),
+            ..mic(1)
+        },
+    );
     m.tick(100 * MS, &[1; MAX_FLOWS], &net);
     assert_eq!(m.flow(mic_flow.slot), None, "the mic's flow is given up");
     assert!(m.flow(peer_flow.slot).is_some(), "the other flow stays");
@@ -1462,6 +1425,11 @@ fn flows_take_only_the_device_s_flow_slots() {
 
 /// Collects the WARN lines `f` logs on this thread.
 fn warnings(f: impl FnOnce()) -> String {
+    logged(tracing::Level::WARN, f)
+}
+
+/// Collects the lines `f` logs on this thread, `level` and up.
+fn logged(level: tracing::Level, f: impl FnOnce()) -> String {
     #[derive(Clone)]
     struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
     impl std::io::Write for Sink {
@@ -1478,7 +1446,7 @@ fn warnings(f: impl FnOnce()) -> String {
     let subscriber = tracing_subscriber::fmt()
         .with_writer(move || out.clone())
         .with_ansi(false)
-        .with_max_level(tracing::Level::WARN)
+        .with_max_level(level)
         .finish();
     crate::test_log::undecided();
     tracing::subscriber::with_default(subscriber, f);
@@ -1961,5 +1929,6 @@ mod coarse_multicast;
 mod handoff_lead;
 mod latency_write_352;
 mod record_fpp_656;
+mod record_keeps_689;
 mod resend;
 mod rx_fpp_override_670;
