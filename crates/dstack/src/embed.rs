@@ -278,6 +278,8 @@ impl Embedded {
         // the flows are read at P.
         if pulls.rx {
             cfg.rx_handoff_lead = false;
+            // dstack #688: no RX block to keep, so W alone.
+            cfg.rx_work_margin = None;
         }
         let pulled: &[usize] = pulls.tx.as_ref().map_or(&[], |p| &p.channels);
         let engine = engine_channels(&map.tx, pulled, cfg.tx.len()).map_err(HostError::Setup)?;
@@ -351,6 +353,7 @@ impl Embedded {
             block = timing.block,
             playout = timing.playout,
             margin = timing.margin,
+            rx_margin = timing.rx_margin,
             app_reads_rx = intake.is_some(),
             tx_thread_fills = tx_pull,
             lead = timing.lead(),

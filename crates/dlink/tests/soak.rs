@@ -24,8 +24,8 @@
 //!   (both signs); the app writes and reads 1024 frames a tick with ±2 ms
 //!   of tick jitter; the pump wakes late on a seeded schedule (most under
 //!   1 ms, one in a hundred 2 to 8 ms, all inside W, set to 9 ms here so
-//!   8 ms is inside). One case makes one wake late past W: the schedule
-//!   starts again with 8 blocks skipped (a rebootstrap, #302's field
+//!   8 ms is inside). One case makes one wake late past 15 ms (dstack #688): the schedule
+//!   starts again with 12 blocks skipped (a rebootstrap, #302's field
 //!   event). One case is an irregular writer (dstack #303 design v2): the
 //!   app's thread stalls 10 to 25 ms now and then and catches up in a
 //!   burst, the real-time run's failure at load ~51 made deterministic.
@@ -64,11 +64,12 @@ const SOAK_NS: u64 = 600 * SECOND;
 const SETTLED_NS: u64 = 300 * SECOND;
 /// The app's tick jitter, each side.
 const JITTER_NS: f64 = 2e6;
-/// The fault: one wake this late (past W, 7.875 blocks: 8 blocks skipped)
+/// The fault: one wake this late (past the 15 ms its RX
+/// keeps, dstack #688; 11.875 blocks: 12 blocks skipped)
 /// at this simulated time.
-const FAULT_LATE_NS: u64 = 10_500_000;
+const FAULT_LATE_NS: u64 = 15_833_333;
 const FAULT_AT_NS: u64 = 240 * SECOND;
-const FAULT_SKIPPED: u64 = 8;
+const FAULT_SKIPPED: u64 = 12;
 /// After the fault, the time the bridges have to settle again.
 const RESETTLE_NS: u64 = 30 * SECOND;
 /// A play time's tolerance against the app's clock, ns.
@@ -120,10 +121,10 @@ const STALL_BAND_PPM: f64 = 20.0;
 /// event never comes after its break; the break may show one wake step
 /// later (the converter's delay spills the silence or skip into the next
 /// block), and the longest step is W plus the fault's lateness.
-const TONE_GRACE_NS: u64 = 20 * MS;
+const TONE_GRACE_NS: u64 = 25 * MS;
 const _: () = assert!(TONE_GRACE_NS >= W_NS + FAULT_LATE_NS);
 
-const _: () = assert!(FAULT_LATE_NS > W_NS);
+const _: () = assert!(FAULT_LATE_NS > dlink::RX_WORK_MARGIN_NS);
 const _: () = assert!(FAULT_AT_NS + RESETTLE_NS + SETTLED_NS <= SOAK_NS);
 const _: () = assert!(MEDIAN_SECONDS as u64 * SECOND <= SETTLED_NS);
 
@@ -557,7 +558,7 @@ impl Soak {
     ///   irregular writer ±(drift + [`STALL_BAND_PPM`]);
     /// - every play time on the app's clock within 1 µs of a constant
     ///   offset, every step one block within 1 µs (none off by 1 ms);
-    /// - the fault case: one rebootstrap of 8 blocks, at most one gap per
+    /// - the fault case: one rebootstrap of 12 blocks, at most one gap per
     ///   side at it, one TX resync (dstack #303), then the same criteria
     ///   from 30 s after it; every other case no resync.
     fn check(&self) {
@@ -618,7 +619,7 @@ impl Soak {
                 (1, 1, FAULT_SKIPPED),
                 "{label}: {v:?}"
             );
-            // The app's blocks skipped: the 8 device blocks' and the late one's.
+            // The app's blocks skipped: the 12 device blocks' and the late one's.
             assert_eq!(
                 self.jumps,
                 [(FAULT_SKIPPED + 1) * APP_BLOCK],

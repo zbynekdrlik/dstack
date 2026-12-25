@@ -10,7 +10,9 @@
 //!   [`SubState::Connected`];
 //! - its late counts, cumulative since the device started: the RX flows'
 //!   `rx[].late` summed, and the engine's `engine.missed` and
-//!   `engine.overruns` (only once an engine is attached);
+//!   `engine.overruns` (only once an engine is attached), and its
+//!   `engine.writes_after_send` (blocks whose output came after the TX
+//!   thread sent their stamps as silence, dstack #688), named `TX late`;
 //! - its TX lanes' refused sends, cumulative: `tx[].send_errors` summed
 //!   (packets lost after their retries; the retries themselves are the
 //!   healthy case and not shown);
@@ -86,6 +88,8 @@ pub struct Counts {
     pub late: u64,
     pub missed: u64,
     pub overruns: u64,
+    /// The engine's `writes_after_send`.
+    pub tx_late: u64,
     /// The TX lanes' `send_errors`, summed.
     pub send_errors: u64,
 }
@@ -98,6 +102,7 @@ impl Counts {
             late: self.late.saturating_sub(before.late),
             missed: self.missed.saturating_sub(before.missed),
             overruns: self.overruns.saturating_sub(before.overruns),
+            tx_late: self.tx_late.saturating_sub(before.tx_late),
             send_errors: self.send_errors.saturating_sub(before.send_errors),
         }
     }
@@ -243,6 +248,7 @@ pub fn parse(line: &str) -> Option<Status> {
             late,
             missed: num(field(engine, "missed").as_ref()).unwrap_or(0),
             overruns: num(field(engine, "overruns").as_ref()).unwrap_or(0),
+            tx_late: num(field(engine, "writes_after_send").as_ref()).unwrap_or(0),
             send_errors,
         },
         engine: engine.is_some_and(Value::is_object),
@@ -292,6 +298,7 @@ pub fn judge(status: &Status, grew: Counts) -> (Colour, Option<String>) {
         ("late", grew.late),
         ("missed", grew.missed),
         ("overruns", grew.overruns),
+        ("TX late", grew.tx_late),
         ("send errors", grew.send_errors),
     ];
     if let Some((what, n)) = grown.iter().find(|(_, n)| *n > 0) {
@@ -334,6 +341,9 @@ fn line_with(name: &str, status: &Status, grew: Counts, app: Option<&str>) -> St
             "; missed +{}, overruns +{}",
             grew.missed, grew.overruns
         ));
+    }
+    if grew.tx_late > 0 {
+        s.push_str(&format!("; TX late +{}", grew.tx_late));
     }
     if grew.send_errors > 0 {
         s.push_str(&format!("; send errors +{}", grew.send_errors));

@@ -331,6 +331,7 @@ fn missing_fields_read_as_absent() {
             late: 2,
             missed: 0,
             overruns: 0,
+            tx_late: 0,
             send_errors: 0,
         }
     );
@@ -366,6 +367,7 @@ fn the_line_shows_holdover_and_the_engine_only_when_there() {
         late: 1,
         missed: 2,
         overruns: 3,
+        tx_late: 0,
         send_errors: 0,
     };
     assert_eq!(
@@ -396,6 +398,7 @@ fn judge_weighs_the_clock_then_subscriptions_then_counts() {
         late: 1,
         missed: 1,
         overruns: 1,
+        tx_late: 0,
         send_errors: 0,
     };
     assert_eq!(
@@ -445,12 +448,14 @@ fn counts_since_never_go_below_0() {
         late: 5,
         missed: 1,
         overruns: 9,
+        tx_late: 5,
         send_errors: 7,
     };
     let before = Counts {
         late: 2,
         missed: 4,
         overruns: 9,
+        tx_late: 5,
         send_errors: 3,
     };
     assert_eq!(
@@ -459,6 +464,7 @@ fn counts_since_never_go_below_0() {
             late: 3,
             missed: 0,
             overruns: 0,
+            tx_late: 0,
             send_errors: 4,
         }
     );
@@ -790,6 +796,7 @@ fn judge_weighs_send_errors_after_the_late_counts() {
     );
     let grew = Counts {
         overruns: 1,
+        tx_late: 0,
         ..grew
     };
     assert_eq!(
@@ -921,4 +928,31 @@ fn a_device_s_line_ends_with_where_its_mdns_runs_and_keeps_its_colour() {
         "{:?}",
         line("dev", &s, Counts::default())
     );
+}
+
+/// dstack #688: a device with both directions may run a block after its TX
+/// stamps went out as silence. Nothing of the received audio is missed, but
+/// the sent audio has a hole: the tray says so.
+#[test]
+fn growing_late_outputs_are_orange_and_shown_on_the_line() {
+    let line = |n: u32| {
+        healthy().replace(
+            r#""overruns":0"#,
+            &format!(r#""overruns":0,"writes_after_send":{n}"#),
+        )
+    };
+    let mut t = Tracker::default();
+    let v = t.update(&[ok("app", line(4))]);
+    assert_eq!(v.colour, Colour::Green);
+    assert!(!v.lines[0].contains("TX late"), "{}", v.lines[0]);
+    let v = t.update(&[ok("app", line(6))]);
+    assert_eq!(v.colour, Colour::Orange);
+    assert_eq!(v.tooltip, "dstack: 1 device, app: TX late +2");
+    assert!(
+        v.lines[0].ends_with("overruns +0; TX late +2"),
+        "{}",
+        v.lines[0]
+    );
+    let v = t.update(&[ok("app", line(6))]);
+    assert_eq!(v.colour, Colour::Green);
 }

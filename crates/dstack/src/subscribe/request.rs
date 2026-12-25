@@ -19,12 +19,19 @@ use crate::media::tx::{FPP_MAX, sendable};
 use crate::wire::MAX_DATAGRAM;
 
 impl Manager {
-    /// The routed channels whose record changed (another address, latency,
-    /// fpp or slots: a channel record that replaced an ARC read, or a
-    /// transmitter that changed) leave their flow, which then ends and is
-    /// asked for again from the new record. A record not found now changes
-    /// nothing.
+    /// The routed channels whose transmitter's flow control moved to
+    /// another address, or whose multicast flow moved or went (or came),
+    /// leave their flow, which then ends and is asked for again. Any other
+    /// change of a record (a channel record after an ARC read, another
+    /// latency, fpp or slots) leaves the flow running: the transmitter
+    /// granted it, and a flow request carries no latency (dstack #352), so
+    /// the flow takes the record ([`Flow::follow`], dstack #689), once
+    /// granted. The one exception is [`Manager::outgrown`]. A record not
+    /// found now changes nothing.
     pub(super) fn reresolve(&mut self, resolver: &dyn Resolver) {
+        // Per flow, the record of its channels with the largest latency: an
+        // ARC read names none, so it never hides another channel's record.
+        let mut records: [Option<Advertised>; MAX_FLOWS] = [None; MAX_FLOWS];
         for rx in 0..self.routes.len() {
             let Some(route) = &self.routes[rx] else {
                 continue;
@@ -52,8 +59,15 @@ impl Manager {
             };
             let why = match moves {
                 Some(why) => why,
-                None if same_source(&f.advert, &now) => continue,
-                None => "its transmitter's record changed, its flow is asked for again",
+                None if f.to == now.control && self.outgrown(f, &now, resolver) => {
+                    "its transmitter has no TX flow left for other channels and its record offers more slots, they are asked for in one flow"
+                }
+                None if f.to == now.control => {
+                    let known = records[slot].into_iter().chain([now]);
+                    records[slot] = known.max_by_key(|a| a.latency_ns);
+                    continue;
+                }
+                None => "its transmitter's address changed, its flow is asked for again",
             };
             info!(channel = rx + 1, "RX channel: {why}");
             self.routes[rx] = None;
@@ -65,6 +79,45 @@ impl Manager {
                 self.free(slot, self.now);
             }
         }
+        for (slot, (flow, record)) in self.flows.iter_mut().zip(records).enumerate() {
+            let (Some(f), Some(now)) = (flow, record) else {
+                continue;
+            };
+            // A flow still asked for keeps the record its answer is judged
+            // by ([`Manager::past_record`]).
+            if f.asked() || now.latency_ns == 0 || same_offer(&f.advert, &now) {
+                continue;
+            }
+            info!(
+                slot = slot + 1,
+                device = %f.name,
+                was_ns = f.advert.latency_ns,
+                advertised_ns = now.latency_ns,
+                fpp = f.fpp,
+                "RX flow keeps running and takes its transmitter's changed record"
+            );
+            f.follow(now, self.latency_ns);
+        }
+    }
+
+    /// Whether the unicast flow `f` holds a TX flow its transmitter needs
+    /// for our other channels (dstack #689): one of them was refused for
+    /// want of a TX flow, and the transmitter's record `now` offers more
+    /// slots than `f` has, which an ARC read asked for
+    /// ([`super::directory::NCHAN`]). True only while the transmitter may
+    /// be asked, so the larger flow is asked for in the tick `f` ends.
+    fn outgrown(&self, f: &Flow, now: &Advertised, resolver: &dyn Resolver) -> bool {
+        f.handle.is_some()
+            && self.flow_slots(now) > f.slots.len()
+            && self.may_request(f.to, self.now)
+            && self.subs.iter().enumerate().any(|(rx, sub)| {
+                self.failed[rx] == Some(SubStatus::TooManyTxFlows)
+                    && sub.as_ref().is_some_and(|s| {
+                        resolver
+                            .lookup(&s.tx_device, &s.tx_channel)
+                            .is_some_and(|a| a.control == f.to)
+                    })
+            })
     }
 
     /// The subscribed channels without a flow: each routed to a flow that
@@ -177,7 +230,6 @@ impl Manager {
             latency_ns: flow_latency(a.latency_ns, self.latency_ns),
             device: name.to_ascii_lowercase(),
             name,
-            advertised_ns: a.latency_ns,
             advert: *a,
             since: now,
             handle: None,
@@ -279,7 +331,6 @@ impl Manager {
             latency_ns,
             device: name.to_ascii_lowercase(),
             name,
-            advertised_ns: first.latency_ns,
             advert: first,
             since: now,
             handle: None,
@@ -400,12 +451,11 @@ fn fits(m: &Multicast, a: &Advertised) -> bool {
     m.bits == a.bits && !m.channels.is_empty() && sendable(m.channels.len(), bps, m.fpp)
 }
 
-/// Whether two records of a transmitter's channels ask for the same flow:
-/// the same flow control, latency, fpp range and slots (a flow carries
-/// several TX channels, so the channel's id is not compared).
-fn same_source(a: &Advertised, b: &Advertised) -> bool {
-    (a.control, a.latency_ns, a.fpp_min, a.fpp_max, a.nchan)
-        == (b.control, b.latency_ns, b.fpp_min, b.fpp_max, b.nchan)
+/// Whether two records of one transmitter's channels offer the same flow:
+/// the same latency, fpp range and slots (a flow carries several TX
+/// channels, so the channel's id is not compared).
+fn same_offer(a: &Advertised, b: &Advertised) -> bool {
+    (a.latency_ns, a.fpp_min, a.fpp_max, a.nchan) == (b.latency_ns, b.fpp_min, b.fpp_max, b.nchan)
 }
 
 /// The frames per packet to ask `a`'s transmitter for in a flow of `n`

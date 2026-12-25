@@ -34,9 +34,14 @@
 //!   written after the TX thread sent its stamps as silence, counted in
 //!   the TX lane's `holes` and as the pump's
 //!   [`PumpView::writes_after_send`] (dstack #346).
+//!   How late a block may still run is a margin of its own
+//!   ([`Timing::rx_margin`], W unless the device sets more, dstack #688):
+//!   the inputs stand in the RX rings, so a block between the two still
+//!   hands them to the app and only its outputs are lost, counted the same
+//!   way.
 //! - [`Blocks`] (pure) says what is due: a block, a wait, or a
-//!   re-bootstrap when the pump is more than W behind (the skipped blocks'
-//!   stamps go out as silence, counted as TX holes) or more than W and a
+//!   re-bootstrap when the pump is more than the RX margin behind (the
+//!   skipped blocks' stamps go out as silence, counted as TX holes) or more than W and a
 //!   block ahead (the clock went back: no schedule waits further, dstack
 //!   #440). A start never catches up: the first block is the one whose
 //!   input ends at the playout point.
@@ -105,7 +110,8 @@ pub const BLOCK: u64 = 32;
 /// down to 16; #72, mic to in-ear under 1 ms), 32 is [`BLOCK`].
 pub const BLOCKS: [u64; 5] = [16, BLOCK, 64, 128, 256];
 /// W: how late a block may run and still be sent in time, samples (1 ms
-/// at 96 kHz). A pump later than this re-bootstraps. The default of the
+/// at 96 kHz). A pump later than this re-bootstraps, unless the device sets
+/// an `rx_work_margin` (dstack #688). The default of the
 /// device's `work_margin` (#72 phase F sweeps it without a build), which
 /// is never below the device's block.
 pub const WORK_MARGIN: u64 = 96;
@@ -185,6 +191,12 @@ pub struct Timing {
     pub playout: u64,
     /// W: the work margin (the device's `work_margin`).
     pub margin: u64,
+    /// How late a block may still run, samples, W or more (the device's
+    /// `rx_work_margin`, dstack #688): between W and this its inputs, which
+    /// stand in the RX rings, reach the app, and only its outputs come
+    /// after their stamps were sent ([`PumpView::writes_after_send`]). In
+    /// no path: D stays on W.
+    pub rx_margin: u64,
     /// Whether the pump hands each block the lead H ([`handoff_lead`] of
     /// P) before its play time (dstack #476: the device's
     /// `rx_handoff_lead`, every dlink device whose pump reads RX). H
@@ -204,6 +216,7 @@ impl Timing {
             block,
             playout,
             margin,
+            rx_margin: margin,
             leads: false,
             network: 0,
         }
@@ -216,6 +229,7 @@ impl Timing {
     /// sample off the RX's playout point.
     pub fn of(cfg: &crate::device::DeviceConfig) -> Timing {
         Timing {
+            rx_margin: cfg.rx_work_margin.unwrap_or(0).max(cfg.work_margin),
             leads: cfg.rx_handoff_lead,
             network: network_samples(cfg.network_latency_ns, cfg.sample_rate),
             ..Timing::new(
@@ -271,7 +285,7 @@ pub enum Due {
     Run { start: u64, late: bool },
     /// Nothing due before media time `until`.
     Wait { until: u64 },
-    /// More than the margin behind, or more than the margin and a block
+    /// More than the RX margin behind, or more than the margin W and a block
     /// ahead (`cause`, [`Cause::Late`] or [`Cause::ClockBack`]): the schedule
     /// started again at now, `skipped` blocks never ran.
     Rebootstrap { skipped: u64, cause: Cause },
@@ -281,7 +295,8 @@ pub enum Due {
 /// counts in the total and in its cause's count ([`PumpView`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cause {
-    /// The pump woke more than its margin W behind a block ([`Blocks::next`]).
+    /// The pump woke more than its RX margin (W unless the device sets
+    /// more) behind a block ([`Blocks::next`]).
     Late,
     /// The media clock went back: the next block more than the margin and a
     /// block ahead ([`Blocks::next`], dstack #440).
@@ -324,13 +339,14 @@ impl Blocks {
     }
 
     /// The same schedule judged against the margin `margin` (how far behind
-    /// a block may run before [`Blocks::next`] starts again, and the room
-    /// [`Blocks::re_anchor`] moves within): the TX pull's catch-up reach
+    /// a block may run before [`Blocks::next`] starts again, its own RX
+    /// margin replaced, and the room [`Blocks::re_anchor`] moves within): the TX pull's catch-up reach
     /// for its runs, W for a re-anchor (dstack #363).
     pub fn with_margin(self, margin: u64) -> Blocks {
         Blocks {
             timing: Timing {
                 margin,
+                rx_margin: margin,
                 ..self.timing
             },
             ..self
@@ -369,7 +385,7 @@ impl Blocks {
             return Due::Wait { until: due };
         }
         let behind = now - due;
-        if behind > self.timing.margin {
+        if behind > self.timing.rx_margin {
             return Due::Rebootstrap {
                 skipped: self.rebootstrap(now),
                 cause: Cause::Late,

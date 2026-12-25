@@ -9,11 +9,15 @@
 //! ([`super::PumpStats`]); this runs on the daemon's tick, never on the
 //! real-time pump thread, and never logs per event. A gap in an app's RX or
 //! a TX hole in the same second as this line with `rebootstraps` or
-//! `missed` grown is the pump falling more than W behind its block; with
-//! `writes_after_send` grown, the TX thread sent a block's stamps as
-//! silence before the block wrote them (dstack #346): alone, most often a
-//! block that woke within W but ended past the TX thread's slack (W, fpp
-//! and the TX margin from its due time), with no re-bootstrap; beside a
+//! `missed` grown is the pump falling more than its RX margin
+//! (`rx_margin`, W unless the device sets more) behind its block: `missed`
+//! blocks are lost on both sides. With
+//! `writes_after_send` grown, only the TX side lost: the TX thread sent a block's stamps as
+//! silence before the block wrote them (dstack #346): alone, a block that
+//! woke between W and the RX margin late (dstack #688: `behind_max_us` over
+//! W; its inputs reached the app), or one that woke within W but ended past
+//! the TX thread's slack (W, fpp and the TX margin from its due time), with
+//! no re-bootstrap; beside a
 //! `retime` or `reanchor`, the first block on the new timing landing on
 //! stamps already sent; with
 //! only `overruns` grown, blocks took longer than their period (an
@@ -312,6 +316,7 @@ impl PumpWatch {
                 media = view.media,
                 block = timing.block,
                 margin = timing.margin,
+                rx_margin = timing.rx_margin,
                 playout = timing.playout,
                 offset = timing.offset(),
                 cause = %cause_word(&grew),
@@ -345,6 +350,7 @@ impl PumpWatch {
             media = view.media,
             block = timing.block,
             margin = timing.margin,
+            rx_margin = timing.rx_margin,
             playout = timing.playout,
             offset = timing.offset(),
             cause = %cause_word(&grew),

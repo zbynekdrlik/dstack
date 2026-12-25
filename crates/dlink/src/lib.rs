@@ -73,9 +73,14 @@
 //! wake: the TX path does not move. An app that pulls its RX itself
 //! ([`Link::start_pulling`]) gets no block from the pump and no lead.
 //!
-//! W is how late the pump may run: a pump more than W behind a block starts
-//! its schedule again, and the skipped blocks are lost on both sides
-//! (`dstack::stream::Blocks`; dstack #1: 2 ms restarted on a loaded PC).
+//! W is how late the pump may run and lose nothing. A pump more than W, and
+//! more than 15 ms ([`RX_WORK_MARGIN_NS`]), behind a block starts its
+//! schedule again, and the skipped blocks are lost on both sides
+//! (`dstack::stream::Blocks`; dstack #1: 2 ms restarted on a loaded PC). On
+//! a device with both directions a pump between the two still hands the app
+//! every received block, late; only the outputs whose time has passed are
+//! lost (dstack #688, `writes_after_send` in the pump's warning). An app
+//! that pulls its RX itself has W alone.
 //! On a device with TX it is in the TX path and 6 ms unless set
 //! ([`WORK_MARGIN_NS`], room for the 2.7 to 3.6 ms preemptions seen on
 //! loaded PCs, where a dlink app's threads run unpinned and without real
@@ -260,6 +265,7 @@ mod pulling;
 mod tx_pulling;
 
 pub use kept::{Kept, KeptState, Phase};
+use latency::rx_work_margin;
 pub use latency::{
     Directions, MIN_LATENCY_NS, NETWORK_LATENCY_NS, REFERENCE_PATH_NS, RX_WORK_MARGIN_NS, Split,
     TX_LATE_NS, Terms, WORK_MARGIN_NS, default_work_margin, least_work_margin, ms, split,
@@ -438,8 +444,10 @@ impl Config {
         self
     }
 
-    /// W, the pump's work margin, ns: how late the pump may run before its
-    /// schedule starts again (dstack #1). On a device with TX it is in the
+    /// W, the pump's work margin, ns: how late the pump may run and still
+    /// deliver its output in time (dstack #1); its schedule starts again
+    /// past W, or past [`RX_WORK_MARGIN_NS`] where that is more and the
+    /// device has RX (dstack #688). On a device with TX it is in the
     /// TX path ([`Split::tx_handoff_ns`]); an RX-only device's W is in none
     /// of its paths. Unset: [`WORK_MARGIN_NS`] with TX (giving way to P's TX
     /// floor as up to v0.6.105, [`split`]), [`RX_WORK_MARGIN_NS`] RX only. One under the block and 2 ms, or over
@@ -654,6 +662,12 @@ impl Config {
         t.insert("latency_ns".into(), to_int(latency_ns).into());
         t.insert("block".into(), to_int(self.block).into());
         t.insert("work_margin".into(), to_int(margin).into());
+        // dstack #688: the RX side of a device that also sends waits as long
+        // for a late pump as an RX-only one's.
+        if self.directions() == Directions::Both {
+            let rx_margin = margin.max(rx_work_margin(rate));
+            t.insert("rx_work_margin".into(), to_int(rx_margin).into());
+        }
         // dstack #476: the pump hands each RX block H before its play_at.
         t.insert("rx_handoff_lead".into(), self.directions().has_rx().into());
         // dstack #476: H is at most (b), so no flow is read under (a).

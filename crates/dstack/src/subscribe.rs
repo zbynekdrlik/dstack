@@ -219,13 +219,13 @@ struct Flow {
     /// set at its request and again at a latency write (dstack #352).
     latency_ns: u64,
     /// The transmitter's device name, lower-case (the `playout_override`
-    /// key), and its advertised latency (0 when it advertises none).
+    /// key).
     device: String,
-    advertised_ns: u64,
     /// The transmitter's device name as the subscription writes it, for
     /// the status and the logs (dstack #266).
     name: String,
-    /// The record it was asked for from (a changed record restarts it).
+    /// The transmitter's record: the one it was asked for from, or a later
+    /// one ([`Flow::follow`]). Its latency is 0 when it advertises none.
     advert: Advertised,
     /// When it was asked for.
     since: u64,
@@ -256,6 +256,14 @@ struct Flow {
 }
 
 impl Flow {
+    /// The flow plays by `advert`, its transmitter's record, at the device
+    /// latency `device_ns` from the next plan read on
+    /// ([`Manager::rx_plan`]); its granted fpp and slots stay.
+    fn follow(&mut self, advert: Advertised, device_ns: u64) {
+        self.advert = advert;
+        self.latency_ns = flow_latency(advert.latency_ns, device_ns);
+    }
+
     /// Asked for and not granted yet: a request waits on its answer.
     fn asked(&self) -> bool {
         self.handle.is_none() && self.group.is_none()
@@ -446,7 +454,7 @@ impl Manager {
         let was = self.latency_ns;
         self.latency_ns = ns;
         for f in self.flows.iter_mut().flatten() {
-            f.latency_ns = flow_latency(f.advertised_ns, ns);
+            f.follow(f.advert, ns);
         }
         tracing::info!(
             from_ns = was,

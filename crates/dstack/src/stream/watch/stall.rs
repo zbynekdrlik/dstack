@@ -27,11 +27,11 @@ pub const RESUMED_LINE: &str = "engine pump runs blocks again after a stall";
 pub const STALL_BLOCKS: u64 = 3;
 
 /// How long a pump of `timing`, a block lasting `period_ns`, may run no
-/// block before it is a stall: [`STALL_BLOCKS`] blocks, or W and a block
-/// in whole blocks when longer (a pump held up to W behind its block still
-/// runs it in time). Pure.
+/// block before it is a stall: [`STALL_BLOCKS`] blocks, or the RX margin
+/// (W unless the device sets more) and a block in whole blocks when longer
+/// (a pump held up to it behind its block still runs it). Pure.
 pub fn stall_limit_ns(period_ns: u64, timing: Timing) -> u64 {
-    let margin_blocks = timing.margin.div_ceil(timing.block.max(1));
+    let margin_blocks = timing.rx_margin.div_ceil(timing.block.max(1));
     period_ns.saturating_mul(STALL_BLOCKS.max(margin_blocks + 1))
 }
 

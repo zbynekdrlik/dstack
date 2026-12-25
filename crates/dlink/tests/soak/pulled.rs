@@ -76,7 +76,7 @@ impl Soak {
 }
 
 /// The pump's late wakes (the field's, all inside W) and one wake past W
-/// (8 blocks skipped), the TX side pulled: the TX tone never breaks, the
+/// (12 blocks skipped), the TX side pulled: the TX tone never breaks, the
 /// TX bridge never resyncs and the fill never restarts; the RX side as on
 /// the pump's path.
 #[test]

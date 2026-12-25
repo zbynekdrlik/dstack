@@ -31,7 +31,8 @@ pub const REFERENCE_PATH_NS: u64 = 15_000_000;
 pub const WORK_MARGIN_NS: u64 = 6_000_000;
 /// W of an RX-only device unless the app sets one, ns: 15 ms (dstack #1,
 /// v0.6.32: W is in none of its paths, and OBS on a loaded PC was
-/// preempted about 6 ms). At most `dstack::stream::MAX_WORK_MARGIN`.
+/// preempted about 6 ms). On a device with both directions it is how late a
+/// received block still reaches the app (dstack #688). At most `dstack::stream::MAX_WORK_MARGIN`.
 pub const RX_WORK_MARGIN_NS: u64 = 15_000_000;
 /// The least Dante latency, ns: the normal profile's own floor
 /// (`dstack::device::NORMAL_MIN_LATENCY_NS`, 4 ms), which the device
@@ -80,6 +81,13 @@ pub fn default_work_margin(rate: u32, block: u64, directions: Directions) -> u64
     latency_samples(ns, rate)
         .min(MAX_WORK_MARGIN)
         .max(least_work_margin(rate, block))
+}
+
+/// How late the pump of a device with RX may still hand on a received
+/// block, samples at `rate`: [`RX_WORK_MARGIN_NS`], at most
+/// `dstack::stream::MAX_WORK_MARGIN`.
+pub(crate) fn rx_work_margin(rate: u32) -> u64 {
+    latency_samples(RX_WORK_MARGIN_NS, rate).min(MAX_WORK_MARGIN)
 }
 
 /// The least pump margin, samples at `rate`: the block, and at least the
@@ -198,7 +206,7 @@ pub struct Split {
     /// (c) on the TX side, the app hand-off: W + the converter's TX delay.
     pub tx_handoff_ns: u64,
     /// W, the pump's work margin, samples at the device's rate: how late
-    /// its pump may run before it starts again.
+    /// its pump may run and still deliver its output in time ([`crate::Config::work_margin_ns`]).
     pub margin: u64,
     /// W in ns, whole samples.
     pub work_margin_ns: u64,

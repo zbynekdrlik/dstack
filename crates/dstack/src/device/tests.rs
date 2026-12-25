@@ -504,6 +504,17 @@ fn the_block_is_16_to_256_and_the_work_margin_at_least_one_block() {
         problems(&with("block = 16\nwork_margin = 4097")),
         vec!["work_margin: 16 to 4096 samples".to_string()]
     );
+    // dstack #688: the RX margin from W to the same top.
+    for m in [96, 4096] {
+        let cfg = DeviceConfig::from_toml(&with(&format!("rx_work_margin = {m}"))).unwrap();
+        assert_eq!(cfg.rx_work_margin, Some(m));
+    }
+    for m in [95, 4097] {
+        assert_eq!(
+            problems(&with(&format!("rx_work_margin = {m}"))),
+            vec!["rx_work_margin: work_margin to 4096 samples".to_string()]
+        );
+    }
     // W below a larger block is refused at that block.
     assert_eq!(
         problems(&with("block = 64\nwork_margin = 48")),

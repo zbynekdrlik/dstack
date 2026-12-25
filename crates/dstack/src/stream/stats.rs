@@ -30,6 +30,7 @@ pub struct PumpStats {
     pub(super) playout: AtomicU64,
     /// W, samples: fixed for the pump's life (a new latency moves P and D).
     pub(super) margin: u64,
+    pub(super) rx_margin: u64,
     /// The pump leads ([`Timing::leads`], dstack #476) under (a)
     /// ([`Timing::network`]): fixed for its life (a new latency moves H with
     /// P).
@@ -164,7 +165,8 @@ pub struct PumpView {
     /// wrote them ([`crate::media::ring::Ring::put_at`]), so they went out
     /// as its lane's `holes`, whatever the cause. Most often a block that woke within W
     /// (no re-bootstrap, no skipped block) but ended past W + fpp + the TX
-    /// margin of its due time; also the first block after a lower device
+    /// margin of its due time; on a device with both directions also a block
+    /// woken later than W (dstack #688); and the first block after a lower device
     /// latency (a smaller D) or a re-anchor, landing on stamps already
     /// sent.
     pub writes_after_send: u64,
@@ -207,6 +209,7 @@ impl PumpStats {
             offset: AtomicU64::new(timing.offset()),
             playout: AtomicU64::new(timing.playout),
             margin: timing.margin,
+            rx_margin: timing.rx_margin,
             leads: timing.leads,
             network: timing.network,
             period_ns: period,
@@ -468,6 +471,7 @@ impl PumpStats {
             block: u64::from(self.frames),
             playout: self.playout.load(Ordering::Relaxed),
             margin: self.margin,
+            rx_margin: self.rx_margin,
             leads: self.leads,
             network: self.network,
         }

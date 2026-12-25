@@ -40,7 +40,7 @@ impl Manager {
         let fpp = u64::from(f.fpp);
         match self.playout_override.get(&f.device) {
             Some(&o) => u64::from(o).max(fpp),
-            None => latency_samples(f.advertised_ns, self.rate).max(fpp),
+            None => latency_samples(f.advert.latency_ns, self.rate).max(fpp),
         }
     }
 
@@ -127,8 +127,8 @@ impl Manager {
             fpp: f.fpp,
             latency_ns: f.latency_ns,
             played_ns: self.played_ns(f),
-            advertised_ns: f.advertised_ns,
-            below_advertised: self.read_at(f).0 < latency_samples(f.advertised_ns, self.rate),
+            advertised_ns: f.advert.latency_ns,
+            below_advertised: self.read_at(f).0 < latency_samples(f.advert.latency_ns, self.rate),
             device: f.name.clone(),
         })
     }

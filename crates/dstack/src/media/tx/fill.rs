@@ -321,6 +321,7 @@ impl TxFill {
     fn schedule(&self) -> Timing {
         Timing {
             margin: self.reach,
+            rx_margin: self.reach,
             ..self.timing
         }
     }
