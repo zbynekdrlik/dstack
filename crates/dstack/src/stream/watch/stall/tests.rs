@@ -201,18 +201,23 @@ fn another_engine_is_learnt_afresh() {
     );
 }
 
-/// The watch judges by its pump's own W: at the largest margin (4096
+/// The watch judges by its pump's own RX margin: at the largest margin (4096
 /// samples at 96 kHz, about 43 ms) 20 ms without a block is no stall.
 #[test]
 fn the_watch_judges_by_the_pump_s_margin() {
     undecided();
-    let s = PumpStats::new(Timing::new(32, 96, crate::stream::MAX_WORK_MARGIN), 96_000);
+    // dstack #688: the RX margin, how late a block may still run.
+    let timing = Timing {
+        rx_margin: crate::stream::MAX_WORK_MARGIN,
+        ..Timing::new(32, 96, 96)
+    };
+    let s = PumpStats::new(timing, 96_000);
     s.running.store(true, Ordering::Release);
     let mut w = StallWatch::new();
     let look = |w: &mut StallWatch, t: u64| {
         capture_at(tracing::Level::TRACE, || w.watch(t, "d1", Some(&s), true))
     };
     assert_eq!(look(&mut w, 0), "");
-    assert_eq!(look(&mut w, 20_000_000), "", "within W and a block");
+    assert_eq!(look(&mut w, 20_000_000), "", "within it and a block");
     assert!(look(&mut w, 60_000_000).contains(STALL_WARNING));
 }

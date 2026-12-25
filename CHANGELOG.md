@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.7
+
+- A device that receives and sends keeps its received audio while its pump is up to 15 ms late (#688, reported by obs). Until now it skipped the received blocks as soon as the pump was more than its TX margin W (6 ms) late, although the samples stood in the receive buffer; an RX-only device has had 15 ms since v0.6.32. On stream-snv seven of the eight losses in 33 h (24. and 25.12.2026) were under 15 ms. Now such a wake runs the late blocks: the app gets every sample, and only the outputs whose time has passed are lost. A pump over 15 ms late still loses both sides.
+- How to read the pump's warning: `missed` is lost on both sides, `writes_after_send` on the TX side only. The line has a new field `rx_margin` after `margin`.
+- No latency change: W stays in the TX path as it is.
+- API: `DeviceConfig` has a new field `rx_work_margin: Option<u64>` (unset: W, as before) and `stream::Timing` a new field `rx_margin`; only code that builds either field by field needs them. dlink sets the first itself.
+
 ## 1.0.6
 
 - A device keeps asking for lost RX flows, and answers the network, while the system hangs a read of the PC's network state (#686). Its control loop read the interface list, the NIC's counters and the leg's filter itself; on strih-snv such a read stood for over three minutes (25.12.2026), and the intercom got a flow back 78 s later than every other receiver. These reads now have a thread of their own, `dstack-pc-watch`. A read that hangs over 5 s is a WARN in the log, its end an INFO. The audio threads were never affected.

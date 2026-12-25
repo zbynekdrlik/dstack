@@ -94,7 +94,7 @@ struct Shown {
 /// What sends the capture: a Dante device, or the far thread (module
 /// doc).
 enum Sink {
-    Dante(Dante),
+    Dante(Box<Dante>),
     Far(Box<FarSink>),
 }
 
@@ -306,13 +306,13 @@ fn start_dante(
     )
     .map_err(|e| format!("the Dante device {name} did not start: {e}"))?;
     tracing::info!(name, state = %state.display(), "dsend: the Dante device runs");
-    let sink = Sink::Dante(Dante {
+    let sink = Sink::Dante(Box::new(Dante {
         link,
         switch,
         stats,
         rate: o.rate,
         buffer,
-    });
+    }));
     Ok((sink, opened.capturing, opened.fifo, opened.in_rate))
 }
 

@@ -15,6 +15,7 @@ mod link;
 #[path = "../../../dstack/tests/it/one_device.rs"]
 mod one_device;
 mod play_at_stamp;
+mod pump_late_both;
 mod pump_late_count;
 mod rated_fixed;
 mod resend_path;
