@@ -37,6 +37,10 @@
 //! pass with its thread CPU time (`pass_max_us`, `pass_max_cpu_us`,
 //! dstack #408: from a pass's clock read to its sleep's ask, so a late
 //! wake whose sleep measured no oversleep shows where it lost the time).
+//! Before the oversleep stands `runq_wait_max_us` (dstack #526, `-` off
+//! Linux): the most time the pump's thread spent ready without a CPU
+//! in one of the daemon's ticks. How to read it beside a large oversleep:
+//! [`super::split::runq`].
 //! Both lines end with that second's worst drain (dstack #526,
 //! [`super::split::worst`]): every field from the ONE drain with the
 //! longest wall time, never two drains' maxima (`worst_drain_us`,
@@ -54,6 +58,7 @@
 use tracing::{info, warn};
 
 use super::app_offset::REJECTED_LINE;
+use super::split::runq::RunWait;
 use super::split::worst::WorstDrain;
 use super::{PumpStats, PumpView, SecondSplit};
 use crate::media::late::{EVERY_NS, MINUTE_NS};
@@ -162,6 +167,8 @@ pub struct PumpWatch {
     engine: usize,
     /// The engine's `play_at_rejected` when the minute started.
     rejected: u64,
+    /// The pump thread's waits for a CPU, read at every tick (dstack #526).
+    runq: RunWait,
 }
 
 impl PumpWatch {
@@ -181,6 +188,7 @@ impl PumpWatch {
             minute_ns: None,
             engine: 0,
             rejected: 0,
+            runq: RunWait::new(),
         }
     }
 
@@ -259,6 +267,8 @@ impl PumpWatch {
             self.minute_ns = None;
         }
         let view = stats.view();
+        // After the counts: a late wake they hold had its wait before it.
+        self.runq.read(super::split::runq::wait_ns(stats.thread()));
         let Some(grew) = self.looked(now_ns, &view) else {
             return;
         };
@@ -266,6 +276,7 @@ impl PumpWatch {
         // wake afresh.
         let second_max_us = stats.take_second_max_us();
         let behind_max_us = stats.wakes().take_second_max_us();
+        let runq_wait_us = self.runq.take();
         let split: SecondSplit = stats.take_second_split();
         let first_minute = self.minute_ns.is_none();
         if self.minute_ends(now_ns) {
@@ -304,6 +315,7 @@ impl PumpWatch {
                 offset = timing.offset(),
                 cause = %cause_word(&grew),
                 behind_max_us,
+                runq_wait_max_us = %cpu_word(runq_wait_us),
                 oversleep_max_us = split.oversleep_us,
                 drain_max_us = split.drain_us,
                 drain_max_datagrams = split.drain_datagrams,
@@ -336,6 +348,7 @@ impl PumpWatch {
             offset = timing.offset(),
             cause = %cause_word(&grew),
             behind_max_us,
+            runq_wait_max_us = %cpu_word(runq_wait_us),
             oversleep_max_us = split.oversleep_us,
             drain_max_us = split.drain_us,
             drain_max_datagrams = split.drain_datagrams,

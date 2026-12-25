@@ -7,7 +7,7 @@
 //! pump's module unchanged (dstack #346), so the pump itself stays under
 //! its size budget.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use dstack_audio_io::StreamStats;
@@ -93,6 +93,9 @@ pub struct PumpStats {
     /// #461): a pump with none (dsend's, whose TX thread fills L and R, on a
     /// device with no RX channel) loses no audio when it re-bootstraps.
     pub(super) owns_channels: bool,
+    /// The pump thread's id ([`super::split::runq::thread`], dstack #526),
+    /// 0 before it started: whose waits for a CPU the pump watch reads.
+    pub(super) thread: AtomicU32,
 }
 
 /// That second's peaks of the lost time's split (dstack #354): the pump
@@ -236,6 +239,7 @@ impl PumpStats {
             cpu_measured: AtomicBool::new(false),
             pass: Peak::default(),
             owns_channels: true,
+            thread: AtomicU32::new(0),
         }
     }
 
@@ -256,6 +260,17 @@ impl PumpStats {
     /// ([`PumpStats::for_map`]): its re-bootstrap then loses audio.
     pub fn owns_channels(&self) -> bool {
         self.owns_channels
+    }
+
+    /// The calling thread is the pump's (once, at its start; dstack #526).
+    pub(crate) fn on_this_thread(&self) {
+        self.thread
+            .store(super::split::runq::thread(), Ordering::Relaxed);
+    }
+
+    /// The pump thread's id, 0 before it started (dstack #526).
+    pub(crate) fn thread(&self) -> u32 {
+        self.thread.load(Ordering::Relaxed)
     }
 
     /// One block's own time (the pump thread): counted, the longest kept
