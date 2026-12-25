@@ -21,10 +21,15 @@
 //! firewall refuses those sends and they count as failed). The hub's
 //! refusals of this asker's queries come back with its tag
 //! ([`Port::take_refusals`]): the asker counts them as failed sends.
+//!
+//! A port opened on a socket of its own takes the hub at its next lookup
+//! once this process's device moved to it (a device that
+//! started before `dmdns`): on a leg with the 5353 rule its own socket's
+//! lookups never leave.
 
+use std::cell::{Cell, OnceCell};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use super::MDNS;
@@ -34,18 +39,23 @@ use crate::membership::send_on;
 /// How often a hub port with a socket of its own looks at each while it
 /// waits for an answer.
 const BOTH_LOOK: Duration = Duration::from_millis(5);
+/// How long after its last lookup a hub port's own socket is still read:
+/// an answer comes within a second, and a port that looked at both for good
+/// would wake 200 times a second for nothing.
+const OWN_READ: Duration = Duration::from_secs(3);
 
 /// The way out of a device's lookups (see the module).
-pub enum Port {
-    /// A socket of our own, bound to the address.
-    Socket(UdpSocket),
-    /// The PC's hub, through this process's link on the address; `own` is
-    /// the socket a lookup takes while the link is down, once one did.
-    Hub {
-        querier: Querier,
-        ip: Ipv4Addr,
-        own: OnceLock<UdpSocket>,
-    },
+pub struct Port {
+    ip: Ipv4Addr,
+    to: SocketAddrV4,
+    /// The PC's hub, through this process's link on the address, once it
+    /// is taken.
+    hub: OnceCell<Querier>,
+    /// A socket of our own, bound to the address: from the start without a
+    /// hub, else once a lookup went out while the link was down.
+    own: OnceCell<UdpSocket>,
+    /// When a lookup last left from our own socket.
+    own_sent: Cell<Option<Instant>>,
 }
 
 /// A socket of our own bound to `<ip>:0` (named as its multicast send
@@ -63,60 +73,75 @@ impl Port {
     /// mDNS's group and this process runs a link on `ip` whose hub relays
     /// lookups, else a socket bound to `<ip>:0`.
     pub fn open(ip: Ipv4Addr, to: SocketAddrV4) -> io::Result<Port> {
-        if to == MDNS
-            && let Some(link) = Link::running(ip).filter(|l| l.relays())
-        {
-            return Ok(Port::Hub {
-                querier: link.querier(),
-                ip,
-                own: OnceLock::new(),
-            });
+        let port = Port {
+            ip,
+            to,
+            hub: OnceCell::new(),
+            own: OnceCell::new(),
+            own_sent: Cell::new(None),
+        };
+        if port.querier().is_none() {
+            port.own_socket()?;
         }
-        own_socket(ip, to).map(Port::Socket)
+        Ok(port)
+    }
+
+    /// The hub's way, when these lookups go to mDNS's group and this
+    /// process runs a link on the address whose hub relays them: taken the
+    /// first time one does, then kept.
+    fn querier(&self) -> Option<&Querier> {
+        if self.hub.get().is_none()
+            && self.to == MDNS
+            && let Some(link) = Link::running(self.ip).filter(|l| l.relays())
+        {
+            return Some(self.hub.get_or_init(|| link.querier()));
+        }
+        self.hub.get()
+    }
+
+    /// Our own socket, opened now when there is none yet.
+    fn own_socket(&self) -> io::Result<&UdpSocket> {
+        if let Some(s) = self.own.get() {
+            return Ok(s);
+        }
+        let opened = own_socket(self.ip, self.to)?;
+        Ok(self.own.get_or_init(|| opened))
     }
 
     /// Its own socket, when it has one (a hub port: once a lookup went
-    /// out while the link was down).
+    /// out while the link was down, or from before it took the hub).
     pub fn socket(&self) -> Option<&UdpSocket> {
-        match self {
-            Port::Socket(s) => Some(s),
-            Port::Hub { own, .. } => own.get(),
-        }
+        self.own.get()
     }
 
     /// Whether the lookups go through the PC's hub.
     pub fn via_hub(&self) -> bool {
-        matches!(self, Port::Hub { .. })
+        self.hub.get().is_some()
     }
 
     /// `bytes` sent to `to` (through the hub: to mDNS's group, the hub's
     /// choice; while the link is down or the hub relays no query, from a
     /// socket of our own).
     pub fn send_to(&self, bytes: &[u8], to: SocketAddrV4) -> io::Result<()> {
-        let (querier, ip, own) = match self {
-            Port::Socket(s) => return s.send_to(bytes, to).map(|_| ()),
-            Port::Hub { querier, ip, own } => (querier, *ip, own),
-        };
-        if querier.send(bytes).is_ok() {
+        if self.querier().is_some_and(|q| q.send(bytes).is_ok()) {
             return Ok(());
         }
-        let sock = match own.get() {
-            Some(s) => s,
-            None => {
-                let opened = own_socket(ip, to)?;
-                own.get_or_init(|| opened)
-            }
-        };
+        let sock = self.own_socket()?;
+        self.own_sent.set(Some(Instant::now()));
         sock.send_to(bytes, to).map(|_| ())
+    }
+
+    /// Our own socket while a hub port still reads it ([`OWN_READ`]).
+    fn own_read(&self) -> Option<&UdpSocket> {
+        let sent = self.own_sent.get()?;
+        let _still = OWN_READ.checked_sub(sent.elapsed())?;
+        self.own.get()
     }
 
     /// The hub's refusals of this port's queries since the last take (how
     /// many, the last reason); none for a socket.
     pub fn take_refusals(&self) -> Option<(u64, String)> {
-        match self {
-            Port::Socket(_) => None,
-            Port::Hub { querier, .. } => querier.take_refusals(),
-        }
+        self.hub.get()?.take_refusals()
     }
 }
 
@@ -150,18 +175,17 @@ fn copied(buf: &mut [u8], d: crate::announce::mdns::Datagram) -> (usize, SocketA
 }
 
 impl Recv for Port {
-    /// A hub port with a socket of its own reads both, each looked at every
-    /// 5 ms until `wait` ends.
+    /// A hub port whose own socket sent a lookup lately reads both, each
+    /// looked at every 5 ms until `wait` ends.
     fn recv_within(
         &self,
         buf: &mut [u8],
         wait: Duration,
     ) -> io::Result<Option<(usize, SocketAddr)>> {
-        let (querier, own) = match self {
-            Port::Socket(s) => return s.recv_within(buf, wait),
-            Port::Hub { querier, own, .. } => (querier, own),
+        let Some(querier) = self.hub.get() else {
+            return self.own_socket()?.recv_within(buf, wait);
         };
-        let Some(sock) = own.get() else {
+        let Some(sock) = self.own_read() else {
             return Ok(querier.recv_within(wait).map(|d| copied(buf, d)));
         };
         let until = Instant::now() + wait;

@@ -1106,3 +1106,18 @@ fn every_record_is_announced_twice_also_one_whose_name_has_upper_case() {
     );
     mdns.withdraw(&mut a, GOODBYE_WAIT).unwrap();
 }
+
+/// dstack #612: a device's own daemon gone, its listeners hear what the
+/// link feeds; each datagram once, however often its taps were added.
+#[test]
+fn listeners_of_taps_fed_onward_hear_each_datagram_once() {
+    let (own, link) = (Arc::new(Taps::default()), Arc::new(Taps::default()));
+    let early = own.listen(Heard::All);
+    link.feed_also(Arc::clone(&own));
+    link.feed_also(Arc::clone(&own));
+    link.feed_also(Arc::clone(&link));
+    link.feed(&RESPONSE, from(2, 5353));
+    let first = early.recv_timeout(Duration::ZERO).expect("fed onward");
+    assert_eq!(first.bytes, RESPONSE);
+    assert!(early.recv_timeout(Duration::ZERO).is_err(), "once");
+}

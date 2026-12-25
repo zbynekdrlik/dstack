@@ -281,6 +281,8 @@ fn a_device_s_records_go_through_dmdns_and_come_back_after_its_restart() {
 #[test]
 fn a_device_started_before_dmdns_moves_to_it() {
     let _one = one_device::hold();
+    #[cfg(target_os = "linux")]
+    let sockets = own_udp_sockets(0).len();
     let dir = tempfile::tempdir().unwrap();
     let at = free_port();
     let (host, media, name, tx1) = start(dir.path(), at);
@@ -309,6 +311,18 @@ fn a_device_started_before_dmdns_moves_to_it() {
     let stopped = host.stop(Duration::from_secs(5));
     let log = hub.text();
     drop(hub);
+    // The lookup's thread closes its socket after its last wait: seen
+    // gone, so the next test in this process counts its own sockets only.
+    drop(early);
+    drop(media); // it holds the device's RX sockets
+    #[cfg(target_os = "linux")]
+    let left = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while own_udp_sockets(0).len() > sockets && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        own_udp_sockets(0).len()
+    };
     assert_eq!(before, Ok(()), "no hub at the start");
     assert_eq!(moved, Ok(()), "moved to the hub by itself: {log}");
     assert!(read, "dmdns answers for the device: {log}");
@@ -317,7 +331,10 @@ fn a_device_started_before_dmdns_moves_to_it() {
         "the lookup went through the hub: {relayed:?}"
     );
     #[cfg(target_os = "linux")]
-    assert_eq!(own, Vec::<String>::new(), "its own 5353 socket closed");
+    {
+        assert_eq!(own, Vec::<String>::new(), "its own 5353 socket closed");
+        assert!(left <= sockets, "every socket closed: {left} of {sockets}");
+    }
     assert!(matches!(stopped, host::Stopped::Done), "{stopped:?}");
 }
 
@@ -452,13 +469,13 @@ fn a_linked_process_resolves_through_dmdns_with_no_socket_of_its_own() {
     assert!(via_hub, "the lookups go through the hub");
     let srv = srv.unwrap_or_else(|| panic!("never read through the hub: {log}"));
     assert_eq!((srv.port, srv.ips), (4440, vec![test_ipv4()]));
+    // Against the sockets there before: one of an earlier test in this
+    // process may close meanwhile.
     #[cfg(target_os = "linux")]
-    assert_eq!(after, before, "no socket of its own for the queries");
+    let new = |now: &std::collections::BTreeSet<String>| now.difference(&before).count();
+    #[cfg(target_os = "linux")]
+    assert_eq!(new(&after), 0, "no socket of its own for the queries");
     assert!(!own_via_hub, "unlinked: its own socket");
     #[cfg(target_os = "linux")]
-    assert_eq!(
-        unlinked.len(),
-        before.len() + 1,
-        "one socket more, unlinked"
-    );
+    assert_eq!(new(&unlinked), 1, "one socket more, unlinked");
 }

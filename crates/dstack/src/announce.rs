@@ -239,13 +239,32 @@ pub fn hex(bytes: &[u8]) -> String {
 }
 
 /// Where records go: the mDNS daemon, the PC's mDNS hub through a link
-/// ([`link::Records`], dstack #612), or a test's log of the calls. A record
+/// ([`link::Link`], dstack #612), or a test's log of the calls. A record
 /// comes as ours (`rec`) and as mdns-sd's (`info`, built from it and
 /// checked once by the [`Announcer`]): the daemon takes the latter, the
 /// link sends the former.
 pub trait Registry {
     fn register(&self, rec: &ServiceRecord, info: ServiceInfo) -> Result<(), mdns_sd::Error>;
     fn unregister(&self, fullname: &str) -> Result<(), mdns_sd::Error>;
+
+    /// Where this registry's records move to from now on, once
+    /// ([`Announcer::follow`]); `None` while they stay (dstack #612: a
+    /// device whose PC's mDNS hub came up after it).
+    fn next(&self) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    /// Left for its [`Registry::next`], its records withdrawn: returns once
+    /// their goodbyes are out (bounded), so no two answerers of one name
+    /// overlap.
+    fn left(self)
+    where
+        Self: Sized,
+    {
+    }
 }
 
 impl Registry for ServiceDaemon {
@@ -352,6 +371,23 @@ impl<R: Registry> Announcer<R> {
 
     pub fn registry(&self) -> &R {
         &self.registry
+    }
+
+    /// The records moved to the registry's [`Registry::next`], when it names
+    /// one now: withdrawn from the old one, which is then left, and nothing
+    /// registered in the new one yet (`true`: announce the set again now).
+    /// A withdrawal that fails is warned about and the move goes on: the
+    /// old registry's end takes its records with it.
+    pub fn follow(&mut self) -> bool {
+        let Some(next) = self.registry.next() else {
+            return false;
+        };
+        if let Err(e) = self.announce(&[]) {
+            tracing::warn!(error = %e, "the mDNS records were not all withdrawn before their move");
+        }
+        self.live.clear();
+        std::mem::replace(&mut self.registry, next).left();
+        true
     }
 
     /// Makes `recs` the registered set: the records that are gone are

@@ -565,7 +565,7 @@ fn the_app_s_name_for_the_mdns_hub_is_its_binary_s() {
     let exe = std::env::current_exe().unwrap();
     let stem = exe.file_stem().unwrap().to_string_lossy().into_owned();
     assert!(stem.starts_with("dstack-"), "{stem}");
-    assert_eq!(app_name(), stem);
+    assert_eq!(mdns_side::app_name(), stem);
 }
 
 mod test_run;

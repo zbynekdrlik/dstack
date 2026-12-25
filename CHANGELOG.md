@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.5
+
+- A device that starts before `dmdns` moves to it by itself (#612, found by dasio). Until now a device looked for the PC's mDNS service only at its start; at a boot nothing orders the two, and on a leg with the 5353 rule a device that came first stayed off Dante discovery until it was restarted. Now it looks every 10 s while it runs its own mDNS, and moves: its records are withdrawn there and registered with the service, its lookups go through it, its own port 5353 closes. Audio is not touched; other devices see one goodbye and one announcement. The log says `the PC's mDNS service (dmdns) runs now: the device's mDNS moves to it`, and `mdns_via` turns from `process` to `service`. No app needs a restart after the first install of `dmdns` any more.
+- A lookup's own socket is no longer looked at every 5 ms for good after one outage of `dmdns`, only for 3 s after its last lookup.
+- API: `announce::link::Records` is gone (`Arc<Link>` is the registry itself), `subscribe::instance::port::Port` is a struct, `announce::Registry` has two provided methods (`next`, `left`). No application uses these. No latency change.
+
 ## 1.0.4
 
 - `dante-leg.ps1`: `-DtrayCli <path>` works (#612). The script's own variable had the parameter's name, and in PowerShell both are one, so the default folder always replaced the given path: on a PC whose dtray lies elsewhere (dasio's) `-Mode mdns-hub` and `-Mode mdns-hub-check` refused with "dtray-cli is not at ...", changing nothing. Whoever ships the script takes this one.
