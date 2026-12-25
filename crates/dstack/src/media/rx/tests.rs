@@ -1183,11 +1183,27 @@ fn a_socket_s_drops_are_read_from_the_kernel_s_table() {
 }
 
 /// Linux: our own slots' sockets are in the kernel's table, with no drops.
+/// One read of the table can miss a row while another test's sockets close
+/// (dstack #455, [`RxShared::socket_drops`]), so each slot has to show in
+/// one of up to 50 reads, and no read may show a drop.
 #[cfg(target_os = "linux")]
 #[test]
 fn our_slots_drops_read_zero_on_linux() {
     let s = shared(1);
-    assert_eq!(s.socket_drops(), Some([Some(0); MAX_FLOWS]));
+    let mut seen = [false; MAX_FLOWS];
+    for _ in 0..50 {
+        let drops = s.socket_drops().expect("the table is read on Linux");
+        for (seen, drops) in seen.iter_mut().zip(drops) {
+            if let Some(drops) = drops {
+                assert_eq!(drops, 0);
+                *seen = true;
+            }
+        }
+        if seen == [true; MAX_FLOWS] {
+            return;
+        }
+    }
+    panic!("slots with no row in any read: {seen:?}");
 }
 
 /// dstack #408: the loss warning dates the newest lost packet on the wall
