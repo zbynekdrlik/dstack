@@ -454,7 +454,9 @@ fn a_network_rate_of_0_is_the_device_s_one_problem() {
 /// still runs its block, on
 /// dlink's default device and on the devices intercom runs (a native 96 kHz
 /// sender, a 48 kHz app on a 96 kHz device receiving, or with both
-/// directions); a block more than W late starts the schedule again. The
+/// directions). A block later than the pump's margin starts the schedule
+/// again: W, and 15 ms with RX (dstack #688: on the devices with both
+/// directions only the outputs keep to W). The
 /// pump's own schedule (`dstack::stream::Blocks`) at the split's timing,
 /// with no clock and no threads, so it holds on any box.
 #[test]
@@ -474,8 +476,11 @@ fn at_the_default_margin_a_pump_5_ms_late_still_runs_its_block() {
         let t = Timing::of(&cfg);
         let late = latency_samples(5_000_000, cfg.sample_rate);
         assert!(late > latency_samples(3_600_000, cfg.sample_rate));
+        let runs_to = if cfg.rx.is_empty() { 6 } else { 15 };
+        let want = latency_samples(runs_to * 1_000_000, cfg.sample_rate);
+        assert_eq!(t.rx_margin, want, "{}", cfg.name);
         let due = Blocks::bootstrap(0, t).due();
-        for (behind, runs) in [(late, true), (t.margin, true), (t.margin + 1, false)] {
+        for (behind, runs) in [(late, true), (t.rx_margin, true), (t.rx_margin + 1, false)] {
             let mut blocks = Blocks::bootstrap(0, t);
             let got = blocks.next(due + behind);
             assert_eq!(
