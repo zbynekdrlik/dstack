@@ -359,9 +359,10 @@ impl Scheduling {
 /// back after the join ([`thread_priority`], dstack #461): a join MMCSS
 /// raised nothing for is no join ([`mmcss_of`]), and the outcome follows
 /// the read-back ([`held`]). A priority found under the one asked is
-/// reported, never set again (owner ROZHODNUTÉ 20.11.2026, #461: a
+/// reported and not set again (owner ROZHODNUTÉ 20.11.2026, #461: a
 /// fallback app such as dsend takes no CPU priority from the PC's main
-/// audio work where MMCSS is off). On Linux the pump and the TX thread then
+/// audio work where MMCSS is off), except for the app that says it is that
+/// main audio ([`Scheduling::of`], dstack #692: once more, [`raise`]). On Linux the pump and the TX thread then
 /// ask a short EEVDF slice when they run `SCHED_OTHER` ([`slice`], dstack
 /// #302), recorded and logged with it.
 pub(crate) fn take_priority(thread: MediaThread, priority: i32, scheduling: &Scheduling) {
@@ -468,21 +469,30 @@ struct Raised {
 
 /// The steps of a thread that asks `asked` (Windows' level `wanted`), over
 /// the system's calls: `ask` it, `join` MMCSS ([`wants_mmcss`]), `read`
-/// the priority back. Pure, so MMCSS being off is tested on every OS.
+/// the priority back. A join that raised nothing also takes the asked
+/// level back (dstack #461); the computer's main audio (`main_audio`,
+/// dstack #692) then asks it once more, any other app stays there. Pure,
+/// so MMCSS being off is tested on every OS.
 fn raise(
     asked: ThreadPriority,
     wanted: Option<i32>,
-    _main_audio: bool,
+    main_audio: bool,
     mut ask: impl FnMut() -> bool,
     join: impl FnOnce() -> Result<u32, MmcssError>,
     mut read: impl FnMut() -> Option<i32>,
 ) -> Raised {
-    let granted = ask();
+    let mut granted = ask();
     let joined = wants_mmcss(asked).then(join);
-    let level = read();
+    let mut level = read();
     let (mmcss, task) = joined
         .as_ref()
         .map_or((Mmcss::Out, None), |j| mmcss_of(j, level));
+    // Never in MMCSS: a priority set there ends its raise.
+    let taken_back = joined.is_some() && mmcss == Mmcss::Out && !held(granted, wanted, level);
+    if main_audio && taken_back {
+        granted = ask();
+        level = read();
+    }
     Raised {
         outcome: priority_outcome(asked, held(granted, wanted, level), mmcss),
         task,
