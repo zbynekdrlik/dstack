@@ -177,7 +177,9 @@ $script:HubGroup = 'dstack Dante leg mDNS hub'
 $script:HubService = 'dmdns'
 $script:MdnsServices = @('dmdns', 'DanteDiscovery')
 # dtray's console twin: each device line ends with how its mDNS runs.
-$script:DtrayCli = "$env:ProgramFiles\dstack\dtray-cli.exe"
+# Not named as the parameter: that is the same script-scope variable, and the
+# default would replace what the caller gave.
+$script:DtrayExe = "$env:ProgramFiles\dstack\dtray-cli.exe"
 
 # ---------------------------------------------------------------- pure layer
 
@@ -861,13 +863,13 @@ function Update-ExceptedServices {
 # one (a redirected native stderr line is an error record there).
 function Get-DtrayLines {
     $ErrorActionPreference = 'Continue'
-    @(& $script:DtrayCli --print 2>$null | ForEach-Object { "$_" })
+    @(& $script:DtrayExe --print 2>$null | ForEach-Object { "$_" })
 }
 
 # The gate's dtray part: dtray-cli installed, and its view's problems.
 function Get-DtrayProblems {
-    if (-not (Test-Path -LiteralPath $script:DtrayCli)) {
-        return @("dtray-cli is not at '$($script:DtrayCli)': install dtray with it, or pass -DtrayCli <path>")
+    if (-not (Test-Path -LiteralPath $script:DtrayExe)) {
+        return @("dtray-cli is not at '$($script:DtrayExe)': install dtray with it, or pass -DtrayCli <path>")
     }
     @(Get-DtrayViewProblems -Lines @(Get-DtrayLines))
 }
@@ -969,7 +971,7 @@ function Uninstall-MdnsHub {
 
 # Dot-sourced (the tests): define the functions only.
 if ($MyInvocation.InvocationName -ne '.') {
-    if ($DtrayCli -ne '') { $script:DtrayCli = $DtrayCli }
+    if ($DtrayCli -ne '') { $script:DtrayExe = $DtrayCli }
     $out = switch ($Mode) {
         'install' { Install-DanteLeg -Interface $InterfaceAlias -Remove $RemoveGroup -Via $ViaRouter }
         'check' { Test-DanteLeg -Interface $InterfaceAlias -Via $ViaRouter }
