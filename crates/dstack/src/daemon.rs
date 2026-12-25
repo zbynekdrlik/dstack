@@ -792,6 +792,7 @@ pub async fn serve<R: Registry>(
         Arc::clone(&rx_changes),
     );
     driver.set_status_port(status_port);
+    driver.watch_apart().map_err(ServeError::Threads)?;
     let arc = arc::serve(
         sockets.arc,
         Arc::clone(&shared),

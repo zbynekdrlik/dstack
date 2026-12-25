@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.6
+
+- A device keeps asking for lost RX flows, and answers the network, while the system hangs a read of the PC's network state (#686). Its control loop read the interface list, the NIC's counters and the leg's filter itself; on strih-snv such a read stood for over three minutes (25.12.2026), and the intercom got a flow back 78 s later than every other receiver. These reads now have a thread of their own, `dstack-pc-watch`. A read that hangs over 5 s is a WARN in the log, its end an INFO. The audio threads were never affected.
+- `runq_wait_max_us` in the pump's warning no longer sums the waits of a long gap between two looks: reads more than 1 s apart give no figure (#686).
+- No API change, no latency change. One more thread per device.
+
 ## 1.0.5
 
 - A device that starts before `dmdns` moves to it by itself (#612, found by dasio). Until now a device looked for the PC's mDNS service only at its start; at a boot nothing orders the two, and on a leg with the 5353 rule a device that came first stayed off Dante discovery until it was restarted. Now it looks every 10 s while it runs its own mDNS, and moves: its records are withdrawn there and registered with the service, its lookups go through it, its own port 5353 closes. Audio is not touched; other devices see one goodbye and one announcement. The log says `the PC's mDNS service (dmdns) runs now: the device's mDNS moves to it`, and `mdns_via` turns from `process` to `service`. No app needs a restart after the first install of `dmdns` any more.

@@ -15,27 +15,42 @@ fn the_wait_is_the_line_s_second_number() {
 fn the_largest_growth_between_two_reads_is_taken_once() {
     let mut w = RunWait::new();
     assert_eq!(w.take(), None, "nothing read");
-    w.read(Some(5_000_000));
+    w.read(0, Some(5_000_000));
     assert_eq!(w.take(), None, "a first read has no growth");
-    w.read(Some(5_010_000));
-    w.read(Some(49_010_999));
-    w.read(Some(49_020_999));
+    w.read(0, Some(5_010_000));
+    w.read(0, Some(49_010_999));
+    w.read(0, Some(49_020_999));
     assert_eq!(w.take(), Some(44_000));
     assert_eq!(w.take(), None, "taken");
-    w.read(Some(49_023_999));
+    w.read(0, Some(49_023_999));
     assert_eq!(w.take(), Some(3), "from the read before the take");
-    w.read(Some(1_000));
+    w.read(0, Some(1_000));
     assert_eq!(w.take(), Some(0), "a count that went back is no growth");
 }
 
 #[test]
 fn a_read_after_an_unread_one_is_a_first() {
     let mut w = RunWait::new();
-    w.read(Some(1_000_000));
-    w.read(None);
-    w.read(Some(90_000_000));
+    w.read(0, Some(1_000_000));
+    w.read(0, None);
+    w.read(0, Some(90_000_000));
     assert_eq!(w.take(), None);
-    w.read(Some(91_000_000));
+    w.read(0, Some(91_000_000));
+    assert_eq!(w.take(), Some(1_000));
+}
+
+/// dstack #686: on strih-snv the daemon's loop stood for over three
+/// minutes, and the next read showed all the short waits of that time as
+/// one of 1.2 s.
+#[test]
+fn a_growth_over_a_late_tick_is_not_told() {
+    let mut w = RunWait::new();
+    w.read(1_000_000_000, Some(1_000_000));
+    w.read(2_000_000_000, Some(3_000_000));
+    assert_eq!(w.take(), Some(2_000), "reads a second apart count");
+    w.read(3_000_000_001, Some(90_000_000));
+    assert_eq!(w.take(), None, "further apart: a first read again");
+    w.read(3_250_000_001, Some(91_000_000));
     assert_eq!(w.take(), Some(1_000));
 }
 

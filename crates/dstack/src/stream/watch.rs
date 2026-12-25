@@ -268,7 +268,8 @@ impl PumpWatch {
         }
         let view = stats.view();
         // After the counts: a late wake they hold had its wait before it.
-        self.runq.read(super::split::runq::wait_ns(stats.thread()));
+        self.runq
+            .read(now_ns, super::split::runq::wait_ns(stats.thread()));
         let Some(grew) = self.looked(now_ns, &view) else {
             return;
         };

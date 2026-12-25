@@ -1221,6 +1221,54 @@ async fn the_daemon_with_a_subscription_starts_no_mdns_browse() {
     assert!(media.tx.stopping() && media.rx.stopping());
 }
 
+/// dstack #686: serving puts the watches that read the PC's network state
+/// on their own thread; on the control loop a hanging read stops it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn serving_runs_the_pc_watches_on_a_thread_of_their_own() {
+    fn runs() -> bool {
+        std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .flatten()
+            .filter_map(|t| std::fs::read_to_string(t.path().join("comm")).ok())
+            .any(|name| name.trim() == "dstack-pc-watch")
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let shared = device_in(dir.path());
+    let mut announcer = Announcer::new(Log::new(usize::MAX));
+    let lo = loopback().await;
+    let media = media_of(&shared);
+    let control = async move {
+        let deadline = tokio::time::Instant::now() + BOUND / 2;
+        while !runs() {
+            if tokio::time::Instant::now() > deadline {
+                return Err(io::Error::other("no such thread"));
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        Err(io::Error::other("it runs"))
+    };
+    let served = tokio::time::timeout(
+        BOUND,
+        serve(
+            lo.sockets,
+            shared,
+            &mut announcer,
+            net(),
+            lo.multicast,
+            media,
+            control,
+            std::future::pending(),
+        ),
+    )
+    .await
+    .expect("within the bound");
+    let Err(ServeError::Control(why)) = served else {
+        panic!("{served:?}");
+    };
+    assert_eq!(why.to_string(), "it runs");
+}
+
 /// Our own flow control under another name: a transmitter whose channel
 /// records are our own TX channels at our own flow-control socket. (`Own`
 /// resolves our own name to the served address's port 4455, which the

@@ -31,7 +31,7 @@
 //!   the leg; without one, the physical row with the leg's MAC and another
 //!   index ([`parent_row`]). A Realtek VLAN adapter has a MAC of its own
 //!   (dstack #425, resolume-snv).
-//! - [`LegWatch`]: the minute's look on the daemon's control tick
+//! - [`LegWatch`]: the minute's look on the PC watches' tick
 //!   ([`crate::daemon::media::Driver::tick`]), its log lines and the
 //!   status's figures ([`Shown`]: `nic_other_in_mbit`, `nic_other_out_mbit`).
 //!

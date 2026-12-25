@@ -598,7 +598,7 @@ struct Control {
     /// for it is kept).
     stop: Notify,
     /// Why serving ended by itself; set once serving returned (its RX
-    /// flows stopped, its media threads ended: within 2 s of the end),
+    /// flows stopped, its media threads ended: within 3 s of the end),
     /// before the goodbyes.
     ended: OnceLock<String>,
 }

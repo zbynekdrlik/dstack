@@ -20,6 +20,8 @@
 //!   ([`Driver::answered`]); the RX thread gets the plans and routes; the
 //!   RX channels whose status moved go to the channel-change notification;
 //!   the checks read their rings ([`Media::step_checks`]).
+//! - The watches that read the PC's network state run on a thread of their
+//!   own ([`pc`], dstack #686): such a read can hang in the kernel.
 //! - The stop ([`Driver::stop`]): every RX flow we were granted is stopped
 //!   at its transmitter, one datagram each, all sent at once and their
 //!   answers awaited [`STOP_WAIT`] at most; a request still in flight is
@@ -65,6 +67,7 @@ use crate::subscribe::resolve::Resolver;
 use crate::subscribe::{Action, Answer, FlowId, Manager};
 
 pub mod app;
+pub mod pc;
 mod resend;
 
 use crate::resend::links::Links;
@@ -688,36 +691,11 @@ pub struct Driver {
     stall: crate::stream::watch::stall::StallWatch,
     /// The TX pull's watch (dstack #363).
     fill: crate::media::tx::FillWatch,
-    /// Other traffic on our NIC, logged once a minute; the leg's parent
-    /// NIC's (dstack #425), the same.
-    traffic: crate::traffic::TrafficWatch,
-    leg: crate::host::leg_load::LegWatch,
-    /// The leg's read ([`crate::host::leg_load::read`]; tests: their own).
-    leg_read: fn(Ipv4Addr) -> Option<crate::host::leg_load::Reading>,
-    /// The leg's filter watch (dstack #609) and its check
-    /// ([`crate::host::leg_filter::check`]: Linux's probe, Windows' read of
-    /// the firewall's store; tests: their own).
-    filter: crate::host::leg_filter::FilterWatch,
-    filter_check: fn(Ipv4Addr) -> crate::host::leg_filter::Look,
     /// The once-a-minute warning while the device's mDNS is not the PC's
     /// hub (dstack #612).
     via: crate::announce::link::ViaWatch,
     /// The resend links without a lease for a minute (dstack #524).
     resend: crate::resend::standing::Standing,
-    /// Our other devices on the PC, whose audio is not other traffic
-    /// (dstack #203).
-    neighbours: crate::traffic::neighbours::Neighbours,
-    /// The NIC's sent bytes on an address ([`crate::traffic::nic_sent_bytes`];
-    /// tests: their own counter).
-    nic: fn(Ipv4Addr) -> Option<u64>,
-    /// The last 30 s of the NIC's traffic and the CPU, dumped once a burst
-    /// of send refusals (dstack #195).
-    recorder: crate::traffic::recorder::Recorder,
-    /// The CPU times the recorder samples ([`crate::traffic::cpu::times`]).
-    cpu: fn() -> Option<crate::traffic::recorder::CpuTimes>,
-    /// The processes on our address a dump names
-    /// ([`crate::traffic::processes::on_address`]; tests: their own).
-    processes: fn(Ipv4Addr) -> String,
     /// A media thread's CPU pin found lost (another program's process
     /// affinity rule) or refused, each told once.
     pins: crate::media::repin::PinWatch,
@@ -725,16 +703,9 @@ pub struct Driver {
     /// last request to it named it: a stop's log line names the device
     /// after its flow is gone from the manager (dstack #266).
     names: HashMap<SocketAddrV4, String>,
-    /// Our address's interface, for the RX multicast flows' groups: joined
-    /// again after a change (dstack #282).
-    membership: crate::membership::Membership,
-    /// Our address's interface, for the TX flow sockets' multicast send
-    /// interface: named again after a change (dstack #411). A watch of its
-    /// own, so a failure of one act never asks the other again.
-    send_if: crate::membership::Membership,
-    /// The interface list both watches read ([`crate::membership::links`]
-    /// every [`crate::membership::EVERY`]; tests: their own).
-    lister: crate::membership::Lister,
+    /// The watches that read the PC's network state from the kernel, on a
+    /// thread of their own ([`pc`], dstack #686).
+    pc: pc::Place,
 }
 
 impl Driver {
@@ -743,9 +714,7 @@ impl Driver {
     /// answers come back.
     pub fn new(media: Arc<Media>, client: Client, changes: Arc<Changes>) -> (Driver, Answers) {
         let (answers, back) = mpsc::unbounded_channel();
-        let lister = crate::membership::Lister::default();
-        let membership = lister.watch(media.ip);
-        let send_if = lister.watch(media.ip);
+        let pc = pc::Place::here(pc::PcWatch::new(Arc::clone(&media)));
         (
             Driver {
                 media,
@@ -762,23 +731,11 @@ impl Driver {
                 pump: crate::stream::watch::PumpWatch::new(),
                 stall: crate::stream::watch::stall::StallWatch::new(),
                 fill: crate::media::tx::FillWatch::new(),
-                traffic: crate::traffic::TrafficWatch::new(),
-                leg: crate::host::leg_load::LegWatch::new(),
-                leg_read: crate::host::leg_load::read,
-                filter: crate::host::leg_filter::FilterWatch::new(),
-                filter_check: crate::host::leg_filter::check,
                 via: crate::announce::link::ViaWatch::new(),
                 resend: crate::resend::standing::Standing::default(),
-                neighbours: crate::traffic::neighbours::Neighbours::default(),
-                nic: crate::traffic::nic_sent_bytes,
-                recorder: crate::traffic::recorder::Recorder::new(),
-                cpu: crate::traffic::cpu::times,
-                processes: crate::traffic::processes::on_address,
                 pins: crate::media::repin::PinWatch::new(),
                 names: HashMap::new(),
-                membership,
-                send_if,
-                lister,
+                pc,
             },
             back,
         )
@@ -786,11 +743,10 @@ impl Driver {
 
     /// One round of the manager now, with the channel records `resolver`
     /// knows; then the checks' round, the kernel RX ring's close or open
-    /// (dstack #464) and the late, loss, RX minute, send,
-    /// host, pump, pump stall, TX pull, traffic, leg load (#425), resend link (#524) and pin watches, the traffic recorder and its
-    /// dump at a refusal (dstack #195), and the interface watches that join
-    /// the RX multicast flows' groups again after a change (dstack #282)
-    /// and name the TX flow sockets' multicast send interface again (#411).
+    /// (dstack #464) and the late, loss, RX minute, send, host, pump, pump
+    /// stall, TX pull, mDNS way, resend link (#524) and pin watches. The
+    /// regular reads of the kernel's network state are the PC watches'
+    /// ([`pc`], dstack #686), whose hang is told here.
     pub fn tick(&mut self, resolver: &dyn Resolver) {
         let now = self.media.rx.now_ns();
         let packets = self.media.rx.packets();
@@ -826,18 +782,6 @@ impl Driver {
             self.media.clock.now_ns().is_some(),
         );
         self.fill.watch(now, &self.media.tx);
-        let ip = self.media.ip;
-        let nic = self.nic;
-        let ours = self.media.tx.bytes_sent();
-        let window = self
-            .neighbours
-            .tick(&mut self.traffic, now, ip, || nic(ip), ours);
-        self.record(now, window.as_ref(), ours);
-        let leg_read = self.leg_read;
-        self.leg.watch(now, || leg_read(ip), &self.media.leg_load);
-        let filter_check = self.filter_check;
-        self.filter
-            .watch(now, || filter_check(ip), &self.media.leg_filter);
         self.via.watch(self.media.mdns_via.now());
         self.resend.watch(
             now,
@@ -849,62 +793,22 @@ impl Driver {
             crate::media::repin::pin_resets(),
             crate::media::repin::pin_refusals(),
         );
-        let rx = &self.media.rx;
-        // A rejoin the RX thread could not complete is asked again.
-        if rx.take_groups_missing() {
-            self.membership.failed();
-        }
-        self.membership.keep(
-            std::time::Instant::now(),
-            &mut self.lister.read,
-            "every RX multicast flow (joined by the RX thread)",
-            || {
-                rx.rejoin_groups();
-                Ok(())
-            },
-        );
-        // Linux keeps IP_MULTICAST_IF as the interface's index: after a
-        // re-create our multicast flows send nothing until it is named
-        // again (dstack #411).
-        self.media.tx.keep_send_interface(
-            &mut self.send_if,
-            std::time::Instant::now(),
-            &mut self.lister.read,
-        );
-    }
-
-    /// The traffic recorder's step at `now`, this device's audio bytes
-    /// `ours` (dstack #195): the traffic watch's last `window` gives the
-    /// neighbours' audio; a sample once a second; and at the first refusal
-    /// of a burst (the TX slots' flags,
-    /// [`crate::media::tx::TxShared::take_refused`]) a sample of the part
-    /// second that held it, then one WARN with the
-    /// refused slots, the record ([`crate::traffic::recorder::Recorder::report`]:
-    /// per second the NIC's sent bytes, this device's audio, the other
-    /// traffic, this process's and the machine's CPU) and the processes
-    /// holding the most endpoints on our address (Windows).
-    fn record(&mut self, now: u64, window: Option<&crate::traffic::Traffic>, ours: u64) {
-        self.recorder.after_window(window);
-        let ip = self.media.ip;
-        let (nic, cpu) = (self.nic, self.cpu);
-        self.recorder.record(now, || nic(ip), ours, cpu);
-        let slots = self.media.tx.take_refused();
-        if self.recorder.refused(now, !slots.is_empty()) {
-            // The part second that held the refusal ends the record.
-            self.recorder.record_now(now, || nic(ip), ours, cpu);
-            warn!(
-                slots = ?slots,
-                seconds = %self.recorder.report(),
-                processes = %(self.processes)(ip),
-                "NIC refused sends: the last 30 s of traffic"
-            );
-        }
+        self.pc.tick();
     }
 
     /// Our own local status port ([`crate::ctl::local`]; `None`: none), so
     /// the traffic watch never counts this device among its neighbours.
     pub fn set_status_port(&mut self, port: Option<u16>) {
-        self.neighbours.set_own(port);
+        if let Some(pc) = self.pc.pc() {
+            pc.neighbours.set_own(port);
+        }
+    }
+
+    /// The PC watches on a thread of their own from now on ([`pc`], dstack
+    /// #686); until then [`Driver::tick`] runs them. Set what they need
+    /// ([`Driver::set_status_port`]) before.
+    pub fn watch_apart(&mut self) -> std::io::Result<()> {
+        self.pc.apart()
     }
 
     /// The answer to the request of `flow`.
@@ -960,8 +864,10 @@ impl Driver {
     /// The stop: every RX flow we were granted is stopped at its
     /// transmitter (the stops all go out at once, their answers awaited
     /// [`STOP_WAIT`] at most), every request in flight is dropped, and the
-    /// RX thread receives nothing more.
+    /// RX thread receives nothing more. Then the PC watches' thread ends,
+    /// waited for [`pc::WAIT`] at most.
     pub async fn stop(&mut self) {
+        self.pc.ask_stop();
         self.requests.abort_all();
         let actions = self.with_manager(Manager::stop_all);
         let flows = actions.len();
@@ -977,6 +883,7 @@ impl Driver {
             answered = all,
             "RX flows stopped at their transmitters"
         );
+        self.pc.stop().await;
     }
 
     /// `f` on the manager, then the plans and routes to the RX thread and
