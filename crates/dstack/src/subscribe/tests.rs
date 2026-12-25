@@ -792,7 +792,6 @@ fn held() -> Option<Flow> {
         latency_ns: 1_000_000,
         device: "held-device".to_string(),
         name: "held-device".to_string(),
-        advertised_ns: 1_000_000,
         advert: adv(Ipv4Addr::new(10, 0, 0, 99), 1),
         since: 0,
         handle: None,

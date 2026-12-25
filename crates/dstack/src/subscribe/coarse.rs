@@ -227,7 +227,7 @@ impl Manager {
         for rx in 0..self.routes.len() {
             let Some(r) = &self.routes[rx] else { continue };
             // A multicast flow that has delivered: our audio never waits on
-            // it. A moved or gone group or a changed record was resolved
+            // it. A moved or gone group or a moved transmitter was resolved
             // again by `reresolve` this tick already.
             let Some(g) = self.flows[r.flow.slot]
                 .as_ref()
