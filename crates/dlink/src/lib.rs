@@ -444,8 +444,10 @@ impl Config {
         self
     }
 
-    /// W, the pump's work margin, ns: how late the pump may run before its
-    /// schedule starts again (dstack #1). On a device with TX it is in the
+    /// W, the pump's work margin, ns: how late the pump may run and still
+    /// deliver its output in time (dstack #1); its schedule starts again
+    /// past W, or past [`RX_WORK_MARGIN_NS`] where that is more and the
+    /// device has RX (dstack #688). On a device with TX it is in the
     /// TX path ([`Split::tx_handoff_ns`]); an RX-only device's W is in none
     /// of its paths. Unset: [`WORK_MARGIN_NS`] with TX (giving way to P's TX
     /// floor as up to v0.6.105, [`split`]), [`RX_WORK_MARGIN_NS`] RX only. One under the block and 2 ms, or over

@@ -25,8 +25,9 @@ impl Manager {
     /// change of a record (a channel record after an ARC read, another
     /// latency, fpp or slots) leaves the flow running: the transmitter
     /// granted it, and a flow request carries no latency (dstack #352), so
-    /// the flow takes the record ([`Flow::follow`], dstack #689). A record
-    /// not found now changes nothing.
+    /// the flow takes the record ([`Flow::follow`], dstack #689), once
+    /// granted. The one exception is [`Manager::outgrown`]. A record not
+    /// found now changes nothing.
     pub(super) fn reresolve(&mut self, resolver: &dyn Resolver) {
         // Per flow, the record of its channels with the largest latency: an
         // ARC read names none, so it never hides another channel's record.
@@ -58,6 +59,9 @@ impl Manager {
             };
             let why = match moves {
                 Some(why) => why,
+                None if f.to == now.control && self.outgrown(f, &now, resolver) => {
+                    "its transmitter has no TX flow left for other channels and its record offers more slots, they are asked for in one flow"
+                }
                 None if f.to == now.control => {
                     let known = records[slot].into_iter().chain([now]);
                     records[slot] = known.max_by_key(|a| a.latency_ns);
@@ -79,7 +83,9 @@ impl Manager {
             let (Some(f), Some(now)) = (flow, record) else {
                 continue;
             };
-            if now.latency_ns == 0 || same_offer(&f.advert, &now) {
+            // A flow still asked for keeps the record its answer is judged
+            // by ([`Manager::past_record`]).
+            if f.asked() || now.latency_ns == 0 || same_offer(&f.advert, &now) {
                 continue;
             }
             info!(
@@ -92,6 +98,26 @@ impl Manager {
             );
             f.follow(now, self.latency_ns);
         }
+    }
+
+    /// Whether the unicast flow `f` holds a TX flow its transmitter needs
+    /// for our other channels (dstack #689): one of them was refused for
+    /// want of a TX flow, and the transmitter's record `now` offers more
+    /// slots than `f` has, which an ARC read asked for
+    /// ([`super::directory::NCHAN`]). True only while the transmitter may
+    /// be asked, so the larger flow is asked for in the tick `f` ends.
+    fn outgrown(&self, f: &Flow, now: &Advertised, resolver: &dyn Resolver) -> bool {
+        f.handle.is_some()
+            && self.flow_slots(now) > f.slots.len()
+            && self.may_request(f.to, self.now)
+            && self.subs.iter().enumerate().any(|(rx, sub)| {
+                self.failed[rx] == Some(SubStatus::TooManyTxFlows)
+                    && sub.as_ref().is_some_and(|s| {
+                        resolver
+                            .lookup(&s.tx_device, &s.tx_channel)
+                            .is_some_and(|a| a.control == f.to)
+                    })
+            })
     }
 
     /// The subscribed channels without a flow: each routed to a flow that

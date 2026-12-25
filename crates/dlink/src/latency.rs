@@ -206,7 +206,7 @@ pub struct Split {
     /// (c) on the TX side, the app hand-off: W + the converter's TX delay.
     pub tx_handoff_ns: u64,
     /// W, the pump's work margin, samples at the device's rate: how late
-    /// its pump may run before it starts again.
+    /// its pump may run and still deliver its output in time ([`crate::Config::work_margin_ns`]).
     pub margin: u64,
     /// W in ns, whole samples.
     pub work_margin_ns: u64,

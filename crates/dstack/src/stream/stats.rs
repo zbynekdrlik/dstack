@@ -165,7 +165,8 @@ pub struct PumpView {
     /// wrote them ([`crate::media::ring::Ring::put_at`]), so they went out
     /// as its lane's `holes`, whatever the cause. Most often a block that woke within W
     /// (no re-bootstrap, no skipped block) but ended past W + fpp + the TX
-    /// margin of its due time; also the first block after a lower device
+    /// margin of its due time; on a device with both directions also a block
+    /// woken later than W (dstack #688); and the first block after a lower device
     /// latency (a smaller D) or a re-anchor, landing on stamps already
     /// sent.
     pub writes_after_send: u64,
