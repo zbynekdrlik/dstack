@@ -59,10 +59,8 @@ impl Manager {
             let why = match moves {
                 Some(why) => why,
                 None if f.to == now.control => {
-                    let known = &mut records[slot];
-                    if known.is_none_or(|k| k.latency_ns < now.latency_ns) {
-                        *known = Some(now);
-                    }
+                    let known = records[slot].into_iter().chain([now]);
+                    records[slot] = known.max_by_key(|a| a.latency_ns);
                     continue;
                 }
                 None => "its transmitter's address changed, its flow is asked for again",
@@ -81,7 +79,7 @@ impl Manager {
             let (Some(f), Some(now)) = (flow, record) else {
                 continue;
             };
-            if same_offer(&f.advert, &now) || (now.latency_ns == 0 && f.advert.latency_ns > 0) {
+            if now.latency_ns == 0 || same_offer(&f.advert, &now) {
                 continue;
             }
             info!(
