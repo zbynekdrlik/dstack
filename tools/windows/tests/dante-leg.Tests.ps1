@@ -646,7 +646,7 @@ Check 'the fake firewall refuses a call while the one-leg flag is set (the guard
 # of the cmdlets' names (Get-Service, Get-ItemProperty) and of the tool's
 # PC reads and writes (Get-ServiceSid, Get-DtrayLines, Invoke-ScSidType,
 # Restart-Service: each write recorded in $script:SvcCalls);
-# $script:DtrayCli points at a file that exists (this script).
+# $script:DtrayExe points at a file that exists (this script).
 function Reset-Hub {
     $script:SvcCalls = New-Object System.Collections.ArrayList
     $script:Services = @{ dmdns = 'Running'; DanteDiscovery = 'Running' }
@@ -654,7 +654,7 @@ function Reset-Hub {
     $script:DtrayOut = @('dtray 0.6.308', 'dstack: 2 devices, ok',
         'app-a: clock dsync ready; RX 2/2 connected; late +0; mDNS via service',
         'app-b: clock dsync ready; RX 0/0 connected; late +0; app ok; mDNS via service')
-    $script:DtrayCli = $PSCommandPath
+    $script:DtrayExe = $PSCommandPath
 }
 function Get-Service {
     param([string]$Name, $ErrorAction)
@@ -792,7 +792,7 @@ Check 'mdns-hub refuses, changing nothing: a device on its own mDNS, no device, 
     $cases = @(
         @{ Set = { $script:DtrayOut[3] = 'app-b: clock dsync ready; RX 0/0 connected; late +0; mDNS via process' }; Like = "*'app-b' has its mDNS 'process'*" },
         @{ Set = { $script:DtrayOut = @('dtray 0.6.308', 'dstack: no devices on this PC') }; Like = '*dtray lists no device on this PC*' },
-        @{ Set = { $script:DtrayCli = Join-Path $PSScriptRoot 'no-such-dtray-cli.exe' }; Like = '*dtray-cli is not at*no-such-dtray-cli.exe*pass -DtrayCli <path>*' }
+        @{ Set = { $script:DtrayExe = Join-Path $PSScriptRoot 'no-such-dtray-cli.exe' }; Like = '*dtray-cli is not at*no-such-dtray-cli.exe*pass -DtrayCli <path>*' }
     )
     $ok = $true
     foreach ($c in $cases) {
@@ -954,6 +954,17 @@ try {
     if (@(Get-NetQosPolicy -Name $script:MdnsCap -ErrorAction SilentlyContinue).Count -gt 0) {
         Remove-NetQosPolicy -Name $script:MdnsCap -Confirm:$false
     }
+}
+# The script as a user starts it, in a process of its own: a parameter is a
+# script-scope variable, so an internal variable of the same name replaces it
+# (songs-snv, 25.12.2026: -DtrayCli never had an effect). The check only reads.
+Check '-DtrayCli given on the command line is the dtray-cli the check asks' {
+    $alias = @(Get-NetAdapter | Select-Object -First 1)[0].Name
+    $script = Join-Path $PSScriptRoot '..\dante-leg.ps1'
+    $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Mode mdns-hub-check `
+        -InterfaceAlias $alias -DtrayCli 'C:\no such folder\dtray-cli.exe'
+    foreach ($line in @($out)) { Write-Host "     $line" }
+    (@($out) -join "`n") -like "*dtray-cli is not at 'C:\no such folder\dtray-cli.exe'*"
 }
 Check 'the test group and the test cap are gone from the runner' {
     @(Get-NetFirewallRule -Group $script:Group -ErrorAction SilentlyContinue).Count -eq 0 -and
