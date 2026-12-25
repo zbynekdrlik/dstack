@@ -744,9 +744,9 @@ impl Driver {
     /// One round of the manager now, with the channel records `resolver`
     /// knows; then the checks' round, the kernel RX ring's close or open
     /// (dstack #464) and the late, loss, RX minute, send, host, pump, pump
-    /// stall, TX pull, mDNS way, resend link (#524) and pin watches. Nothing
-    /// here waits for the kernel's network state: what reads it is the PC
-    /// watches' ([`pc`], dstack #686), whose hang is told here.
+    /// stall, TX pull, mDNS way, resend link (#524) and pin watches. The
+    /// regular reads of the kernel's network state are the PC watches'
+    /// ([`pc`], dstack #686), whose hang is told here.
     pub fn tick(&mut self, resolver: &dyn Resolver) {
         let now = self.media.rx.now_ns();
         let packets = self.media.rx.packets();
@@ -865,8 +865,9 @@ impl Driver {
     /// transmitter (the stops all go out at once, their answers awaited
     /// [`STOP_WAIT`] at most), every request in flight is dropped, and the
     /// RX thread receives nothing more. Then the PC watches' thread ends,
-    /// waited for [`THREADS_WAIT`] at most.
+    /// waited for [`pc::WAIT`] at most.
     pub async fn stop(&mut self) {
+        self.pc.ask_stop();
         self.requests.abort_all();
         let actions = self.with_manager(Manager::stop_all);
         let flows = actions.len();
@@ -882,7 +883,7 @@ impl Driver {
             answered = all,
             "RX flows stopped at their transmitters"
         );
-        self.pc.stop(THREADS_WAIT).await;
+        self.pc.stop().await;
     }
 
     /// `f` on the manager, then the plans and routes to the RX thread and

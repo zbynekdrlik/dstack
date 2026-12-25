@@ -12,7 +12,7 @@ use crate::membership::{Link, Lister};
 use crate::test_log::Captured;
 
 /// How long the test's read hangs unless let go: past every bound here.
-const HANG: Duration = Duration::from_secs(4);
+const HANG: Duration = Duration::from_secs(8);
 
 /// An interface list whose every read hangs until the sender goes (or for
 /// [`HANG`]); the receiver hears that a read began.
@@ -122,4 +122,33 @@ async fn a_dropped_driver_leaves_no_watches_thread() {
     begins.recv_timeout(BOUND).expect("the read began");
     drop(driver);
     assert!(ended(&begins, BOUND));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_panic_in_a_watch_is_told_once_and_the_control_loop_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let device = device_at(dir.path());
+    let media = media_on(&device, Arc::new(Unready));
+    let (mut driver, _answers, _changes) = driver_of(&media);
+    driver.set_nic(|_| Some(0));
+    let (began, begins) = std_mpsc::channel::<()>();
+    driver.set_lister(Lister {
+        read: Box::new(move || {
+            let _held = &began;
+            panic!("a test's read")
+        }),
+        every: Duration::from_millis(1),
+    });
+    driver.watch_apart().unwrap();
+    assert!(ended(&begins, BOUND), "the thread ended");
+    let log = Captured::start(tracing::Level::INFO);
+    let records = Records::default();
+    let told = || log.text().matches("ended (a panic)").count();
+    let deadline = Instant::now() + BOUND;
+    while told() == 0 && Instant::now() < deadline {
+        driver.tick(&records);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    driver.tick(&records);
+    assert_eq!(told(), 1, "{}", log.text());
 }

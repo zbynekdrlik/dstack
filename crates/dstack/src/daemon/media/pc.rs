@@ -17,8 +17,10 @@
 //!   driver) the control tick runs them itself.
 //! - [`Hang`]: the control tick reads when the thread's tick began, warns
 //!   once when it lasts longer than [`LONG_NS`] and tells its end.
-//! - The stop asks the thread to end and waits a bounded time: a thread in
-//!   a hanging read is left to end.
+//! - The stop asks the thread to end and waits [`WAIT`]: a thread in a
+//!   hanging read is left to end, and holds the [`Media`] (its sockets, so
+//!   a device's fixed ports) until the read returns.
+//! - A panic in a watch ends the thread, not the device: an ERROR says so.
 
 use std::io;
 use std::net::Ipv4Addr;
@@ -27,7 +29,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use super::Media;
 use crate::host::{leg_filter, leg_load};
@@ -175,6 +177,10 @@ impl PcWatch {
     }
 }
 
+/// How long the stop waits for the thread: a tick without a hanging read is
+/// far shorter.
+pub const WAIT: Duration = Duration::from_millis(500);
+
 /// A tick longer than this is told: a read hangs.
 pub const LONG_NS: u64 = 5_000_000_000;
 
@@ -261,7 +267,7 @@ enum At {
     /// On the control tick.
     Here(Box<PcWatch>),
     Apart(Apart),
-    /// The thread could not be started, or was stopped.
+    /// The thread could not be started, was stopped or panicked.
     Ended,
 }
 
@@ -314,7 +320,12 @@ impl Place {
                 // The mark first: a tick that begins after the clock's
                 // read is never older than it.
                 let began = a.shared.began_ns.load(Ordering::Acquire);
-                if let Some(what) = a.hang.look(a.media.rx.now_ns(), began) {
+                if a.thread.is_finished() {
+                    error!(
+                        "the watches of this PC's network state ended (a panic): a changed interface is not followed until the device is started again"
+                    );
+                    self.0 = At::Ended;
+                } else if let Some(what) = a.hang.look(a.media.rx.now_ns(), began) {
                     tell(what);
                 }
             }
@@ -322,18 +333,25 @@ impl Place {
         }
     }
 
-    /// Asks the thread to end and waits up to `within` for it; one in a
+    /// Asks the thread to end, without a wait.
+    pub fn ask_stop(&self) {
+        if let At::Apart(a) = &self.0 {
+            a.ask_stop();
+        }
+    }
+
+    /// Asks the thread to end and waits up to [`WAIT`] for it; one in a
     /// hanging read is left to end, with a warning.
-    pub async fn stop(&mut self, within: Duration) {
+    pub async fn stop(&mut self) {
         let At::Apart(a) = std::mem::replace(&mut self.0, At::Ended) else {
             return;
         };
         a.ask_stop();
-        let deadline = tokio::time::Instant::now() + within;
+        let deadline = tokio::time::Instant::now() + WAIT;
         while !a.thread.is_finished() {
             if tokio::time::Instant::now() >= deadline {
                 warn!(
-                    wait_ms = within.as_millis(),
+                    wait_ms = WAIT.as_millis(),
                     "the PC watches' thread did not end within the wait: left to end"
                 );
                 return;
