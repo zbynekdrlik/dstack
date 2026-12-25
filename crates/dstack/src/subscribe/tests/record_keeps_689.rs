@@ -171,3 +171,88 @@ fn a_record_keeps_a_multicast_flow_joined() {
     assert_eq!(m.rx_plan(before).generation, generation);
     assert_eq!(m.flow(before).unwrap().advertised_ns, 2_000_000);
 }
+
+/// The mic with one TX flow in all, for 4 channels: an ARC read offers 2
+/// slots a flow, the record 4. The two channels the read's small flow left
+/// out get in once the record is known: the small flow ends in the tick
+/// that asks for the one that carries all four.
+#[test]
+fn channels_left_out_by_a_small_flow_get_in_from_the_record() {
+    let net = Fake::default();
+    let names = ["A", "B", "C", "D"];
+    let mut m = manager();
+    for (rx, (name, id)) in names.into_iter().zip(1..).enumerate() {
+        net.add("mic", name, arc_read(id));
+        m.set(rx, Some(sub(name, "mic")));
+    }
+    let mut busy = false;
+    let mut asked_at = Vec::new();
+    for tick in 1..=300u64 {
+        let t = tick * 100 * MS;
+        let out = m.tick(t, &[tick; MAX_FLOWS], &net);
+        busy &= stops(&out).is_empty();
+        for (flow, _, req) in requests(&out) {
+            asked_at.push((t / S, req.channels.len(), stops(&out).len()));
+            let answer = if busy {
+                Answer::Refused(status::TOO_MANY_TX_FLOWS)
+            } else {
+                Answer::Granted(handle(0, u16::try_from(tick).unwrap()))
+            };
+            busy = true;
+            m.answered(flow, answer, t);
+        }
+        if tick == 20 {
+            for (name, id) in names.into_iter().zip(1..) {
+                net.add(
+                    "mic",
+                    name,
+                    Advertised {
+                        nchan: 4,
+                        ..record(id)
+                    },
+                );
+            }
+        }
+        if t > 2 * S && t < 9 * S {
+            assert_eq!(m.status(0), Some(SubStatus::Receiving), "plays on");
+        }
+    }
+    // Two small ones at the start, then the one from the record; never more.
+    assert_eq!(asked_at, [(0, 2, 0), (0, 2, 0), (9, 4, 1)]);
+    for rx in 0..4 {
+        assert_eq!(m.status(rx), Some(SubStatus::Receiving), "RX {rx}");
+    }
+}
+
+/// A refusal of a request made from an ARC read says nothing of the record
+/// that came meanwhile: the next request still asks past the record's most
+/// (dstack #656).
+#[test]
+fn a_refusal_after_the_record_came_pins_no_fpp() {
+    let net = Fake::default();
+    let small = Advertised {
+        fpp_min: 2,
+        fpp_max: 4,
+        ..record(1)
+    };
+    let read = Advertised {
+        fpp_min: 16,
+        fpp_max: 16,
+        ..arc_read(1)
+    };
+    net.add("mic", "Vox", read);
+    let mut cfg = cfg();
+    cfg.latency_ns = 9 * MS;
+    let mut m = Manager::new(&cfg, "test-device", OUR_IP, ports());
+    m.set(0, Some(sub("Vox", "mic")));
+    let r = requests(&m.tick(0, &NONE, &net));
+    assert_eq!(r[0].2.fpp, 16);
+    net.add("mic", "Vox", small);
+    m.tick(100 * MS, &NONE, &net);
+    m.answered(r[0].0, Answer::Refused(0x0311), 200 * MS);
+    let next = (3..300).find_map(|n| {
+        let out = m.tick(n * 100 * MS, &NONE, &net);
+        requests(&out).first().map(|r| r.2.fpp)
+    });
+    assert_eq!(next, Some(16));
+}
