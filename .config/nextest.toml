@@ -73,3 +73,8 @@ test-group = 'mdns-bound'
 [[profile.default.overrides]]
 filter = 'test(/^subscribe::instance::tests::queries_to_the_group_listen/)'
 test-group = 'mdns-bound'
+
+# A device's move from its own daemon on 127.0.0.1 to a hub (dstack #612).
+[[profile.default.overrides]]
+filter = 'test(/^host::mdns_side::tests::/)'
+test-group = 'mdns-bound'

@@ -282,7 +282,7 @@ fn the_installer_is_the_dmdns_next_to_dtray_only() {
 fn a_windows_install_s_result_is_told_with_what_to_do() {
     let ok = install_result(&Ok(0));
     assert!(ok.contains("installed and running"), "{ok}");
-    assert!(ok.contains("Restart this PC's dstack apps"), "{ok}");
+    assert!(ok.contains("older than v1.0.5"), "{ok}");
     let failed = install_result(&Ok(1));
     assert!(failed.contains("failed (exit 1)"), "{failed}");
     assert!(failed.contains("dmdns.log"), "{failed}");

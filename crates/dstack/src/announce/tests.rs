@@ -1,6 +1,7 @@
 use super::*;
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use crate::device::DeviceConfig;
 use crate::network_floor::Version;
@@ -599,4 +600,69 @@ fn an_old_local_client_rides_on_the_arc_record_and_none_changes_nothing() {
     // The record still builds for mdns-sd, the key in its TXT.
     let info = carrying[0].info().unwrap();
     assert_eq!(info.get_property_val_str(OLD_CLIENT_KEY), Some("0.6.20"));
+}
+
+/// A registry that logs with its name and moves to `next` once.
+struct Moving {
+    name: &'static str,
+    log: Rc<RefCell<Vec<String>>>,
+    next: RefCell<Option<Box<Moving>>>,
+    refuse: bool,
+}
+
+impl Registry for Moving {
+    fn register(&self, _rec: &ServiceRecord, _info: ServiceInfo) -> Result<(), mdns_sd::Error> {
+        self.log.borrow_mut().push(format!("{} +", self.name));
+        Ok(())
+    }
+
+    fn unregister(&self, _fullname: &str) -> Result<(), mdns_sd::Error> {
+        if self.refuse {
+            return Err(mdns_sd::Error::Msg("refused by the test".into()));
+        }
+        self.log.borrow_mut().push(format!("{} -", self.name));
+        Ok(())
+    }
+
+    fn next(&self) -> Option<Moving> {
+        self.next.borrow_mut().take().map(|n| *n)
+    }
+
+    fn left(self) {
+        self.log.borrow_mut().push(format!("{} left", self.name));
+    }
+}
+
+/// dstack #612: a move withdraws every record from the old registry, leaves
+/// it, and only then does the next announcement fill the new one whole,
+/// also when the old one refuses the withdrawal.
+#[test]
+fn a_move_leaves_the_old_registry_before_the_new_one_gets_the_whole_set() {
+    let cfg = config();
+    let state = DeviceState::from_config(&cfg);
+    let recs = &records(&state, &cfg, HOST, IP)[..2];
+    for refuse in [false, true] {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let at = |name, next, refuse| Moving {
+            name,
+            log: Rc::clone(&log),
+            next: RefCell::new(next),
+            refuse,
+        };
+        let mut a = Announcer::new(at("own", None, refuse));
+        a.announce(recs).unwrap();
+        assert!(!a.follow(), "nowhere to go: nothing changes");
+        *a.registry().next.borrow_mut() = Some(Box::new(at("hub", None, false)));
+        assert!(a.follow());
+        assert!(!a.follow(), "once");
+        a.announce(recs).unwrap();
+        let want: &[&str] = if refuse {
+            &["own +", "own +", "own left", "hub +", "hub +"]
+        } else {
+            &[
+                "own +", "own +", "own -", "own -", "own left", "hub +", "hub +",
+            ]
+        };
+        assert_eq!(*log.borrow(), want, "refuse {refuse}");
+    }
 }

@@ -415,8 +415,15 @@ impl Table {
             match &e.found.srv {
                 // SRV (and TXT) in hand, not the target's address: ask for
                 // it, a refresh too (dstack #141: asking the instance again
-                // let the record age out).
-                Some((_, host)) if answered && !e.found.hosts.iter().any(|(h, _)| h == host) => {
+                // let the record age out). Every fourth try asks the
+                // instance all the same: a hub passes an address query only
+                // for a host whose SRV it heard, and one that came up after
+                // our SRV did not (dstack #612).
+                Some((_, host))
+                    if answered
+                        && e.tries % 4 != 0
+                        && !e.found.hosts.iter().any(|(h, _)| h == host) =>
+                {
                     out.push(Ask::Host(name.clone(), host.clone()));
                 }
                 _ => out.push(Ask::Instance(name.clone())),

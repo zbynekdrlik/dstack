@@ -14,8 +14,8 @@
 # interface list is a netlink read. A stop (SIGTERM) sends no goodbyes:
 # the devices register again within a second of the restart.
 # Restart=always restarts it 1 s after any exit, with no start limit.
-# Restart the PC's dstack apps once after dmdns first runs: an app started
-# before it keeps its own mDNS (mdns_via: process).
+# An app started before dmdns first runs moves to it within 10 s; one older
+# than v1.0.5 keeps its own mDNS (mdns_via: process): restart it once.
 # Never PrivateNetwork= or IPAddressDeny=: the hub's sockets are the PC's
 # Dante legs. tests/it/dmdns_unit.rs checks the lines that matter.
 

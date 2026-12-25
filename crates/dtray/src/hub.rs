@@ -334,9 +334,8 @@ pub fn installer_next_to(exe: &Path) -> Option<PathBuf> {
 /// run (UAC declined, not started, not ended in time).
 pub fn install_result(ran: &Result<u32, String>) -> String {
     match ran {
-        Ok(0) => "dtray: the mDNS hub (dmdns) is installed and running. Restart this PC's \
-                  dstack apps once, so each links to it (an app started before it keeps its \
-                  own mDNS)."
+        Ok(0) => "dtray: the mDNS hub (dmdns) is installed and running. This PC's dstack \
+                  apps move to it within 10 seconds; restart one older than v1.0.5 once."
             .to_string(),
         Ok(code) => format!(
             "dtray: `dmdns service install` failed (exit {code}): its log is \

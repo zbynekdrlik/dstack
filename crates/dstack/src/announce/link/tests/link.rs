@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use super::super::client::{Link, Told, older_hub, ping_due, read_ended, welcomed};
 use super::super::hub::Hub;
 use super::super::wire::{MIN_PROTO, PROTO, ToDevice};
-use super::super::{PING_EVERY, Records, WELCOME_WAIT};
+use super::super::{PING_EVERY, Search, WELCOME_WAIT};
 use super::hub::{counts, hub, one_daemon, within};
-use crate::announce::mdns::{GOODBYE_WAIT, Heard, Mdns};
+use crate::announce::mdns::{GOODBYE_WAIT, Heard, Mdns, Taps};
 use crate::announce::{Announcer, CHAN_SERVICE, ServiceRecord};
 
 const LO: Ipv4Addr = Ipv4Addr::LOCALHOST;
@@ -181,8 +181,8 @@ fn a_device_s_records_go_through_the_link_and_its_goodbye_is_confirmed() {
         "one per process, address and hub"
     );
     let (reg, unreg) = counts(&mdns);
-    let mut a = Announcer::new(Records::Hub(Arc::clone(&link)));
-    let mut b = Announcer::new(Records::Hub(Arc::clone(&link)));
+    let mut a = Announcer::new(Arc::clone(&link));
+    let mut b = Announcer::new(Arc::clone(&link));
     a.announce(&[record("link-test-a", LO)]).unwrap();
     b.announce(&[record("link-test-b", LO), record("link-test-c", LO)])
         .unwrap();
@@ -209,7 +209,7 @@ fn a_refused_record_is_counted() {
     let _one = one_daemon();
     let hub = hub();
     let link = Link::shared(LO, hub.addr(), "link-test").unwrap();
-    let mut a = Announcer::new(Records::Hub(Arc::clone(&link)));
+    let mut a = Announcer::new(Arc::clone(&link));
     let far: Vec<ServiceRecord> = (0..3)
         .map(|n| record(&format!("link-test-far-{n}"), Ipv4Addr::new(127, 0, 0, 2)))
         .collect();
@@ -247,6 +247,11 @@ fn the_hub_s_heard_datagrams_reach_the_link_s_listeners_and_meter() {
     let link = Link::shared(LO, hub.addr(), "link-test").unwrap();
     let meter = link.meter().expect("the meter");
     heard(&link.listen(Heard::All), 0x4613);
+    // And the listeners of a daemon a device moved from (dstack #612).
+    let left = Arc::new(Taps::default());
+    let early = left.listen(Heard::All);
+    link.feed_also(left);
+    heard(&early, 0x4615);
     // The meter is a listener of its own with its own thread: it counts the
     // datagram beside the test's listener, not before it (ubuntu CI, PR #614).
     assert!(
@@ -269,7 +274,7 @@ fn a_link_registers_its_records_again_once_its_hub_is_back() {
     let first = hub();
     let addr = first.addr();
     let link = Link::shared(LO, addr, "link-test").unwrap();
-    let mut a = Announcer::new(Records::Hub(Arc::clone(&link)));
+    let mut a = Announcer::new(Arc::clone(&link));
     a.announce(&[record("link-test-back", LO)]).unwrap();
     link.settle(GOODBYE_WAIT).unwrap();
     // The status reads the link's own flag (`mdns_via`), holding no link.
@@ -319,7 +324,7 @@ fn a_goodbye_while_the_hub_is_gone_is_no_error() {
     let _one = one_daemon();
     let first = hub();
     let link = Link::shared(LO, first.addr(), "link-test").unwrap();
-    let mut a = Announcer::new(Records::Hub(Arc::clone(&link)));
+    let mut a = Announcer::new(Arc::clone(&link));
     a.announce(&[record("link-test-gone", LO)]).unwrap();
     link.settle(GOODBYE_WAIT).unwrap();
     drop(first);
@@ -420,7 +425,7 @@ fn a_renamed_record_is_told_to_the_device_that_holds_it_and_to_no_other() {
     let mdns = Mdns::shared(LO).unwrap();
     let hub = hub();
     let link = Link::shared(LO, hub.addr(), "renamed-test").unwrap();
-    let mut ours = Announcer::new(Records::Hub(Arc::clone(&link)));
+    let mut ours = Announcer::new(Arc::clone(&link));
     let rec = record("Renamed-Ours", LO);
     ours.announce(std::slice::from_ref(&rec)).unwrap();
     // A device of 0.6.297: it would end its link at a frame it cannot read.
@@ -457,4 +462,31 @@ fn a_renamed_record_is_told_to_the_device_that_holds_it_and_to_no_other() {
     old.close();
     drop(hub);
     assert!(within(Duration::from_secs(5), || told().is_empty()));
+}
+
+/// dstack #612: a link another device of the process still holds, its hub
+/// gone, is no hub to move to; the same link is given once it is back.
+#[test]
+fn a_search_gives_no_link_while_its_hub_is_gone() {
+    let _one = one_daemon();
+    let first = hub();
+    let at = first.addr();
+    let held = Link::shared(LO, at, "link-test").unwrap();
+    drop(first);
+    assert!(within(Duration::from_secs(3), || !held.up()));
+    let every = Duration::from_millis(20);
+    let search = Search::start(LO, at, "link-test".into(), every).unwrap();
+    let until = Instant::now() + 15 * every;
+    while Instant::now() < until {
+        assert!(search.found().is_none(), "its hub is gone");
+        std::thread::sleep(every);
+    }
+    let _again = Hub::start(TcpListener::bind(at).unwrap()).unwrap();
+    let mut found = None;
+    assert!(within(Duration::from_secs(5), || {
+        found = search.found();
+        found.is_some()
+    }));
+    assert!(Arc::ptr_eq(&found.unwrap(), &held));
+    assert!(search.found().is_none(), "given once");
 }

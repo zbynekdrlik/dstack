@@ -860,3 +860,47 @@ fn a_process_with_no_link_on_the_address_asks_from_a_socket_of_its_own() {
     assert!(!i.via_hub());
     assert!(i.has_socket());
 }
+
+/// dstack #612: a port opened before the process had a link takes the hub
+/// at its next lookup, and its own socket is read on for the answers to
+/// the lookups it sent before.
+#[test]
+fn a_port_opened_before_the_link_takes_the_hub_at_its_next_lookup() {
+    use crate::subscribe::instance::port::Recv;
+    let _one = one_daemon();
+    let port = Port::open(LO, MDNS).unwrap();
+    assert!(!port.via_hub());
+    let own = port
+        .socket()
+        .expect("no link: its own")
+        .local_addr()
+        .unwrap();
+    port.send_to(&query(1, FAKE).unwrap(), MDNS).unwrap();
+    let hub = Hub::start_to(TcpListener::bind((LO, 0)).unwrap(), responder(4440)).unwrap();
+    let _link = Link::shared(LO, hub.addr(), "relay-late").unwrap();
+    assert!(!port.via_hub(), "at its next lookup, not before");
+    port.send_to(&query(2, FAKE).unwrap(), MDNS).unwrap();
+    assert!(port.via_hub());
+    // A late answer to the first lookup comes to the own socket.
+    let late = UdpSocket::bind((LO, 0)).unwrap();
+    late.send_to(b"late", own).unwrap();
+    let mut buf = [0; 2048];
+    let mut heard = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while heard.len() < 2 && Instant::now() < deadline {
+        if let Some((n, _)) = port
+            .recv_within(&mut buf, Duration::from_millis(200))
+            .unwrap()
+        {
+            heard.push(buf[..n].to_vec());
+        }
+    }
+    assert!(heard.iter().any(|h| h == b"late"), "its own socket");
+    assert!(heard.iter().any(|h| h != b"late"), "the hub's answer");
+    let c = &hub.queries()[0];
+    assert_eq!(c.relayed, 1, "{c:?}");
+    // A lookup to anything but the group never takes the hub.
+    let unicast = Port::open(LO, SocketAddrV4::new(LO, 9)).unwrap();
+    unicast.send_to(b"x", SocketAddrV4::new(LO, 9)).unwrap();
+    assert!(!unicast.via_hub());
+}

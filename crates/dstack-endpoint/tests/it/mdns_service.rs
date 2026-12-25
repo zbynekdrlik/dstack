@@ -274,6 +274,70 @@ fn a_device_s_records_go_through_dmdns_and_come_back_after_its_restart() {
     assert!(log.contains("its records withdrawn"), "the goodbyes: {log}");
 }
 
+/// dstack #612 (dasio, 25.12.2026): nothing orders an app's start after
+/// `dmdns` at a boot, and only `dmdns` may use 5353 on a filtered leg, so a
+/// device that started first joins the hub by itself: its records and its
+/// lookups move, its own 5353 socket closes.
+#[test]
+fn a_device_started_before_dmdns_moves_to_it() {
+    let _one = one_device::hold();
+    #[cfg(target_os = "linux")]
+    let sockets = own_udp_sockets(0).len();
+    let dir = tempfile::tempdir().unwrap();
+    let at = free_port();
+    let (host, media, name, tx1) = start(dir.path(), at);
+    let before = via_within(&media, "process", Duration::from_secs(1));
+    // A lookup started while the device runs its own daemon.
+    let mut early = Instances::new();
+    early.start(test_ipv4()).expect("the query thread");
+    let api = free_port();
+    let hub = Dmdns::start_with(at, dir.path(), 1, &["--api", &api.to_string()]);
+    let moved = via_within(&media, "service", Duration::from_secs(20));
+    let deadline = Instant::now() + BOUND;
+    while early.lookup(&name, &tx1).is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let read = early.lookup(&name, &tx1).is_some();
+    let relayed = api_status(api).map(|s| s["counts"]["relayed"].as_u64());
+    // Its own daemon ends on a thread of its own.
+    #[cfg(target_os = "linux")]
+    let own = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !own_5353_sockets().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        own_5353_sockets()
+    };
+    let stopped = host.stop(Duration::from_secs(5));
+    let log = hub.text();
+    drop(hub);
+    // The lookup's thread closes its socket after its last wait: seen
+    // gone, so the next test in this process counts its own sockets only.
+    drop(early);
+    drop(media); // it holds the device's RX sockets
+    #[cfg(target_os = "linux")]
+    let left = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while own_udp_sockets(0).len() > sockets && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        own_udp_sockets(0).len()
+    };
+    assert_eq!(before, Ok(()), "no hub at the start");
+    assert_eq!(moved, Ok(()), "moved to the hub by itself: {log}");
+    assert!(read, "dmdns answers for the device: {log}");
+    assert!(
+        matches!(relayed, Ok(Some(n)) if n > 0),
+        "the lookup went through the hub: {relayed:?}"
+    );
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(own, Vec::<String>::new(), "its own 5353 socket closed");
+        assert!(left <= sockets, "every socket closed: {left} of {sockets}");
+    }
+    assert!(matches!(stopped, host::Stopped::Done), "{stopped:?}");
+}
+
 #[test]
 fn a_device_with_no_dmdns_runs_its_own_daemon_and_says_so() {
     let _one = one_device::hold();
@@ -405,13 +469,13 @@ fn a_linked_process_resolves_through_dmdns_with_no_socket_of_its_own() {
     assert!(via_hub, "the lookups go through the hub");
     let srv = srv.unwrap_or_else(|| panic!("never read through the hub: {log}"));
     assert_eq!((srv.port, srv.ips), (4440, vec![test_ipv4()]));
+    // Against the sockets there before: one of an earlier test in this
+    // process may close meanwhile.
     #[cfg(target_os = "linux")]
-    assert_eq!(after, before, "no socket of its own for the queries");
+    let new = |now: &std::collections::BTreeSet<String>| now.difference(&before).count();
+    #[cfg(target_os = "linux")]
+    assert_eq!(new(&after), 0, "no socket of its own for the queries");
     assert!(!own_via_hub, "unlinked: its own socket");
     #[cfg(target_os = "linux")]
-    assert_eq!(
-        unlinked.len(),
-        before.len() + 1,
-        "one socket more, unlinked"
-    );
+    assert_eq!(new(&unlinked), 1, "one socket more, unlinked");
 }

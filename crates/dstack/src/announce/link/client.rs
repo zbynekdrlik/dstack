@@ -4,7 +4,7 @@
 //! A device process's link to the PC's mDNS hub (dstack #612): one per
 //! process and address ([`Link::shared`], as [`super::super::mdns::Mdns::shared`]),
 //! shared by the devices there, each withdrawing only its own records
-//! through its own [`super::super::Announcer`] over [`super::Records`].
+//! through its own [`super::super::Announcer`] over the link.
 //!
 //! - [`Link::shared`] connects and is welcomed on the caller's thread
 //!   (at most [`super::CONNECT_WAIT`] + [`super::WELCOME_WAIT`]): no hub, a
@@ -480,6 +480,13 @@ impl Link {
     /// A new listener on the datagrams the hub hands on.
     pub fn listen(&self, heard: Heard) -> Listener {
         self.shared.taps.listen(heard)
+    }
+
+    /// The datagrams the hub hands on also go to the listeners of `taps`
+    /// from now on: those of the daemon a device of this process moved
+    /// from (dstack #612).
+    pub fn feed_also(&self, taps: Arc<Taps>) {
+        self.shared.taps.feed_also(taps);
     }
 
     /// This process's running link on `ip`, if one runs there (none is

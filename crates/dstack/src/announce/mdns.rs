@@ -283,6 +283,8 @@ pub struct Taps {
     subs: Mutex<Vec<Sub>>,
     next: AtomicU64,
     dropped: AtomicU64,
+    /// Fed the same datagrams ([`Taps::feed_also`]).
+    onward: Mutex<Vec<Arc<Taps>>>,
 }
 
 impl Taps {
@@ -301,6 +303,9 @@ impl Taps {
     /// The datagram `bytes` from `from` handed to every listener that takes
     /// it; an IPv6 source is none of ours (the daemon has no IPv6 socket).
     pub fn feed(&self, bytes: &[u8], from: SocketAddr) {
+        for taps in lock(&self.onward).iter() {
+            taps.feed(bytes, from);
+        }
         let SocketAddr::V4(from) = from else {
             return;
         };
@@ -320,6 +325,18 @@ impl Taps {
                     );
                 }
             }
+        }
+    }
+
+    /// Every datagram fed from now on also goes to `other`'s listeners
+    /// (dstack #612: a device moved from its own daemon to the PC's hub;
+    /// what listened on the daemon hears the hub). `other` twice, or these
+    /// taps themselves, is taken once and not at all.
+    pub fn feed_also(&self, other: Arc<Taps>) {
+        let mut onward = lock(&self.onward);
+        if !std::ptr::eq(self, &raw const *other) && !onward.iter().any(|t| Arc::ptr_eq(t, &other))
+        {
+            onward.push(other);
         }
     }
 
@@ -553,6 +570,12 @@ impl Mdns {
     /// A new listener on the daemon's socket.
     pub fn listen(&self, heard: Heard) -> Listener {
         self.taps.listen(heard)
+    }
+
+    /// Its listeners' taps: they go on hearing once a device moved to the
+    /// PC's hub ([`super::link::Link::feed_also`]).
+    pub fn taps(&self) -> Arc<Taps> {
+        Arc::clone(&self.taps)
     }
 
     /// The listeners on its socket now.

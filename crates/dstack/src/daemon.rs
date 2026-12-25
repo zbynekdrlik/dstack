@@ -741,7 +741,8 @@ fn receiver_reader(
 /// the states its ARC record carries change (dstack #323, #609, #612,
 /// [`states_of`]: a local client below the network floor, the leg
 /// filter's verdict, where its mDNS runs; read every [`TICK`], announced
-/// only when the record's TXT would change). A failed announcement, a server
+/// only when the record's TXT would change) and when its mDNS moved to the
+/// PC's hub ([`Announcer::follow`]). A failed announcement, a server
 /// that stops, or threads that do not start end it with an error (the
 /// service restarts the daemon; the state file holds every saved rename and
 /// subscription). Whatever ended it, every RX flow is then stopped at its
@@ -852,15 +853,20 @@ pub async fn serve<R: Registry>(
             }
             Some((flow, answer)) = answers.recv() => driver.answered(flow, answer),
             _ = tick.tick() => {
+                // Its mDNS moved to the PC's hub (dstack #612): the whole
+                // set is registered there now.
+                let moved = announcer.follow();
                 let now = states_of(&media);
-                if now != states {
+                if moved || now != states {
                     states = now;
                     match announce_states(&shared, announcer, ip, &states) {
                         Ok(n) => info!(
                             records = n,
                             queue_waits = announcer.waited(),
                             states = %states.describe(),
-                            "mDNS records announced again: the states the ARC record carries changed"
+                            moved,
+                            "mDNS records announced again: they moved to the PC's mDNS service, or \
+                             the states the ARC record carries changed"
                         ),
                         Err(e) => break Err(e.into()),
                     }

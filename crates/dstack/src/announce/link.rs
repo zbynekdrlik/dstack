@@ -22,7 +22,7 @@
 //!   loopback TCP [`PORT`];
 //! - each device process's link ([`client::Link`], one per process and
 //!   address): its devices' records registered and withdrawn through it
-//!   ([`Records`]), the datagrams the hub hears handed back (the mDNS
+//!   (its [`Registry`]), the datagrams the hub hears handed back (the mDNS
 //!   meter and `traffic::neighbours` read them as before), a lease ping
 //!   every [`PING_EVERY`] (the hub withdraws a link silent for [`LEASE`]
 //!   or closed: a crashed app's records get their goodbyes at once);
@@ -38,9 +38,16 @@
 //! within [`CONNECT_WAIT`] + [`WELCOME_WAIT`], else its own daemon as
 //! before, never silently: the status's `mdns_via` ([`Via`]) says which,
 //! and a WARN says so at the start and on each change ([`ViaWatch`]) while
-//! it is not the hub. A linked device whose hub goes away connects again
-//! every [`RECONNECT_EVERY`] and registers its records again; it never
-//! opens a daemon of its own mid-run.
+//! it is not the hub. A device with its own daemon looks for the hub every
+//! [`MOVE_EVERY`] ([`Search`]) and moves to it by itself: at a boot nothing
+//! orders an app after `dmdns`, and on a leg with the 5353 rule its own
+//! daemon would leave it off the network (dasio, 25.12.2026). Its records
+//! move (withdrawn from its daemon first, then registered through the link,
+//! [`super::Announcer::follow`]), its lookups
+//! ([`crate::subscribe::instance::port`]) and the listeners on its daemon
+//! ([`Link::feed_also`]). A linked device whose hub goes away connects
+//! again every [`RECONNECT_EVERY`] and registers its records again; it
+//! never opens a daemon of its own mid-run.
 //!
 //! With the lookups relayed, a linked device sends no mDNS of its own; the
 //! Dante-leg group's 5353 rule still waits until the consumers report
@@ -51,7 +58,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use mdns_sd::{ServiceDaemon, ServiceInfo};
+use mdns_sd::ServiceInfo;
 use tracing::{info, warn};
 
 use super::{Registry, ServiceRecord};
@@ -60,12 +67,14 @@ pub mod cli;
 pub mod client;
 pub mod hub;
 pub mod relay;
+pub mod search;
 pub mod service;
 pub mod status;
 pub mod wire;
 
 use super::names::{Names, Renamed};
 pub use client::Link;
+pub use search::Search;
 
 /// The hub's loopback TCP port: just below `info::share`'s loopback ports
 /// (18700 and up, one an address).
@@ -88,6 +97,8 @@ pub const LEASE: Duration = Duration::from_nanos(crate::info::share::LEASE_NS);
 pub const PING_EVERY: Duration = crate::info::share::LEASE_EVERY;
 /// A link whose hub went away connects again this often.
 pub const RECONNECT_EVERY: Duration = Duration::from_secs(1);
+/// A device with its own daemon looks for the hub this often ([`Search`]).
+pub const MOVE_EVERY: Duration = Duration::from_secs(10);
 /// How long a device's start waits for the hub's connection.
 pub const CONNECT_WAIT: Duration = Duration::from_millis(200);
 /// How long a device's start waits for the hub's Welcome.
@@ -135,32 +146,17 @@ pub fn send_or_close<S: Stream>(s: &mut S, frame: &[u8]) -> bool {
     false
 }
 
-/// Where a device's records go: its process's own daemon, or the PC's hub
-/// through its link.
-pub enum Records {
-    Daemon(ServiceDaemon),
-    Hub(Arc<Link>),
-}
-
-impl Registry for Records {
+/// A device's records registered in the PC's hub through its process's
+/// link.
+impl Registry for Arc<Link> {
     fn register(&self, rec: &ServiceRecord, info: ServiceInfo) -> Result<(), mdns_sd::Error> {
-        match self {
-            Records::Daemon(d) => Registry::register(d, rec, info),
-            Records::Hub(link) => {
-                link.register(rec, info.get_fullname());
-                Ok(())
-            }
-        }
+        Link::register(self, rec, info.get_fullname());
+        Ok(())
     }
 
     fn unregister(&self, fullname: &str) -> Result<(), mdns_sd::Error> {
-        match self {
-            Records::Daemon(d) => Registry::unregister(d, fullname),
-            Records::Hub(link) => {
-                link.unregister(fullname);
-                Ok(())
-            }
-        }
+        Link::unregister(self, fullname);
+        Ok(())
     }
 }
 
@@ -184,7 +180,7 @@ pub enum Via {
     /// The PC's hub, whose link is down now: the device's records are off
     /// the network until it is back.
     ServiceDown,
-    /// The process's own daemon (no hub at the start).
+    /// The process's own daemon (no hub welcomed it yet).
     Process,
 }
 
@@ -222,12 +218,13 @@ impl Via {
 
 /// The warning while a device runs its own mDNS daemon.
 pub const PROCESS: &str = "mDNS runs in this app's own process, not in the PC's mDNS service \
-     (dmdns): restart the app once dmdns runs (dstack #612)";
+     (dmdns); the device moves there by itself once dmdns runs (dstack #612)";
 /// The warning while a linked device's hub is gone.
 pub const DOWN: &str = "the PC's mDNS service (dmdns) is not linked: this device's Dante records \
      are off the network until it is back (dstack #612)";
 
-/// Where a device's mDNS runs, as the status shows it (set at the start).
+/// Where a device's mDNS runs, as the status shows it (set at the
+/// start and at a move to the hub).
 #[derive(Debug, Default)]
 pub struct Shown {
     source: Mutex<Option<Source>>,

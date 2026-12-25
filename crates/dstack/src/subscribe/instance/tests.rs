@@ -941,3 +941,28 @@ fn a_plain_record_wanted_again_after_a_pause_keeps_its_wait() {
     }
     assert_eq!(asked, [0, 1, 3, 7, 17, 27]);
 }
+
+/// dstack #612: a hub that came up after the source's SRV passes no address
+/// query for its host, so the instance is asked again now and then.
+#[test]
+fn a_host_s_address_that_never_comes_has_its_instance_asked_every_fourth_time() {
+    let mut t = Table::default();
+    t.record(ARC_NAME, 0);
+    t.due(0);
+    t.answer(&arc_answer(&[]), S);
+    let mut now = S;
+    let mut asked = Vec::new();
+    for _ in 0..7 {
+        now += REQUERY_NS;
+        t.record(ARC_NAME, now);
+        asked.extend(t.due(now));
+    }
+    let kinds: String = asked
+        .iter()
+        .map(|a| match a {
+            Ask::Host(..) => 'h',
+            Ask::Instance(_) => 'i',
+        })
+        .collect();
+    assert_eq!(kinds, "hhihhhi");
+}
