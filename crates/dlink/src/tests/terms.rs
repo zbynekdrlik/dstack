@@ -372,7 +372,7 @@ fn ms_prints_up_to_six_decimals_without_trailing_zeros() {
 /// only, was preempted about 6 ms, right at W 6 ms, and re-bootstrapped.
 /// An RX-only device's W is in none of its paths, so it is 15 ms: a pump
 /// 8 ms late still runs its block. A device with TX keeps W 6 ms (it is in
-/// its TX path), so 8 ms late restarts it. P and the RX path are v0.6.105's.
+/// its TX path) and still runs the block for its RX (dstack #688). P and the RX path are v0.6.105's.
 #[test]
 fn at_the_default_margin_an_rx_only_pump_8_ms_late_still_runs_its_block() {
     use dstack::stream::{Blocks, Due, Timing};
@@ -407,13 +407,13 @@ fn at_the_default_margin_an_rx_only_pump_8_ms_late_still_runs_its_block() {
         }
     }
     let both = config().sample_rate(48_000).network_rate(96_000);
-    let t = dstack::stream::Timing::of(&both.device().unwrap());
+    let t = Timing::of(&both.device().unwrap());
     assert_eq!(t.margin, 576);
     let mut blocks = Blocks::bootstrap(0, t);
     let due = blocks.due();
     assert!(matches!(
         blocks.next(due + latency_samples(8_000_000, 96_000)),
-        Due::Rebootstrap { .. }
+        Due::Run { .. }
     ));
 }
 
