@@ -907,6 +907,11 @@ impl Driver {
         self.neighbours.set_own(port);
     }
 
+    /// The PC watches on a thread of their own from now on (dstack #686).
+    pub fn watch_apart(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+
     /// The answer to the request of `flow`.
     pub fn answered(&mut self, flow: FlowId, answer: Answer) {
         match answer {

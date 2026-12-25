@@ -68,7 +68,7 @@ impl RunWait {
 
     /// A read of the count: its growth since the read before is a new peak
     /// when larger. After an unread one (`None`) the next read is a first.
-    pub fn read(&mut self, wait_ns: Option<u64>) {
+    pub fn read(&mut self, _now_ns: u64, wait_ns: Option<u64>) {
         if let (Some(now), Some(seen)) = (wait_ns, self.seen) {
             self.peak = self.peak.max(Some(now.saturating_sub(seen)));
         }
