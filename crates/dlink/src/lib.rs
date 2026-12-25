@@ -195,8 +195,8 @@
 //! `pass_max_us` near its lateness lost the time in the pass before it;
 //! far over `pass_max_cpu_us`, the thread was not run there.
 //! Since 1.0.3 it carries `runq_wait_max_us` (dstack #526, Linux, `-`
-//! elsewhere): the longest the pump's thread was ready and got no CPU
-//! between two ticks of 250 ms. Beside a large `oversleep_max_us`: close to
+//! elsewhere): the most time the pump's thread spent ready without a CPU
+//! in one tick of 250 ms, all its waits together. Beside a large `oversleep_max_us`: close to
 //! it (a little under is normal), other work held the CPU; a small part of
 //! it, the thread was woken late, not starved.
 //! A pump that owns no channels (every TX channel pulled by the TX thread,

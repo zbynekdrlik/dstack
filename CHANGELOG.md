@@ -2,7 +2,7 @@
 
 ## 1.0.3
 
-- The pump watch's line says whether a late wake was starvation (#526). `engine pump lost or overran blocks this second` (and its no-loss form) gets `runq_wait_max_us`: the longest the pump's thread was ready to run and got no CPU between two of the daemon's ticks (250 ms) in that second, the kernel's own count. Read it by size beside a large `oversleep_max_us`: close to it (a little under is normal), other work held the CPU; a small part of it, the thread was woken late (a kernel lock, interrupts off). Beside a small oversleep it says nothing. Read by the daemon, never by the pump's thread; Linux only, `-` elsewhere.
+- The pump watch's line says whether a late wake was starvation (#526). `engine pump lost or overran blocks this second` (and its no-loss form) gets `runq_wait_max_us`: the most time the pump's thread spent ready without a CPU in one of the daemon's ticks (250 ms) of that second, all its waits together, the kernel's own count. Read it by size beside a large `oversleep_max_us`: close to it (a little under is normal), other work held the CPU; a small part of it, the thread was woken late (a kernel lock, interrupts off). Beside a small oversleep it says nothing. Read by the daemon, never by the pump's thread; Linux only, `-` elsewhere.
 - API: none (`stream::split::runq` is new). A log reader that expects `oversleep_max_us` right after `behind_max_us` finds the new field between them. No latency change.
 
 ## 1.0.2
