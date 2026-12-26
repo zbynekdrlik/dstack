@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.5
+
+- **`dlink::Clock` is dlink's own type now, `Linked` (the default) and `System` (tests); `Clock::Dsync` is gone (#701, reported by songplayer).** It was `dstack::host::ClockSource`, so an application could put its device on the dsync service alone. That service gives no time while it has no date: on 26.12.2026 SongPlayer's sender stayed silent for as long as the PC that serves the date was off, though PTP was locked. On `Linked` the device follows Dante PTP in its own process and needs neither the date nor the service.
+- Port: an application that names `Clock::Dsync` writes `Clock::Linked` (songplayer's Dante output; a test in obs). `start_on`, `start_pulling_on`, `start_tx_pulling_on`, `start_pulling_with_tx_on` and `Config::clock` take and give `dlink::Clock`; code that passed `dstack::host::ClockSource` names `dlink::Clock` instead. `dstack-dev --clock dsync` and dstack's own API are unchanged.
+- No latency change.
+
 ## 1.1.4
 
 - `dsync-ptp` v2.0.1 (zbynekdrlik/dsync#251, for #633): the in-process follower keeps its lock when a new grandmaster's rate goes on moving after it took over. On 23.12.2026 a Dante device took the clock over, its rate moved about 25 ppm in 15 minutes, and seven minutes after the change every follower on the network was 150 us off and unlocked for 23 s; the devices logged `media clock in holdover`. In dsync's simulation of the measured line the phase now stays within 21 to 29 us, with no loss. A line about three times as steep can still lose the lock.
