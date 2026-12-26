@@ -38,7 +38,7 @@ pub fn run() -> Result<(), String> {
     wstack_tray::Tray::new("dtray", dtray::icon::starting())
         .drive(move |event| turn.take(event))
         .map(|_| ())
-        .map_err(|e| format!("no desktop to show the tray on: {e}"))
+        .map_err(|e| format!("the tray icon: {e}"))
 }
 
 /// What the icon's thread does for dtray.

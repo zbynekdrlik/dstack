@@ -20,8 +20,8 @@
 //!
 //! The window is per-monitor DPI aware (v2) on its own: it is created, and
 //! every call that reads or sets its geometry runs, under that thread
-//! context ([`Dpi`]), while the rest of dtray (the icon, the dasio
-//! settings window with its fixed layout) stays as it was. It is a flyout:
+//! context ([`Dpi`]), while dtray's other windows (the dasio settings
+//! window with its fixed layout) stay DPI unaware. It is a flyout:
 //! it opens in front of every window and stays topmost while open
 //! ([`bring_up`]), and hides when it loses the focus, on Esc, and on a
 //! second click.

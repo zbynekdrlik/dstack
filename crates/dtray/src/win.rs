@@ -37,8 +37,8 @@ use crate::tray::{Action, Tray};
 /// How often the devices are read.
 const TICK: Duration = Duration::from_secs(1);
 /// What the log holds without `RUST_LOG`. The icon's own text has counts
-/// that may change every second.
-const LOG: &str = "info,wstack_tray::bar=warn";
+/// that may change every second, and a copy holds every device's status.
+const LOG: &str = "info,wstack_tray::bar=warn,wstack_tray::windows=warn";
 /// The user's key of programs started at logon.
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -244,14 +244,16 @@ impl Turn {
             self.next = now + TICK;
             return Next::Show(shown);
         };
+        // Before the reads, which may take long: the panel tells a click
+        // that closes it by the time since it lost the focus.
+        if let Some(Event::Click(button, place)) = event {
+            clicked(tray, button, place);
+        }
         let ticked = now >= self.next;
         if ticked {
             self.next = now + TICK;
             tray.tick();
             feed(tray);
-        }
-        if let Some(Event::Click(button, place)) = event {
-            clicked(tray, button, place);
         }
         // A far row's "Rename…": its dialog, opened from here (DPI
         // unaware), never inside the panel's handling.
