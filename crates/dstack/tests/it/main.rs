@@ -36,6 +36,8 @@ mod mdns_reply_source;
 mod one_device;
 mod recv_under_load;
 mod rx_stall;
+#[cfg(windows)]
+mod starved;
 #[cfg(any(target_os = "linux", windows))]
 mod sub_changes;
 #[cfg(any(target_os = "linux", windows))]

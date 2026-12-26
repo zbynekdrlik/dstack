@@ -18,8 +18,10 @@ use crate::clock::{Os, ThreadPriority};
 
 // Off Linux no thread asks a slice: the decision is built (and tested) on
 // every OS, called only by the Linux glue.
+mod lift;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod slice;
+pub use lift::{LIFTED, lift_above_lent};
 pub use slice::{SHORT_SLICE_NS, Slice, SliceRequest};
 
 /// What a media thread got of the priority its profile asks.
@@ -412,6 +414,7 @@ pub(crate) fn take_priority_asked(
         read,
         joined,
         asked_above,
+        lifted,
     } = raise(
         asked,
         first,
@@ -419,6 +422,7 @@ pub(crate) fn take_priority_asked(
         ask,
         join_mmcss,
         thread_priority,
+        lift_above_lent,
     );
     scheduling.note_asked_above(asked_above);
     // After the priority: a SCHED_FIFO grant is never asked a slice.
@@ -430,6 +434,9 @@ pub(crate) fn take_priority_asked(
     scheduling.record(thread, outcome, task, read);
     let thread = thread.log_name();
     log_slice(thread, &sliced, scheduling);
+    if let Some(Err(error)) = &lifted {
+        warn_not_lifted(thread, error);
+    }
     match outcome {
         // Windows' real-time grant is a thread priority, not a scheduler.
         Priority::Granted => match Os::current() {
@@ -475,6 +482,15 @@ pub(crate) fn take_priority_asked(
     }
 }
 
+/// The main audio's `thread` stays at 15 (dstack #696).
+pub(crate) fn warn_not_lifted(thread: &str, error: &std::io::Error) {
+    warn!(
+        thread,
+        %error,
+        "stays at level 15, which Windows also lends a program that waited 4 to 5 s for a processor: such a program may hold this thread for a time slice. MMCSS on, or an app that runs elevated (the right 'Increase scheduling priority'), lifts it to {LIFTED}"
+    );
+}
+
 /// What [`raise`] got for a thread.
 struct Raised {
     outcome: Priority,
@@ -486,6 +502,9 @@ struct Raised {
     joined: Option<Result<u32, MmcssError>>,
     /// The main audio's second ask was needed (dstack #694).
     asked_above: bool,
+    /// What the step above the lent level gave (dstack #696): the level, or
+    /// why the thread stays at TIME_CRITICAL; `None` when it was not asked.
+    lifted: Option<std::io::Result<i32>>,
 }
 
 /// The steps of a thread that asks `asked` at `priority`, over the
@@ -497,7 +516,9 @@ struct Raised {
 /// where such an app's sound comes before the rest of the computer, it is
 /// 15 beside the app's other threads at 13 to 15 with Windows' boost, and
 /// smixer's waited up to 24.5 ms for them. TIME_CRITICAL is 15 in every
-/// class below real time, so the app may stay in a lower class. Pure, so
+/// class below real time, so the app may stay in a lower class. 15 is also
+/// what Windows lends a starved thread, so it then asks `lift` for
+/// [`LIFTED`] and keeps 15 when that is refused (dstack #696). Pure, so
 /// MMCSS being off is tested on every OS.
 fn raise(
     asked: ThreadPriority,
@@ -506,6 +527,7 @@ fn raise(
     mut ask: impl FnMut(ThreadPriority, i32) -> bool,
     join: impl FnOnce() -> Result<u32, MmcssError>,
     mut read: impl FnMut() -> Option<i32>,
+    lift: impl FnOnce() -> std::io::Result<i32>,
 ) -> Raised {
     let wanted = windows_priority_for(asked, priority);
     let mut granted = ask(asked, priority);
@@ -524,12 +546,18 @@ fn raise(
         granted = ask(asked, TX_PRIORITY);
         level = read();
     }
+    let held = held(granted, wanted, level);
+    let lifted = (above && held).then(lift);
+    if let Some(Ok(got)) = lifted {
+        level = Some(got);
+    }
     Raised {
-        outcome: priority_outcome(asked, held(granted, wanted, level), mmcss),
+        outcome: priority_outcome(asked, held, mmcss),
         task,
         read: level,
         joined,
         asked_above: above,
+        lifted,
     }
 }
 

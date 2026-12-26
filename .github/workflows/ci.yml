@@ -487,6 +487,9 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      # The 40 GitHub machines are shared by all our projects: a large diff
+      # must not take them all (zbynekdrlik/airuleset#1576).
+      max-parallel: 10
       matrix:
         shard: ${{ fromJSON(needs.mutation-plan.outputs.shards) }}
     steps:

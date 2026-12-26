@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.2
+
+- The media threads (and the resend thread) of an app that says `main_audio` now run at level 23 on a Windows PC with MMCSS off, no longer at 15 (#696, reported by dasio with a kernel trace). 15 is also the level Windows lends any thread that waited 4 to 5 s for a processor, and equal levels do not interrupt each other: a starved program on the same processor held the sound for its whole time slice (9.4 ms in the trace). Only these threads are raised, the app's process keeps its class.
+- **The app must run elevated** (a scheduled task with "Run with highest privileges"): Windows gives such a level only with the right "Increase scheduling priority", which an administrator's program has only when elevated. Without it the threads stay at 15 as in 1.1.1, and the log warns: `stays at level 15`.
+- The status shows it as level 23 beside `realtime` (`engine.threads[]`).
+- An app that does not set `main_audio`, a PC with MMCSS on and Linux are unchanged. API: `media::tx::lift_above_lent` and `LIFTED` are new, for an app's own sound threads too. No latency change.
+
 ## 1.1.1
 
 - `main_audio` on a Windows PC with MMCSS off now gives the media threads (and the resend thread) THREAD_PRIORITY_TIME_CRITICAL instead of HIGHEST (#694, measured by smixer). HIGHEST counts from the process class: in the class "high", which such an app needed to stand before the rest of the computer, its other threads came level with the sound, and saving the settings of 13 plug-ins held the pump up for up to 24.5 ms. TIME_CRITICAL is 15 in every class below real time: at most 4.2 ms in the class "above normal". Take the app out of the class "high" when you take this release.
