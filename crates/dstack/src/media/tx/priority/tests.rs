@@ -436,6 +436,19 @@ fn raised(
     joined: Result<u32, MmcssError>,
     after_join: i32,
 ) -> (Raised, u32) {
+    let refused = || Err(std::io::Error::other("not asked in this test"));
+    raised_lifting(asked, main_audio, ask_ok, joined, after_join, refused)
+}
+
+/// [`raised`], the last step answered by `lift` (dstack #696).
+fn raised_lifting(
+    asked: Asked,
+    main_audio: bool,
+    ask_ok: bool,
+    joined: Result<u32, MmcssError>,
+    after_join: i32,
+    lift: impl FnOnce() -> std::io::Result<i32>,
+) -> (Raised, u32) {
     let thread = FakeThread {
         level: std::cell::Cell::new(0),
         asks: std::cell::Cell::new(0),
@@ -457,8 +470,60 @@ fn raised(
             joined
         },
         || Some(thread.level.get()),
+        lift,
     );
     (raised, thread.asks.get())
+}
+
+/// dstack #696: 15 is also the level Windows lends a thread that waited 4
+/// to 5 s for a processor, and equal levels do not preempt each other
+/// (dasio's kernel trace: 9.4 ms). The main audio's threads go above it.
+#[test]
+fn the_main_audio_stands_above_the_level_windows_lends() {
+    let lift = || Ok(LIFTED);
+    let (got, _) = raised_lifting(Asked::Highest, true, true, Ok(NO_MMCSS_TASK), 0, lift);
+    assert_eq!(got.outcome, Priority::Granted);
+    assert_eq!(got.read, Some(LIFTED));
+    assert!(matches!(got.lifted, Some(Ok(LIFTED))));
+    const { assert!(LIFTED > WINDOWS_TIME_CRITICAL) };
+}
+
+/// Without the right to it the thread keeps TIME_CRITICAL, and the refusal
+/// is kept for the log; a level read back at 15 or under is a refusal too.
+#[test]
+fn a_refused_lift_leaves_the_main_audio_at_time_critical() {
+    let no = || Err(std::io::Error::other("0xC0000061"));
+    let (got, _) = raised_lifting(Asked::Highest, true, true, Ok(NO_MMCSS_TASK), 0, no);
+    assert_eq!(got.outcome, Priority::Granted);
+    assert_eq!(got.read, Some(WINDOWS_TIME_CRITICAL));
+    assert!(matches!(got.lifted, Some(Err(_))));
+    let same = || Ok(WINDOWS_TIME_CRITICAL);
+    let (got, _) = raised_lifting(Asked::Highest, true, true, Ok(NO_MMCSS_TASK), 0, same);
+    assert_eq!(got.read, Some(WINDOWS_TIME_CRITICAL));
+    assert!(matches!(got.lifted, Some(Err(_))));
+}
+
+/// Nobody else is lifted: another app (the ruling on #461), a thread in
+/// MMCSS, and one Windows refused TIME_CRITICAL.
+#[test]
+fn only_the_main_audio_out_of_mmcss_is_lifted() {
+    for (main, ask_ok, joined, after) in [
+        (false, true, NO_MMCSS_TASK, 0),
+        (true, true, 135, 19),
+        (true, false, NO_MMCSS_TASK, 0),
+    ] {
+        let lift = || panic!("lifted: main {main}, ask {ask_ok}, task {joined}");
+        let (got, _) = raised_lifting(Asked::Highest, main, ask_ok, Ok(joined), after, lift);
+        assert!(got.lifted.is_none());
+    }
+}
+
+/// Off Windows there is nothing to lift.
+#[cfg(not(windows))]
+#[test]
+fn no_lift_off_windows() {
+    let refused = super::super::lift_above_lent().unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported);
 }
 
 /// dstack #692: MMCSS switched off answers the join with
