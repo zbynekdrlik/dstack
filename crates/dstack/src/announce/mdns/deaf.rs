@@ -180,10 +180,6 @@ impl Watch {
     /// the daemon's socket, `answered` whether another answered our own
     /// socket's question.
     pub fn look(&mut self, now: u64, other: Option<u64>, answered: bool) -> Do {
-        // Before the fix nobody looks (#703).
-        if self.quiet > 0 {
-            return Do::Nothing;
-        }
         if other != self.other {
             self.other = other;
             self.go(Step::Listening, now);
