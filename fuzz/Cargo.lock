@@ -61,7 +61,7 @@ checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 
 [[package]]
 name = "dstack"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "dstack-audio-io",
  "dsync-ptp",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "dstack-audio-io"
-version = "1.1.3"
+version = "1.1.4"
 
 [[package]]
 name = "dstack-fuzz"
@@ -96,8 +96,8 @@ dependencies = [
 
 [[package]]
 name = "dsync-ptp"
-version = "1.35.31"
-source = "git+https://github.com/zbynekdrlik/dsync?tag=v1.35.31#54f2a19e6f7cff339cd780878a70fbe5339b08c1"
+version = "2.0.1"
+source = "git+https://github.com/zbynekdrlik/dsync?tag=v2.0.1#f10040a6127f0571ff7bd31c2b5032bf0902063c"
 dependencies = [
  "anyhow",
  "byteorder",

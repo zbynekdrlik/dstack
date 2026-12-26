@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.4
+
+- `dsync-ptp` v2.0.1 (zbynekdrlik/dsync#251, for #633): the in-process follower keeps its lock when a new grandmaster's rate goes on moving after it took over. On 23.12.2026 a Dante device took the clock over, its rate moved about 25 ppm in 15 minutes, and seven minutes after the change every follower on the network was 150 us off and unlocked for 23 s; the devices logged `media clock in holdover`. In dsync's simulation of the measured line the phase now stays within 21 to 29 us, with no loss. A line about three times as steep can still lose the lock.
+- The dsync service on a PC has the same fault and the same fix in its own v2.0.1; it is installed separately.
+- No API change, no latency change.
+
 ## 1.1.3
 
 - dtray's icon is now the one all our projects share, `wstack-tray` 0.9.1 (#698, zbynekdrlik/wstack#22). dtray's own code for it is gone: the tries of an icon Windows did not take (#571), the watch for a new taskbar, the one-in-a-session lock, the Linux menu's upkeep and the clipboard. What the panel and the menu show and write is unchanged.
