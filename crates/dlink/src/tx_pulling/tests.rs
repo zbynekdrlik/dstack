@@ -59,7 +59,7 @@ fn refused(map: Map, fifo_channels: usize, outputs: usize) -> String {
         Idle,
         Arc::new(crate::bridge::fifo_for(fifo_channels, 48_000)),
         pull(outputs),
-        ClockSource::System,
+        Clock::System,
     )
     .err()
     .expect("refused");

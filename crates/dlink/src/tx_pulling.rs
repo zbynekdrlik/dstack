@@ -18,7 +18,7 @@ use dstack::stream::Map;
 use dstack_audio_io::Process;
 
 use crate::pulling::Launch;
-use crate::{Config, Link, Rated, bridge};
+use crate::{Clock, Config, Link, Rated, bridge};
 
 /// The TX thread fills the TX channels `tx` from `pull`
 /// ([`Embedded::start_tx_pulling`]); behind `Rated`'s TX converter when
@@ -143,7 +143,7 @@ impl Link {
             map,
             processor,
             pull,
-            config.clock(ClockSource::Linked),
+            config.clock(Clock::Linked),
         )
     }
 
@@ -155,7 +155,7 @@ impl Link {
         map: Map,
         processor: P,
         pull: T,
-        source: ClockSource,
+        source: Clock,
     ) -> Result<Link, HostError> {
         bridge::tx_pull::check(&map.tx, config.tx.len(), pull.outputs())
             .map_err(HostError::Setup)?;
@@ -202,7 +202,7 @@ impl Link {
             processor,
             fifo,
             pull,
-            config.clock(ClockSource::Linked),
+            config.clock(Clock::Linked),
         )
     }
 
@@ -215,7 +215,7 @@ impl Link {
         processor: P,
         fifo: Arc<bridge::Fifo>,
         pull: T,
-        source: ClockSource,
+        source: Clock,
     ) -> Result<(Link, bridge::RxPull), HostError> {
         bridge::pull::check(&map.rx, config.rx.len(), fifo.channels()).map_err(HostError::Setup)?;
         bridge::tx_pull::check(&map.tx, config.tx.len(), pull.outputs())
