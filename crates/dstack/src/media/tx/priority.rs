@@ -26,7 +26,8 @@ pub use slice::{SHORT_SLICE_NS, Slice, SliceRequest};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Priority {
     /// Real-time priority, as asked: `SCHED_FIFO` on Linux, the real-time
-    /// profile's thread priority on Windows.
+    /// profile's thread priority on Windows (also the main audio's where
+    /// MMCSS is off, dstack #694).
     Granted,
     /// THREAD_PRIORITY_HIGHEST, as the normal profile asks on Windows
     /// (dstack #90), outside MMCSS (it refused, or raised nothing: dstack
@@ -377,8 +378,8 @@ impl Scheduling {
 /// reported and not set again (owner ROZHODNUTÉ 20.11.2026, #461: a
 /// fallback app such as dsend takes no CPU priority from the PC's main
 /// audio work where MMCSS is off), except for the app that says it is that
-/// main audio ([`Scheduling::of`], dstack #692: once more, [`raise`]). On Linux the pump and the TX thread then
-/// ask a short EEVDF slice when they run `SCHED_OTHER` ([`slice`], dstack
+/// main audio ([`Scheduling::of`], dstack #692: higher, [`raise`]). On
+/// Linux the pump and the TX thread then ask a short EEVDF slice when they run `SCHED_OTHER` ([`slice`], dstack
 /// #302), recorded and logged with it.
 pub(crate) fn take_priority(thread: MediaThread, priority: i32, scheduling: &Scheduling) {
     let asked =
@@ -487,12 +488,17 @@ struct Raised {
     asked_above: bool,
 }
 
-/// The steps of a thread that asks `asked` (Windows' level `wanted`), over
-/// the system's calls: `ask` it, `join` MMCSS ([`wants_mmcss`]), `read`
+/// The steps of a thread that asks `asked` at `priority`, over the
+/// system's calls: `ask` it, `join` MMCSS ([`wants_mmcss`]), `read`
 /// the priority back. A join that raised nothing also takes the asked
-/// level back (dstack #461); the computer's main audio (`main_audio`,
-/// dstack #692) then asks it once more, any other app stays there. Pure,
-/// so MMCSS being off is tested on every OS.
+/// level back (dstack #461). The computer's main audio (`main_audio`,
+/// dstack #692) then asks [`WINDOWS_TIME_CRITICAL`], any other app stays
+/// there. HIGHEST is not enough for it (dstack #694): in the class "high",
+/// where such an app's sound comes before the rest of the computer, it is
+/// 15 beside the app's other threads at 13 to 15 with Windows' boost, and
+/// smixer's waited up to 24.5 ms for them. TIME_CRITICAL is 15 in every
+/// class below real time, so the app may stay in a lower class. Pure, so
+/// MMCSS being off is tested on every OS.
 fn raise(
     asked: ThreadPriority,
     priority: i32,
@@ -510,8 +516,12 @@ fn raise(
         .map_or((Mmcss::Out, None), |j| mmcss_of(j, level));
     // Never in MMCSS: a priority set there ends its raise.
     let taken_back = joined.is_some() && mmcss == Mmcss::Out && !held(granted, wanted, level);
-    if main_audio && taken_back {
-        granted = ask(asked, priority);
+    let above = main_audio && taken_back;
+    let (mut asked, mut wanted) = (asked, wanted);
+    if above {
+        asked = ThreadPriority::Realtime;
+        wanted = windows_priority_for(asked, TX_PRIORITY);
+        granted = ask(asked, TX_PRIORITY);
         level = read();
     }
     Raised {
@@ -519,7 +529,7 @@ fn raise(
         task,
         read: level,
         joined,
-        asked_above: main_audio && taken_back,
+        asked_above: above,
     }
 }
 

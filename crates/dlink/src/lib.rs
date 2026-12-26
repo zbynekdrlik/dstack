@@ -461,11 +461,13 @@ impl Config {
 
     /// Whether the app is its computer's main audio (dstack #692), such as
     /// a mixer. On Windows with the MMCSS service switched off its media
-    /// threads then keep THREAD_PRIORITY_HIGHEST within the app's process
-    /// class; the default (`false`) leaves them at the class's own level
-    /// there, so an app beside the main audio takes no CPU from it. It
-    /// changes nothing with MMCSS on, nor on Linux. What each thread got
-    /// is in the status (`engine.threads[]`).
+    /// threads then run at THREAD_PRIORITY_TIME_CRITICAL (dstack #694):
+    /// 15 in every process class below real time, so they stand above the
+    /// app's other threads and the app needs no raised class for them. The
+    /// default (`false`) leaves them at the class's own level there, so an
+    /// app beside the main audio takes no CPU from it. It changes nothing
+    /// with MMCSS on, nor on Linux. What each thread got is in the status
+    /// (`engine.threads[]`).
     pub fn main_audio(mut self, main_audio: bool) -> Self {
         self.main_audio = main_audio;
         self

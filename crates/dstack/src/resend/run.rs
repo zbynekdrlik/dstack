@@ -39,8 +39,9 @@ use super::client::{Client, State};
 use super::history::History;
 use super::server::{Event, ResendCounts, ResendStats, Server, flows_of};
 use super::wire::{self, Datagram, Welcome};
+use crate::clock::ThreadPriority;
 use crate::media::rx::{MAX_FLOWS, RxShared};
-use crate::media::tx::{SEND_BUFFER_BYTES, TxShared};
+use crate::media::tx::{SEND_BUFFER_BYTES, TX_PRIORITY, TxShared};
 
 /// How long one read waits before the thread looks at its stop flag, its
 /// leases and its HELLOs due again.
@@ -389,7 +390,16 @@ fn endpoint(
             "resend server: lease ended, the flow's packets are no longer kept"
         );
     };
+    let mut above = false;
     while !stop.load(Ordering::Acquire) {
+        // The main audio with MMCSS off (dstack #694): the media threads
+        // tell once they ran, about when this one starts.
+        if !above && tx.scheduling().asked_above() {
+            above = true;
+            let (asked, priority) = (ThreadPriority::Realtime, TX_PRIORITY);
+            let granted = crate::media::tx::ask_media_priority(asked, priority);
+            info!(asked = ?asked, granted, priority, "resend endpoint: thread priority, as the media threads of the computer's main audio");
+        }
         if let Some(history) = history {
             server.expire(now_ns(), &flows_of(tx), history, ended);
         }
