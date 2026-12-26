@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1
+
+- `main_audio` on a Windows PC with MMCSS off now gives the media threads (and the resend thread) THREAD_PRIORITY_TIME_CRITICAL instead of HIGHEST (#694, measured by smixer). HIGHEST counts from the process class: in the class "high", which such an app needed to stand before the rest of the computer, its other threads came level with the sound, and saving the settings of 13 plug-ins held the pump up for up to 24.5 ms. TIME_CRITICAL is 15 in every class below real time: at most 4.2 ms in the class "above normal". Take the app out of the class "high" when you take this release.
+- The status names it `realtime` with level 15 (`engine.threads[]`); `refused` with a lower level means Windows did not give it.
+- An app that does not set `main_audio`, a PC with MMCSS on and Linux are unchanged. No API change beside `Scheduling::asked_above`, no latency change.
+
 ## 1.1.0
 
 - `dlink::Config::main_audio(true)`: an app says that it is its computer's main audio, such as a mixer (#692, requested by smixer). On a Windows PC with the MMCSS service switched off, joining MMCSS takes a media thread's raised priority back; such an app's threads now ask for it once more and run at THREAD_PRIORITY_HIGHEST within the process's class. smixer measured the pump beside Ableton Live: late in 45 to 48 seconds of a minute without it (up to 12.1 ms), 0 to 4 with it (up to 4.6 ms). An app that says nothing runs as before, and nothing changes with MMCSS on or on Linux.
