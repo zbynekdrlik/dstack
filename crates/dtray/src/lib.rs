@@ -97,7 +97,6 @@ pub mod model;
 pub mod output;
 pub mod panel;
 pub use dstack::ctl::probe;
-pub mod retry;
 pub mod set;
 pub mod switches;
 pub mod usage;

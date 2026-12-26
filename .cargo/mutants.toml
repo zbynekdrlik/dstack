@@ -78,16 +78,14 @@ exclude_globs = [
   "crates/dtray/src/settings_win/**",
   "crates/dtray/src/dasio/system.rs",
   "crates/dtray/src/dasio/service/windows.rs",
-  # dtray's tray glue (tray-icon, GTK): it needs a desktop session, which a
-  # unit test has not; its decisions are the library's (menu, model,
-  # desktop: each tested), and it is run by hand on a desktop.
+  # dtray's tray glue (wstack-tray): it needs a desktop session, which a
+  # unit test has not; its decisions are the library's (menu, menu/lines,
+  # model, desktop: each tested), and it is run by hand on a desktop.
   "crates/dtray/src/linux.rs",
   "crates/dtray/src/tray.rs",
-  # Its Linux menu, split from it (dstack #565: Windows shows the panel).
-  "crates/dtray/src/tray/**",
   # dtray's panel window (dstack #507, the one click model #565): Win32
   # glue; where it goes and what it shows are dtray::panel's (place, rows,
-  # content, the commands, toggles: each tested), and it is run by hand on
+  # content, the commands: each tested), and it is run by hand on
   # Windows.
   "crates/dtray/src/panel_win.rs",
   # Its pick glue, split from it (dstack #543): the decision is

@@ -296,26 +296,35 @@ fn a_control_without_an_id_is_unnamed_never_a_number() {
 }
 
 #[test]
-fn a_linux_menu_item_is_named_by_its_list() {
-    let (exit, copy) = (1u32, 2u32);
-    let lat = [(10u32, 5_000_000u32)];
-    let outs = [(20u32, "output 1 Speakers")];
-    let sws = [(30u32, 2usize, 3usize)];
-    let item = |id: u32| {
-        menu_item(
-            &id,
-            [(&exit, "exit"), (&copy, "copy")],
-            lat.iter().map(|(i, n)| (i, *n)),
-            outs.iter().map(|(i, r)| (i, *r)),
-            sws.iter().map(|(i, a, b)| (i, *a, *b)),
-        )
-    };
-    assert_eq!(item(1), ("exit", String::new()));
-    assert_eq!(item(2), ("copy", String::new()));
-    assert_eq!(item(10), ("latency", "5 ms".to_string()));
-    assert_eq!(item(20), ("output", "output 1 Speakers".to_string()));
-    assert_eq!(item(30), ("switch", "switch 2 source 3".to_string()));
-    assert_eq!(item(99), ("item", String::new()));
+fn a_linux_menu_item_is_named_by_what_it_does() {
+    let arc = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 4440);
+    let request = "output 1 Speakers".to_string();
+    for (does, kind, label) in [
+        (Command::Quit, "exit", ""),
+        (Command::Copy, "copy", ""),
+        (Command::InstallHub, "hub-install", ""),
+        (Command::Latency { arc, ns: 5_000_000 }, "latency", "5 ms"),
+        (
+            Command::Output {
+                arc,
+                index: 1,
+                request,
+            },
+            "output",
+            "output 1 Speakers",
+        ),
+        (
+            Command::Switch {
+                switch: 2,
+                source: 3,
+            },
+            "switch",
+            "switch 2 source 3",
+        ),
+        (Command::Settings, "item", ""),
+    ] {
+        assert_eq!(menu_item(&does), (kind, label.to_string()));
+    }
 }
 
 #[test]

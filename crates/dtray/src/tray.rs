@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The tray itself, the same on Windows and Linux: thin glue over the
-//! library and `tray-icon`. Each [`Tray::tick`] (once a second, from the
-//! OS's event loop: `win.rs`, `linux.rs`) refreshes discovery, reads every
-//! local device and the expected ones, and shows [`Tracker`]'s view: the
-//! icon's colour and its tooltip.
+//! The PC's devices as the tray sees them, the same on Windows and Linux:
+//! thin glue over the library. Each [`Tray::tick`] (once a second, from the
+//! icon's turn: `win.rs`, `linux.rs`) refreshes discovery, reads every
+//! local device and the expected ones, and takes [`Tracker`]'s view;
+//! [`Tray::shown`] is what the icon shows of it. The icon itself, its tries
+//! at sign-in and after an Explorer restart (dstack #571) and the one a
+//! session has are `wstack_tray`'s (dstack #698).
 //!
 //! What a click shows differs by OS:
 //!
@@ -14,19 +16,8 @@
 //!   every device with its latency and output pickers, the switches, the
 //!   dasio settings button, start at sign-in, Copy status, Quit) and hands
 //!   its clicks back as [`Command`]s to [`Tray::act`].
-//! - **Linux** (`tray/menu_linux.rs`): AppIndicator shows only a menu on a click,
-//!   never a window, so the native menu stays: a submenu per device (its
-//!   latency values, an app's Output list), a line per expected device not
-//!   running, a submenu per switch, Copy status, Exit.
-//!
-//! The icon itself (dstack #571): on Windows an add that fails (the
-//! shell's notification area not answering at sign-in: ERROR_TIMEOUT 1460)
-//! is no error. [`Tray::keep_icon`] tries it again on each tick when
-//! [`dtray::retry`] says it is due (1 s, doubling to 30 s, for ever), a
-//! change the shell refuses drops the icon and adds it again, and the
-//! shell's `TaskbarCreated` (an Explorer start, `win.rs`) adds it again at
-//! once. Only a change of state is logged. On Linux the icon is built once
-//! (AppIndicator takes it whether a tray host runs or not).
+//! - **Linux** ([`dtray::menu::lines`]): a bar shows only a menu on a click,
+//!   never a window; its lines name the same [`Command`]s.
 //!
 //! The PC's mDNS hub (dstack #612, [`dtray::hub`]): read every 5 ticks
 //! (its status on 127.0.0.1:8712, on Windows the service's state when the
@@ -45,23 +36,16 @@
 use std::net::{SocketAddr, SocketAddrV4};
 
 use dstack::arc::control;
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
-
 use dtray::arc;
 use dtray::discover::{self, Local, Reading, Scanner};
-use dtray::menu::Known;
-use dtray::model::{Colour, Tracker, View};
-use dtray::switches::{self, Current, Switch};
-use dtray::{expected, far, hub, icon};
+use dtray::menu::{self, Known, Shape};
+use dtray::model::{self, Tracker, View};
+use dtray::panel::Command;
 #[cfg(windows)]
-use dtray::{
-    menu, model,
-    panel::{self, Command, Content, SignIn},
-    retry::{Note, Retry},
-};
-
-#[cfg(target_os = "linux")]
-mod menu_linux;
+use dtray::panel::{self, Content, SignIn};
+use dtray::switches::{self, Current, Switch};
+use dtray::{expected, far, hub, icon, probe};
+use wstack_tray::{Picture, Shown};
 
 /// What a click asks of the OS's glue.
 pub enum Action {
@@ -92,7 +76,7 @@ struct Tick {
 /// The switches' part: each switch's item, or the switch file's error.
 type SwitchPart = Result<Vec<switches::Item>, String>;
 
-/// The tray icon and what it shows.
+/// The PC's devices and what the icon shows of them.
 pub struct Tray {
     scanner: Scanner,
     tracker: Tracker,
@@ -105,22 +89,10 @@ pub struct Tray {
     switch_file: Result<Vec<Switch>, String>,
     currents: Vec<Current>,
     switch_read: Option<u32>,
-    /// The native menu (Linux).
-    #[cfg(target_os = "linux")]
-    menu: menu_linux::Menu,
     /// The device names of the PC's dasio instances, `None` without one
     /// (the panel's "dasio settings…" button, Windows).
     #[cfg(windows)]
     dasio: Option<Vec<String>>,
-    /// The icon; on Windows none while the shell has not taken it yet
-    /// (dstack #571: tried again by [`Tray::keep_icon`]).
-    #[cfg(target_os = "linux")]
-    icon: TrayIcon,
-    #[cfg(windows)]
-    icon: Option<TrayIcon>,
-    /// The icon's tries (Windows, dstack #571).
-    #[cfg(windows)]
-    retry: Retry,
     /// The PC's mDNS hub as last read (dstack #612) and the tick of that
     /// read.
     hub: hub::Shown,
@@ -134,9 +106,8 @@ pub struct Tray {
 }
 
 impl Tray {
-    /// The first tick and the icon. Must run on the thread of the OS's
-    /// event loop (GTK's on Linux, after `gtk::init`).
-    pub fn start() -> Result<Tray, String> {
+    /// The first tick.
+    pub fn start() -> Tray {
         let mut scanner = Scanner::new();
         let mut tracker = Tracker::default();
         let mut known = Known::default();
@@ -149,20 +120,7 @@ impl Tray {
         // The switches are read from the first tick on: discovery has only
         // just started.
         let switch_file = switches::load(&switches::path());
-        #[cfg(target_os = "linux")]
-        let (menu, icon) = {
-            let (menu, native) =
-                menu_linux::Menu::first(&first, &now, &known, &part(&switch_file, &[]), &hub)?;
-            let icon = TrayIconBuilder::new()
-                .with_tooltip(&first.tooltip)
-                .with_icon(tray_icon(first.colour)?)
-                .with_menu(Box::new(native))
-                .build()
-                .map_err(|e| format!("the tray icon: {e}"))?;
-            (menu, icon)
-        };
-        #[cfg_attr(not(windows), allow(unused_mut))]
-        let mut tray = Tray {
+        Tray {
             scanner,
             tracker,
             known,
@@ -172,91 +130,42 @@ impl Tray {
             switch_file,
             currents: Vec::new(),
             switch_read: None,
-            #[cfg(target_os = "linux")]
-            menu,
             #[cfg(windows)]
             dasio: dasio_names(),
-            #[cfg(target_os = "linux")]
-            icon,
-            #[cfg(windows)]
-            icon: None,
-            #[cfg(windows)]
-            retry: Retry::new(far::now_ms()),
             hub,
             hub_read: Some(0),
             hub_linked,
             #[cfg(windows)]
             hub_job: None,
-        };
-        // On Windows the first add; a failure is tried again (dstack #571).
-        #[cfg(windows)]
-        tray.keep_icon(false);
-        Ok(tray)
-    }
-
-    /// Adds the icon when it is missing and a try is due (dstack #571),
-    /// built from the current view; `taskbar_created`: the shell's
-    /// `TaskbarCreated` came (an Explorer start, which removed every
-    /// icon), so the icon is dropped and added again at once, whatever
-    /// tray-icon's own handler did. Never an error: a failed add is
-    /// logged once per change of state and tried again later.
-    #[cfg(windows)]
-    pub fn keep_icon(&mut self, taskbar_created: bool) {
-        let now = far::now_ms();
-        if taskbar_created {
-            tracing::info!(
-                had_icon = self.icon.is_some(),
-                "dtray: the taskbar was created (Explorer started); the tray icon is added again"
-            );
-            self.icon = None;
-            self.retry.again_now(now);
-        }
-        if self.icon.is_some() || !self.retry.due(now) {
-            return;
-        }
-        // No menu: both buttons open the panel (dstack #565), and
-        // tray-icon then shows no popup on the right button.
-        let built = tray_icon(self.shown.colour).and_then(|image| {
-            TrayIconBuilder::new()
-                .with_tooltip(&self.shown.tooltip)
-                .with_icon(image)
-                .build()
-                .map_err(|e| e.to_string())
-        });
-        // The add may wait for the shell for seconds: the clock again.
-        let after = far::now_ms();
-        match built {
-            Ok(icon) => {
-                self.icon = Some(icon);
-                log(&self.retry.shown(after));
-            }
-            Err(e) => {
-                if let Some(note) = self.retry.failed(after, &e) {
-                    log(&note);
-                }
-                tracing::debug!(
-                    error = %e,
-                    tries = self.retry.failures(),
-                    "dtray: the tray icon's add failed"
-                );
-            }
         }
     }
 
-    /// A change of the shown icon failed (`error`): the shell no longer
-    /// has it (Explorer gone or hung), so it is dropped and added again
-    /// when [`Retry::lost`] says (at once, or after a wait when it was lost
-    /// again soon; `win.rs` calls [`Tray::keep_icon`] right after the
-    /// tick, dstack #571).
-    #[cfg(windows)]
-    fn icon_lost(&mut self, error: String) {
-        self.icon = None;
-        log(&self.retry.lost(far::now_ms(), &error));
+    /// What the icon shows of the last tick; on Windows without a menu, as
+    /// both buttons open the panel (dstack #565).
+    pub fn shown(&self) -> Shown<Command> {
+        Shown {
+            picture: Picture::rgba(icon::SIZE, icon::rgba(self.shown.colour)),
+            over: self.shown.tooltip.clone(),
+            #[cfg(windows)]
+            menu: Vec::new(),
+            #[cfg(target_os = "linux")]
+            menu: menu::lines::lines(&menu::lines::Input {
+                version: env!("CARGO_PKG_VERSION"),
+                lines: &self.shown.lines,
+                shapes: &self.shapes(),
+                switches: &part(&self.switch_file, &self.currents),
+                hub: &self.hub,
+            }),
+        }
     }
 
-    /// One tick: the devices read again and the icon, tooltip (and on
-    /// Linux the menu) set to the new view.
-    pub fn tick(&mut self) -> Result<(), String> {
+    /// Each device's latency values and outputs, as of the last tick.
+    fn shapes(&self) -> Vec<Shape> {
+        menu::shapes_of(&self.now.devices, &self.known, &self.now.readings)
+    }
+
+    /// One tick: the devices read again and the view with them.
+    pub fn tick(&mut self) {
         self.now = tick(&mut self.scanner, &self.hub_linked);
         self.ticks = self.ticks.wrapping_add(1);
         read_settings(&self.now.devices, &mut self.known, self.ticks);
@@ -267,34 +176,9 @@ impl Tray {
             (self.hub, self.hub_linked) = read_hub(Some(&self.hub));
             self.hub_read = Some(self.ticks);
         }
-        let v = self
+        self.shown = self
             .tracker
             .update_all(&self.now.readings, &self.now.expected, &self.now.far);
-        #[cfg(target_os = "linux")]
-        {
-            self.refresh_menu(&v)?;
-            if v.colour != self.shown.colour {
-                self.icon
-                    .set_icon(Some(tray_icon(v.colour)?))
-                    .map_err(|e| format!("the tray icon: {e}"))?;
-            }
-            if v.tooltip != self.shown.tooltip {
-                self.icon
-                    .set_tooltip(Some(&v.tooltip))
-                    .map_err(|e| format!("the tooltip: {e}"))?;
-            }
-        }
-        // On Windows a change the shell refuses is no error: the icon is
-        // added again from the view (dstack #571). A missing icon is built
-        // from `shown`, so it needs no change here.
-        #[cfg(windows)]
-        if let Some(icon) = &self.icon
-            && let Err(e) = changed(icon, &self.shown, &v)
-        {
-            self.icon_lost(e);
-        }
-        self.shown = v;
-        Ok(())
     }
 
     /// The switch file read again and each switch's receiver read
@@ -364,7 +248,7 @@ impl Tray {
     /// the start at sign-in as the OS reads it.
     #[cfg(windows)]
     pub fn content(&self, sign_in: &SignIn) -> Content {
-        let shapes = menu::shapes_of(&self.now.devices, &self.known, &self.now.readings);
+        let shapes = self.shapes();
         let switches = part(&self.switch_file, &self.currents);
         panel::content(&panel::Input {
             readings: &self.now.readings,
@@ -379,21 +263,60 @@ impl Tray {
         })
     }
 
-    /// A click on the panel (Windows, dstack #565): a latency or a switch
-    /// is written here; the rest is left to the OS's glue.
-    #[cfg(windows)]
+    /// A click on the panel (Windows, dstack #565) or a line of the menu
+    /// (Linux): a latency, an output or a switch is written here, but not
+    /// the one in use already; the rest is left to the OS's glue.
     pub fn act(&mut self, cmd: Command) -> Option<Action> {
         match cmd {
-            Command::Latency { arc, ns } => self.write_latency(arc, ns).err().map(Action::Error),
+            Command::Latency { arc, ns } => {
+                if !menu::write_needed(&self.shapes(), arc, ns) {
+                    return None;
+                }
+                self.write_latency(arc, ns).err().map(Action::Error)
+            }
+            Command::Output {
+                arc,
+                index,
+                request,
+            } => {
+                if !menu::output_needed(&self.shapes(), arc, index) {
+                    return None;
+                }
+                let port = self.now.devices.iter().find(|d| d.arc == arc)?.port;
+                let asked = probe::ask(port, &request);
+                asked
+                    .err()
+                    .map(|e| Action::Error(format!("dtray: the output was not chosen: {e}")))
+            }
             Command::Switch { switch, source } => {
                 self.choose_switch(switch, source).err().map(Action::Error)
             }
+            #[cfg(windows)]
             Command::Settings => Some(Action::Settings),
+            #[cfg(windows)]
             Command::SignIn(on) => Some(Action::SignIn(on)),
-            Command::InstallHub => self.install_hub().map(Action::Error),
+            // The panel's only.
+            #[cfg(not(windows))]
+            Command::Settings | Command::SignIn(_) => None,
+            Command::InstallHub => self.install_hub(),
             Command::Copy => Some(Action::Copy(model::copy_json(&self.now.readings))),
             Command::Quit => Some(Action::Exit),
         }
+    }
+
+    /// The menu's "Copy the mDNS hub's install commands" (Linux, dstack
+    /// #612): they are for a root shell, dtray elevates nothing here.
+    #[cfg(not(windows))]
+    fn install_hub(&mut self) -> Option<Action> {
+        let exe = std::env::current_exe().ok();
+        let Some(bin) = exe.as_deref().and_then(hub::installer_next_to) else {
+            return Some(Action::Error(
+                "dtray: no dmdns next to dtray: nothing to install".to_string(),
+            ));
+        };
+        let unit = bin.with_file_name("dmdns.service").is_file();
+        let commands = hub::linux_commands(&bin, unit, env!("CARGO_PKG_VERSION"));
+        Some(Action::Copy(commands))
     }
 
     /// The panel's "Install or update the mDNS hub" (Windows, dstack #612):
@@ -402,16 +325,22 @@ impl Tray {
     /// the prompt and the install run; [`Tray::hub_done`] hands its
     /// result back. Why not, when it cannot start.
     #[cfg(windows)]
-    fn install_hub(&mut self) -> Option<String> {
+    fn install_hub(&mut self) -> Option<Action> {
+        self.start_install().err().map(Action::Error)
+    }
+
+    /// [`Tray::install_hub`]'s start.
+    #[cfg(windows)]
+    fn start_install(&mut self) -> Result<(), String> {
         if self.hub_job.is_some() {
-            return Some("dtray: the mDNS hub's install still runs".to_string());
+            return Err("dtray: the mDNS hub's install still runs".to_string());
         }
         let dtray = match std::env::current_exe() {
             Ok(p) => p,
-            Err(e) => return Some(format!("dtray: the program's path: {e}")),
+            Err(e) => return Err(format!("dtray: the program's path: {e}")),
         };
         let Some(exe) = hub::installer_next_to(&dtray) else {
-            return Some(format!(
+            return Err(format!(
                 "dtray: no {} next to dtray.exe: nothing to install",
                 hub::binary_name()
             ));
@@ -419,7 +348,7 @@ impl Tray {
         // Checked again at the click: never a user-writable dmdns.exe run
         // as administrator.
         if let Err(why) = elevation(&dtray, &exe) {
-            return Some(format!("dtray: the mDNS hub was not installed ({why})"));
+            return Err(format!("dtray: the mDNS hub was not installed ({why})"));
         }
         tracing::info!(exe = %exe.display(), "dtray: the mDNS hub's install asked (elevated)");
         let (tx, rx) = std::sync::mpsc::channel();
@@ -437,9 +366,9 @@ impl Tray {
         match spawned {
             Ok(_) => {
                 self.hub_job = Some(rx);
-                None
+                Ok(())
             }
-            Err(e) => Some(format!("dtray: the install's thread did not start: {e}")),
+            Err(e) => Err(format!("dtray: the install's thread did not start: {e}")),
         }
     }
 
@@ -462,20 +391,6 @@ impl Tray {
             Err(e) => tracing::warn!(error = %e, "dtray: the mDNS hub was not installed"),
         }
         Some(got)
-    }
-
-    /// The icon's position and size in screen pixels, as the shell gives
-    /// them to this thread's DPI context (the panel's anchor, Windows).
-    #[cfg(windows)]
-    pub fn icon_rect(&self) -> Option<(i32, i32, u32, u32)> {
-        self.icon.as_ref()?.rect().map(|r| {
-            (
-                r.position.x.round() as i32,
-                r.position.y.round() as i32,
-                r.size.width,
-                r.size.height,
-            )
-        })
     }
 }
 
@@ -587,34 +502,4 @@ fn part(file: &Result<Vec<Switch>, String>, currents: &[Current]) -> SwitchPart 
     file.as_ref()
         .map(|all| switches::items(all, currents))
         .map_err(Clone::clone)
-}
-
-/// The shown icon set from view `was` to `now` (its colour, its tooltip),
-/// each only when it changed; the shell's error as text (Windows).
-#[cfg(windows)]
-fn changed(icon: &TrayIcon, was: &View, now: &View) -> Result<(), String> {
-    if now.colour != was.colour {
-        icon.set_icon(Some(tray_icon(now.colour)?))
-            .map_err(|e| format!("its colour: {e}"))?;
-    }
-    if now.tooltip != was.tooltip {
-        icon.set_tooltip(Some(&now.tooltip))
-            .map_err(|e| format!("its tooltip: {e}"))?;
-    }
-    Ok(())
-}
-
-/// A change of the icon's state in the tray's log (dstack #571).
-#[cfg(windows)]
-fn log(note: &Note) {
-    if note.warn() {
-        tracing::warn!("{}", note.line());
-    } else {
-        tracing::info!("{}", note.line());
-    }
-}
-
-/// The icon in the view's colour ([`icon::rgba`]).
-fn tray_icon(c: Colour) -> Result<Icon, String> {
-    Icon::from_rgba(icon::rgba(c), icon::SIZE, icon::SIZE).map_err(|e| format!("the icon: {e}"))
 }
