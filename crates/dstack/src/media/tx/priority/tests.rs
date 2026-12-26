@@ -489,7 +489,7 @@ fn the_main_audio_stands_above_the_level_windows_lends() {
 }
 
 /// Without the right to it the thread keeps TIME_CRITICAL, and the refusal
-/// is kept for the log; a level read back at 15 or under is a refusal too.
+/// is kept for the log.
 #[test]
 fn a_refused_lift_leaves_the_main_audio_at_time_critical() {
     let no = || Err(std::io::Error::other("0xC0000061"));
@@ -497,10 +497,33 @@ fn a_refused_lift_leaves_the_main_audio_at_time_critical() {
     assert_eq!(got.outcome, Priority::Granted);
     assert_eq!(got.read, Some(WINDOWS_TIME_CRITICAL));
     assert!(matches!(got.lifted, Some(Err(_))));
-    let same = || Ok(WINDOWS_TIME_CRITICAL);
-    let (got, _) = raised_lifting(Asked::Highest, true, true, Ok(NO_MMCSS_TASK), 0, same);
-    assert_eq!(got.read, Some(WINDOWS_TIME_CRITICAL));
-    assert!(matches!(got.lifted, Some(Err(_))));
+}
+
+/// The step over the system's calls: a thread already as high (a process
+/// in the real-time class has 31 there) is not taken down, and a level read
+/// back under the one asked is a refusal, for every caller.
+#[test]
+fn a_lift_never_takes_a_thread_down_and_believes_only_the_level_read() {
+    let run = |before: i32, after: i32| {
+        let level = std::cell::Cell::new(before);
+        let mut asked = false;
+        let got = lift::go_above(
+            || Ok(level.get()),
+            || {
+                asked = true;
+                level.set(after);
+                Ok(())
+            },
+        );
+        (got.ok(), asked)
+    };
+    assert_eq!(run(15, LIFTED), (Some(LIFTED), true));
+    assert_eq!(run(31, LIFTED), (Some(31), false));
+    assert_eq!(run(LIFTED, 0), (Some(LIFTED), false));
+    assert_eq!(run(15, 15), (None, true));
+    assert_eq!(run(15, LIFTED - 1), (None, true));
+    let refused = lift::go_above(|| Ok(15), || Err(std::io::Error::other("no right")));
+    assert_eq!(refused.unwrap_err().to_string(), "no right");
 }
 
 /// Nobody else is lifted: another app (the ruling on #461), a thread in

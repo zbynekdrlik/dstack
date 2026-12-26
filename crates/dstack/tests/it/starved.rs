@@ -134,5 +134,10 @@ fn a_starved_program_does_not_hold_the_main_audio() {
         turns > 0,
         "Windows lent the starved thread nothing: the run shows nothing"
     );
+    // The control: at 15 the starved thread does hold the sound thread.
+    assert!(
+        before > LIMIT_US,
+        "at level 15 held only {before} us: the run shows nothing"
+    );
     assert!(held < LIMIT_US, "held {held} us (at level 15: {before} us)");
 }
