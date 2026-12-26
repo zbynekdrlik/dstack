@@ -36,9 +36,6 @@ use crate::tray::{Action, Tray};
 
 /// How often the devices are read.
 const TICK: Duration = Duration::from_secs(1);
-/// What the log holds without `RUST_LOG`. The icon's own text has counts
-/// that may change every second, and a copy holds every device's status.
-const LOG: &str = "info,wstack_tray::bar=warn,wstack_tray::windows=warn";
 /// The user's key of programs started at logon.
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -160,7 +157,7 @@ fn sign_in() -> SignIn {
 fn start_log() {
     let path = dtray::tray_log_for(std::env::var_os("LOCALAPPDATA"), std::env::temp_dir());
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(LOG));
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     // A log that does not open has nowhere to say so: the tray runs
     // without one.
     if let Ok(opened) = dlink::logfile::open(&path) {

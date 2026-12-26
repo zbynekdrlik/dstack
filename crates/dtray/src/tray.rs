@@ -145,7 +145,7 @@ impl Tray {
     pub fn shown(&self) -> Shown<Command> {
         Shown {
             picture: Picture::rgba(icon::SIZE, icon::rgba(self.shown.colour)),
-            over: self.shown.tooltip.clone(),
+            over: self.shown.over(),
             #[cfg(windows)]
             menu: Vec::new(),
             #[cfg(target_os = "linux")]
