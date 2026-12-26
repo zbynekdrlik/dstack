@@ -71,6 +71,7 @@ impl MdnsSide {
         let m = Mdns::shared(ip).map_err(run_failed)?;
         media.mdns_via.set_process();
         media.mdns_via.set_names(m.names());
+        media.set_mdns_hearing(Some(m.hearing()));
         if let Some(meter) = m.meter() {
             media.set_mdns_meter(meter);
         }
@@ -91,6 +92,7 @@ impl MdnsSide {
     fn on_hub(l: Arc<Link>, media: &Arc<Media>) -> MdnsSide {
         media.mdns_via.set_hub(l.up_flag());
         media.mdns_via.set_names(l.names());
+        media.set_mdns_hearing(None);
         if let Some(meter) = l.meter() {
             media.set_mdns_meter(meter);
         }

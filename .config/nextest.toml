@@ -58,7 +58,7 @@ priority = -50
 mdns-bound = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'test(/^announce::mdns::tests::(rename::|a_(daemon_bound_to_its_address|bound_daemon_(answers|opens)))/)'
+filter = 'test(/^announce::mdns::tests::(rename::|a_(daemon_bound_to_its_address|bound_daemon_(answers|opens)|bound_socket))/)'
 test-group = 'mdns-bound'
 
 # The mDNS hub's tests (dstack #612) run the process's daemon on

@@ -64,3 +64,23 @@ fn the_status_shows_the_mdns_meter_s_last_minute() {
     );
     assert_eq!(media.mdns_minute().map(|m| m.total), Some(7206));
 }
+
+/// dstack #703: `mdns_deaf_s` only while the device's own socket is deaf.
+#[test]
+fn the_status_says_how_long_the_mdns_socket_has_been_deaf() {
+    use crate::announce::mdns::deaf::Hearing;
+    let dir = tempfile::tempdir().unwrap();
+    let device = device_at(dir.path());
+    let media = media_on(&device, Arc::new(Unready));
+    let ip = Ipv4Addr::new(192, 0, 2, 1);
+    media.set_mdns_hearing(Some(Arc::new(Hearing::new(ip))));
+    assert!(!status(&media).contains("mdns_deaf_s"));
+    media.set_mdns_hearing(Some(Arc::new(Hearing::deaf_for(ip, 75))));
+    assert!(
+        status(&media).contains("\"mdns_deaf_s\":75"),
+        "{}",
+        status(&media)
+    );
+    media.set_mdns_hearing(None);
+    assert!(!status(&media).contains("mdns_deaf_s"));
+}

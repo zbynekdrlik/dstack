@@ -308,6 +308,7 @@ fn missing_fields_read_as_absent() {
             engine: false,
             app: None,
             mdns_via: None,
+            mdns_deaf_s: None,
         }
     );
     let v = Tracker::default().update(&[ok("bare", "{}".into())]);
@@ -362,6 +363,7 @@ fn the_line_shows_holdover_and_the_engine_only_when_there() {
         engine: false,
         app: None,
         mdns_via: None,
+        mdns_deaf_s: None,
     };
     let grew = Counts {
         late: 1,
@@ -393,6 +395,7 @@ fn judge_weighs_the_clock_then_subscriptions_then_counts() {
         engine: true,
         app: None,
         mdns_via: None,
+        mdns_deaf_s: None,
     };
     let grew = Counts {
         late: 1,
@@ -416,6 +419,24 @@ fn judge_weighs_the_clock_then_subscriptions_then_counts() {
     let s = Status { connected: 2, ..s };
     assert_eq!(judge(&s, grew), (Colour::Orange, Some("late +1".into())));
     assert_eq!(judge(&s, Counts::default()), (Colour::Green, None));
+}
+
+/// dstack #703: a device whose mDNS socket hears nobody is orange, before
+/// its subscriptions.
+#[test]
+fn a_device_with_a_deaf_mdns_socket_is_orange_and_says_so() {
+    let s = parse(r#"{"clock":{"ready":1},"mdns_deaf_s":75,"channels":[{"status":1}]}"#)
+        .expect("an object");
+    assert_eq!(s.mdns_deaf_s, Some(75));
+    assert_eq!(
+        judge(&s, Counts::default()),
+        (
+            Colour::Orange,
+            Some("mDNS hears nobody for 75 s: others may not find the device".into())
+        )
+    );
+    let s = parse(r#"{"clock":{"ready":1}}"#).expect("an object");
+    assert_eq!(s.mdns_deaf_s, None);
 }
 
 #[test]
@@ -615,6 +636,7 @@ fn judge_weighs_the_app_s_error_after_the_clock_and_its_warning_after_subscripti
         engine: false,
         app: app(AppState::Error),
         mdns_via: None,
+        mdns_deaf_s: None,
     };
     let grew = Counts {
         late: 1,

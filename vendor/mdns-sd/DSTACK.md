@@ -104,6 +104,13 @@ LICENSE-APACHE and LICENSE-MIT), copied unchanged except:
   (`crates/dstack/src/announce/mdns.rs`,
   `a_bound_daemon_opens_its_socket_again_after_its_address_came_back_with_its_records_and_taps`).
 
+- `src/service_daemon.rs` `ServiceDaemon::ask`, `Command::Ask`,
+  `Zeroconf::ask`: one PTR question for a given type from the daemon's IPv4
+  socket, once, with no cache and no repeat. The one exception to "answers
+  and announces only" above: dstack's watch of a bound socket asks it after
+  a minute without any other host's datagram, to see whether the socket
+  hears the answers (dstack #703, `crates/dstack/src/announce/mdns/deaf.rs`).
+
 - `src/service_daemon.rs` `exec_command_register_resend`: the second
   announcement looks its record up by the lower-case name. A
   registration's resend (`Command::RegisterResend` from

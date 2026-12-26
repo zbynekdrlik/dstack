@@ -912,7 +912,13 @@ fn a_bound_daemon_opens_its_socket_again_after_its_address_came_back_with_its_re
     let _one = ONE_DAEMON.lock().unwrap_or_else(PoisonError::into_inner);
     let ip = Ipv4Addr::LOCALHOST;
     let fake = Fake::at(1);
-    let mdns = Mdns::shared_listed(ip, true, fake.lister(ip, Duration::from_millis(5))).unwrap();
+    let mdns = Mdns::shared_listed(
+        ip,
+        true,
+        fake.lister(ip, Duration::from_millis(5)),
+        deaf::QUIET,
+    )
+    .unwrap();
     let heard = mdns.listen(Heard::Queries);
     let record = ServiceRecord {
         service: CHAN_SERVICE,
@@ -1004,6 +1010,78 @@ fn a_bound_daemon_opens_its_socket_again_after_its_address_came_back_with_its_re
     assert_eq!(fake.reads(), reads, "the watch ended with the daemon");
 }
 
+/// Another device on 127.0.0.2: answers a PTR question as RFC 6762 says, to
+/// the group when it came from 5353, else by unicast, until `stop`.
+fn other_device(stop: &std::sync::atomic::AtomicBool) {
+    let l = group_listener(Ipv4Addr::LOCALHOST);
+    let out = UdpSocket::bind((Ipv4Addr::new(127, 0, 0, 2), 0)).unwrap();
+    socket2::SockRef::from(&out)
+        .set_multicast_if_v4(&Ipv4Addr::LOCALHOST)
+        .unwrap();
+    let mut buf = [0; 1500];
+    while !stop.load(Ordering::Relaxed) {
+        let Ok((n, SocketAddr::V4(from))) = l.recv_from(&mut buf) else {
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        };
+        if n < 12 || buf[2] >= 0x80 || *from.ip() != Ipv4Addr::LOCALHOST {
+            continue;
+        }
+        // The question sent back as an answer: only its header is read.
+        buf[2] |= 0x80;
+        let to = if from.port() == PORT {
+            crate::subscribe::instance::MDNS
+        } else {
+            from
+        };
+        out.send_to(&buf[..n], to).unwrap();
+    }
+}
+
+/// dstack #703 through the real daemon: Linux never hands the group to a
+/// socket bound to an address, so a bound one there is deaf as dsg's was
+/// (26.12.2026) while another device answers its unicast question: found,
+/// opened again with one warning and shown. Where the OS hands it the group
+/// (Windows) the same device's answer to the daemon's own question is heard,
+/// and nothing is opened again.
+#[test]
+fn a_bound_socket_that_hears_nobody_though_others_answer_is_opened_again_and_shown() {
+    use crate::membership::fake::{Fake, until};
+    use std::sync::atomic::AtomicBool;
+    let _one = ONE_DAEMON.lock().unwrap_or_else(PoisonError::into_inner);
+    let ip = Ipv4Addr::LOCALHOST;
+    let fake = Fake::at(1);
+    /// Ends the other device also when the test fails.
+    struct Ends<'a>(&'a AtomicBool);
+    impl Drop for Ends<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| other_device(&stop));
+        let _ends = Ends(&stop);
+        // Asks after 1.5 s, each asking's answers waited for 50 ms.
+        let quiet = Duration::from_millis(1500);
+        let lister = fake.lister(ip, Duration::from_millis(5));
+        let mdns = Mdns::shared_listed(ip, true, lister, quiet).unwrap();
+        let hearing = mdns.hearing();
+        let was_deaf = if GROUP_TO_BOUND_SOCKET {
+            std::thread::sleep(quiet * 3);
+            false
+        } else {
+            until("the deaf socket opened again", || mdns.reopens() > 0);
+            hearing.deaf_s().is_some()
+        };
+        let reopens = mdns.reopens();
+        drop(mdns);
+        assert_eq!(was_deaf, !GROUP_TO_BOUND_SOCKET);
+        assert_eq!(reopens > 0, !GROUP_TO_BOUND_SOCKET, "{reopens}");
+        assert_eq!(hearing.deaf_s().is_some(), !GROUP_TO_BOUND_SOCKET);
+    });
+}
+
 /// Off (the default), the wildcard daemon keeps no watch of its own: the
 /// list is never read for it (the path of v0.6.197).
 #[test]
@@ -1012,7 +1090,13 @@ fn the_wildcard_daemon_keeps_no_watch_of_its_address() {
     let _one = ONE_DAEMON.lock().unwrap_or_else(PoisonError::into_inner);
     let ip = Ipv4Addr::LOCALHOST;
     let fake = Fake::at(1);
-    let mdns = Mdns::shared_listed(ip, false, fake.lister(ip, Duration::from_millis(1))).unwrap();
+    let mdns = Mdns::shared_listed(
+        ip,
+        false,
+        fake.lister(ip, Duration::from_millis(1)),
+        deaf::QUIET,
+    )
+    .unwrap();
     mdns.settle(GOODBYE_WAIT).expect("the daemon runs");
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(fake.reads(), 0, "no watch on the wildcard's daemon");

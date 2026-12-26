@@ -67,6 +67,9 @@ pub struct Facts {
     pub relayed: u64,
     /// The records announced under another name now (dstack #680).
     pub renamed: Vec<Renamed>,
+    /// The addresses whose mDNS socket is deaf now, and for how many seconds
+    /// (dstack #703).
+    pub deaf: Vec<(Ipv4Addr, u64)>,
     /// A link's address got no mDNS daemon (5353 not bound).
     pub no_daemon: Tally,
     /// A link's lookups got no query socket.
@@ -134,6 +137,13 @@ fn kinds(f: &Facts) -> [(&Tally, Health, &'static str); 5] {
 pub fn judge(f: &Facts) -> (Health, Vec<String>) {
     let mut health = Health::Ok;
     let mut problems = Vec::new();
+    for (ip, s) in &f.deaf {
+        health = health.max(Health::Bad);
+        problems.push(format!(
+            "nobody is heard on mDNS on {ip} for {s} s though others answer: its devices are \
+             out of discovery; the socket is opened again"
+        ));
+    }
     for (tally, level, text) in kinds(f) {
         if tally.recent(f.up_ns) {
             health = health.max(level);
@@ -183,6 +193,11 @@ pub fn fields(f: &Facts) -> Map<String, Value> {
     m.insert(
         "renamed".into(),
         json!(f.renamed.iter().map(renamed).collect::<Vec<_>>()),
+    );
+    let deaf = |(ip, s): &(Ipv4Addr, u64)| json!({"address": ip, "deaf_s": s});
+    m.insert(
+        "deaf".into(),
+        json!(f.deaf.iter().map(deaf).collect::<Vec<_>>()),
     );
     m.insert(
         "counts".into(),

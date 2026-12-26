@@ -43,6 +43,7 @@ use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 
+use super::super::mdns::deaf::Hearing;
 use super::super::mdns::warn_at;
 use super::super::mdns::{GOODBYE_WAIT, Heard, Mdns};
 use super::super::names::{Names, Renamed};
@@ -276,6 +277,8 @@ struct State {
     /// Each address's daemon's renamed records (dstack #680), kept with the
     /// daemon.
     names: Mutex<HashMap<Ipv4Addr, Weak<Names>>>,
+    /// Whether each address's daemon hears others (dstack #703).
+    hearing: Mutex<HashMap<Ipv4Addr, Weak<Hearing>>>,
     next: AtomicU64,
     stop: AtomicBool,
     /// The hub's failures since its start, for its status ([`Watch`]).
@@ -364,7 +367,13 @@ impl Watch {
             .values()
             .filter_map(Weak::upgrade)
             .collect();
+        let mut deaf: Vec<(Ipv4Addr, u64)> = lock(&self.state.hearing)
+            .iter()
+            .filter_map(|(ip, h)| Some((*ip, h.upgrade()?.deaf_s()?)))
+            .collect();
+        deaf.sort_unstable();
         Facts {
+            deaf,
             renamed: names.iter().flat_map(|n| n.all()).collect(),
             listening: self.addr,
             up_ns: u64::try_from(t.origin.elapsed().as_nanos()).unwrap_or(u64::MAX),
@@ -409,6 +418,7 @@ impl Hub {
             relays: Mutex::default(),
             counts: Mutex::default(),
             names: Mutex::default(),
+            hearing: Mutex::default(),
             next: AtomicU64::new(1),
             stop: AtomicBool::new(false),
             totals: Totals::new(),
@@ -684,6 +694,7 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
     );
     let names = mdns.names();
     lock(&state.names).insert(device.ip, Arc::downgrade(&names));
+    lock(&state.hearing).insert(device.ip, Arc::downgrade(&mdns.hearing()));
     let counts = Arc::new(Counts::default());
     lock(&state.counts).insert(id, (device.app.clone(), device.ip, Arc::clone(&counts)));
     let takes_renamed = takes_renamed(&device.version);

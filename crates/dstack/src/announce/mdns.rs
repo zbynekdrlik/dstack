@@ -52,6 +52,8 @@
 //!   the records announced (mbc step 4a, 20.11.2026: `joined_interfaces=1`
 //!   5 s after the add, answered again). The wildcard daemon has no such
 //!   watch.
+//! - The same watch looks whether the bound socket still hears the group
+//!   and opens it again when it does not (dstack #703, [`deaf`]).
 //! - The daemon's commands wait out a full queue (`announce::retried`): a
 //!   device with more records than its queue holds (100) fills it at a
 //!   withdrawal too.
@@ -82,6 +84,10 @@ use super::names::Names;
 use super::{AGAIN_TRIES, Announcer, Registry, retried};
 use crate::discover::senders::{MINUTE_NS, Meter, browsers::Browsers};
 use crate::membership::{Link, Lister, Membership};
+
+pub mod deaf;
+
+use deaf::{Hearing, Runner};
 
 /// mDNS's port.
 pub const PORT: u16 = 5353;
@@ -223,8 +229,8 @@ fn reopen(daemon: &ServiceDaemon) -> Result<Reopened, String> {
 }
 
 /// A bound daemon's watch of its address (dstack #444): a thread looking
-/// at the interface list at its period ([`keep_bound`]), stopped and
-/// joined by the daemon's drop before its shutdown.
+/// at the interface list at its period ([`keep_bound`]) and at whether the
+/// socket hears others ([`deaf`]), stopped and joined by the daemon's drop before its shutdown.
 struct BoundWatch {
     /// Never sent on: its drop is the stop.
     stop: Sender<()>,
@@ -239,6 +245,8 @@ impl BoundWatch {
         ip: Ipv4Addr,
         lister: Lister,
         reopens: Arc<AtomicU64>,
+        hearing: Arc<Hearing>,
+        quiet: Duration,
     ) -> io::Result<BoundWatch> {
         let (stop, stopped) = channel::<()>();
         let thread = std::thread::Builder::new()
@@ -246,8 +254,13 @@ impl BoundWatch {
             .spawn(move || {
                 let Lister { mut read, every } = lister;
                 let mut m = Membership::every(ip, every);
+                let mut hears = Runner::new(ip, quiet);
                 loop {
                     if keep_bound(&mut m, Instant::now(), &mut read, ip, || reopen(&daemon)) {
+                        reopens.fetch_add(1, Ordering::Relaxed);
+                    }
+                    let ask = || daemon.ask(deaf::ASKED).map_err(|e| e.to_string());
+                    if hears.look(&hearing, ask, || reopen(&daemon)) {
                         reopens.fetch_add(1, Ordering::Relaxed);
                     }
                     // Nothing is ever sent: the sender's drop is the stop.
@@ -408,6 +421,8 @@ pub struct Mdns {
     watch: Option<BoundWatch>,
     /// How often the bound socket was opened again.
     reopens: Arc<AtomicU64>,
+    /// Whether the bound socket hears others (dstack #703).
+    hearing: Arc<Hearing>,
 }
 
 impl Mdns {
@@ -429,16 +444,22 @@ impl Mdns {
     /// (one socket an address); a caller asking the other form is told so
     /// in a warning.
     pub(crate) fn shared_bound(ip: Ipv4Addr, bound: bool) -> Result<Arc<Mdns>, String> {
-        Mdns::shared_listed(ip, bound, Lister::default())
+        Mdns::shared_listed(ip, bound, Lister::default(), deaf::QUIET)
     }
 
     /// [`Mdns::shared_bound`] whose new bound daemon's watch reads `lister`
-    /// (the OS's list every 2 s; a test's own).
-    fn shared_listed(ip: Ipv4Addr, bound: bool, lister: Lister) -> Result<Arc<Mdns>, String> {
+    /// (the OS's list every 2 s; a test's own) and asks after `quiet`
+    /// ([`deaf::QUIET`]).
+    fn shared_listed(
+        ip: Ipv4Addr,
+        bound: bool,
+        lister: Lister,
+        quiet: Duration,
+    ) -> Result<Arc<Mdns>, String> {
         if let Some(m) = running(&mut lock(&SHARED), ip) {
             return Ok(m.kept_for(bound));
         }
-        let opened = Arc::new(Mdns::open(ip, bound, lister)?);
+        let opened = Arc::new(Mdns::open(ip, bound, lister, quiet)?);
         let mut all = lock(&SHARED);
         if let Some(first) = running(&mut all, ip) {
             drop(all);
@@ -456,10 +477,15 @@ impl Mdns {
     /// the records; mdns-sd applies the selections in order), its IP check
     /// at the watches' period; a bound one with its watch on `lister`
     /// (dstack #444).
-    fn open(ip: Ipv4Addr, bound: bool, lister: Lister) -> Result<Mdns, String> {
+    fn open(ip: Ipv4Addr, bound: bool, lister: Lister, quiet: Duration) -> Result<Mdns, String> {
         let taps = Arc::new(Taps::default());
         let feed = Arc::clone(&taps);
-        let tap: mdns_sd::Tap = Box::new(move |bytes, from| feed.feed(bytes, from));
+        let hearing = Arc::new(Hearing::new(ip));
+        let hears = Arc::clone(&hearing);
+        let tap: mdns_sd::Tap = Box::new(move |bytes, from| {
+            hears.heard(from);
+            feed.feed(bytes, from);
+        });
         let names = Arc::new(Names::default());
         let told = Arc::clone(&names);
         let hook: mdns_sd::NameHook = Box::new(move |event| told.on(event));
@@ -490,6 +516,7 @@ impl Mdns {
             bound,
             watch: None,
             reopens: Arc::new(AtomicU64::new(0)),
+            hearing,
         };
         // A failed selection drops `m`, which shuts its daemon down.
         selected.map_err(|e| format!("the mDNS interface: {e}"))?;
@@ -498,8 +525,15 @@ impl Mdns {
             bound, "mDNS: one socket on the address's interface, shared by its devices"
         );
         if bound {
-            let watch = BoundWatch::start(m.daemon.clone(), ip, lister, Arc::clone(&m.reopens))
-                .map_err(|e| format!("the bound mDNS daemon's watch: {e}"))?;
+            let watch = BoundWatch::start(
+                m.daemon.clone(),
+                ip,
+                lister,
+                Arc::clone(&m.reopens),
+                Arc::clone(&m.hearing),
+                quiet,
+            )
+            .map_err(|e| format!("the bound mDNS daemon's watch: {e}"))?;
             m.watch = Some(watch);
         }
         Ok(m)
@@ -528,9 +562,16 @@ impl Mdns {
     }
 
     /// How often the bound daemon's socket was opened again after its
-    /// address came back (dstack #444); always 0 for the wildcard's.
+    /// address came back (dstack #444) or while it was deaf (dstack #703);
+    /// always 0 for the wildcard's.
     pub fn reopens(&self) -> u64 {
         self.reopens.load(Ordering::Relaxed)
+    }
+
+    /// Whether its bound socket hears others (dstack #703); the wildcard's
+    /// is never found deaf.
+    pub fn hearing(&self) -> Arc<Hearing> {
+        Arc::clone(&self.hearing)
     }
 
     /// A new listener on this process's running daemon on `ip`, if one
