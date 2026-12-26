@@ -143,6 +143,7 @@ fn a_failed_reopen_is_warned_about_and_the_first_other_datagram_ends_it() {
     assert!(h.deaf_s().is_some());
     assert_eq!(warns.matches("was not opened again").count(), 1, "{warns}");
     assert!(warns.contains("bind refused"), "{warns}");
+    assert!(warns.contains("quiet_s=0"), "{warns}");
     assert!(warns.contains("192.0.2.2"), "{warns}");
     h.heard(SocketAddr::from((other, 5353)));
     let lines = crate::test_log::capture_at(tracing::Level::INFO, || {
@@ -150,4 +151,38 @@ fn a_failed_reopen_is_warned_about_and_the_first_other_datagram_ends_it() {
     });
     assert_eq!(lines.matches(HEARS).count(), 1, "{lines}");
     assert_eq!(h.deaf_s(), None);
+}
+
+/// Only an answer to the probe's own question from another address counts.
+#[test]
+fn the_probe_takes_an_answer_to_its_question_from_another_address_only() {
+    let ip = Ipv4Addr::LOCALHOST;
+    let other = Ipv4Addr::new(127, 0, 0, 2);
+    let mut p = Probe {
+        sock: UdpSocket::bind((ip, 0)).unwrap(),
+        ip,
+        by: None,
+    };
+    let to = p.sock.local_addr().unwrap();
+    let [a, b] = ID.to_be_bytes();
+    let (own, others) = (
+        UdpSocket::bind((ip, 0)).unwrap(),
+        UdpSocket::bind((other, 0)).unwrap(),
+    );
+    own.send_to(&[a, b, 0x84, 0], to).unwrap();
+    others.send_to(&[a, b, 0, 0], to).unwrap();
+    others.send_to(&[b, a, 0x84, 0], to).unwrap();
+    others.send_to(&[a, b], to).unwrap();
+    // The last of these is read once nothing is left on the socket.
+    for _ in 0..20 {
+        p.read();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(p.by, None);
+    others.send_to(&[a, b, 0x80, 0], to).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while p.by.is_none() && Instant::now() < deadline {
+        p.read();
+    }
+    assert_eq!(p.by, Some(other));
 }

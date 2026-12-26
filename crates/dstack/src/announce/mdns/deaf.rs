@@ -11,9 +11,8 @@
 //! Silence alone proves nothing (a quiet or an empty network), so the watch
 //! asks: after [`QUIET`] with no datagram from another address it asks for
 //! [`ASKED`] from the daemon's own socket (port 5353: the others answer to
-//! the group), and one [`Watch::answers`] later from a socket on a port of
-//! its own (they answer it by unicast, RFC 6762 section 6.7). Others who
-//! answered directly while nobody was heard on the group, twice in a row,
+//! the group), and 2 s later from a socket on a port of its own (they
+//! answer it by unicast, RFC 6762 section 6.7). Others who answered directly while nobody was heard on the group, twice in a row,
 //! are the proof. The socket is then opened again
 //! (`mdns_sd::ServiceDaemon::reopen`: a new socket and a new join), with a
 //! warning, and again after [`QUIET`], twice that, ... at most every
@@ -53,10 +52,10 @@ pub const HEARS: &str = "mdns: others are heard on the group again";
 pub struct Hearing {
     ip: Ipv4Addr,
     origin: Instant,
-    /// The last datagram from another address, ns since `origin` + 1 (0:
+    /// The last datagram from another address, ns since `origin` (0:
     /// none yet).
     other: AtomicU64,
-    /// Deaf since then, ns since `origin` + 1 (0: not deaf).
+    /// Deaf since then, ns since `origin` (0: not deaf).
     deaf: AtomicU64,
 }
 
@@ -71,26 +70,26 @@ impl Hearing {
     }
 
     fn now(&self) -> u64 {
-        u64::try_from(self.origin.elapsed().as_nanos()).unwrap_or(u64::MAX - 1)
+        u64::try_from(self.origin.elapsed().as_nanos()).unwrap_or(u64::MAX)
     }
 
     /// A datagram from `from` came on the daemon's socket.
     pub fn heard(&self, from: SocketAddr) {
         if from.ip() != self.ip {
-            self.other.store(self.now() + 1, Ordering::Relaxed);
+            self.other.store(self.now().max(1), Ordering::Relaxed);
         }
     }
 
     /// How long the socket has been deaf, seconds; `None` while it is not.
     pub fn deaf_s(&self) -> Option<u64> {
-        let since = self.deaf.load(Ordering::Relaxed).checked_sub(1)?;
+        let since = at(&self.deaf)?;
         Some(self.now().saturating_sub(since) / 1_000_000_000)
     }
 
     /// Deaf since `since` (ns since the start), or not.
     fn set_deaf(&self, since: Option<u64>) {
         self.deaf
-            .store(since.map_or(0, |s| s + 1), Ordering::Relaxed);
+            .store(since.map_or(0, |s| s.max(1)), Ordering::Relaxed);
     }
 
     /// One deaf since `s` seconds ago (a test's).
@@ -140,6 +139,11 @@ pub struct Watch {
     rounds: u32,
     /// Deaf since then.
     deaf: Option<u64>,
+}
+
+/// The time `v` keeps, if any (0: none).
+fn at(v: &AtomicU64) -> Option<u64> {
+    Some(v.load(Ordering::Relaxed)).filter(|v| *v != 0)
 }
 
 fn ns(d: Duration) -> u64 {
@@ -235,6 +239,11 @@ struct Probe {
     by: Option<Ipv4Addr>,
 }
 
+/// Whether `d` is a DNS response (its QR bit).
+fn is_answer(d: &[u8]) -> bool {
+    d.get(2).is_some_and(|b| *b >= 0x80)
+}
+
 /// The probe's message id: an answer echoes it.
 const ID: u16 = 0x7703;
 
@@ -259,7 +268,8 @@ impl Probe {
             let wait = Duration::from_millis(1);
             match crate::recv::recv_from_within(&self.sock, &mut buf, wait) {
                 Ok(Some((n, SocketAddr::V4(from)))) => {
-                    let answer = n > 12 && buf[..2] == ID.to_be_bytes() && buf[2] >= 0x80;
+                    let d = &buf[..n];
+                    let answer = d.starts_with(&ID.to_be_bytes()) && is_answer(d);
                     if answer && *from.ip() != self.ip {
                         self.by = Some(*from.ip());
                     }
@@ -304,7 +314,7 @@ impl Runner {
             p.read();
         }
         let by = self.probe.as_ref().and_then(|p| p.by);
-        let other = hearing.other.load(Ordering::Relaxed).checked_sub(1);
+        let other = at(&hearing.other);
         let done = self.watch.look(hearing.now(), other, by.is_some());
         if !self.watch.asking_each() {
             self.probe = None;
