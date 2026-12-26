@@ -1030,6 +1030,12 @@ impl Link {
     }
 }
 
+/// The dsync service alone is no clock for a link: without a date it gives
+/// no time, though PTP is locked (dstack #701).
+///
+/// ```compile_fail
+/// let alone = dlink::Clock::Dsync;
+/// ```
 pub use dstack::host::ClockSource as Clock;
 
 #[cfg(test)]
