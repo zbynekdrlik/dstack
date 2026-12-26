@@ -269,6 +269,9 @@ pub struct Scheduling {
     /// The app is its computer's main audio (dstack #692,
     /// [`crate::device::DeviceConfig::main_audio`]).
     main_audio: bool,
+    /// A media thread of the main audio had to ask TIME_CRITICAL (dstack
+    /// #694, [`raise`]).
+    above: AtomicBool,
 }
 
 /// A [`Scheduling`] level with no read-back: outside `i32`'s range.
@@ -291,6 +294,18 @@ impl Scheduling {
     /// Whether the app is its computer's main audio (dstack #692).
     pub fn is_main_audio(&self) -> bool {
         self.main_audio
+    }
+
+    /// Whether a media thread had to ask above HIGHEST, as the main audio of
+    /// a computer with MMCSS off does (dstack #694): the device's resend
+    /// thread then asks the same.
+    pub fn asked_above(&self) -> bool {
+        self.above.load(Ordering::Acquire)
+    }
+
+    /// A media thread asked above HIGHEST (`asked`), or did not.
+    pub(crate) fn note_asked_above(&self, asked: bool) {
+        self.above.fetch_or(asked, Ordering::AcqRel);
     }
 
     /// `thread` got `outcome` (and MMCSS's task index `task`), and its
@@ -378,30 +393,33 @@ pub(crate) fn take_priority_asked(
     scheduling: &Scheduling,
     asked: ThreadPriority,
 ) {
-    let wanted = windows_priority_for(asked, priority);
+    let first = priority;
     let mut priority = priority;
-    let ask = || match (asked, Os::current()) {
-        (ThreadPriority::Realtime, Os::Other) => {
-            let granted;
-            (granted, priority) = granted_at(priority, |p| ask_priority(asked, p));
-            granted
-        }
-        // Windows gives 47 and above one level: nothing lower to ask there.
-        _ => ask_priority(asked, priority),
+    let ask = |asked, at| {
+        let granted;
+        (granted, priority) = match (asked, Os::current()) {
+            (ThreadPriority::Realtime, Os::Other) => granted_at(at, |p| ask_priority(asked, p)),
+            // Windows gives 47 and above one level: nothing lower to ask
+            // there.
+            _ => (ask_priority(asked, at), at),
+        };
+        granted
     };
     let Raised {
         outcome,
         task,
         read,
         joined,
+        asked_above,
     } = raise(
         asked,
-        wanted,
+        first,
         scheduling.main_audio,
         ask,
         join_mmcss,
         thread_priority,
     );
+    scheduling.note_asked_above(asked_above);
     // After the priority: a SCHED_FIFO grant is never asked a slice.
     #[cfg(target_os = "linux")]
     let sliced = slice::ask(thread);
@@ -465,6 +483,8 @@ struct Raised {
     read: Option<i32>,
     /// The join's answer, when one was asked.
     joined: Option<Result<u32, MmcssError>>,
+    /// The main audio's second ask was needed (dstack #694).
+    asked_above: bool,
 }
 
 /// The steps of a thread that asks `asked` (Windows' level `wanted`), over
@@ -475,13 +495,14 @@ struct Raised {
 /// so MMCSS being off is tested on every OS.
 fn raise(
     asked: ThreadPriority,
-    wanted: Option<i32>,
+    priority: i32,
     main_audio: bool,
-    mut ask: impl FnMut() -> bool,
+    mut ask: impl FnMut(ThreadPriority, i32) -> bool,
     join: impl FnOnce() -> Result<u32, MmcssError>,
     mut read: impl FnMut() -> Option<i32>,
 ) -> Raised {
-    let mut granted = ask();
+    let wanted = windows_priority_for(asked, priority);
+    let mut granted = ask(asked, priority);
     let joined = wants_mmcss(asked).then(join);
     let mut level = read();
     let (mmcss, task) = joined
@@ -490,7 +511,7 @@ fn raise(
     // Never in MMCSS: a priority set there ends its raise.
     let taken_back = joined.is_some() && mmcss == Mmcss::Out && !held(granted, wanted, level);
     if main_audio && taken_back {
-        granted = ask();
+        granted = ask(asked, priority);
         level = read();
     }
     Raised {
@@ -498,6 +519,7 @@ fn raise(
         task,
         read: level,
         joined,
+        asked_above: main_audio && taken_back,
     }
 }
 

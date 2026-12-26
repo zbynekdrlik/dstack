@@ -440,15 +440,15 @@ fn raised(
         level: std::cell::Cell::new(0),
         asks: std::cell::Cell::new(0),
     };
-    let wanted = windows_priority_for(asked, 40);
     let raised = raise(
         asked,
-        wanted,
+        40,
         main_audio,
-        || {
+        |asked, priority| {
             thread.asks.set(thread.asks.get() + 1);
             if ask_ok {
-                thread.level.set(wanted.unwrap_or(0));
+                let level = windows_priority_for(asked, priority);
+                thread.level.set(level.unwrap_or(0));
             }
             ask_ok
         },
@@ -463,14 +463,17 @@ fn raised(
 
 /// dstack #692: MMCSS switched off answers the join with
 /// [`NO_MMCSS_TASK`] and takes HIGHEST back. The threads of an app that is
-/// its computer's main audio ask it once more and keep it.
+/// its computer's main audio then ask TIME_CRITICAL (dstack #694), which is
+/// 15 in every class: HIGHEST in the class "high" is level with the app's
+/// other threads.
 #[test]
-fn the_main_audio_keeps_its_priority_where_mmcss_is_off() {
+fn the_main_audio_stands_above_its_app_where_mmcss_is_off() {
     let (got, asks) = raised(Asked::Highest, true, true, Ok(NO_MMCSS_TASK), 0);
     assert_eq!(asks, 2);
-    assert_eq!(got.outcome, Priority::Highest);
-    assert_eq!(got.read, Some(WINDOWS_HIGHEST));
+    assert_eq!(got.outcome, Priority::Granted);
+    assert_eq!(got.read, Some(WINDOWS_TIME_CRITICAL));
     assert_eq!(got.task, None);
+    assert!(got.asked_above);
 }
 
 /// dstack #692: when Windows refuses it the second time too, the thread's
@@ -490,6 +493,7 @@ fn the_main_audio_s_refused_second_ask_is_told() {
 fn any_other_app_takes_no_priority_back_where_mmcss_is_off() {
     let (got, asks) = raised(Asked::Highest, false, true, Ok(NO_MMCSS_TASK), 0);
     assert_eq!(asks, 1);
+    assert!(!got.asked_above);
     assert_eq!(got.outcome, Priority::Refused);
     assert_eq!(got.read, Some(0));
 }
@@ -502,6 +506,7 @@ fn the_main_audio_asks_once_where_the_join_took_nothing() {
     let (got, asks) = raised(Asked::Highest, true, true, Ok(135), 19);
     assert_eq!((asks, got.outcome), (1, Priority::Mmcss));
     assert_eq!((got.task, got.read), (Some(135), Some(19)));
+    assert!(!got.asked_above);
     // MMCSS holds a thread whose own ask was refused.
     let (got, asks) = raised(Asked::Highest, true, false, Ok(135), 19);
     assert_eq!((asks, got.outcome), (1, Priority::Mmcss));
@@ -521,4 +526,17 @@ fn a_record_keeps_the_main_audio_word() {
     assert!(Scheduling::of(true).is_main_audio());
     assert!(!Scheduling::of(false).is_main_audio());
     assert!(!Scheduling::new().is_main_audio());
+}
+
+/// dstack #694: the resend thread reads in the record whether the media
+/// threads had to ask above HIGHEST; nothing takes it back.
+#[test]
+fn a_record_keeps_that_its_threads_asked_above() {
+    let s = Scheduling::of(true);
+    assert!(!s.asked_above());
+    s.note_asked_above(false);
+    assert!(!s.asked_above());
+    s.note_asked_above(true);
+    s.note_asked_above(false);
+    assert!(s.asked_above());
 }
