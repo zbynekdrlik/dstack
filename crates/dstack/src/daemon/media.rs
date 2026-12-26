@@ -120,6 +120,8 @@ pub struct Media {
     /// The process's mDNS meter on our address ([`Media::set_mdns_meter`],
     /// dstack #289): the status shows its last minute.
     mdns: Mutex<Option<Arc<crate::discover::senders::Meter>>>,
+    /// Whether the process's own mDNS socket hears others (dstack #703).
+    hearing: Mutex<Option<Arc<crate::announce::mdns::deaf::Hearing>>>,
     /// The local clients of the status endpoint, with their versions
     /// ([`Media::client_asked`], dstack #321).
     clients: Mutex<crate::network_floor::Clients>,
@@ -247,6 +249,7 @@ impl Media {
             app_command: app::CommandHook::default(),
             dev_requests: AtomicBool::new(false),
             mdns: Mutex::new(None),
+            hearing: Mutex::new(None),
             clients: Mutex::default(),
             bridge: Arc::default(),
             loss: Arc::default(),
@@ -356,6 +359,19 @@ impl Media {
     /// minute, and the meter runs while a device holds it.
     pub fn set_mdns_meter(&self, meter: Arc<crate::discover::senders::Meter>) {
         *lock(&self.mdns) = Some(meter);
+    }
+
+    /// Holds whether the process's own mDNS socket hears others (dstack
+    /// #703); `None` once the device's mDNS runs in the PC's hub, whose
+    /// status then says it.
+    pub fn set_mdns_hearing(&self, h: Option<Arc<crate::announce::mdns::deaf::Hearing>>) {
+        *lock(&self.hearing) = h;
+    }
+
+    /// How long the process's own mDNS socket has been deaf, seconds; `None`
+    /// while it is not.
+    pub fn mdns_deaf_s(&self) -> Option<u64> {
+        lock(&self.hearing).as_ref().and_then(|h| h.deaf_s())
     }
 
     /// The mDNS meter's last minute, when a meter is held and a minute

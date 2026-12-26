@@ -349,6 +349,18 @@ pub fn sweep_query(id: u16) -> Vec<u8> {
     p.build_bytes_vec().unwrap_or_default()
 }
 
+/// A PTR question for the one service type `ty` (dstack #703).
+pub fn service_query(id: u16, ty: &str) -> Vec<u8> {
+    let mut p = Packet::new_query(id);
+    p.questions.push(Question::new(
+        Name::new_unchecked(ty.trim_end_matches('.')),
+        QTYPE::TYPE(TYPE::PTR),
+        QCLASS::CLASS(CLASS::IN),
+        false,
+    ));
+    p.build_bytes_vec().unwrap_or_default()
+}
+
 /// The wait before the next sweep, from any `seed` (a clock's ns): at
 /// least [`SWEEP`], at most [`SWEEP`] + [`SWEEP_JITTER`].
 pub fn sweep_after(seed: u64) -> Duration {

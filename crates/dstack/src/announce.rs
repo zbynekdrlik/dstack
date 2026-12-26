@@ -31,7 +31,8 @@
 //! daemon.register(info.unwrap()).unwrap();
 //! ```
 //!
-//! and no build can ask it to query (each of these fails to compile):
+//! and no build can browse with it (each of these fails to compile; its one
+//! question, `ServiceDaemon::ask`, is the hearing watch's, `mdns::deaf`):
 //!
 //! ```compile_fail
 //! mdns_sd::ServiceDaemon::new().unwrap().browse("_x._udp.local.");

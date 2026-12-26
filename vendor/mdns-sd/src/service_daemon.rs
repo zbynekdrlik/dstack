@@ -455,6 +455,20 @@ impl ServiceDaemon {
         Ok(resp_r)
     }
 
+    /// dstack #703: one multicast PTR question for `ty_domain` from the
+    /// daemon's own IPv4 socket on each enabled interface, once: its caller
+    /// wants to know whether the socket hears the answers (they come to the
+    /// tap). No cache, no repeat, no known answers: not a browse.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Again`] if the daemon's command queue is full.
+    ///
+    /// Returns [`Error::DaemonShutdown`] if the daemon thread has already exited.
+    pub fn ask(&self, ty_domain: &str) -> Result<()> {
+        self.send_cmd(Command::Ask(ty_domain.to_string()))
+    }
+
     fn start(port: u16, tap: Option<Tap>, names: Option<NameHook>, bind: Ipv4Addr) -> Result<Self> {
         // dstack #444: a socket bound to an address is opened before the
         // thread, so its failure is returned (the wildcard's stays the
@@ -1663,6 +1677,20 @@ impl Zeroconf {
             own_groups_only(sock);
         }
         self.tap = Some(tap);
+    }
+
+    /// dstack #703: see `ServiceDaemon::ask`.
+    fn ask(&self, ty_domain: &str) {
+        let Some(sock) = self.ipv4_sock.as_ref() else {
+            return;
+        };
+        let mut out = DnsOutgoing::new(FLAGS_QR_QUERY);
+        out.add_question(ty_domain, RRType::PTR);
+        for intf in self.my_intfs.values() {
+            if send_dns_outgoing(&out, intf, &sock.pktinfo, self.port, None, None).is_err() {
+                debug!("ask: {ty_domain} not sent on {}", intf.name);
+            }
+        }
     }
 
     /// dstack #444: opens the IPv4 socket bound to an address again (see
@@ -4392,6 +4420,8 @@ impl Zeroconf {
                 self.check_ip_changes();
             }
 
+            Command::Ask(ty_domain) => self.ask(&ty_domain),
+
             Command::Reopen(resp_s) => {
                 let result = self.reopen_bound().map_err(|e| e.to_string());
                 if let Err(e) = resp_s.send(result) {
@@ -5225,6 +5255,9 @@ enum Command {
     /// (`ServiceDaemon::reopen`), answered on the channel.
     Reopen(Sender<std::result::Result<Reopened, String>>),
 
+    /// dstack #703: one question from the IPv4 socket (`ServiceDaemon::ask`).
+    Ask(String),
+
     Exit(Sender<DaemonStatus>),
 }
 
@@ -5254,6 +5287,7 @@ impl fmt::Display for Command {
             Self::Verify(_, _) => write!(f, "Command VerifyResource"),
             Self::InvalidIntfAddrs(_) => write!(f, "Command InvalidIntfAddrs"),
             Self::Reopen(_) => write!(f, "Command Reopen"),
+            Self::Ask(_) => write!(f, "Command Ask"),
         }
     }
 }

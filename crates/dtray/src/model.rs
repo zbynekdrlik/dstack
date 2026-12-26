@@ -136,6 +136,9 @@ pub struct Status {
     pub app: Option<App>,
     /// Where its mDNS runs (`mdns_via`), when the status says.
     pub mdns_via: Option<Via>,
+    /// How long its own mDNS socket has heard nobody, seconds
+    /// (`mdns_deaf_s`, dstack #703): it is out of discovery.
+    pub mdns_deaf_s: Option<u64>,
 }
 
 /// The app's own part of a status (`app`), the keys the tray reads.
@@ -266,6 +269,7 @@ pub fn parse(line: &str) -> Option<Status> {
             .get("mdns_via")
             .and_then(Value::as_str)
             .and_then(Via::from_word),
+        mdns_deaf_s: obj.get("mdns_deaf_s").and_then(Value::as_u64),
     })
 }
 
@@ -279,7 +283,7 @@ fn app_reason(what: &str, app: &App) -> String {
 }
 
 /// A device's colour and, unless green, why (the first reason by weight:
-/// the clock, the app's error, the subscriptions, the app's warning, its
+/// the clock, the app's error, a deaf mDNS socket, the subscriptions, the app's warning, its
 /// stale part, the counts).
 pub fn judge(status: &Status, grew: Counts) -> (Colour, Option<String>) {
     if !status.ready {
@@ -288,6 +292,10 @@ pub fn judge(status: &Status, grew: Counts) -> (Colour, Option<String>) {
     let app = status.app.as_ref();
     if let Some(a) = app.filter(|a| a.state == Some(AppState::Error)) {
         return (Colour::Red, Some(app_reason("app error", a)));
+    }
+    if let Some(s) = status.mdns_deaf_s {
+        let reason = format!("mDNS hears nobody for {s} s: others may not find the device");
+        return (Colour::Orange, Some(reason));
     }
     let silent = status.subscribed.saturating_sub(status.connected);
     if silent > 0 {

@@ -30,6 +30,7 @@ fn quiet(up_s: u64) -> Facts {
         addresses: Vec::new(),
         relayed: 0,
         renamed: Vec::new(),
+        deaf: Vec::new(),
         no_daemon: Tally::default(),
         no_query_socket: Tally::default(),
         queries_refused: Tally::default(),
@@ -303,4 +304,26 @@ fn a_renamed_record_is_a_problem_as_long_as_it_lasts() {
         }])
     );
     assert_eq!(fields(&quiet(1))["renamed"], json!([]));
+}
+
+/// dstack #703: a daemon that hears nobody is the hub's worst state, as long
+/// as it lasts.
+#[test]
+fn a_deaf_address_is_bad_as_long_as_it_lasts() {
+    let f = Facts {
+        deaf: vec![(LO, 75)],
+        ..quiet(100)
+    };
+    let (health, problems) = judge(&f);
+    assert_eq!(health, Health::Bad);
+    assert_eq!(problems.len(), 1);
+    assert!(
+        problems[0].starts_with("nobody is heard on mDNS on 127.0.0.1 for 75 s"),
+        "{problems:?}"
+    );
+    assert_eq!(
+        fields(&f)["deaf"],
+        json!([{"address": "127.0.0.1", "deaf_s": 75}])
+    );
+    assert_eq!(fields(&quiet(1))["deaf"], json!([]));
 }

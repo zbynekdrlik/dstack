@@ -367,6 +367,9 @@ impl Json {
 ///   `service_down` (linked to the hub, whose link is down now: the
 ///   device's records are off the network until it is back) or `process`
 ///   (the app's own daemon: no hub at the start; a WARN once a minute).
+/// - `mdns_deaf_s` (dstack #703), only while the device's own mDNS socket
+///   hears nobody on the group though others answer it directly (it is out
+///   of discovery): for how many seconds. The PC's hub says it of its own.
 /// - `mdns_renamed` (dstack #680), only while a record of the device's
 ///   process is announced under another name, as another responder holds its
 ///   own: a list of `record` (its own name), `now` (the announced one) and
@@ -404,6 +407,9 @@ pub fn status(media: &Media) -> String {
 fn mdns_via_part(j: &mut Json, media: &Media) {
     if let Some(v) = media.mdns_via.now() {
         j.word("mdns_via", v.word());
+    }
+    if let Some(s) = media.mdns_deaf_s() {
+        j.num("mdns_deaf_s", s);
     }
     let renamed = media.mdns_via.renamed();
     if !renamed.is_empty() {
