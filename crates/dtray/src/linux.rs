@@ -1,98 +1,79 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The tray on Linux: the OS's glue around [`Tray`] (the icon and menu,
-//! shared with Windows; `tray-icon`'s GTK backend shows it through
-//! AppIndicator). GTK's main loop runs [`Tray::tick`] every [`TICK`] and
-//! handles the menu's clicks every [`CLICKS`]. One tray a user session
-//! (a lock on [`dtray::desktop::lock_path`]). Copy status goes to the GTK
-//! clipboard; an error goes to stderr (the session's log).
+//! The tray on Linux: the glue between the shared icon (`wstack_tray`,
+//! dstack #698: GTK's loop, one tray a user session) and the PC's devices
+//! ([`Tray`]). The icon's thread calls [`Turn::take`] with each line chosen
+//! in the menu and at least every 100 ms; once a second the devices are
+//! read. The log and an error go to stderr (the session's log).
 //!
 //! [`autostart`]: the XDG autostart entry for `dtray --autostart on|off`.
 
-use std::cell::RefCell;
-use std::fs::{File, OpenOptions, TryLockError};
-use std::rc::Rc;
-use std::time::Duration;
-
-use glib::ControlFlow;
+use std::time::{Duration, Instant};
 
 use dtray::desktop;
+use dtray::panel::Command;
+use wstack_tray::{Event, Next};
 
 use crate::tray::{Action, Tray};
 
 /// How often the devices are read.
 const TICK: Duration = Duration::from_secs(1);
-/// How often the menu's clicks are handled.
-const CLICKS: Duration = Duration::from_millis(100);
-
 /// An environment variable as a path, when set.
 fn env_path(name: &str) -> Option<std::path::PathBuf> {
     std::env::var_os(name).map(Into::into)
 }
 
-/// Takes the session's single-instance lock: the open file holding it, or
-/// `None` when another dtray holds it.
-fn single_instance() -> Result<Option<File>, String> {
-    let path = desktop::lock_path(env_path("XDG_RUNTIME_DIR").as_deref())
-        .ok_or_else(|| "XDG_RUNTIME_DIR is not set: no user session".to_string())?;
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(|e| format!("the lock {}: {e}", path.display()))?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(e)) => Err(format!("the lock {}: {e}", path.display())),
-    }
-}
-
 /// Runs the tray until Exit; a second start in the session leaves at once.
 /// Fails at once without a desktop (GTK cannot start).
 pub fn run() -> Result<(), String> {
-    dtray::usage::start(dtray::usage::dir(), true);
+    dtray::cli::init_log();
     // Before any socket, GTK's own included (dstack #629).
-    // The tray has no log of its own here: stderr is the journal's.
     if let Err(e) = dstack::host::leg_slice::join("dtray") {
         eprintln!("dtray: {e}");
     }
-    gtk::init().map_err(|e| format!("no desktop to show the tray on (GTK): {e}"))?;
-    let Some(_lock) = single_instance()? else {
-        return Ok(());
+    let mut turn = Turn {
+        tray: None,
+        next: Instant::now(),
     };
-    let tray = Rc::new(RefCell::new(Tray::start()?));
-    let failed: Rc<RefCell<Option<String>>> = Rc::default();
-    {
-        let (tray, failed) = (Rc::clone(&tray), Rc::clone(&failed));
-        glib::timeout_add_local(TICK, move || match tray.borrow_mut().tick() {
-            Ok(()) => ControlFlow::Continue,
-            Err(e) => {
-                *failed.borrow_mut() = Some(e);
-                gtk::main_quit();
-                ControlFlow::Break
-            }
-        });
-    }
-    glib::timeout_add_local(CLICKS, move || {
-        for action in tray.borrow_mut().menu_events() {
-            match action {
-                Action::Exit => {
-                    gtk::main_quit();
-                    return ControlFlow::Break;
-                }
-                Action::Copy(text) => {
-                    gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).set_text(&text);
-                }
-                Action::Error(err) => eprintln!("{err}"),
+    wstack_tray::Tray::new("dtray", dtray::icon::starting())
+        .drive(move |event| turn.take(event))
+        .map(|_| ())
+        .map_err(|e| format!("the tray icon: {e}"))
+}
+
+/// What the icon's thread does for dtray.
+struct Turn {
+    /// None before the first turn, which only the session's one tray gets.
+    tray: Option<Tray>,
+    /// When the devices are read again.
+    next: Instant,
+}
+
+impl Turn {
+    fn take(&mut self, event: Option<Event<Command>>) -> Next<Command> {
+        let now = Instant::now();
+        let Some(tray) = &mut self.tray else {
+            dtray::usage::start(dtray::usage::dir(), true);
+            let shown = self.tray.insert(Tray::start()).shown();
+            self.next = now + TICK;
+            return Next::Show(shown);
+        };
+        if let Some(Event::Does(cmd)) = event {
+            let (kind, label) = dtray::usage::menu_item(&cmd);
+            dtray::usage::note("menu", kind, &label, dtray::usage::Action::Click);
+            match tray.act(cmd) {
+                None => {}
+                Some(Action::Exit) => return Next::End,
+                Some(Action::Copy(text)) => wstack_tray::copy(&text),
+                Some(Action::Error(err)) => eprintln!("{err}"),
             }
         }
-        ControlFlow::Continue
-    });
-    gtk::main();
-    match failed.take() {
-        Some(e) => Err(e),
-        None => Ok(()),
+        if now < self.next {
+            return Next::Stay;
+        }
+        self.next = now + TICK;
+        tray.tick();
+        Next::Show(tray.shown())
     }
 }
 

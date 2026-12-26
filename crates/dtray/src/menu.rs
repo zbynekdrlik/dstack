@@ -9,8 +9,7 @@
 //!   that does not answer costs one read per turn, not one per tick, and a
 //!   lost reply does not swap its latency menu out.
 //! - [`Shape`], [`shapes_of`]: each device's part of the menu as built.
-//! - [`needs_rebuild`]: whether the menu must be built again, or only its
-//!   texts set.
+//! - `lines`: the Linux menu's lines.
 //! - [`write_needed`]: whether a latency choice changes anything;
 //!   [`output_needed`] the same for an app's output ([`crate::output`]);
 //!   [`write_failed`] the text of a write that failed.
@@ -107,36 +106,6 @@ pub fn shapes_of(devices: &[Local], known: &Known, readings: &[Reading]) -> Vec<
         .collect()
 }
 
-/// The menu as built, the parts [`needs_rebuild`] compares.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Counts {
-    /// Device submenus.
-    pub devices: usize,
-    /// Lines of expected devices not running.
-    pub missing: usize,
-}
-
-/// Whether the menu must be built again: `forced` (a choice was clicked:
-/// its item checked itself), a device's shape changed, or the number of
-/// device or missing lines did. Otherwise only the texts are set. `lines`
-/// is the view's line count, `devices` how many of them are devices'.
-pub fn needs_rebuild(
-    forced: bool,
-    built: Counts,
-    old: &[Shape],
-    new: &[Shape],
-    devices: usize,
-    lines: usize,
-) -> bool {
-    forced
-        || old != new
-        || built
-            != Counts {
-                devices,
-                missing: lines.saturating_sub(devices),
-            }
-}
-
 /// Whether choosing `ns` for the device at `arc` writes anything: not when
 /// it is the value already checked.
 pub fn write_needed(shapes: &[Shape], arc: SocketAddrV4, ns: u32) -> bool {
@@ -163,5 +132,7 @@ pub fn output_needed(shapes: &[Shape], arc: SocketAddrV4, index: usize) -> bool 
         .any(|o| o.index == index && o.checked)
 }
 
+#[cfg(target_os = "linux")]
+pub mod lines;
 #[cfg(test)]
 mod tests;

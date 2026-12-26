@@ -4,10 +4,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 
 use dstack::arc::control::Settings;
 
-use super::{
-    Counts, Known, SETTINGS_EVERY, Shape, needs_rebuild, output_needed, shapes_of, write_failed,
-    write_needed,
-};
+use super::{Known, SETTINGS_EVERY, Shape, output_needed, shapes_of, write_failed, write_needed};
 use crate::discover::Local;
 use crate::latency::Choice;
 use crate::output::OutputChoice;
@@ -112,46 +109,6 @@ fn shapes_carry_each_device_s_latency_menu() {
 }
 
 #[test]
-fn the_menu_is_built_again_only_when_its_shape_changes() {
-    let one = vec![Shape {
-        arc: A,
-        choices: vec![choice(1_000_000, true)],
-        outputs: vec![],
-    }];
-    let built = Counts {
-        devices: 1,
-        missing: 1,
-    };
-    assert!(!needs_rebuild(false, built, &one, &one, 1, 2));
-    assert!(needs_rebuild(true, built, &one, &one, 1, 2), "forced");
-    let moved = vec![Shape {
-        arc: A,
-        choices: vec![choice(1_000_000, false)],
-        outputs: vec![],
-    }];
-    assert!(
-        needs_rebuild(false, built, &one, &moved, 1, 2),
-        "a check moved"
-    );
-    assert!(
-        needs_rebuild(false, built, &one, &one, 1, 1),
-        "a missing line gone"
-    );
-    assert!(
-        needs_rebuild(false, built, &one, &one, 1, 3),
-        "a missing line more"
-    );
-    assert!(
-        needs_rebuild(false, built, &one, &one, 2, 2),
-        "a device more"
-    );
-    assert!(
-        needs_rebuild(false, built, &one, &one, 0, 2),
-        "a device fewer"
-    );
-}
-
-#[test]
 fn choosing_the_checked_value_writes_nothing() {
     let shapes = vec![
         Shape {
@@ -207,7 +164,7 @@ fn shapes_carry_each_app_s_outputs_from_its_reading() {
 }
 
 #[test]
-fn a_changed_output_rebuilds_the_menu_and_the_checked_one_sends_nothing() {
+fn choosing_the_output_in_use_sends_nothing() {
     let shape = |checked: usize| {
         vec![Shape {
             arc: A,
@@ -215,12 +172,6 @@ fn a_changed_output_rebuilds_the_menu_and_the_checked_one_sends_nothing() {
             outputs: vec![output(0, "S", checked == 0), output(1, "H", checked == 1)],
         }]
     };
-    let counts = Counts {
-        devices: 1,
-        missing: 0,
-    };
-    assert!(!needs_rebuild(false, counts, &shape(0), &shape(0), 1, 1));
-    assert!(needs_rebuild(false, counts, &shape(0), &shape(1), 1, 1));
     assert!(!output_needed(&shape(0), A, 0));
     assert!(output_needed(&shape(0), A, 1));
     assert!(output_needed(&shape(0), B, 0), "another device");

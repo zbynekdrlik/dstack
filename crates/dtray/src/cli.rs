@@ -176,7 +176,7 @@ pub fn autostart_args(on: bool) -> [&'static str; 2] {
 
 /// The log on stderr, `RUST_LOG` as the devices read it (warnings by
 /// default).
-fn init_log() {
+pub fn init_log() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

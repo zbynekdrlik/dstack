@@ -13,7 +13,6 @@
 //!   in the panel; a machine entry (dasio's installer) is shown read only.
 //! - [`latency_command`], [`switch_command`], [`sign_in_command`]: what a
 //!   pick asks of the tray; none for the item already chosen.
-//! - [`toggles`]: which clicks on the icon open or close the panel.
 
 use std::net::SocketAddrV4;
 
@@ -194,6 +193,13 @@ pub fn sign_in(user: bool, machine: bool) -> SignIn {
 pub enum Command {
     /// Write this latency to the device at `arc`.
     Latency { arc: SocketAddrV4, ns: u32 },
+    /// Ask the app of the device at `arc` with `request` to play on output
+    /// `index` (the Linux menu; the panel asks by itself).
+    Output {
+        arc: SocketAddrV4,
+        index: usize,
+        request: String,
+    },
     /// Choose source `source` on switch `switch`.
     Switch { switch: usize, source: usize },
     /// Open the dasio settings window.
@@ -240,20 +246,6 @@ pub fn sign_in_command(s: &SignIn, checked: bool) -> Option<Command> {
 /// click that raced a refresh that took the button away).
 pub fn hub_command(h: &hub::Shown) -> Option<Command> {
     h.install.then_some(Command::InstallHub)
-}
-
-/// A mouse button on the tray icon.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Button {
-    Left,
-    Right,
-    Middle,
-}
-
-/// Whether a click opens or closes the panel: the left or the right
-/// button let go (one surface for both, dstack #565).
-pub fn toggles(button: Button, up: bool) -> bool {
-    up && button != Button::Middle
 }
 
 /// One row's part of the controls ([`content_shape`]).

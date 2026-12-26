@@ -79,6 +79,15 @@ pub struct View {
     pub colours: Vec<Colour>,
 }
 
+impl View {
+    /// The tooltip as the icon shows it: how many devices on its first line,
+    /// which the icon's log has, and below what is wrong, whose counts may
+    /// change every second.
+    pub fn over(&self) -> String {
+        self.tooltip.replacen(", ", "\n", 1)
+    }
+}
+
 /// The longest tooltip, in UTF-16 units (Windows keeps 127 and a NUL).
 pub const TOOLTIP_MAX: usize = 127;
 

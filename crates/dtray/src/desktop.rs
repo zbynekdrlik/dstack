@@ -3,15 +3,12 @@
 //! The Linux desktop's files for the tray (pure, every platform; the
 //! binary's `linux.rs` only reads the environment and calls them):
 //!
-//! - [`lock_path`]: the single-instance lock, `$XDG_RUNTIME_DIR/dtray.lock`.
 //! - [`autostart_file`]: the start at logon, the XDG autostart entry
 //!   `~/.config/autostart/dtray.desktop` (`$XDG_CONFIG_HOME` when set).
 //! - [`desktop_entry`]: that entry's text.
 
 use std::path::{Path, PathBuf};
 
-/// The lock file's name.
-pub const LOCK_NAME: &str = "dtray.lock";
 /// The autostart entry's name.
 pub const DESKTOP_NAME: &str = "dtray.desktop";
 
@@ -19,13 +16,6 @@ pub const DESKTOP_NAME: &str = "dtray.desktop";
 /// absolute (the XDG rule: a relative path is ignored).
 fn absolute(dir: Option<&Path>) -> Option<&Path> {
     dir.filter(|d| d.is_absolute())
-}
-
-/// The single-instance lock in the user's runtime directory
-/// (`XDG_RUNTIME_DIR`, `runtime`); `None` without one: a desktop session
-/// always has it.
-pub fn lock_path(runtime: Option<&Path>) -> Option<PathBuf> {
-    absolute(runtime).map(|d| d.join(LOCK_NAME))
 }
 
 /// The autostart entry: in `XDG_CONFIG_HOME` (`config`) or else

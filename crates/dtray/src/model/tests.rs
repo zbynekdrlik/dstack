@@ -956,3 +956,24 @@ fn growing_late_outputs_are_orange_and_shown_on_the_line() {
     let v = t.update(&[ok("app", line(6))]);
     assert_eq!(v.colour, Colour::Green);
 }
+
+/// dstack #698: the icon's log has the first line at each change.
+#[test]
+fn the_text_over_the_icon_has_its_counts_below_the_first_line() {
+    let over = |tooltip: &str| {
+        View {
+            colour: Colour::Grey,
+            tooltip: tooltip.into(),
+            lines: vec![],
+            whole: vec![],
+            colours: vec![],
+        }
+        .over()
+    };
+    assert_eq!(
+        over("dstack: 2 devices, a: late +3, RX 1/2"),
+        "dstack: 2 devices\na: late +3, RX 1/2"
+    );
+    let none = "dstack: no devices on this PC";
+    assert_eq!(over(none), none);
+}

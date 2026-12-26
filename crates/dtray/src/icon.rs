@@ -48,6 +48,22 @@ pub fn rgba(c: Colour) -> Vec<u8> {
     out
 }
 
+/// What the icon shows until the devices are read: grey, and a menu where a
+/// bar shows no icon without one (Linux).
+#[cfg(any(windows, target_os = "linux"))]
+pub fn starting<A>() -> wstack_tray::Shown<A> {
+    let over = "dstack: reading the devices".to_string();
+    wstack_tray::Shown {
+        picture: wstack_tray::Picture::rgba(SIZE, rgba(Colour::Grey)),
+        menu: if cfg!(windows) {
+            Vec::new()
+        } else {
+            vec![wstack_tray::Line::Text(over.clone())]
+        },
+        over,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +113,15 @@ mod tests {
             let [r, g, b] = rgb(*a);
             assert_eq!(pixel(&rgba(*a), 2, 2), [r, g, b, 255]);
         }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn it_starts_grey_and_only_a_bar_of_linux_needs_a_menu() {
+        let first = starting::<()>();
+        let grey = wstack_tray::Picture::rgba(SIZE, rgba(Colour::Grey));
+        assert_eq!(first.picture, grey);
+        assert_eq!(first.over, "dstack: reading the devices");
+        assert_eq!(first.menu.is_empty(), cfg!(windows));
     }
 }
