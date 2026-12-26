@@ -487,7 +487,7 @@ pub(crate) fn warn_not_lifted(thread: &str, error: &std::io::Error) {
     warn!(
         thread,
         %error,
-        "stays at level 15, which Windows also lends a program that waited 4 to 5 s for a processor: such a program may hold this thread for a time slice. MMCSS on, or the right 'Increase scheduling priority' for the app (it runs elevated), lifts it to {LIFTED}"
+        "stays at level 15, which Windows also lends a program that waited 4 to 5 s for a processor: such a program may hold this thread for a time slice. MMCSS on, or an app that runs elevated (the right 'Increase scheduling priority'), lifts it to {LIFTED}"
     );
 }
 
@@ -547,12 +547,7 @@ fn raise(
         level = read();
     }
     let held = held(granted, wanted, level);
-    let lifted = (above && held).then(|| match lift() {
-        Ok(got) if got <= WINDOWS_TIME_CRITICAL => Err(std::io::Error::other(format!(
-            "accepted, but the level reads {got}"
-        ))),
-        answer => answer,
-    });
+    let lifted = (above && held).then(lift);
     if let Some(Ok(got)) = lifted {
         level = Some(got);
     }

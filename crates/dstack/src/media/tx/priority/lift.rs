@@ -11,13 +11,36 @@
 /// threads of a program in the real-time class (dsync, dasio: 24 and up).
 pub const LIFTED: i32 = 23;
 
+/// The step over the system's calls: `read` the thread's level, `set` it to
+/// [`LIFTED`], read it again. A thread already as high stays (TIME_CRITICAL
+/// is 31 in a process of the real-time class); a level read back under the
+/// one asked is an error, whatever `set` answered.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn go_above(
+    mut read: impl FnMut() -> std::io::Result<i32>,
+    set: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<i32> {
+    let now = read()?;
+    if now >= LIFTED {
+        return Ok(now);
+    }
+    set()?;
+    match read()? {
+        got if got >= LIFTED => Ok(got),
+        got => Err(std::io::Error::other(format!(
+            "accepted, but the level reads {got}"
+        ))),
+    }
+}
+
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub use windows::lift_above_lent;
 
 /// On Windows: the calling thread at [`LIFTED`], for its life or until its
-/// priority is set again; the level read back. It needs the right "Increase
+/// priority is set again; the level read back. A thread already higher
+/// stays there. It needs the right "Increase
 /// scheduling priority" (an elevated administrator has it); refused, the
 /// thread keeps its priority. Elsewhere always `Unsupported`.
 #[cfg(not(windows))]

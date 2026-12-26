@@ -4,7 +4,8 @@
 //! The Windows calls of [`super`]. SetThreadPriority ends at 15 below the
 //! real-time class; `NtSetInformationThread(ThreadPriority)` gives one
 //! thread a level of the real-time band and leaves its process where it is.
-//! Its decision is `priority::raise` (tested on every OS), it by
+//! Its decisions are `priority::raise` and
+//! `go_above` (tested on every OS), it by
 //! `tests/it/starved.rs` on Windows CI.
 
 use std::io;
@@ -28,6 +29,10 @@ static ONE: Mutex<()> = Mutex::new(());
 
 /// See [`super`]: the calling thread at [`super::LIFTED`].
 pub fn lift_above_lent() -> io::Result<i32> {
+    super::go_above(read_level, set_level)
+}
+
+fn set_level() -> io::Result<()> {
     let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let right = Right::enable()?;
     let level = super::LIFTED;
@@ -42,8 +47,7 @@ pub fn lift_above_lent() -> io::Result<i32> {
         )
     };
     drop(right);
-    ok(set)?;
-    read_level()
+    ok(set)
 }
 
 /// THREAD_BASIC_INFORMATION (winternl.h names no field of it).

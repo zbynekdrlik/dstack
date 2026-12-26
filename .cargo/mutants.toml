@@ -45,7 +45,7 @@ exclude_globs = [
   "crates/dstack/src/media/bypass/windows.rs",
   "crates/dstack/src/media/dscp/windows.rs",
   # The main audio's level above 15 (dstack #696): ntdll and token glue; its
-  # decision is priority::raise (tested on every OS), the glue by
+  # decisions are priority::raise and lift::go_above (tested on every OS), the glue by
   # tests/it/starved.rs on Windows CI.
   "crates/dstack/src/media/tx/priority/lift/windows.rs",
   # The RX receive path off Linux (dstack #234): recv_from with no stamp.
