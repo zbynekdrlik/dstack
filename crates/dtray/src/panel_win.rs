@@ -769,3 +769,6 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         _ => unsafe { DefWindowProcW(h, msg, wp, lp) },
     }
 }
+
+#[cfg(test)]
+mod tests;
