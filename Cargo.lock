@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "dlink"
-version = "1.2.0"
+version = "1.1.1"
 dependencies = [
  "assert_no_alloc",
  "dstack",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "dlisten"
-version = "1.2.0"
+version = "1.1.1"
 dependencies = [
  "cpal",
  "dlink",
@@ -423,7 +423,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "dsend"
-version = "1.2.0"
+version = "1.1.1"
 dependencies = [
  "cpal",
  "dlink",
@@ -438,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "dstack"
-version = "1.2.0"
+version = "1.1.1"
 dependencies = [
  "assert_no_alloc",
  "dstack-audio-io",
@@ -463,7 +463,7 @@ dependencies = [
 
 [[package]]
 name = "dstack-asio"
-version = "1.2.0"
+version = "1.1.1"
 dependencies = [
  "assert_no_alloc",
  "azo",
@@ -479,11 +479,11 @@ dependencies = [
 
 [[package]]
 name = "dstack-audio-io"
-version = "1.2.0"
+version = "1.1.1"
 
 [[package]]
 name = "dstack-endpoint"
-version = "1.2.0"
+version = "1.1.1"
 dependencies = [
  "alsa-sys",
  "axum",
@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "dstack-far"
-version = "1.2.0"
+version = "1.1.1"
 dependencies = [
  "dlink",
  "dstack",
@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "dstack-resample"
-version = "1.2.0"
+version = "1.1.1"
 dependencies = [
  "rubato",
 ]
@@ -539,7 +539,7 @@ dependencies = [
 
 [[package]]
 name = "dtray"
-version = "1.2.0"
+version = "1.1.1"
 dependencies = [
  "dlink",
  "dstack",
