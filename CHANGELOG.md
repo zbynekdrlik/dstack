@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.6
+
+- **A Windows device whose mDNS socket hears nobody but itself notices it and opens the socket again (#703, reported by dasio).** On 26.12.2026 the SoundGrid bridge at PP was out of Dante discovery for up to 88 minutes while its second card's link was up: its flows ran on, but a receiver that started then did not find it. After a minute without another host's datagram the device now asks twice, for answers on the group and for direct ones; when others answer only directly, it opens the socket again, at first after about 70 s, then at most every 10 minutes while it lasts, with a warning in the log. Why Windows stopped the delivery is not known, nor yet whether a new socket cures it on that PC.
+- Shown: `mdns_deaf_s` in the device's status, `deaf` and health `bad` in `dmdns`'s, and dtray's device turns orange.
+- `dstack::announce::link::status::Facts` has a new field `deaf`. `dlink`'s API is unchanged.
+- No latency change.
+
 ## 1.1.5
 
 - **`dlink::Clock` is dlink's own type now, `Linked` (the default) and `System` (tests); `Clock::Dsync` is gone (#701, reported by songplayer).** It was `dstack::host::ClockSource`, so an application could put its device on the dsync service alone. That service gives no time while it has no date: on 26.12.2026 SongPlayer's sender stayed silent for as long as the PC that serves the date was off, though PTP was locked. On `Linked` the device follows Dante PTP in its own process and needs neither the date nor the service.
