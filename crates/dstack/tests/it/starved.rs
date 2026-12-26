@@ -12,15 +12,19 @@ use dstack::media::tx::{WINDOWS_TIME_CRITICAL, lift_above_lent};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, GetCurrentThread, INFINITE,
-    SetThreadAffinityMask, SetThreadPriority, SetWaitableTimer, THREAD_PRIORITY_IDLE,
-    TIMER_ALL_ACCESS, WaitForSingleObject,
+    SetThreadAffinityMask, SetThreadPriority, SetWaitableTimer, THREAD_PRIORITY_ABOVE_NORMAL,
+    THREAD_PRIORITY_IDLE, TIMER_ALL_ACCESS, WaitForSingleObject,
 };
 
-/// How long the starved thread stands beside the sound thread: over the 4
-/// to 5 s after which Windows lends it its slice, twice.
-const RUN: Duration = Duration::from_secs(12);
-/// What a sound thread above the lent level may wait for it. A lent slice is
-/// 30 ms or longer (a server's: 180 ms), a hypervisor's stall stops the
+/// A run ends when Windows has lent the starved thread its second slice
+/// (after about 5 s without a processor each), at the latest after this.
+const LONGEST: Duration = Duration::from_secs(40);
+/// Busy threads on the processor: one alone leaves gaps in which the
+/// starved one runs at its own level, so that nothing is ever lent (GitHub's
+/// machine, 26.12.2026: 14 such gaps in 20 s; none with four).
+const BUSY: usize = 4;
+/// What a sound thread above the lent level may wait for it. A lent slice
+/// was 31 to 33 ms on GitHub's machine; a hypervisor's stall stops the
 /// starved thread too and does not count.
 const LIMIT_US: u64 = 5_000;
 
@@ -81,13 +85,14 @@ fn held_us(lift: bool) -> (u64, u64) {
     let now_us = || start.elapsed().as_micros() as u64;
     let (stop, ran_at, turns) = (AtomicBool::new(false), AtomicU64::new(0), AtomicU64::new(0));
     let worst = std::thread::scope(|s| {
-        // The busy program, at the ordinary level.
-        s.spawn(|| {
-            settle(cpu, 0);
-            while !stop.load(Relaxed) {
-                std::hint::spin_loop();
-            }
-        });
+        for _ in 0..BUSY {
+            s.spawn(|| {
+                settle(cpu, THREAD_PRIORITY_ABOVE_NORMAL);
+                while !stop.load(Relaxed) {
+                    std::hint::spin_loop();
+                }
+            });
+        }
         // The starved one: it says when it last ran.
         s.spawn(|| {
             settle(cpu, THREAD_PRIORITY_IDLE);
@@ -109,7 +114,7 @@ fn held_us(lift: bool) -> (u64, u64) {
             }
             let timer = Timer::new();
             let mut worst = 0;
-            while start.elapsed() < RUN {
+            while turns.load(Relaxed) < 2 && start.elapsed() < LONGEST {
                 let due = now_us() + 2_000;
                 timer.wait(2_000);
                 worst = worst.max(ran_at.load(Relaxed).saturating_sub(due));
@@ -117,7 +122,7 @@ fn held_us(lift: bool) -> (u64, u64) {
             worst
         });
         let worst = sound.join();
-        // Also after a panic: the scope waits for the two others.
+        // Also after a panic: the scope waits for the others.
         stop.store(true, Relaxed);
         worst.unwrap()
     });
@@ -131,7 +136,7 @@ fn a_starved_program_does_not_hold_the_main_audio() {
     let (held, turns) = held_us(true);
     println!("held by a starved thread: {before} us at 15, {held} us lifted, {turns} turns");
     assert!(
-        turns > 0,
+        turns == 2,
         "Windows lent the starved thread nothing: the run shows nothing"
     );
     // The control: at 15 the starved thread does hold the sound thread.
