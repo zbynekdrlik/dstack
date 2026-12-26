@@ -59,9 +59,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE,
     SPI_GETNONCLIENTMETRICS, SW_HIDE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW,
     SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, WA_INACTIVE, WM_ACTIVATE,
-    WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_MOUSEWHEEL, WM_SETFONT, WM_VSCROLL, WNDCLASSW,
-    WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_EX_COMPOSITED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP, WS_VISIBLE, WS_VSCROLL,
+    WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_MOUSEWHEEL, WM_SETFONT, WM_VSCROLL,
+    WNDCLASSW, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_EX_COMPOSITED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
 };
 use wstack_tray::Place;
 
@@ -699,6 +699,17 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 SetBkColor(dc, GetSysColor(COLOR_WINDOW));
                 GetSysColorBrush(COLOR_WINDOW) as LRESULT
             }
+        }
+        // Alt+F4 only hides it: a destroyed panel would never open again. A
+        // hidden one is asked by another program, to end dtray (`taskkill`
+        // without `/F` asks this window alone once there is one).
+        WM_CLOSE => {
+            if visible() {
+                hide();
+            } else {
+                ask(Command::Quit);
+            }
+            0
         }
         WM_COMMAND => {
             let id = wp & 0xffff;

@@ -3,7 +3,8 @@
 ## 1.1.3
 
 - dtray's icon is now the one all our projects share, `wstack-tray` 0.9.1 (#698, zbynekdrlik/wstack#22). dtray's own code for it is gone: the tries of an icon Windows did not take (#571), the watch for a new taskbar, the one-in-a-session lock, the Linux menu's upkeep and the clipboard. What the panel and the menu show and write is unchanged.
-- What is different: the icon comes at once, grey, and takes its colour after the first reading. On Windows 11 it is put beside the clock the first time (moving it behind the arrow stays the user's choice). Two clicks within half a second are one. The text over the icon has two lines. A polite close (`taskkill` without `/F`) ends dtray. A refused icon is tried again every 2 s, no longer in steps up to 30 s. When Copy status fails, the log says it, no longer a box.
+- What is different: the icon comes at once, grey, and takes its colour after the first reading. On Windows 11 it is put beside the clock the first time (moving it behind the arrow stays the user's choice). Two clicks within half a second are one. The text over the icon has two lines. A refused icon is tried again every 2 s, no longer in steps up to 30 s. When Copy status fails, the log says it, no longer a box.
+- Fix: Alt+F4 on the open panel destroyed it, and no click opened it again until dtray was started anew. It hides now. `taskkill` without `/F` ends dtray (while the panel is open it only hides that).
 - Stop an older dtray before starting this one (an install does): the two do not see each other's lock on Windows.
 - Only dtray changes. No API change of `dstack` or `dlink`, no latency change.
 
