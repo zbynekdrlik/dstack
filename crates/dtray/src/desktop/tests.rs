@@ -2,18 +2,7 @@
 
 use std::path::Path;
 
-use super::{autostart_file, desktop_entry, exec_arg, lock_path};
-
-#[test]
-fn the_lock_is_in_the_runtime_directory() {
-    assert_eq!(
-        lock_path(Some(Path::new("/run/user/1000"))),
-        Some(Path::new("/run/user/1000/dtray.lock").to_path_buf())
-    );
-    assert_eq!(lock_path(None), None);
-    assert_eq!(lock_path(Some(Path::new(""))), None, "empty");
-    assert_eq!(lock_path(Some(Path::new("run/user"))), None, "relative");
-}
+use super::{autostart_file, desktop_entry, exec_arg};
 
 #[test]
 fn the_autostart_entry_is_in_the_config_home_or_home_s_config() {

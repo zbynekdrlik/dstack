@@ -20,8 +20,8 @@
 //!
 //! The window is per-monitor DPI aware (v2) on its own: it is created, and
 //! every call that reads or sets its geometry runs, under that thread
-//! context ([`Pmv2`]), while the rest of dtray (the icon, the dasio
-//! settings window with its fixed layout) stays as it was. It is a flyout:
+//! context ([`Dpi`]), while dtray's other windows (the dasio settings
+//! window with its fixed layout) stay DPI unaware. It is a flyout:
 //! it opens in front of every window and stays topmost while open
 //! ([`bring_up`]), and hides when it loses the focus, on Esc, and on a
 //! second click.
@@ -59,10 +59,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE,
     SPI_GETNONCLIENTMETRICS, SW_HIDE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW,
     SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, WA_INACTIVE, WM_ACTIVATE,
-    WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_MOUSEWHEEL, WM_SETFONT, WM_VSCROLL, WNDCLASSW,
-    WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_EX_COMPOSITED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP, WS_VISIBLE, WS_VSCROLL,
+    WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_MOUSEWHEEL, WM_SETFONT, WM_VSCROLL,
+    WNDCLASSW, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_EX_COMPOSITED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
 };
+use wstack_tray::Place;
 
 /// The window's class.
 const CLASS: &str = "dtray-panel";
@@ -177,18 +178,33 @@ struct State {
     pending: Option<(String, usize, Instant)>,
 }
 
-/// The thread's DPI awareness set to per-monitor v2 while it lives, the
-/// one before put back after (dtray's other windows are DPI unaware).
-struct Pmv2(DPI_AWARENESS_CONTEXT);
+/// The thread's DPI awareness set while it lives, the one before put back
+/// after (dtray's other windows are DPI unaware).
+pub struct Dpi(DPI_AWARENESS_CONTEXT);
 
-impl Pmv2 {
-    fn enter() -> Pmv2 {
+impl Dpi {
+    /// Per-monitor v2.
+    pub fn per_monitor() -> Dpi {
+        Dpi::enter(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+    }
+
+    /// What it was before `outer`.
+    pub fn before(outer: DPI_AWARENESS_CONTEXT) -> Dpi {
+        Dpi::enter(outer)
+    }
+
+    /// The one that comes back when this ends.
+    pub fn outer(&self) -> DPI_AWARENESS_CONTEXT {
+        self.0
+    }
+
+    fn enter(context: DPI_AWARENESS_CONTEXT) -> Dpi {
         // SAFETY: plain call; the previous context is put back on drop.
-        Pmv2(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) })
+        Dpi(unsafe { SetThreadDpiAwarenessContext(context) })
     }
 }
 
-impl Drop for Pmv2 {
+impl Drop for Dpi {
     fn drop(&mut self) {
         if !self.0.is_null() {
             // SAFETY: the context SetThreadDpiAwarenessContext returned.
@@ -237,16 +253,15 @@ fn ask(cmd: Command) {
     COMMANDS.with(|c| c.borrow_mut().push(cmd));
 }
 
-/// A click on the icon, either button (`panel::toggles`): opens the panel
-/// next to `icon` (the icon's rectangle as the tray reads it, `None`
-/// unknown), or closes it when it is open. `content` and `devices` are
+/// A click on the icon, either button: opens the panel next to `icon`
+/// (its place in physical pixels), or closes it when it is open. `content` and `devices` are
 /// the tray's last tick.
 pub fn toggle(
-    icon: impl FnOnce() -> Option<(i32, i32, u32, u32)>,
+    icon: Place,
     content: impl FnOnce() -> Content,
     devices: &[Local],
 ) -> Result<(), String> {
-    let _dpi = Pmv2::enter();
+    let _dpi = Dpi::per_monitor();
     if visible() {
         hide();
         return Ok(());
@@ -261,7 +276,7 @@ pub fn toggle(
     if just_hid == Some(true) {
         return Ok(());
     }
-    let anchor = anchor_of(icon());
+    let anchor = anchor_of(icon);
     if hwnd().is_none() {
         create(anchor)?;
     }
@@ -328,7 +343,7 @@ pub fn feed(content: Content, devices: &[Local]) {
     if !visible() {
         return;
     }
-    let _dpi = Pmv2::enter();
+    let _dpi = Dpi::per_monitor();
     with_state(|st| {
         // An open list stays as it is until it closes: a new layout or a
         // rebuilt row would close it under the user's pick.
@@ -380,7 +395,7 @@ pub fn dialog_message(msg: &MSG) -> bool {
     let ours = msg.hwnd == h || unsafe { IsChild(h, msg.hwnd) } != 0;
     if msg.message == WM_MOUSEWHEEL && ours {
         let delta = i32::from((msg.wParam >> 16) as u16 as i16);
-        let _dpi = Pmv2::enter();
+        let _dpi = Dpi::per_monitor();
         with_state(|st| wheel(st, delta));
         return true;
     }
@@ -394,32 +409,28 @@ fn wheel(st: &mut State, delta: i32) {
     scroll(st, by);
 }
 
-/// The icon's rectangle in physical pixels (`icon`: its position and size
-/// as tray-icon reads it, under this thread's per-monitor context), or the
-/// cursor's point when it is not known or the cursor is not on it (a
-/// rectangle the shell gave in another DPI's pixels).
-fn anchor_of(icon: Option<(i32, i32, u32, u32)>) -> Rect {
+/// The icon's rectangle in physical pixels, or the cursor's point when the
+/// cursor is not on it (a rectangle the shell gave in another DPI's
+/// pixels).
+fn anchor_of(icon: Place) -> Rect {
+    let r = Rect {
+        left: icon.x,
+        top: icon.y,
+        right: icon.x.saturating_add_unsigned(icon.width),
+        bottom: icon.y.saturating_add_unsigned(icon.height),
+    };
     let mut p = POINT { x: 0, y: 0 };
     // SAFETY: a valid POINT.
     let have = unsafe { GetCursorPos(&mut p) } != 0;
-    let point = Rect {
+    let on = p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
+    if on || !have {
+        return r;
+    }
+    Rect {
         left: p.x,
         top: p.y,
         right: p.x + 1,
         bottom: p.y + 1,
-    };
-    match icon {
-        Some((x, y, w, h)) => {
-            let r = Rect {
-                left: x,
-                top: y,
-                right: x.saturating_add(i32::try_from(w).unwrap_or(0)),
-                bottom: y.saturating_add(i32::try_from(h).unwrap_or(0)),
-            };
-            let on = p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
-            if on || !have { r } else { point }
-        }
-        None => point,
     }
 }
 
@@ -689,6 +700,17 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 GetSysColorBrush(COLOR_WINDOW) as LRESULT
             }
         }
+        // Alt+F4 only hides it: a destroyed panel would never open again. A
+        // hidden one is asked by another program, to end dtray (`taskkill`
+        // without `/F` asks this window alone once there is one).
+        WM_CLOSE => {
+            if visible() {
+                hide();
+            } else {
+                ask(Command::Quit);
+            }
+            0
+        }
         WM_COMMAND => {
             let id = wp & 0xffff;
             let code = (wp >> 16) as u32;
@@ -758,3 +780,6 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         _ => unsafe { DefWindowProcW(h, msg, wp, lp) },
     }
 }
+
+#[cfg(test)]
+mod tests;

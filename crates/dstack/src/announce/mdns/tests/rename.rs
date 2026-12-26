@@ -86,6 +86,33 @@ fn a_name_back_within_its_goodbye_s_repeat_keeps_its_name() {
     mdns.withdraw(&mut a, GOODBYE_WAIT).unwrap();
 }
 
+/// Announces `rec` and has `other` answer that it holds the name while the
+/// daemon still probes it (750 ms at least). A machine that stood longer in
+/// between sent the answer after the name was won, which is another case
+/// (GitHub's Linux, 26.12.2026): announced anew then.
+fn announce_a_held_name(
+    mdns: &Mdns,
+    a: &mut Announcer<impl crate::announce::Registry>,
+    rec: &ServiceRecord,
+    other: &UdpSocket,
+    wire: &UdpSocket,
+) {
+    let group = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353);
+    for _ in 0..5 {
+        let start = Instant::now();
+        a.announce(std::slice::from_ref(rec)).unwrap();
+        mdns.settle(GOODBYE_WAIT).unwrap();
+        other.send_to(&held_by_another(rec), group).unwrap();
+        if start.elapsed() < Duration::from_millis(500) {
+            return;
+        }
+        mdns.withdraw(a, GOODBYE_WAIT).unwrap();
+        // What this try put on the wire is not the next one's.
+        heard(wire, rec, Duration::from_millis(300));
+    }
+    panic!("the machine stood over 500 ms in each of five tries");
+}
+
 /// A name another responder really holds is changed, and only as long as
 /// the registration lives: once the other is gone, the next registration
 /// has the configured name again.
@@ -97,12 +124,8 @@ fn a_changed_name_ends_with_its_registration() {
     let wire = group_listener(ip);
     let rec = record("d680b", 4455, "id=1");
     let other = UdpSocket::bind((ip, 0)).unwrap();
-    let group = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353);
     let mut a = Announcer::new(mdns.daemon().clone());
-    a.announce(std::slice::from_ref(&rec)).unwrap();
-    mdns.settle(GOODBYE_WAIT).unwrap();
-    // The name is being probed (750 ms at least).
-    other.send_to(&held_by_another(&rec), group).unwrap();
+    announce_a_held_name(&mdns, &mut a, &rec, &other, &wire);
     let (own, changed) = heard(&wire, &rec, Duration::from_secs(5));
     assert_eq!((own, changed), (0, 2), "the name is the other's");
     let (full, now) = names(&rec);
@@ -198,16 +221,13 @@ fn a_record_announced_again_is_probed_again() {
     let ip = Ipv4Addr::LOCALHOST;
     let mdns = Mdns::shared(ip).unwrap();
     let wire = group_listener(ip);
-    let group = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353);
     let rec = record("d680e", 4455, "id=1");
     let mut a = Announcer::new(mdns.daemon().clone());
     a.announce(std::slice::from_ref(&rec)).unwrap();
     assert_eq!(heard(&wire, &rec, Duration::from_secs(4)), (2, 0));
     mdns.withdraw(&mut a, GOODBYE_WAIT).unwrap();
-    a.announce(std::slice::from_ref(&rec)).unwrap();
-    mdns.settle(GOODBYE_WAIT).unwrap();
     let other = UdpSocket::bind((ip, 0)).unwrap();
-    other.send_to(&held_by_another(&rec), group).unwrap();
+    announce_a_held_name(&mdns, &mut a, &rec, &other, &wire);
     assert_eq!(
         heard(&wire, &rec, Duration::from_secs(5)),
         (0, 2),

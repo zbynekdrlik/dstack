@@ -24,6 +24,7 @@
 //! uses, the days with a use (UTC), the first and the last use, and its
 //! last label; `--usage --json` the same as JSON.
 
+use crate::panel::Command;
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::{self, Write};
@@ -107,29 +108,20 @@ pub fn key_of(id: usize) -> String {
 /// The key of a control without an id.
 pub const UNNAMED: &str = "unnamed";
 
-/// What the Linux menu's item `id` is: one of the `fixed` items (its
-/// name), a latency choice (`ns`), an output (its request) or a switch's
-/// source, with a label; `item` for none of them.
-pub fn menu_item<'a, I: PartialEq + 'a, const N: usize>(
-    id: &I,
-    fixed: [(&'a I, &'static str); N],
-    latencies: impl IntoIterator<Item = (&'a I, u32)>,
-    outputs: impl IntoIterator<Item = (&'a I, &'a str)>,
-    switches: impl IntoIterator<Item = (&'a I, usize, usize)>,
-) -> (&'static str, String) {
-    if let Some((_, name)) = fixed.iter().find(|(i, _)| *i == id) {
-        return (name, String::new());
+/// What a line of the Linux menu is recorded as: its kind and a label.
+pub fn menu_item(does: &Command) -> (&'static str, String) {
+    match does {
+        Command::Quit => ("exit", String::new()),
+        Command::Copy => ("copy", String::new()),
+        Command::InstallHub => ("hub-install", String::new()),
+        Command::Latency { ns, .. } => ("latency", format!("{} ms", f64::from(*ns) / 1e6)),
+        Command::Output { request, .. } => ("output", request.clone()),
+        Command::Switch { switch, source } => {
+            ("switch", format!("switch {switch} source {source}"))
+        }
+        // The panel's only (Windows).
+        Command::Settings | Command::SignIn(_) => ("item", String::new()),
     }
-    if let Some((_, ns)) = latencies.into_iter().find(|(i, _)| *i == id) {
-        return ("latency", format!("{} ms", f64::from(ns) / 1e6));
-    }
-    if let Some((_, r)) = outputs.into_iter().find(|(i, _)| *i == id) {
-        return ("output", r.to_string());
-    }
-    if let Some((_, sw, src)) = switches.into_iter().find(|(i, _, _)| *i == id) {
-        return ("switch", format!("switch {sw} source {src}"));
-    }
-    ("item", String::new())
 }
 
 /// One use of a control.

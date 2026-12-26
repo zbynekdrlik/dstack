@@ -374,19 +374,6 @@ fn a_switch_pick_chooses_only_another_source() {
     );
 }
 
-/// dstack #565 (owner 8.12.2026: "lave prave tlacitko"): the left and the
-/// right button open the same panel, on their release; the middle button
-/// and a press do nothing.
-#[test]
-fn both_buttons_open_the_panel_on_their_release() {
-    assert!(toggles(Button::Left, true));
-    assert!(toggles(Button::Right, true));
-    assert!(!toggles(Button::Left, false));
-    assert!(!toggles(Button::Right, false));
-    assert!(!toggles(Button::Middle, true));
-    assert!(!toggles(Button::Middle, false));
-}
-
 /// dstack #565: the controls are rebuilt when a picker's items, a button
 /// or a switch change; a text alone does not.
 #[test]
