@@ -110,6 +110,7 @@ fn the_defaults_are_a_1_ms_network_latency_normal_timing_and_a_6_ms_margin() {
     assert_eq!(cfg.pump_cpu, None);
     assert_eq!(cfg.io_cpu, None);
     assert_eq!(cfg.rx_cpu, None);
+    assert_eq!(cfg.resend_cpu, None);
 }
 
 /// dstack #244: the app's rate, terms and product are taken; P is (a) + (b).
@@ -507,4 +508,21 @@ fn an_app_says_that_it_is_the_main_audio() {
     };
     assert!(cfg(true).main_audio);
     assert!(!cfg(false).main_audio);
+}
+
+/// dstack #694: one processor for the four media threads, refused past the
+/// OS's last one.
+#[test]
+fn an_app_keeps_the_media_threads_on_one_processor() {
+    let app = || Config::new("mixer", "/tmp/mixer.json").tx(["L"]).rx(["R"]);
+    let cfg = app().media_cpu(3).device().unwrap();
+    assert_eq!(
+        (cfg.pump_cpu, cfg.io_cpu, cfg.rx_thread_cpu()),
+        (Some(3), Some(3), Some(3))
+    );
+    assert_eq!(cfg.resend_cpu, Some(3));
+    let limit = dstack::device::max_cpu_for(dstack::clock::Os::current());
+    let problems = app().media_cpu(limit).device().unwrap_err();
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    assert!(app().media_cpu(usize::MAX).device().is_err());
 }

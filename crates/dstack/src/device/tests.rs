@@ -443,9 +443,16 @@ fn the_threads_cpus_are_read_and_bounded() {
     let cfg = DeviceConfig::from_toml(&text).unwrap();
     assert_eq!((cfg.pump_cpu, cfg.io_cpu), (Some(3), Some(2)));
     assert_eq!(cfg.rx_thread_cpu(), Some(2), "RX on io_cpu without rx_cpu");
+    // dstack #694: never on io_cpu's isolated core unasked.
+    assert_eq!(cfg.resend_cpu, None);
+    let own = DeviceConfig::from_toml(&config_with(
+        "latency_ns =",
+        "latency_ns = 1000000\nresend_cpu = 1",
+    ));
+    assert_eq!(own.unwrap().resend_cpu, Some(1));
     // The bound is the OS's own (v0.6.27): 64 on Windows, MAX_CPU elsewhere.
     let limit = max_cpu_for(crate::clock::Os::current());
-    for field in ["pump_cpu", "io_cpu", "rx_cpu"] {
+    for field in ["pump_cpu", "io_cpu", "rx_cpu", "resend_cpu"] {
         let found = problems(&config_with(
             "latency_ns =",
             &format!("latency_ns = 1000000\n{field} = {limit}"),

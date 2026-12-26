@@ -331,7 +331,9 @@ impl Json {
 ///   Linux: `short` read back as asked, `ignored` taken but read back
 ///   otherwise (before Linux 6.12), `refused`, `not_asked`: off Linux,
 ///   another thread, or not `SCHED_OTHER`) and `slice_ns` (its slice as
-///   Linux read it back after the request, null where not read).
+///   Linux read it back after the request, null where not read) and `cpu`
+///   (dstack #694: the one CPU the thread is kept on, null when the config
+///   names none or the OS refused it).
 /// - `mdns` (dstack #289), once the process's mDNS meter on the device's
 ///   address closed a minute ([`crate::discover::senders`]): `per_s` (every
 ///   datagram to the mDNS group that minute, a second), `top` (the loudest
@@ -975,7 +977,7 @@ fn wakes_part(j: &mut Json, wakes: &crate::stream::wake::WakeLateness) {
 /// priority: `thread`, `scheduling`, `mmcss_task` (null outside MMCSS),
 /// `priority` (the read-back level, null where not read; dstack #461),
 /// `slice` and `slice_ns` (the slice request and its read-back, dstack
-/// #302).
+/// #302), `cpu` (the CPU it is kept on, null for none; dstack #694).
 fn threads_part(j: &mut Json, threads: &[crate::media::tx::Scheduled]) {
     j.open(Some("threads"), '[');
     for t in threads {
@@ -986,6 +988,7 @@ fn threads_part(j: &mut Json, threads: &[crate::media::tx::Scheduled]) {
         j.opt("priority", t.priority);
         j.word("slice", t.slice.word());
         j.opt("slice_ns", t.slice_ns);
+        j.opt("cpu", t.cpu);
         j.close('}');
     }
     j.close(']');

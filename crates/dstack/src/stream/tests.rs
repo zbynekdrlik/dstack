@@ -424,6 +424,11 @@ fn rig_at(map: Map, routed: &[usize], engine: &[usize], timing: Timing) -> Rig {
         |_| RxPlan::default(),
         |c| routed.contains(&c).then_some(RxRoute { flow: 0, slot: 0 }),
     );
+    let cfg = DeviceConfig {
+        // dstack #694: the thread tests run it on this CPU.
+        pump_cpu: Some(0),
+        ..cfg
+    };
     let tx = Arc::new(TxShared::new(cfg, Ipv4Addr::LOCALHOST, rings, 1, engine).unwrap());
     let stats = Arc::new(PumpStats::new(timing, RATE));
     let pump = Pump::new(
@@ -1174,6 +1179,8 @@ fn the_pump_thread_follows_the_media_clock_paces_itself_while_it_is_not_ready_an
     let threads = tx.scheduling().threads();
     assert_eq!(threads.len(), 1, "{threads:?}");
     assert_eq!(threads[0].thread, MediaThread::Pump);
+    // dstack #694: and the CPU it is kept on.
+    assert_eq!(threads[0].cpu, Some(0));
     assert_eq!((v.blocks, v.late, v.rebootstraps), (31, 0, 0), "{v:?}");
     let first = Blocks::bootstrap(T, TIMING).start();
     let mut out = vec![0; 31 * B as usize];

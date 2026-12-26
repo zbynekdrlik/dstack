@@ -106,7 +106,7 @@ use tracing::{info, warn};
 
 use super::packet::MEDIA_HEADER;
 use super::ring::{Counters, Ring};
-use super::tx::{Cell, MediaThread, Scheduling, place, take_priority};
+use super::tx::{Cell, MediaThread, Scheduling, place_media, take_priority};
 use crate::clock::PtpClock;
 use crate::winsock::ClonePrivate as _;
 use crate::wire::MAX_DATAGRAM;
@@ -1149,7 +1149,7 @@ fn run(
     scheduling: &Scheduling,
 ) {
     take_priority(MediaThread::Rx, RX_PRIORITY, scheduling);
-    place("RX thread", cpu);
+    place_media(MediaThread::Rx, cpu, scheduling);
     start_line(shared);
     let mut pin = super::repin::RePin::new(cpu);
     while !shared.stopping() {
@@ -1160,7 +1160,7 @@ fn run(
             std::thread::sleep(Duration::from_nanos(WAKE_NS));
         }
         let began = shared.now_ns();
-        pin.keep(began);
+        scheduling.repinned(MediaThread::Rx, cpu, pin.keep(began));
         rx.pass(clock.now_ns(), began);
         // Linux sleeps precisely; Windows' sleep is coarse (ms), so it
         // keeps a wake per datagram.

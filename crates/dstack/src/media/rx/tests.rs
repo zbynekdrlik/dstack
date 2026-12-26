@@ -932,7 +932,7 @@ fn the_rx_thread_receives_until_stopped() {
         &[(0, RxRoute { flow: 0, slot: 0 })],
     );
     let scheduling = Arc::new(crate::media::tx::Scheduling::new());
-    let thread = spawn(clock, Arc::clone(&s), None, Arc::clone(&scheduling)).unwrap();
+    let thread = spawn(clock, Arc::clone(&s), Some(0), Arc::clone(&scheduling)).unwrap();
     let t = transmitter(LOOPBACK);
     let p0 = clock::to_samples(start, RATE) - 64;
     t.send_to(&packet_at(p0, 1, 32), slot_addr(&s, 0)).unwrap();
@@ -957,6 +957,8 @@ fn the_rx_thread_receives_until_stopped() {
     let threads = scheduling.threads();
     assert_eq!(threads.len(), 1, "{threads:?}");
     assert_eq!(threads[0].thread, crate::media::tx::MediaThread::Rx);
+    // dstack #694: and the CPU it is kept on.
+    assert_eq!(threads[0].cpu, Some(0));
 }
 
 #[test]

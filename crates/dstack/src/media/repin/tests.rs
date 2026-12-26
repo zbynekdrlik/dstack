@@ -64,8 +64,12 @@ fn keep_moves_the_schedule_and_off_windows_counts_nothing() {
     let _turn = counter();
     let (resets, refusals) = (pin_resets(), pin_refusals());
     let mut pin = RePin::new(Some(0));
-    pin.keep(0);
+    let found = pin.keep(0);
     assert_eq!(pin.next_ns, REPIN_NS, "the schedule moved");
+    assert!(found.is_some(), "a due re-pin tells what it found");
+    assert_eq!(pin.keep(1), None, "none due");
+    #[cfg(not(windows))]
+    assert_eq!(found, Some(PinOutcome::Kept));
     #[cfg(not(windows))]
     assert_eq!((pin_resets(), pin_refusals()), (resets, refusals));
     #[cfg(windows)]

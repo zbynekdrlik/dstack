@@ -1025,7 +1025,7 @@ pub use priority::{
     Scheduling, Slice, SliceRequest, WINDOWS_HIGHEST, WINDOWS_TIME_CRITICAL, join_mmcss,
     joined_task, thread_priority, windows_priority_for, windows_thread_priority,
 };
-pub(crate) use priority::{place, take_priority};
+pub(crate) use priority::{place, place_media, take_priority};
 mod schedule;
 pub use schedule::{Schedule, flow_latency_ns, ns_of, over_latency, receiver_lag, send_clock};
 mod table;

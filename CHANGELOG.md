@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0
+
+- `dlink::Config::media_cpu(cpu)`: an app can keep the device's media threads (pump, TX, RX, resend) on one processor (#694, requested by smixer). dlink needs no such setting and its default pins nothing; it is for a computer where it is measured that another processor the app may use is held up. On smixer's PC the network card's receive runs on CPU 1, and a media thread there stood still while the card was busy: up to 22.8 ms late, against 6.3 ms with the threads on CPU 0. On Windows the pin is put back every second when another program resets it.
+- The status shows for each media thread the CPU it is kept on (`engine.threads[].cpu`, null for none or a refused one); the resend thread's stands in the log (`pinned to its CPU`).
+- API: `DeviceConfig` has a new field `resend_cpu: Option<usize>`, unset by default also where `io_cpu` is set, so nothing changes for the low-latency devices; `media::tx::Scheduled` has a new field `cpu`; `media::repin::RePin::keep` returns what it found. No latency change.
+
 ## 1.1.0
 
 - `dlink::Config::main_audio(true)`: an app says that it is its computer's main audio, such as a mixer (#692, requested by smixer). On a Windows PC with the MMCSS service switched off, joining MMCSS takes a media thread's raised priority back; such an app's threads now ask for it once more and run at THREAD_PRIORITY_HIGHEST within the process's class. smixer measured the pump beside Ableton Live: late in 45 to 48 seconds of a minute without it (up to 12.1 ms), 0 to 4 with it (up to 4.6 ms). An app that says nothing runs as before, and nothing changes with MMCSS on or on Linux.

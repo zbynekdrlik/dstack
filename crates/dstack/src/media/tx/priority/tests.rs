@@ -156,6 +156,7 @@ fn the_registry_keeps_each_thread_s_last_outcome_and_task_index() {
                 priority: Some(-15),
                 slice: Slice::NotAsked,
                 slice_ns: None,
+                cpu: None,
             },
             Scheduled {
                 thread: MediaThread::Tx,
@@ -164,6 +165,7 @@ fn the_registry_keeps_each_thread_s_last_outcome_and_task_index() {
                 priority: None,
                 slice: Slice::NotAsked,
                 slice_ns: None,
+                cpu: None,
             },
             Scheduled {
                 thread: MediaThread::Rx,
@@ -172,6 +174,7 @@ fn the_registry_keeps_each_thread_s_last_outcome_and_task_index() {
                 priority: Some(19),
                 slice: Slice::NotAsked,
                 slice_ns: None,
+                cpu: None,
             },
         ]
     );
@@ -193,6 +196,7 @@ fn the_registry_keeps_each_thread_s_last_outcome_and_task_index() {
                 priority: Some(0),
                 slice: Slice::NotAsked,
                 slice_ns: None,
+                cpu: None,
             },
             Scheduled {
                 thread: MediaThread::TxRelay,
@@ -201,6 +205,7 @@ fn the_registry_keeps_each_thread_s_last_outcome_and_task_index() {
                 priority: Some(i32::MIN),
                 slice: Slice::NotAsked,
                 slice_ns: None,
+                cpu: None,
             },
         ]
     );
@@ -521,4 +526,50 @@ fn a_record_keeps_the_main_audio_word() {
     assert!(Scheduling::of(true).is_main_audio());
     assert!(!Scheduling::of(false).is_main_audio());
     assert!(!Scheduling::new().is_main_audio());
+}
+
+/// dstack #694: each thread's CPU stands in its own record: none before a
+/// pin, none after a refused one, and a re-pin moves it only when it was
+/// refused or had to put it back.
+#[test]
+fn the_record_keeps_each_thread_s_cpu() {
+    let s = Scheduling::new();
+    for thread in MediaThread::ALL {
+        s.record(thread, Priority::Normal, None, None);
+    }
+    let cpus = || s.threads().iter().map(|t| t.cpu).collect::<Vec<_>>();
+    assert_eq!(cpus(), [None; 4]);
+    s.record_cpu(MediaThread::Pump, Some(0));
+    s.record_cpu(MediaThread::Rx, Some(7));
+    assert_eq!(cpus(), [Some(0), None, None, Some(7)]);
+    s.repinned(MediaThread::Rx, Some(7), None);
+    s.repinned(MediaThread::Rx, Some(7), Some(PinOutcome::Kept));
+    assert_eq!(cpus(), [Some(0), None, None, Some(7)]);
+    s.repinned(MediaThread::Rx, Some(7), Some(PinOutcome::Refused));
+    assert_eq!(cpus(), [Some(0), None, None, None]);
+    s.repinned(MediaThread::Rx, Some(7), Some(PinOutcome::Kept));
+    assert_eq!(cpus(), [Some(0), None, None, None], "still where it was");
+    s.repinned(MediaThread::Rx, Some(7), Some(PinOutcome::Reset));
+    assert_eq!(cpus(), [Some(0), None, None, Some(7)]);
+}
+
+/// dstack #694: a media thread is on the CPU its record names, and on none
+/// of its own when the OS refuses it or the config names none.
+#[test]
+fn a_media_thread_s_pin_is_recorded_as_the_os_gave_it() {
+    std::thread::spawn(|| {
+        let s = Scheduling::new();
+        s.record(MediaThread::Tx, Priority::Normal, None, None);
+        place_media(MediaThread::Tx, Some(0), &s);
+        assert_eq!(s.threads()[0].cpu, Some(0));
+        // SAFETY: no argument.
+        #[cfg(target_os = "linux")]
+        assert_eq!(unsafe { libc::sched_getcpu() }, 0);
+        place_media(MediaThread::Tx, Some(crate::device::MAX_CPU), &s);
+        assert_eq!(s.threads()[0].cpu, None, "refused");
+        place_media(MediaThread::Tx, None, &s);
+        assert_eq!(s.threads()[0].cpu, None);
+    })
+    .join()
+    .unwrap();
 }

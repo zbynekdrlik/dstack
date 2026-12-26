@@ -372,6 +372,8 @@ fn endpoint(
         crate::clock::thread_priority_for(crate::clock::profile(), crate::clock::Os::current());
     let granted = crate::media::tx::ask_media_priority(asked, RESEND_PRIORITY);
     info!(asked = ?asked, granted, priority = RESEND_PRIORITY, "resend endpoint: thread priority");
+    crate::media::tx::place("resend endpoint", tx.cfg.resend_cpu);
+    let mut pin = crate::media::repin::RePin::new(tx.cfg.resend_cpu);
     let base = Instant::now();
     let now_ns = || u64::try_from(base.elapsed().as_nanos()).unwrap_or(u64::MAX);
     let stats = server.stats();
@@ -390,6 +392,7 @@ fn endpoint(
         );
     };
     while !stop.load(Ordering::Acquire) {
+        pin.keep(now_ns());
         if let Some(history) = history {
             server.expire(now_ns(), &flows_of(tx), history, ended);
         }
