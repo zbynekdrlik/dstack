@@ -4,15 +4,22 @@
 
 use super::start::{ABSENT, Quiet, own_state, rx_only};
 use super::*;
+use dstack::host::ClockSource;
 
 #[test]
 fn a_test_clock_skew_selects_the_system_clock() {
     let (_dir, cfg) = own_state();
-    assert_eq!(cfg.clock(ClockSource::Linked), ClockSource::Linked);
-    assert_eq!(cfg.clock(ClockSource::Dsync), ClockSource::Dsync);
+    assert_eq!(cfg.clock(Clock::Linked), Clock::Linked);
     let skewed = cfg.test_clock_ppm(-6.0);
-    assert_eq!(skewed.clock(ClockSource::Linked), ClockSource::System);
-    assert_eq!(skewed.clock(ClockSource::Dsync), ClockSource::System);
+    assert_eq!(skewed.clock(Clock::Linked), Clock::System);
+}
+
+/// dstack #701: no clock of a link runs on the dsync service alone.
+#[test]
+fn a_link_never_runs_on_the_service_alone() {
+    assert_eq!(Clock::default(), Clock::Linked);
+    assert_eq!(ClockSource::from(Clock::Linked), ClockSource::Linked);
+    assert_eq!(ClockSource::from(Clock::System), ClockSource::System);
 }
 
 #[test]

@@ -17,7 +17,7 @@ use dstack::media::rx::Intake;
 use dstack::stream::Map;
 use dstack_audio_io::Process;
 
-use crate::{Config, Link, bridge};
+use crate::{Clock, Config, Link, bridge};
 
 /// How a start launches its embedded device, and what else it hands the
 /// app.
@@ -129,7 +129,7 @@ impl Link {
             map,
             processor,
             fifo,
-            config.clock(ClockSource::Linked),
+            config.clock(Clock::Linked),
         )
     }
 
@@ -140,7 +140,7 @@ impl Link {
         map: Map,
         processor: P,
         fifo: Arc<bridge::Fifo>,
-        source: ClockSource,
+        source: Clock,
     ) -> Result<(Link, bridge::RxPull), HostError> {
         bridge::pull::check(&map.rx, config.rx.len(), fifo.channels()).map_err(HostError::Setup)?;
         let pump = Map {

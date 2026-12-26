@@ -241,6 +241,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+pub use clock::Clock;
 pub use dstack::daemon::Place;
 pub use dstack::daemon::media::{Media, RxChannel};
 pub use dstack::device::DeviceConfig;
@@ -259,6 +260,7 @@ pub use dstack::logfile;
 pub mod rated;
 pub mod slots;
 
+mod clock;
 mod kept;
 mod latency;
 mod pulling;
@@ -277,7 +279,6 @@ use dstack::clock::TestClockPpm;
 use dstack::daemon::PlaceWait;
 use dstack::device::TimingProfile;
 use dstack::embed::Embedded;
-use dstack::host::ClockSource;
 use dstack::media::bypass::FrameSender;
 
 use pulling::{Launch, Pushed};
@@ -633,9 +634,9 @@ impl Config {
 
     /// The clock [`Link::start`] and [`Link::start_until`] start on: the
     /// TEST system clock with a [`Config::test_clock_ppm`], else `usual`.
-    pub fn clock(&self, usual: ClockSource) -> ClockSource {
+    pub fn clock(&self, usual: Clock) -> Clock {
         if self.test_clock_ppm.is_some() {
-            ClockSource::System
+            Clock::System
         } else {
             usual
         }
@@ -828,13 +829,7 @@ impl Link {
         map: Map,
         processor: P,
     ) -> Result<Link, HostError> {
-        Self::start_on(
-            config,
-            place,
-            map,
-            processor,
-            config.clock(ClockSource::Linked),
-        )
+        Self::start_on(config, place, map, processor, config.clock(Clock::Linked))
     }
 
     /// [`Link::start`] that waits for an address or interface not there
@@ -862,11 +857,11 @@ impl Link {
             PlaceWait::Until(stop),
             map,
             processor,
-            config.clock(ClockSource::Linked),
+            config.clock(Clock::Linked),
         )
     }
 
-    /// [`Link::start`] on the clock `source` (`ClockSource::System` is for
+    /// [`Link::start`] on the clock `source` (`Clock::System` is for
     /// tests only; a [`Config::test_clock_ppm`] needs it, any other source
     /// refuses to start with it).
     pub fn start_on<P: Process + 'static>(
@@ -874,7 +869,7 @@ impl Link {
         place: &Place,
         map: Map,
         processor: P,
-        source: ClockSource,
+        source: Clock,
     ) -> Result<Link, HostError> {
         Self::start_placed(config, place, PlaceWait::Now, map, processor, source)
     }
@@ -886,7 +881,7 @@ impl Link {
         wait: PlaceWait<'_>,
         map: Map,
         processor: P,
-        source: ClockSource,
+        source: Clock,
     ) -> Result<Link, HostError> {
         Self::start_device(Pushed, config, place, wait, map, processor, source)
             .map(|(link, ())| link)
@@ -902,7 +897,7 @@ impl Link {
         wait: PlaceWait<'_>,
         map: Map,
         processor: P,
-        source: ClockSource,
+        source: Clock,
     ) -> Result<(Link, L::Out), HostError> {
         let (cfg, s) = config.checked().map_err(|problems| {
             HostError::Setup(format!("dlink config: {}", problems.join("; ")))
@@ -937,9 +932,9 @@ impl Link {
                 outputs,
             )
             .map_err(|e| HostError::Setup(format!("dlink rate conversion: {e}")))?;
-            launch.launch(cfg, place, wait, map, rated, source, sender)?
+            launch.launch(cfg, place, wait, map, rated, source.into(), sender)?
         } else {
-            launch.launch(cfg, place, wait, map, processor, source, sender)?
+            launch.launch(cfg, place, wait, map, processor, source.into(), sender)?
         };
         Ok((Link { device }, out))
     }
@@ -1029,14 +1024,6 @@ impl Link {
         stopped
     }
 }
-
-/// The dsync service alone is no clock for a link: without a date it gives
-/// no time, though PTP is locked (dstack #701).
-///
-/// ```compile_fail
-/// let alone = dlink::Clock::Dsync;
-/// ```
-pub use dstack::host::ClockSource as Clock;
 
 #[cfg(test)]
 mod tests;
