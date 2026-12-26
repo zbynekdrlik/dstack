@@ -44,6 +44,10 @@ exclude_globs = [
   "crates/dstack/src/lso/windows.rs",
   "crates/dstack/src/media/bypass/windows.rs",
   "crates/dstack/src/media/dscp/windows.rs",
+  # The main audio's level above 15 (dstack #696): ntdll and token glue; its
+  # decision is priority::raise (tested on every OS), the glue by
+  # tests/it/starved.rs on Windows CI.
+  "crates/dstack/src/media/tx/priority/lift/windows.rs",
   # The RX receive path off Linux (dstack #234): recv_from with no stamp.
   "crates/dstack/src/media/rx/socket/other.rs",
   # The kernel RX ring's Windows glue (dstack #464): CreateFileW and the
@@ -335,6 +339,8 @@ exclude_re = [
   # (tested with fake closures), its line `log_slice` (tested), and a Linux
   # test runs `take_priority_asked` and reads the slice back.
   "tx/priority.rs.*take_priority",
+  # A log line alone (dstack #696): what it tells is raise's `lifted` (tested).
+  "tx/priority.rs.*warn_not_lifted",
   # dsync's real follower (dsync-ptp): it binds port 319, which neither CI
   # nor the gate may; the selector's rule (`choose`), `Linked` and `Absorbing`
   # are tested with a fake follower (a fake model for `Absorbing`).

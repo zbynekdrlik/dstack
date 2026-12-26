@@ -97,7 +97,8 @@ pub struct DeviceConfig {
     pub rx_work_margin: Option<u64>,
     /// The app is its computer's main audio (dstack #692): on Windows with
     /// MMCSS switched off its media threads run at
-    /// THREAD_PRIORITY_TIME_CRITICAL (dstack #694), above the app's other
+    /// level 23 (dstack #696), or at THREAD_PRIORITY_TIME_CRITICAL (dstack
+    /// #694) when the app may not raise priorities, above the app's other
     /// threads in every process class below real time; the MMCSS join takes
     /// their usual THREAD_PRIORITY_HIGHEST back there. False when left out:
     /// such an app takes no CPU priority from the main audio (the owner's

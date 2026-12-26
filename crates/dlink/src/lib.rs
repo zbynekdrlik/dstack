@@ -461,9 +461,13 @@ impl Config {
 
     /// Whether the app is its computer's main audio (dstack #692), such as
     /// a mixer. On Windows with the MMCSS service switched off its media
-    /// threads then run at THREAD_PRIORITY_TIME_CRITICAL (dstack #694):
-    /// 15 in every process class below real time, so they stand above the
-    /// app's other threads and the app needs no raised class for them. The
+    /// threads then run at level 23 (dstack #696), above every ordinary
+    /// program, when the app has the right "Increase scheduling priority"
+    /// (it runs elevated). Without it they run at
+    /// THREAD_PRIORITY_TIME_CRITICAL (dstack #694), 15 in every process
+    /// class below real time: above the app's other threads, but level with
+    /// a program Windows lends 15 after 4 to 5 s without a processor; the
+    /// log warns of it. The app needs no raised class in either case. The
     /// default (`false`) leaves them at the class's own level there, so an
     /// app beside the main audio takes no CPU from it. It changes nothing
     /// with MMCSS on, nor on Linux. What each thread got is in the status

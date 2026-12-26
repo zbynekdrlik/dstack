@@ -398,7 +398,13 @@ fn endpoint(
             above = true;
             let (asked, priority) = (ThreadPriority::Realtime, TX_PRIORITY);
             let granted = crate::media::tx::ask_media_priority(asked, priority);
-            info!(asked = ?asked, granted, priority, "resend endpoint: thread priority, as the media threads of the computer's main audio");
+            // Above the level Windows lends a starved program (dstack #696).
+            let lifted = granted.then(crate::media::tx::lift_above_lent);
+            if let Some(Err(error)) = &lifted {
+                crate::media::tx::warn_not_lifted("resend endpoint", error);
+            }
+            let level = lifted.and_then(Result::ok);
+            info!(asked = ?asked, granted, priority, level = ?level, "resend endpoint: thread priority, as the media threads of the computer's main audio");
         }
         if let Some(history) = history {
             server.expire(now_ns(), &flows_of(tx), history, ended);

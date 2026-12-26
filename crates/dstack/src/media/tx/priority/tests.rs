@@ -522,7 +522,7 @@ fn only_the_main_audio_out_of_mmcss_is_lifted() {
 #[cfg(not(windows))]
 #[test]
 fn no_lift_off_windows() {
-    let refused = super::super::lift_above_lent().unwrap_err();
+    let refused = lift_above_lent().unwrap_err();
     assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported);
 }
 
