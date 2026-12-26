@@ -320,7 +320,6 @@ pub struct Config {
     frame_sender: Sender,
     test_clock_ppm: Option<TestClockPpm>,
     main_audio: bool,
-    media_cpu: Option<usize>,
 }
 
 /// The host's frame sender in a [`Config`] (compared by identity).
@@ -381,7 +380,6 @@ impl Config {
             frame_sender: Sender::default(),
             test_clock_ppm: None,
             main_audio: false,
-            media_cpu: None,
         }
     }
 
@@ -470,20 +468,6 @@ impl Config {
     /// is in the status (`engine.threads[]`).
     pub fn main_audio(mut self, main_audio: bool) -> Self {
         self.main_audio = main_audio;
-        self
-    }
-
-    /// Keeps the device's media threads (pump, TX, RX and resend) on the
-    /// processor `cpu`, counted from 0 (dstack #694). dlink needs no such
-    /// setting; it is for a computer where it is measured that another
-    /// processor the app may run on is held up, such as the one that
-    /// handles the network card's receive: a thread there stands still
-    /// while the card is busy, at any priority. The processor must be
-    /// among those the process may use. The status shows it for each
-    /// thread (`engine.threads[].cpu`; the resend thread's is in the log).
-    /// Windows: 0 to 63.
-    pub fn media_cpu(mut self, cpu: usize) -> Self {
-        self.media_cpu = Some(cpu);
         self
     }
 
@@ -704,12 +688,6 @@ impl Config {
         t.insert("network_latency_ns".into(), to_int(network_ns).into());
         t.insert("timing".into(), "normal".into());
         t.insert("main_audio".into(), self.main_audio.into());
-        if let Some(cpu) = self.media_cpu {
-            // RX follows io_cpu.
-            for key in ["pump_cpu", "io_cpu", "resend_cpu"] {
-                t.insert(key.into(), i64::try_from(cpu).unwrap_or(i64::MAX).into());
-            }
-        }
         t.insert(
             "state_file".into(),
             self.state_file.to_string_lossy().into_owned().into(),

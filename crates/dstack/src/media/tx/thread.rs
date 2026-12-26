@@ -16,7 +16,7 @@ use tracing::{info, warn};
 
 use super::{
     DSCP_EF, EVENTS_EVERY_NS, FPP_MAX, KEEPALIVE_DRAIN, MAX_CHANNELS, MAX_FLOWS, MediaThread,
-    PassClock, Plan, SEND_BUFFER_BYTES, Schedule, Scheduling, TxShared, account, host, place_media,
+    PassClock, Plan, SEND_BUFFER_BYTES, Schedule, Scheduling, TxShared, account, host, place,
     receiver_lag, relay, send_clock, send_timed, shift, source_from, split, take_priority,
 };
 use crate::clock::{self, PtpClock};
@@ -528,7 +528,7 @@ fn run(clock: &dyn PtpClock, shared: Arc<TxShared>) {
 pub(super) fn run_with(clock: &dyn PtpClock, shared: Arc<TxShared>, escape: bool) {
     let priority = shared.cfg.tx_thread_priority();
     take_priority(MediaThread::Tx, priority, &shared.scheduling);
-    place_media(MediaThread::Tx, shared.cfg.io_cpu, &shared.scheduling);
+    place("TX thread", shared.cfg.io_cpu);
     info!(
         bytes = shared.send_buffer(),
         asked = SEND_BUFFER_BYTES,
@@ -606,8 +606,7 @@ fn run_passes(
     // The base of the passes' wall times ([`split`], dstack #359).
     let base = Instant::now();
     while !shared.stopping() {
-        let found = pin.keep(shared.now_ns());
-        shared.scheduling.repinned(MediaThread::Tx, pin.cpu, found);
+        pin.keep(shared.now_ns());
         let (anchor, now) = split::timed_pass(clock, &mut tx, base);
         // The bounded escape (dstack #1, `spin_escape_ms`, Windows): the
         // relay thread sends while this thread blocks one timer tick.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The media threads' CPU pins, kept: a pinned thread (`pump_cpu`,
-//! `io_cpu`, `rx_cpu`, `resend_cpu`) re-applies its pin about once a second. Windows
+//! `io_cpu`, `rx_cpu`) re-applies its pin about once a second. Windows
 //! resets every thread's affinity to the process mask whenever a program
 //! sets the process's (`SetProcessAffinityMask`); Process Lasso does so
 //! after start and keeps re-applying its rule (dasio's FOH PC, dstack #1:
@@ -24,7 +24,7 @@ pub const REPIN_NS: u64 = 1_000_000_000;
 /// [`REPIN_NS`] after the last re-pin; never without a configured CPU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RePin {
-    /// The configured CPU (`pump_cpu`, `io_cpu`, `rx_cpu`, `resend_cpu`).
+    /// The configured CPU (`pump_cpu`, `io_cpu`, `rx_cpu`).
     pub cpu: Option<usize>,
     /// When the next re-pin is due, on the thread's monotonic clock.
     pub next_ns: u64,
@@ -46,16 +46,14 @@ impl RePin {
         true
     }
 
-    /// Re-applies the pin when it is due at `now_ns`, counts what it found
-    /// and tells it, `None` when none was due (glue over [`RePin::due`] and
-    /// the OS call; always [`PinOutcome::Kept`] on Linux).
-    pub fn keep(&mut self, now_ns: u64) -> Option<PinOutcome> {
-        if !self.due(now_ns) {
-            return None;
+    /// Re-applies the pin when it is due at `now_ns` and counts what it
+    /// found (glue over [`RePin::due`] and the OS call; nothing on Linux).
+    pub fn keep(&mut self, now_ns: u64) {
+        if self.due(now_ns)
+            && let Some(cpu) = self.cpu
+        {
+            note(repin(cpu));
         }
-        let found = repin(self.cpu?);
-        note(found);
-        Some(found)
     }
 }
 

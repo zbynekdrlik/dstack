@@ -3091,27 +3091,3 @@ fn the_threads_record_knows_the_main_audio() {
     assert!(of(true));
     assert!(!of(false));
 }
-
-/// dstack #694: the TX thread is kept on the config's `io_cpu`.
-#[test]
-fn the_tx_thread_records_the_cpu_it_is_kept_on() {
-    let cfg = DeviceConfig {
-        io_cpu: Some(0),
-        ..cfg()
-    };
-    let shared =
-        Arc::new(TxShared::new(cfg, Ipv4Addr::LOCALHOST, Vec::new().into(), 1, &[]).unwrap());
-    let clock = StepClock::at(T);
-    let thread = spawn(clock as Arc<dyn PtpClock>, Arc::clone(&shared)).unwrap();
-    let ends = Instant::now() + Duration::from_secs(5);
-    let cpu = loop {
-        let cpu = shared.scheduling().threads().first().and_then(|t| t.cpu);
-        if cpu.is_some() || Instant::now() > ends {
-            break cpu;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
-    shared.stop();
-    join_within(thread, Duration::from_secs(2));
-    assert_eq!(cpu, Some(0));
-}

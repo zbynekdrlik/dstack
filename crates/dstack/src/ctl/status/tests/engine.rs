@@ -64,8 +64,6 @@ fn the_engine_status_names_the_causes_the_wakes_and_the_threads() {
         Some(9),
         Some(18),
     );
-    // dstack #694: the CPU the pump is kept on; the RX thread has none.
-    scheduling.record_cpu(MediaThread::Pump, Some(0));
     let s = status(&media);
     for word in words_of(&s, "test-device") {
         assert!(WORDS.contains(&word.as_str()), "{word:?} in {s}");
@@ -80,9 +78,9 @@ fn the_engine_status_names_the_causes_the_wakes_and_the_threads() {
          {\"unix_ms\":1794000000123,\"behind_us\":12345,\"rebootstrap\":1,\"oversleep_us\":12300},\
          {\"unix_ms\":1794000000456,\"behind_us\":700,\"rebootstrap\":0}],\
          \"threads\":[{\"thread\":\"pump\",\"scheduling\":\"mmcss_joined_priority_refused\",\
-         \"mmcss_task\":9,\"priority\":18,\"slice\":\"short\",\"slice_ns\":200000,\"cpu\":0},\
+         \"mmcss_task\":9,\"priority\":18,\"slice\":\"short\",\"slice_ns\":200000},\
          {\"thread\":\"rx\",\"scheduling\":\"refused\",\"mmcss_task\":null,\"priority\":0,\
-         \"slice\":\"not_asked\",\"slice_ns\":null,\"cpu\":null}]}}";
+         \"slice\":\"not_asked\",\"slice_ns\":null}]}}";
     assert!(s.ends_with(os_free), "{s}");
     assert!(s.contains("\"rebootstraps\":7,"), "{s}");
 }

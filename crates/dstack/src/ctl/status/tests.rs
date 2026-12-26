@@ -337,7 +337,6 @@ const WORDS: &[&str] = &[
     "priority",
     "slice",
     "slice_ns",
-    "cpu",
     "not_asked",
     "short",
     "ignored",

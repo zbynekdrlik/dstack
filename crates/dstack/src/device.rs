@@ -202,11 +202,6 @@ pub struct DeviceConfig {
     /// land on is a natural choice.
     #[serde(default)]
     pub rx_cpu: Option<usize>,
-    /// The CPU the resend thread ([`crate::resend`]) runs on, below
-    /// [`MAX_CPU`]; anywhere when left out, also beside an `io_cpu`, so no
-    /// resend work lands on an isolated core unasked (dstack #694).
-    #[serde(default)]
-    pub resend_cpu: Option<usize>,
     /// The TX thread's `SCHED_FIFO` priority on Linux under the real-time
     /// profile, [`TX_PRIORITY`] (47, also when left out) to
     /// [`TX_PRIORITY_MAX`]; elsewhere it changes nothing (dstack #676). For
@@ -526,7 +521,6 @@ impl DeviceConfig {
             ("pump_cpu", self.pump_cpu),
             ("io_cpu", self.io_cpu),
             ("rx_cpu", self.rx_cpu),
-            ("resend_cpu", self.resend_cpu),
         ] {
             let limit = max_cpu_for(crate::clock::Os::current());
             if cpu.is_some_and(|c| c >= limit) {
@@ -1522,7 +1516,6 @@ const CONFIG_KEYS: &[&str] = &[
     "pump_cpu",
     "io_cpu",
     "rx_cpu",
-    "resend_cpu",
     "tx_priority",
     "playout_override",
     "rx_fpp_override",

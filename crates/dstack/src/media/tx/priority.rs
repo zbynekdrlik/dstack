@@ -9,13 +9,12 @@
 //! MMCSS dropped from one that was starved; and on Linux the pump's and
 //! the TX thread's short EEVDF slice ([`slice`], dstack #302).
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 
 use tracing::{info, warn};
 
 use super::TX_PRIORITY;
 use crate::clock::{Os, ThreadPriority};
-use crate::media::repin::PinOutcome;
 
 // Off Linux no thread asks a slice: the decision is built (and tested) on
 // every OS, called only by the Linux glue.
@@ -246,10 +245,6 @@ pub struct Scheduled {
     /// Its slice as Linux read it back after the request
     /// (`sched_runtime`, ns); `None` where it was not read.
     pub slice_ns: Option<u64>,
-    /// The CPU the thread is kept on (dstack #694, the device config's
-    /// `pump_cpu`, `io_cpu`, `rx_cpu`); `None` when it names none, or the
-    /// OS refused it.
-    pub cpu: Option<usize>,
 }
 
 /// A device's record of its media threads' scheduling (dstack #281): each
@@ -269,8 +264,6 @@ pub struct Scheduling {
     /// Each thread's read-back slice + 1, ns (dstack #302), 0 for none;
     /// written before its slot's word.
     slice_reads: [AtomicU64; 4],
-    /// The CPU each thread is kept on + 1 (dstack #694), 0 for none.
-    cpus: [AtomicUsize; 4],
     /// A slice request was ignored or refused and warned (dstack #302).
     slice_warned: AtomicBool,
     /// The app is its computer's main audio (dstack #692,
@@ -326,28 +319,6 @@ impl Scheduling {
         self.slices[thread.slot()].store(asked.slice.code(), Ordering::Release);
     }
 
-    /// `thread` is kept on `cpu`, or on none (dstack #694).
-    pub(crate) fn record_cpu(&self, thread: MediaThread, cpu: Option<usize>) {
-        let word = cpu.map_or(0, |c| c.saturating_add(1));
-        self.cpus[thread.slot()].store(word, Ordering::Release);
-    }
-
-    /// What `thread`'s re-pin to `cpu` `found`, when one was due (dstack
-    /// #694): refused, it is on no CPU of its own; reset, it is on it
-    /// again.
-    pub(crate) fn repinned(
-        &self,
-        thread: MediaThread,
-        cpu: Option<usize>,
-        found: Option<PinOutcome>,
-    ) {
-        match found {
-            Some(PinOutcome::Refused) => self.record_cpu(thread, None),
-            Some(PinOutcome::Reset) => self.record_cpu(thread, cpu),
-            Some(PinOutcome::Kept) | None => {}
-        }
-    }
-
     /// Whether this is the first refused slice request of the device
     /// (dstack #302): it warns once, later ones are info.
     pub(crate) fn first_slice_warning(&self) -> bool {
@@ -372,9 +343,6 @@ impl Scheduling {
                         .ok(),
                     slice: Slice::of_code(self.slices[thread.slot()].load(Ordering::Acquire)),
                     slice_ns: self.slice_reads[thread.slot()]
-                        .load(Ordering::Acquire)
-                        .checked_sub(1),
-                    cpu: self.cpus[thread.slot()]
                         .load(Ordering::Acquire)
                         .checked_sub(1),
                 })
@@ -777,24 +745,17 @@ pub(super) fn ask_priority(_asked: ThreadPriority, _priority: i32) -> bool {
 
 /// Pins the calling thread, named `thread` in the log, to `cpu` when the
 /// device config names one (#72 phase F: the pump and the RX/TX threads on
-/// isolated cores); a refusal (no such CPU) leaves it where it was. The CPU
-/// it is on now, `None` for none of its own.
-pub(crate) fn place(thread: &str, cpu: Option<usize>) -> Option<usize> {
-    let cpu = cpu?;
+/// isolated cores); a refusal (no such CPU) leaves it where it was.
+pub(crate) fn place(thread: &str, cpu: Option<usize>) {
+    let Some(cpu) = cpu else {
+        return;
+    };
     if pin_to_cpu(cpu) {
         info!(thread, cpu, "pinned to its CPU");
-        Some(cpu)
     } else {
         let error = std::io::Error::last_os_error();
         warn!(thread, cpu, %error, "not pinned: the kernel refused that CPU");
-        None
     }
-}
-
-/// [`place`] for a media `thread`, kept in its device's record (dstack
-/// #694).
-pub(crate) fn place_media(thread: MediaThread, cpu: Option<usize>, scheduling: &Scheduling) {
-    scheduling.record_cpu(thread, place(thread.log_name(), cpu));
 }
 
 /// Pins the calling thread to `cpu` alone; `false` when the kernel refuses

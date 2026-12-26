@@ -16,7 +16,7 @@ use dstack_audio_io::Process;
 use super::{ENGINE_PRIORITY, FREE_RESYNC_BLOCKS, Pump};
 use crate::clock::{PtpClock, to_samples};
 use crate::media::repin::RePin;
-use crate::media::tx::{MediaThread, ns_of, place_media, take_priority};
+use crate::media::tx::{MediaThread, ns_of, place, take_priority};
 
 /// The deadline of the free block after one due at `deadline`, at `now`: a
 /// period later; more than [`FREE_RESYNC_BLOCKS`] periods behind it, `now`
@@ -53,11 +53,7 @@ pub fn spawn<P: Process + 'static>(
 /// `Instant` deadlines a block apart while it is not.
 fn run<P: Process>(clock: &dyn PtpClock, mut pump: Pump<P>, stop: &AtomicBool) {
     take_priority(MediaThread::Pump, ENGINE_PRIORITY, pump.tx.scheduling());
-    place_media(
-        MediaThread::Pump,
-        pump.tx.cfg.pump_cpu,
-        pump.tx.scheduling(),
-    );
+    place("engine pump", pump.tx.cfg.pump_cpu);
     pump.stats.on_this_thread();
     let rate = pump.tx.cfg.sample_rate;
     // The bounded escape (dstack #1, Windows): only when W covers its block.
@@ -90,10 +86,7 @@ fn run<P: Process>(clock: &dyn PtpClock, mut pump: Pump<P>, stop: &AtomicBool) {
     let mut deadline: Option<Instant> = None;
     let mut pin = RePin::new(pump.tx.cfg.pump_cpu);
     while !stop.load(Ordering::Acquire) {
-        let found = pin.keep(pump.tx.now_ns());
-        pump.tx
-            .scheduling()
-            .repinned(MediaThread::Pump, pin.cpu, found);
+        pin.keep(pump.tx.now_ns());
         // The epoch before the time (`crate::media::tx::shift`).
         let anchor = crate::clock::Anchor::of(clock);
         // The app's clock, media now and the app's clock again, back to
