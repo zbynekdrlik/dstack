@@ -802,6 +802,7 @@ fn held() -> Option<Flow> {
         resend: None,
         resend_known: false,
         resend_multicast_noted: false,
+        loss: Default::default(),
     })
 }
 

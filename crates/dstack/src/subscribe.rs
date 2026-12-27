@@ -80,6 +80,10 @@
 //! with no other side effect. A unicast flow never moves to a coarser
 //! multicast flow.
 //!
+//! **A losing flow** (dstack #707, [`lossy`]): a unicast flow that misses
+//! at least 1 % of its packets in each of five seconds in a row is stopped
+//! and asked for again in the same round, a few times at most.
+//!
 //! The RX thread learns the flows through [`Manager::rx_plan`] and
 //! [`Manager::rx_route`] (handed over by `RxShared::publish`). Times are the
 //! control side's ns.
@@ -97,6 +101,7 @@ pub mod sub_status;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddrV4};
 
+pub use lossy::LossAsks;
 pub use request::fpp_for;
 pub use sub_status::{SubState, SubStatus};
 
@@ -254,6 +259,8 @@ struct Flow {
     /// Its link is on but it is multicast (no resends, version 1 is
     /// unicast only): logged once.
     resend_multicast_noted: bool,
+    /// Its bad seconds in a row (dstack #707).
+    loss: lossy::LossRun,
 }
 
 impl Flow {
@@ -426,6 +433,10 @@ pub struct Manager {
     /// flow over a coarser multicast flow (dstack #297); left out, every
     /// multicast flow that carries a channel is preferred, as before.
     own_unicast: bool,
+    /// The transmitters whose flow was asked for again because of loss
+    /// (dstack #707; at most [`lossy::MAX_LOSSY`], kept while the manager
+    /// lives).
+    lossy: BTreeMap<SocketAddrV4, lossy::Lossy>,
     /// The statuses [`Manager::changed`] reported last.
     reported: Vec<Option<SubStatus>>,
     /// The last tick's time.
@@ -508,6 +519,7 @@ impl Manager {
             multicast_kept: BTreeSet::new(),
             resend_asks: false,
             resend_off: BTreeSet::new(),
+            lossy: BTreeMap::new(),
             own_unicast: cfg.arc_rx_fpp.is_some(),
             reported: vec![None; n],
             port_only: crate::media::rx::GROUP_BOUND_TO_PORT,
@@ -555,7 +567,8 @@ impl Manager {
     /// (`RxShared::packets`), `resolver` the channel records known. Flows
     /// that heard packets are alive; requests without an answer for
     /// [`GIVE_UP_NS`] have failed; flows no channel uses, and flows silent
-    /// for [`SILENT_NS`] once [`YOUNG_NS`] old, are stopped; channels
+    /// for [`SILENT_NS`] once [`YOUNG_NS`] old, are stopped; so is a flow
+    /// that keeps losing packets ([`lossy`], dstack #707); channels
     /// without a flow are resolved, routed to a flow that carries their TX
     /// channel already, or asked for (one request per transmitter allowed
     /// now).
@@ -578,6 +591,7 @@ impl Manager {
         }
         self.reresolve(resolver);
         self.close(now, &mut out);
+        self.end_lossy(resolver, now, &mut out);
         let (pending, shared) = self.resolve(resolver);
         for (rx, a, m) in shared {
             self.receive_multicast(rx, &a, &m, now, packets);

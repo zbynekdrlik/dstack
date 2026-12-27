@@ -8,6 +8,7 @@ use std::net::SocketAddrV4;
 
 use tracing::{info, warn};
 
+use super::lossy::LossRun;
 use super::resolve::{Advertised, Multicast, MulticastLookup, Resolver};
 use super::{
     Action, FPP_STEP_MAX, Flow, FlowId, MAX_FLOWS, MAX_FPP_FLOORS, Manager, QUICK_RETRY_NS, Route,
@@ -240,6 +241,7 @@ impl Manager {
             resend: None,
             resend_known: false,
             resend_multicast_noted: false,
+            loss: LossRun::default(),
         });
         if let Some(at) = at {
             self.route(rx, id, at);
@@ -341,6 +343,7 @@ impl Manager {
             resend: None,
             resend_known: false,
             resend_multicast_noted: false,
+            loss: LossRun::default(),
         });
         // A flow for channels on a multicast flow takes them once it
         // delivers ([`Manager::promote`]).
@@ -432,7 +435,7 @@ impl Manager {
 
     /// Frees flow slot `slot`, its channels waiting for the next request
     /// without a failed status.
-    fn ask_again(&mut self, slot: usize, now: u64) {
+    pub(super) fn ask_again(&mut self, slot: usize, now: u64) {
         for (route, failed) in self.routes.iter_mut().zip(self.failed.iter_mut()) {
             if route.as_ref().is_some_and(|r| r.flow.slot == slot) {
                 *route = None;

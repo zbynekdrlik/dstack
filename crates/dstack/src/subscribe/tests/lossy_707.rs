@@ -220,7 +220,7 @@ fn ten_clean_minutes_give_the_tries_back() {
     let at = r.again(5);
     assert_eq!(at.len(), 6, "{at:?}");
     assert!(at[5] >= back + 5);
-    r.run(5, bad);
+    r.run(9, bad);
     assert_eq!(r.again(5).len(), 7, "the pauses start again too");
 }
 

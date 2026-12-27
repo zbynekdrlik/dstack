@@ -144,6 +144,8 @@ fn words_of(text: &str, name: &str) -> Vec<String> {
 /// ([`words_of`] takes it out): its keys and the fixed words of sources and
 /// checks.
 const WORDS: &[&str] = &[
+    "loss_asks",
+    "last_loss_ask_unix_ms",
     "multicast",
     "joins",
     "join_errors",
@@ -799,7 +801,7 @@ fn the_status_lists_the_flows_of_both_sides() {
         s.contains(&format!(
             "\"rx\":[{{\"flow\":1,\"device\":\"peer-device\",\"granted\":1,\"multicast\":0,\"fpp\":32,\"channels\":2,\"rx_channels\":[1],\"latency\":96,\
              \"playout\":96,\"delay\":0,\"late_after\":128,\"advertised\":96,\
-             \"below_advertised\":0,\"packets\":0,\"refused\":0,\"stray\":0,\"out_of_order\":0,\"reordered\":0,\"gaps\":0,\"gap_frames\":0,{DROPS}\"late\":0,\"late_at_read\":0,\"start_holes\":0,{STAMPS_NONE}\
+             \"below_advertised\":0,\"packets\":0,\"refused\":0,\"stray\":0,\"out_of_order\":0,\"reordered\":0,\"gaps\":0,\"gap_frames\":0,{DROPS}\"loss_asks\":0,\"late\":0,\"late_at_read\":0,\"start_holes\":0,{STAMPS_NONE}\
              \"unplaced\":0,\"lateness\":0,\"lateness_peak\":0,\"lateness_at_read_peak\":0,\"lateness_sum_ns\":0,\"lateness_count\":0,\
              \"read_wait_peak_us\":0,\"read_wait_sum_ns\":0,\"read_wait_count\":0,\
              \"keepalives\":0,\"keepalive_errors\":0,\

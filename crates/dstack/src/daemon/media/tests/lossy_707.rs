@@ -75,7 +75,7 @@ async fn a_flow_that_skips_packets_is_asked_for_again_once_the_old_one_ended() {
         for k in 0..PACKETS {
             if requests > 1 || k % 4 != 1 {
                 let mut buf = [0u8; 1472];
-                let n = packet::write(&mut buf, 1000, at, 4, 3, FRAMES as usize, |_, _| 0);
+                let n = packet::write(&mut buf, 1000, at, 2, 3, FRAMES as usize, |_, _| 0);
                 let port = media.rx.ports().unwrap()[slot];
                 audio.send_to(&buf[..n], ("127.0.0.1", port)).unwrap();
                 sent += 1;
@@ -105,7 +105,12 @@ async fn a_flow_that_skips_packets_is_asked_for_again_once_the_old_one_ended() {
     let asks = lock(&media.manager).loss_asks(slot).expect("one ask");
     assert_eq!(asks.count, 1);
     let status = crate::ctl::status(&media);
-    assert!(status.contains("\"loss_asks\":1,"), "{status}");
+    let (_, after) = status
+        .split_once("\"loss_asks\":1,\"last_loss_ask_unix_ms\":")
+        .expect(&status);
+    let at: u64 = after.split(',').next().unwrap().parse().unwrap();
+    let now = crate::stream::wake::unix_ms_now();
+    assert!(at.abs_diff(now) < 60_000, "{at} at {now}");
 }
 
 /// A transmitter that never answers a stop is asked all the same.
