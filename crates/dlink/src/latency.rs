@@ -32,7 +32,9 @@ pub const WORK_MARGIN_NS: u64 = 6_000_000;
 /// W of an RX-only device unless the app sets one, ns: 15 ms (dstack #1,
 /// v0.6.32: W is in none of its paths, and OBS on a loaded PC was
 /// preempted about 6 ms). On a device with both directions it is how late a
-/// received block still reaches the app (dstack #688). At most `dstack::stream::MAX_WORK_MARGIN`.
+/// received block still reaches the app unless the app sets its own
+/// ([`crate::Config::rx_work_margin_ns`]; dstack #688, #705). At most
+/// `dstack::stream::MAX_WORK_MARGIN`.
 pub const RX_WORK_MARGIN_NS: u64 = 15_000_000;
 /// The least Dante latency, ns: the normal profile's own floor
 /// (`dstack::device::NORMAL_MIN_LATENCY_NS`, 4 ms), which the device
@@ -84,10 +86,35 @@ pub fn default_work_margin(rate: u32, block: u64, directions: Directions) -> u64
 }
 
 /// How late the pump of a device with RX may still hand on a received
-/// block, samples at `rate`: [`RX_WORK_MARGIN_NS`], at most
-/// `dstack::stream::MAX_WORK_MARGIN`.
-pub(crate) fn rx_work_margin(rate: u32) -> u64 {
-    latency_samples(RX_WORK_MARGIN_NS, rate).min(MAX_WORK_MARGIN)
+/// block, samples at `rate`, where that is not W alone (`margin`, samples):
+/// the app's own (`set`, ns, [`crate::Config::rx_work_margin_ns`], dstack
+/// #705), else [`RX_WORK_MARGIN_NS`] on a device with both directions
+/// (dstack #688). At most `dstack::stream::MAX_WORK_MARGIN`, which the RX
+/// rings hold.
+pub(crate) fn rx_work_margin(
+    set: Option<u64>,
+    rate: u32,
+    margin: u64,
+    directions: Directions,
+) -> Result<Option<u64>, String> {
+    match set {
+        Some(ns) if directions.has_rx() => {
+            let m = latency_samples(ns, rate);
+            if (margin..=MAX_WORK_MARGIN).contains(&m) {
+                Ok(Some(m))
+            } else {
+                Err(format!(
+                    "rx_work_margin_ns: {ns} is {m} samples at {rate} Hz; \
+                     {margin} to {MAX_WORK_MARGIN} (W, the stack's largest margin)"
+                ))
+            }
+        }
+        None if directions == Directions::Both => {
+            let usual = latency_samples(RX_WORK_MARGIN_NS, rate).min(MAX_WORK_MARGIN);
+            Ok(Some(usual.max(margin)))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// The least pump margin, samples at `rate`: the block, and at least the

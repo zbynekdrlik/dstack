@@ -74,7 +74,8 @@
 //! ([`Link::start_pulling`]) gets no block from the pump and no lead.
 //!
 //! W is how late the pump may run and lose nothing. A pump more than W, and
-//! more than 15 ms ([`RX_WORK_MARGIN_NS`]), behind a block starts its
+//! more than 15 ms ([`RX_WORK_MARGIN_NS`], or the app's own
+//! [`Config::rx_work_margin_ns`], dstack #705), behind a block starts its
 //! schedule again, and the skipped blocks are lost on both sides
 //! (`dstack::stream::Blocks`; dstack #1: 2 ms restarted on a loaded PC). On
 //! a device with both directions a pump between the two still hands the app
@@ -306,6 +307,7 @@ pub struct Config {
     network_latency_ns: Option<u64>,
     receive_buffer_ns: Option<u64>,
     work_margin_ns: Option<u64>,
+    rx_work_margin_ns: Option<u64>,
     /// The bridge app's chunk and its configured app buffer, ns (dstack
     /// #247).
     app_buffer: Option<(u64, Option<u64>)>,
@@ -368,6 +370,7 @@ impl Config {
             network_latency_ns: None,
             receive_buffer_ns: None,
             work_margin_ns: None,
+            rx_work_margin_ns: None,
             app_buffer: None,
             manufacturer: "dlink".to_string(),
             model: "dlink".to_string(),
@@ -449,14 +452,33 @@ impl Config {
 
     /// W, the pump's work margin, ns: how late the pump may run and still
     /// deliver its output in time (dstack #1); its schedule starts again
-    /// past W, or past [`RX_WORK_MARGIN_NS`] where that is more and the
-    /// device has RX (dstack #688). On a device with TX it is in the
+    /// past W, or past [`Config::rx_work_margin_ns`] (15 ms unless set)
+    /// where that is more and the device has RX (dstack #688). On a device with TX it is in the
     /// TX path ([`Split::tx_handoff_ns`]); an RX-only device's W is in none
     /// of its paths. Unset: [`WORK_MARGIN_NS`] with TX (giving way to P's TX
     /// floor as up to v0.6.105, [`split`]), [`RX_WORK_MARGIN_NS`] RX only. One under the block and 2 ms, or over
     /// `dstack::stream::MAX_WORK_MARGIN`, is refused by [`Config::device`].
     pub fn work_margin_ns(mut self, ns: u64) -> Self {
         self.work_margin_ns = Some(ns);
+        self
+    }
+
+    /// How late the pump of a device with RX may still hand the app a
+    /// received block, ns (dstack #705): the samples stand in the RX rings
+    /// meanwhile, and only the outputs whose time has passed are lost. It is
+    /// in no path and moves no latency. From W to
+    /// `dstack::stream::MAX_WORK_MARGIN` (42.6 ms at 96 kHz, 85.3 ms at
+    /// 48 kHz); [`Config::device`] refuses another. Unset:
+    /// [`RX_WORK_MARGIN_NS`] (15 ms), or W where that is more.
+    ///
+    /// For an app that places each block by its [`Block::play_at`] and plays
+    /// it later than that (OBS with a sync offset). An app that writes the
+    /// blocks into a [`bridge::Fifo`] leaves it unset: its FIFO has run dry
+    /// long before, and the blocks that then come at once only make it
+    /// deeper. An app that pulls its RX itself gets no block from the pump,
+    /// and a device without RX has none: it changes nothing there.
+    pub fn rx_work_margin_ns(mut self, ns: u64) -> Self {
+        self.rx_work_margin_ns = Some(ns);
         self
     }
 
@@ -684,10 +706,15 @@ impl Config {
         t.insert("block".into(), to_int(self.block).into());
         t.insert("work_margin".into(), to_int(margin).into());
         // dstack #688: the RX side of a device that also sends waits as long
-        // for a late pump as an RX-only one's.
-        if self.directions() == Directions::Both {
-            let rx_margin = margin.max(rx_work_margin(rate));
-            t.insert("rx_work_margin".into(), to_int(rx_margin).into());
+        // for a late pump as an RX-only one's; #705: or as long as the app
+        // says.
+        let (rx_margin, rx_margin_problem) =
+            match rx_work_margin(self.rx_work_margin_ns, rate, margin, self.directions()) {
+                Ok(m) => (m, None),
+                Err(p) => (None, Some(p)),
+            };
+        if let Some(m) = rx_margin {
+            t.insert("rx_work_margin".into(), to_int(m).into());
         }
         // dstack #476: the pump hands each RX block H before its play_at.
         t.insert("rx_handoff_lead".into(), self.directions().has_rx().into());
@@ -754,11 +781,13 @@ impl Config {
             (Err(_), Err(e)) if rate == 0 => Err(e.problems),
             (Err(p), Err(e)) => Err(std::iter::once(p).chain(e.problems).collect()),
         };
-        match (checked, self.bridge_buffer().and_then(|b| b.problem())) {
-            (checked, None) => checked,
-            (Ok(_), Some(p)) => Err(vec![p]),
-            (Err(mut problems), Some(p)) => {
-                problems.push(p);
+        let app_buffer = self.bridge_buffer().and_then(|b| b.problem());
+        let more: Vec<String> = rx_margin_problem.into_iter().chain(app_buffer).collect();
+        match checked {
+            Ok(_) if !more.is_empty() => Err(more),
+            Ok(ok) => Ok(ok),
+            Err(mut problems) => {
+                problems.extend(more);
                 Err(problems)
             }
         }
