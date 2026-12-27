@@ -7,8 +7,9 @@
 //! user can swap) and puts it under the Service Control Manager as
 //! service [`NAME`] (account [`ACCOUNT`], started at boot, restarted
 //! after a failure ([`RESTARTS`]), its own unrestricted service SID for
-//! the Dante-leg group's firewall rule), `uninstall` removes it, `status`
-//! reads it, and `run` is the command line the SCM starts.
+//! the Dante-leg group's firewall rule) and lets UDP in for it through the
+//! Windows firewall ([`RULE`]), `uninstall` removes both, `status` reads
+//! the service, and `run` is the command line the SCM starts.
 //!
 //! Every decision is here, pure and tested on every OS: the command line,
 //! the service's config ([`config`]), the status the SCM is told at each
@@ -386,6 +387,44 @@ pub fn grant_args(dir: &std::path::Path) -> Vec<OsString> {
         format!(r"NT SERVICE\{NAME}:(OI)(CI)M").into(),
         "/T".into(),
         "/Q".into(),
+    ]
+}
+
+/// The inbound firewall rule's name ([`allow_args`], [`disallow_args`]).
+pub const RULE: &str = "dstack mDNS hub (dmdns) UDP in";
+
+/// `netsh`'s arguments that let UDP in for the installed binary `exe`
+/// (dstack #612): Windows' firewall as shipped drops what comes in for a
+/// program without a rule, so the questions for this PC's devices.
+pub fn allow_args(exe: &Path) -> Vec<OsString> {
+    let mut program = OsString::from("program=");
+    program.push(exe);
+    let mut args = rule_args("add");
+    args.extend([
+        "dir=in".into(),
+        "action=allow".into(),
+        program,
+        "protocol=UDP".into(),
+        "profile=any".into(),
+        "enable=yes".into(),
+    ]);
+    args
+}
+
+/// `netsh`'s arguments that remove every rule named [`RULE`] (it fails
+/// when there is none).
+pub fn disallow_args() -> Vec<OsString> {
+    rule_args("delete")
+}
+
+/// `netsh advfirewall firewall <verb> rule name=<`[`RULE`]`>`.
+fn rule_args(verb: &str) -> Vec<OsString> {
+    vec![
+        "advfirewall".into(),
+        "firewall".into(),
+        verb.into(),
+        "rule".into(),
+        format!("name={RULE}").into(),
     ]
 }
 

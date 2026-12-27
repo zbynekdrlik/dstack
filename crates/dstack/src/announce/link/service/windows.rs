@@ -27,9 +27,10 @@ use windows_service::{define_windows_service, service_dispatcher};
 use super::super::cli::{Asked, Options, StartApi, bind, start_api};
 use super::super::hub::wait_for;
 use super::{
-    Act, Answer, Command, Config, Control, Exit, LOG_NAME, NAME, Place, Report, STATE_WAIT, Seen,
-    State, answer, config, explain, files_equal, grant_args, install_options, install_path,
-    log_dir, place, replace, report, serve, stage, status_exit, steady, with_suffix,
+    Act, Answer, Command, Config, Control, Exit, LOG_NAME, NAME, Place, RULE, Report, STATE_WAIT,
+    Seen, State, allow_args, answer, config, disallow_args, explain, files_equal, grant_args,
+    install_options, install_path, log_dir, place, replace, report, serve, stage, status_exit,
+    steady, with_suffix,
 };
 use crate::logfile;
 
@@ -409,6 +410,7 @@ fn put(
         cfg.restarts
     );
     grant_log_dir();
+    allow_in(target);
     start_service(&service)?;
     println!("dmdns: the service runs");
     Ok(())
@@ -513,7 +515,36 @@ fn grant_log_dir() {
     }
 }
 
-/// Stops the service when it runs, removes it, then its installed binary.
+/// Lets UDP in for the installed binary `target` ([`allow_args`]), one
+/// rule however often it is installed. A failure is a warning: with the
+/// firewall's service off nothing is dropped, and the hub still serves.
+fn allow_in(target: &Path) {
+    // Fails when there is none yet.
+    let _ = netsh(disallow_args());
+    match netsh(allow_args(target)) {
+        Ok(()) => println!("dmdns: the firewall lets UDP in for it (rule \"{RULE}\")"),
+        Err(e) => eprintln!(
+            "dmdns: warning: no firewall rule \"{RULE}\": {e}; where Windows' firewall blocks what \
+             comes in, other hosts' questions do not reach dmdns"
+        ),
+    }
+}
+
+/// Runs `netsh` with `args`; it says why it failed on its standard output.
+fn netsh(args: Vec<OsString>) -> Result<(), String> {
+    let out = std::process::Command::new("netsh")
+        .args(args)
+        .output()
+        .map_err(|e| format!("netsh not run: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stdout);
+    Err(format!("netsh exited {}: {}", out.status, said.trim()))
+}
+
+/// Stops the service when it runs, removes it and its firewall rule, then
+/// its installed binary.
 fn uninstall() -> Result<(), String> {
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .map_err(|e| failed("the Service Control Manager", e))?;
@@ -531,6 +562,11 @@ fn uninstall() -> Result<(), String> {
             println!("dmdns: no service {NAME} to remove");
         }
         Err(e) => return Err(failed("the service", e)),
+    }
+    match netsh(disallow_args()) {
+        Ok(()) => println!("dmdns: the firewall rule \"{RULE}\" removed"),
+        // An install from before the rule has none.
+        Err(e) => println!("dmdns: no firewall rule \"{RULE}\" removed: {e}"),
     }
     let exe = std::env::current_exe().map_err(|e| format!("this program's path: {e}"))?;
     let running = std::fs::canonicalize(&exe).unwrap_or(exe);
