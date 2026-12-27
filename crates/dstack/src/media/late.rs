@@ -489,7 +489,7 @@ impl RxWatch {
     /// `device` (the slot's flow's, read only for a slot that lost packets)
     /// and the address its audio came from; `-` for either unknown.
     pub fn watch(&mut self, now_ns: u64, rx: &RxShared, device: impl Fn(usize) -> Option<String>) {
-        self.watch_at(now_ns, None, rx, device);
+        let _ = self.watch_at(now_ns, None, rx, device);
     }
 
     /// [`RxWatch::watch`] with the media clock's now in samples
@@ -502,15 +502,19 @@ impl RxWatch {
     /// listed run's date, `lost_runs_first_unix_ms`. With a kernel ring open
     /// one more line says which side of it they went missing on
     /// (`kring::Sides`, dstack #464).
+    ///
+    /// Hands back what the look found, empty when nothing was lost, for
+    /// the manager ([`crate::subscribe::Manager::note_losses`], dstack
+    /// #707); `None` between looks.
     pub fn watch_at(
         &mut self,
         now_ns: u64,
         media_now: Option<u64>,
         rx: &RxShared,
         device: impl Fn(usize) -> Option<String>,
-    ) {
+    ) -> Option<Vec<Loss>> {
         if self.next_ns.is_some_and(|next| now_ns < next) {
-            return;
+            return None;
         }
         // dstack #524: a watch's first look learns where each slot's runs
         // are, before the counts learn: a run recorded between the two is
@@ -543,7 +547,7 @@ impl RxWatch {
         // figures.
         let rise = losses.iter().map(|l| l.drops).sum();
         let mut newest = None;
-        for loss in losses {
+        for loss in &losses {
             let (name, source) = transmitter(rx, loss.slot, &device);
             let wall_ms = crate::stream::wake::unix_ms_now();
             let at = lost_unix_ms(
@@ -578,6 +582,7 @@ impl RxWatch {
             );
         }
         rx.note_losses(drops.map(|_| rise), newest);
+        Some(losses)
     }
 }
 

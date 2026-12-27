@@ -87,6 +87,7 @@
 mod coarse;
 pub mod directory;
 pub mod instance;
+pub mod lossy;
 mod publish;
 mod request;
 pub mod resolve;

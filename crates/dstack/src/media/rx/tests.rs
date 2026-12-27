@@ -1471,7 +1471,7 @@ fn the_loss_watch_logs_a_gap_on_a_real_flow() {
 }
 
 /// What `f` logs at WARN or above on this thread, as text.
-fn logged_warnings(f: impl FnOnce()) -> String {
+fn logged_warnings<R>(f: impl FnOnce() -> R) -> String {
     let buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
     let sink = Arc::clone(&buf);
     let subscriber = tracing_subscriber::fmt()

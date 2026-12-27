@@ -78,6 +78,10 @@ pub use app::AppStatus;
 /// How long the stop waits for the transmitters' answers to our stops:
 /// every stop has gone out by then.
 pub const STOP_WAIT: Duration = Duration::from_secs(1);
+/// How long a request waits for the answers of the stops sent to the same
+/// transmitter in the same round (dstack #707): a transmitter whose TX
+/// flows are all taken has one free only once it ended ours.
+const STOP_FIRST: Duration = Duration::from_millis(50);
 /// How long the stop waits for the TX and RX threads to end (each ends
 /// within one of its waits, 33 ms).
 pub const THREADS_WAIT: Duration = Duration::from_secs(1);
@@ -764,7 +768,11 @@ impl Driver {
     /// regular reads of the kernel's network state are the PC watches'
     /// ([`pc`], dstack #686), whose hang is told here.
     pub fn tick(&mut self, resolver: &dyn Resolver) {
-        let now = self.media.rx.now_ns();
+        self.tick_at(self.media.rx.now_ns(), resolver);
+    }
+
+    /// [`Driver::tick`] at `now`, the RX side's ns.
+    fn tick_at(&mut self, now: u64, resolver: &dyn Resolver) {
         let packets = self.media.rx.packets();
         let actions = self.with_manager(|m| m.tick(now, &packets, resolver));
         self.act(actions);
@@ -778,9 +786,14 @@ impl Driver {
             .clock
             .now_ns()
             .map(|ns| to_samples(ns, self.media.rx.rate()));
-        self.loss.watch_at(now, media_now, &self.media.rx, |slot| {
+        let losses = self.loss.watch_at(now, media_now, &self.media.rx, |slot| {
             lock(manager).flow_device(slot).map(str::to_owned)
         });
+        // dstack #707: a flow that keeps losing is asked for again by the
+        // next round.
+        if let Some(losses) = losses {
+            lock(manager).note_losses(now, &packets, &losses);
+        }
         let rebootstraps = self.media.engine().map(|v| v.rebootstraps);
         self.minute
             .watch(now, &self.media.rx, rebootstraps, |slot| {
