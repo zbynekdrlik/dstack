@@ -568,6 +568,8 @@ impl Media {
         self.rx.publish(|slot| m.rx_plan(slot), |rx| m.rx_route(rx));
         self.rx.set_device_latency(m.latency_ns());
         self.rx.publish_resend(|slot| m.resend_target(slot));
+        // dstack #710: after the plans, which end the flow before.
+        self.rx.begin_flows(|slot| m.flow_number(slot));
     }
 
     /// One round of the checks at the media clock's now (none while the

@@ -59,7 +59,13 @@ async fn single_flow(slow: Duration) -> (SocketAddrV4, UnboundedReceiver<(u16, b
 #[tokio::test(flavor = "current_thread")]
 async fn a_flow_that_skips_packets_is_asked_for_again_once_the_old_one_ended() {
     let dir = tempfile::tempdir().unwrap();
-    let device = device_at(dir.path());
+    // One flow slot: the flow asked for again takes the first one's.
+    let cfg = DeviceConfig {
+        state_file: dir.path().join("state.toml"),
+        flow_slots: 1,
+        ..DeviceConfig::from_toml(TEST_DEVICE).unwrap()
+    };
+    let device = Device::load(cfg).unwrap();
     let media = media_on(&device, Arc::new(ManualClock::new(T)));
     let (to, mut ops) = single_flow(Duration::from_millis(5)).await;
     let records = Records::default().with("FOH-Card", "TX 2", advert(to, 2));
@@ -97,6 +103,8 @@ async fn a_flow_that_skips_packets_is_asked_for_again_once_the_old_one_ended() {
         }
         receiver.pass(Some(now), media.rx.now_ns());
         driver.tick_at(start + second * 1_000_000_000, &records);
+        // The RX thread takes the plans over while the request is out.
+        receiver.pass(Some(now), media.rx.now_ns());
         while driver.requests.try_join_next().is_some() {}
         if !driver.requests.is_empty() {
             let again = answer_next(&mut driver, &mut answers).await;
@@ -113,6 +121,14 @@ async fn a_flow_that_skips_packets_is_asked_for_again_once_the_old_one_ended() {
     let slot = flow_slots(&media)[0];
     let asks = lock(&media.manager).loss_asks(slot).expect("one ask");
     assert_eq!(asks.count, 1);
+    // dstack #710: the flow asked for again counts from 0, in the same slot (the
+    // device has one), whose counts go on.
+    use crate::info::Beat;
+    let own = media.beat().flow_losses().unwrap().flows[0];
+    assert_eq!((own.loss_asks, own.number), (1, 2));
+    let lane = media.rx.lane(slot);
+    assert!(own.gaps == 0 && lane.gaps > 0, "{own:?} {lane:?}");
+    assert!(0 < own.packets && own.packets < lane.packets, "{own:?}");
     let status = crate::ctl::status(&media);
     let (_, after) = status
         .split_once("\"loss_asks\":1,\"last_loss_ask_unix_ms\":")

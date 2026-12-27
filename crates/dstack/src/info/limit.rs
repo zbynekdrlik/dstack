@@ -34,7 +34,7 @@ pub const REPORT_EVERY: Duration = Duration::from_secs(60);
 pub const CHECK: Duration = Duration::from_secs(1);
 
 /// The kinds the server sends, in their report order.
-pub const BOUNDED: [Kind; 14] = [
+pub const BOUNDED: [Kind; 15] = [
     Kind::BoardInfo,
     Kind::ProductInfo,
     Kind::NetworkInfo,
@@ -49,6 +49,7 @@ pub const BOUNDED: [Kind; 14] = [
     Kind::ResendState,
     Kind::ResendSwitch,
     Kind::LossFigures,
+    Kind::FlowLosses,
 ];
 
 /// The replies dropped over the bound in one report's time.
@@ -82,6 +83,7 @@ fn label(kind: Kind) -> &'static str {
         Kind::ResendState => "0xd5b7 resend links",
         Kind::ResendSwitch => "0xd5b9 resend switch",
         Kind::LossFigures => "0xd5bb loss figures",
+        Kind::FlowLosses => "0xd5bd losses per flow",
         // Never bounded, so never in a report.
         Kind::ClockStats | Kind::Unknown => "no reply",
     }

@@ -156,6 +156,9 @@ pub enum Ask {
     /// A dstack device's loss figures (dstack #673,
     /// [`super::loss_figures`]).
     LossFigures,
+    /// dstack's own losses per RX flow (`d5 bd`, answered as `d5 bc`,
+    /// [`super::flow_losses`]).
+    FlowLosses,
     /// A page of a dstack device's subscription changes after the serial
     /// `after`, marked with the asker's `tag` (dstack's own,
     /// [`super::sub_changes`]).
@@ -196,6 +199,7 @@ impl Ask {
             Ask::BridgeFigures => super::bridge::REQUEST_CODE,
             Ask::ClockFigures => super::clock_figures::REQUEST_CODE,
             Ask::LossFigures => super::loss_figures::REQUEST_CODE,
+            Ask::FlowLosses => super::flow_losses::REQUEST_CODE,
             Ask::SubChanges { .. } => super::sub_changes::REQUEST_CODE,
             Ask::ResendState { .. } => super::resend_links::STATE_REQUEST_CODE,
             Ask::ResendSwitch { .. } => super::resend_links::SWITCH_REQUEST_CODE,
@@ -210,7 +214,8 @@ impl Ask {
             | Ask::Board
             | Ask::BridgeFigures
             | Ask::ClockFigures
-            | Ask::LossFigures => (0, 0),
+            | Ask::LossFigures
+            | Ask::FlowLosses => (0, 0),
             Ask::SubChanges { .. } => (0, SUB_CHANGES_REQUEST_BODY),
             Ask::ResendState { .. } => (0, super::resend_links::STATE_ASK_LEN),
             Ask::ResendSwitch { .. } => (0, super::resend_links::SWITCH_LEN),
@@ -263,6 +268,7 @@ impl Ask {
             Ask::BridgeFigures => Some(super::bridge::REPLY_CODE),
             Ask::ClockFigures => Some(super::clock_figures::REPLY_CODE),
             Ask::LossFigures => Some(super::loss_figures::REPLY_CODE),
+            Ask::FlowLosses => Some(super::flow_losses::REPLY_CODE),
             Ask::SubChanges { .. } => Some(super::sub_changes::REPLY_CODE),
             Ask::ResendState { .. } => Some(super::resend_links::STATE_REPLY_CODE),
             Ask::ResendSwitch { .. } => Some(super::resend_links::SWITCH_REPLY_CODE),
@@ -1018,6 +1024,27 @@ pub fn loss_figures(
     )?;
     super::loss_figures::parse_figures(&body).map_err(|_| InfoError::Malformed {
         ask: Ask::LossFigures,
+    })
+}
+
+/// The losses per RX flow of the dstack device at `device`, asked as
+/// [`loss_figures`]. The fields and how to take a difference are
+/// [`super::flow_losses`]'s tables.
+///
+/// [`InfoError::Timeout`] from a device that is no dstack device or runs a
+/// dstack older than dstack #710, or none within `wait`;
+/// [`InfoError::Malformed`] for a body [`super::flow_losses::parse`]
+/// refuses.
+pub fn flow_losses(
+    sock: &UdpSocket,
+    device: Ipv4Addr,
+    id: Option<[u8; 8]>,
+    wait: Duration,
+) -> Result<super::FlowLosses, InfoError> {
+    let to = SocketAddrV4::new(device, REQUEST_PORT);
+    let body = ask(sock, to, id, Ask::FlowLosses, wait)?;
+    super::flow_losses::parse(&body).map_err(|_| InfoError::Malformed {
+        ask: Ask::FlowLosses,
     })
 }
 

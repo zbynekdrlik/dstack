@@ -16,6 +16,7 @@ use crate::wire::tests::Rng;
 mod bridge;
 mod clock_figures;
 mod conformance;
+mod flow_losses;
 mod loss_figures;
 mod own_relay;
 mod resend_links;

@@ -61,7 +61,7 @@ fn every_dstack_own_request_code_is_relayed_with_its_asker() {
 
 #[test]
 fn a_framed_reply_of_an_unknown_dstack_own_code_is_handed_over() {
-    for code in [0xbc, 0xbe, 0xc0, 0xfc, 0xfe] {
+    for code in [0xbe, 0xc0, 0xfc, 0xfe] {
         let p = packet(with_code(UNKNOWN_REPLY, code), &[1, 2, 3, 4]);
         assert!(share::is_direct_reply(&p), "d5 {code:02x}");
     }

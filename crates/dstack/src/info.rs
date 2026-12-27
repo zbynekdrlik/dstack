@@ -40,6 +40,7 @@
 //! | `07 xx d5 b1 00 00 00 00` | `07 2a d5 b0 00 00 00 00` | dstack's own: a bridge device's figures, 192 bytes ([`bridge`], dstack #391, version 2 since #419), UNICAST to the asker, only from a device that holds them |
 //! | `07 xx d5 b3 00 00 00 00` | `07 2a d5 b2 00 00 00 00` | dstack's own: the device's clock figures, 66 bytes ([`clock_figures`], dstack #429), UNICAST to the asker |
 //! | `07 xx d5 bb 00 00 00 00` | `07 2a d5 ba 00 00 00 00` | dstack's own: the device's loss figures, 144 bytes ([`loss_figures`], dstack #673), UNICAST to the asker |
+//! | `07 xx d5 bd 00 00 00 00` | `07 2a d5 bc 00 00 00 00` | dstack's own: its losses per RX flow ([`flow_losses`], dstack #710), UNICAST to the asker |
 //! | `07 xx d5 b5 00 00 00 00` | `07 2a d5 b4 00 00 00 00` | dstack's own: who changed the device's RX subscriptions, a page of its record ([`sub_changes`], dstack #533), UNICAST to the asker |
 //! | `07 xx d5 b7 00 00 00 00` | `07 2a d5 b6 00 00 00 00` | dstack's own: the device's resend links, each slot's state and counters, a page by slot ([`resend_links`], dstack #524), UNICAST to the asker |
 //! | `07 xx d5 b9 00 00 00 00` | `07 2a d5 b8 00 00 00 00` | dstack's own: one resend link switched on or off by the device it names ([`resend_links`], dstack #524), UNICAST to the asker |
@@ -111,6 +112,7 @@ use limit::Limit;
 pub mod bridge;
 pub mod client;
 pub mod clock_figures;
+pub mod flow_losses;
 pub mod limit;
 pub mod loss_figures;
 pub mod resend_links;
@@ -122,6 +124,7 @@ pub(crate) mod unanswered;
 
 pub use bridge::{BridgeFigures, FigureSlot, OwnFigures, UnderrunCause};
 pub use clock_figures::ClockFigures;
+pub use flow_losses::{FlowLoss, FlowLosses, FlowState};
 pub use loss_figures::{AppLosses, LossFigures, LossSlot};
 pub use server::{
     Levels, Multicast, Sources, follower_of, serve_info, serve_info_with, serve_member,
@@ -313,6 +316,10 @@ pub enum Kind {
     /// ([`loss_figures`]), answered unicast to the asker
     /// ([`InfoBuilder::loss_within`]), never to the info group.
     LossFigures,
+    /// dstack's own `07 xx d5 bd`: the losses per RX flow
+    /// ([`flow_losses`]), answered unicast to the asker
+    /// ([`InfoBuilder::flow_losses_within`]), never to the info group.
+    FlowLosses,
     /// dstack's own `d5 b5`: who changed the device's RX subscriptions
     /// ([`sub_changes`]), answered unicast to the asker
     /// ([`InfoBuilder::sub_changes_within`]), never to the info group.
@@ -365,6 +372,7 @@ pub fn parse_request(datagram: &[u8]) -> Option<Request> {
         o if bridge::is_request(&o) => Kind::BridgeFigures,
         o if clock_figures::is_request(&o) => Kind::ClockFigures,
         o if loss_figures::is_request(&o) => Kind::LossFigures,
+        o if flow_losses::is_request(&o) => Kind::FlowLosses,
         o if sub_changes::is_request(&o) => Kind::SubChanges,
         o if resend_links::is_state_request(&o) => Kind::ResendState,
         o if resend_links::is_switch_request(&o) => Kind::ResendSwitch,
@@ -607,6 +615,12 @@ pub trait Beat: Send + Sync {
         None
     }
 
+    /// The device's losses per RX flow ([`flow_losses`], `sequence` 0);
+    /// `None` (no reply to its request) for a source that counts none.
+    fn flow_losses(&self) -> Option<FlowLosses> {
+        None
+    }
+
     /// The device's resend links, their state and counters, every listed
     /// slot ([`resend_links`], dstack #524); `None` (no reply to a state
     /// request) for a source that has none.
@@ -737,6 +751,9 @@ pub struct InfoBuilder {
     /// The loss-figures replies sent ([`InfoBuilder::loss_within`]), as
     /// `bridge_replies`.
     loss_replies: u32,
+    /// The losses-per-flow replies sent
+    /// ([`InfoBuilder::flow_losses_within`]), as `bridge_replies`.
+    flow_loss_replies: u32,
     /// The subscription-changes replies sent
     /// ([`InfoBuilder::sub_changes_within`]), as `bridge_replies`.
     sub_changes_replies: u32,
@@ -758,6 +775,7 @@ impl InfoBuilder {
             bridge_replies: 0,
             clock_replies: 0,
             loss_replies: 0,
+            flow_loss_replies: 0,
             sub_changes_replies: 0,
             resend_replies: 0,
             switch_replies: 0,
@@ -868,11 +886,13 @@ impl InfoBuilder {
             Kind::BridgeFigures
             | Kind::ClockFigures
             | Kind::LossFigures
+            | Kind::FlowLosses
             | Kind::SubChanges
             | Kind::ResendState
             | Kind::ResendSwitch => {
                 // Never to the info group: [`InfoBuilder::bridge_within`],
                 // [`InfoBuilder::clock_within`], [`InfoBuilder::loss_within`],
+                // [`InfoBuilder::flow_losses_within`],
                 // [`InfoBuilder::sub_changes_within`] and the resend links'
                 // ([`resend_links`]) answer them unicast.
                 debug!(op = %opcode, seq = req.seq, "dstack figures asked: answered to the asker only");
@@ -902,6 +922,7 @@ impl InfoBuilder {
                 Kind::BridgeFigures
                     | Kind::ClockFigures
                     | Kind::LossFigures
+                    | Kind::FlowLosses
                     | Kind::SubChanges
                     | Kind::ResendState
                     | Kind::ResendSwitch
@@ -1016,6 +1037,36 @@ impl InfoBuilder {
             START_INFO,
             loss_figures::REPLY_OPCODE,
             &loss_figures::figures_body(&f),
+        ))
+    }
+
+    /// The reply to a losses-per-flow request in `datagram`
+    /// ([`flow_losses`]), as [`InfoBuilder::loss_within`]: a kind and a
+    /// `sequence` of its own, `read` called only past the bound.
+    pub fn flow_losses_within(
+        &mut self,
+        limit: &mut Limit,
+        now: Instant,
+        datagram: &[u8],
+        read: impl FnOnce() -> Option<FlowLosses>,
+    ) -> Option<Vec<u8>> {
+        let req = parse_request(datagram)?;
+        if req.kind != Kind::FlowLosses || !limit.allow(now, Kind::FlowLosses) {
+            return None;
+        }
+        let mut f = read()?;
+        self.flow_loss_replies = self.flow_loss_replies.wrapping_add(1);
+        f.sequence = self.flow_loss_replies;
+        debug!(
+            seq = req.seq,
+            sequence = f.sequence,
+            flows = f.flows.len(),
+            "losses per flow answered"
+        );
+        Some(self.packet(
+            START_INFO,
+            flow_losses::REPLY_OPCODE,
+            &flow_losses::body_of(&f),
         ))
     }
 }
