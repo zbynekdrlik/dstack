@@ -16,7 +16,7 @@ use crate::media::rx::RxCounts;
 use crate::media::source::Source;
 use crate::media::tx::{LaneCounts, MAX_FLOWS};
 use crate::network_floor::{Kind, NETWORK_FLOOR};
-use crate::subscribe::SubStatus;
+use crate::subscribe::{LossAsks, SubStatus};
 
 /// A JSON line built in place: keys are ours, values numbers, `null` or
 /// fixed words, so nothing needs escaping; the one free text (the device's
@@ -198,7 +198,11 @@ impl Json {
 ///   the way, not lost; dstack #278), `gaps` and `gap_frames` (runs of
 ///   frames that never came: a hole no packet filled before it fell
 ///   behind the playout point, and their frames), `socket_drops` (Linux: the kernel's drops at the slot's
-///   socket), `late` (packets past playout + block), `late_at_read`
+///   socket), `loss_asks` (dstack #707: how often a flow of this
+///   transmitter was ended and asked for again since the device started,
+///   because it kept losing packets that never reached our socket; absent
+///   for a slot without a flow now) and `last_loss_ask_unix_ms` (the newest
+///   one's wall time, ms; absent before the first), `late` (packets past playout + block), `late_at_read`
 ///   (packets with a frame the pump had already read: its channels' holes
 ///   and late samples), `start_holes` (dstack #234: the holes the pump read
 ///   before the flow's first sample, in the rings of the channels routed
@@ -688,6 +692,8 @@ struct RxFlow {
     /// Our RX channels (from 0) the flow feeds, in flow order: each
     /// channel slot's in turn (dstack #298).
     rx: Vec<usize>,
+    /// dstack #707.
+    loss_asks: Option<LossAsks>,
 }
 
 fn rx_part(j: &mut Json, media: &Media) {
@@ -712,6 +718,7 @@ fn rx_part(j: &mut Json, media: &Media) {
                             below_advertised: f.below_advertised,
                             device: f.device,
                             rx: f.rx.concat(),
+                            loss_asks: m.loss_asks(s),
                         }
                     })
                 })
@@ -762,6 +769,12 @@ fn rx_part(j: &mut Json, media: &Media) {
         j.num("gap_frames", lane.gap_frames);
         if let Some(drops) = drops.and_then(|d| d[slot]) {
             j.num("socket_drops", drops);
+        }
+        if named {
+            j.num("loss_asks", f.loss_asks.map_or(0, |a| a.count));
+        }
+        if let Some(a) = f.loss_asks {
+            j.num("last_loss_ask_unix_ms", a.last_unix_ms);
         }
         j.num("late", lane.late);
         j.num("late_at_read", lane.late_at_read);

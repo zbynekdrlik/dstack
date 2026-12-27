@@ -24,6 +24,7 @@ mod grant_read;
 mod kring;
 mod leg_filter;
 mod leg_load;
+mod lossy_707;
 mod mdns_via;
 mod names;
 mod pc;

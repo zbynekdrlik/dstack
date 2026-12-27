@@ -802,6 +802,7 @@ fn held() -> Option<Flow> {
         resend: None,
         resend_known: false,
         resend_multicast_noted: false,
+        loss: Default::default(),
     })
 }
 
@@ -1927,6 +1928,7 @@ fn two_flows_that_stay_silent_count_one_failure_per_round() {
 mod coarse_multicast;
 mod handoff_lead;
 mod latency_write_352;
+mod lossy_707;
 mod record_fpp_656;
 mod record_keeps_689;
 mod resend;

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0
+
+- **A flow that keeps losing packets is asked for again (#707, requested by iemmixer).** On 27.12.2026 a hardware transmitter skipped 15 % of the packets of one of its two flows to a receiver for 48 minutes; the loss began when another receiver of it started, and new flow requests ended it at once. Until now a receiver only logged such a loss. A unicast flow that misses at least 1 % of its packets in each of five seconds in a row, with no drop at our own socket (which only Linux tells), is now ended and asked for again in the same round; the other flows run on.
+- What it costs: a short silence of that one flow. Bounded per transmitter: 10 s after the first try, then 40 s, 160 s and 640 s; after five tries the flow stays as it is, with one warning, until the transmitter's flows ran ten minutes without a bad second. Multicast flows are never touched.
+- Shown: `loss_asks` and `last_loss_ask_unix_ms` in each `rx` flow of the device's status (how often a flow of that transmitter was asked for again because of loss, and when last), and a line in the log for each.
+- A flow request to a transmitter that was sent a stop in the same round now leaves once the stop is answered, at most 50 ms later: a transmitter with every TX flow taken has the slot free by then.
+- API, only added to: `subscribe::Manager::note_losses`, `Manager::loss_asks`, `subscribe::LossAsks`; `media::late::RxWatch::watch_at` returns what its look found. `dlink`'s API is unchanged.
+- No latency change.
+
 ## 1.2.0
 
 - **`dlink::Config::rx_work_margin_ns`: an app says how late a received block may still reach it (#705, requested by obs).** Since 1.0.7 a device that receives and sends keeps its received audio while its pump is up to 15 ms late. On stream-snv the pump was 17.3 ms late on air (27.12.2026) and 16.1 ms (24.12.2026), and the sound of that time was lost although it stood complete in the receive buffer. The app can now allow up to what that buffer holds: 42.6 ms at 96 kHz, 85.3 ms at 48 kHz.

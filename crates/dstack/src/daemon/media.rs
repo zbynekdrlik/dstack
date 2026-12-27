@@ -47,7 +47,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tracing::{info, warn};
 
@@ -78,6 +78,10 @@ pub use app::AppStatus;
 /// How long the stop waits for the transmitters' answers to our stops:
 /// every stop has gone out by then.
 pub const STOP_WAIT: Duration = Duration::from_secs(1);
+/// How long a request waits for the answers of the stops sent to the same
+/// transmitter in the same round (dstack #707): a transmitter whose TX
+/// flows are all taken has one free only once it ended ours.
+const STOP_FIRST: Duration = Duration::from_millis(50);
 /// How long the stop waits for the TX and RX threads to end (each ends
 /// within one of its waits, 33 ms).
 pub const THREADS_WAIT: Duration = Duration::from_secs(1);
@@ -764,7 +768,11 @@ impl Driver {
     /// regular reads of the kernel's network state are the PC watches'
     /// ([`pc`], dstack #686), whose hang is told here.
     pub fn tick(&mut self, resolver: &dyn Resolver) {
-        let now = self.media.rx.now_ns();
+        self.tick_at(self.media.rx.now_ns(), resolver);
+    }
+
+    /// [`Driver::tick`] at `now`, the RX side's ns.
+    fn tick_at(&mut self, now: u64, resolver: &dyn Resolver) {
         let packets = self.media.rx.packets();
         let actions = self.with_manager(|m| m.tick(now, &packets, resolver));
         self.act(actions);
@@ -778,9 +786,14 @@ impl Driver {
             .clock
             .now_ns()
             .map(|ns| to_samples(ns, self.media.rx.rate()));
-        self.loss.watch_at(now, media_now, &self.media.rx, |slot| {
+        let losses = self.loss.watch_at(now, media_now, &self.media.rx, |slot| {
             lock(manager).flow_device(slot).map(str::to_owned)
         });
+        // dstack #707: a flow that keeps losing is asked for again by the
+        // next round.
+        if let Some(losses) = losses {
+            lock(manager).note_losses(now, &packets, &losses);
+        }
         let rebootstraps = self.media.engine().map(|v| v.rebootstraps);
         self.minute
             .watch(now, &self.media.rx, rebootstraps, |slot| {
@@ -949,10 +962,15 @@ impl Driver {
     }
 
     /// Sends the manager's datagrams, one task each; finished tasks are
-    /// reaped.
+    /// reaped. Each request leaves once the stops of the same round to its
+    /// transmitter are answered, [`STOP_FIRST`] later at most (dstack
+    /// #707).
     fn act(&mut self, actions: Vec<Action>) {
         while self.requests.try_join_next().is_some() {}
         while self.stops.try_join_next().is_some() {}
+        // dstack #707: this round's stops by transmitter; each closes its
+        // end once it is answered (or was not).
+        let mut stopping: HashMap<SocketAddrV4, Vec<watch::Receiver<()>>> = HashMap::new();
         for action in actions {
             match action {
                 Action::Request { flow, to, req } => {
@@ -970,7 +988,16 @@ impl Driver {
                     );
                     let client = Arc::clone(&self.client);
                     let answers = self.answers.clone();
+                    let first = stopping.get(&to).cloned().unwrap_or_default();
                     self.requests.spawn(async move {
+                        let ended = async {
+                            for mut stop in first {
+                                // Only ever closed, never sent on.
+                                let _ = stop.changed().await;
+                            }
+                        };
+                        // Past the wait it is asked all the same.
+                        let _ = tokio::time::timeout(STOP_FIRST, ended).await;
                         let answer = Answer::of(&client.request_flow(to, &req).await);
                         // The loop is gone only at the stop, which wants no
                         // answer.
@@ -982,7 +1009,10 @@ impl Driver {
                     let device = self.names.get(&to).map_or("-", String::as_str).to_owned();
                     info!(device = %device, %to, peer, "RX flow stop sent");
                     let client = Arc::clone(&self.client);
+                    let (done, ended) = watch::channel(());
+                    stopping.entry(to).or_default().push(ended);
                     self.stops.spawn(async move {
+                        let _done = done;
                         if let Err(e) = client.stop_flow(to, &handle).await {
                             warn!(device = %device, %to, peer, error = %e, "an RX flow stop was not answered");
                         }
