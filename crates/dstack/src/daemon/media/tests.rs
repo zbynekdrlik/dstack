@@ -20,6 +20,7 @@ use crate::subscribe::resolve::Advertised;
 use crate::wire::{Header, reply};
 
 mod destinations;
+mod flow_losses_710;
 mod grant_read;
 mod kring;
 mod leg_filter;

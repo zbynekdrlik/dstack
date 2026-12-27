@@ -12,16 +12,13 @@
 //!   the packet back ([`Msg::Send`]), and the manager sends it from 8700,
 //!   as it sends its own. A member's heartbeats and notifications go the
 //!   same way.
-//! - A bridge-figures, clock-figures, subscription-changes or resend-links
-//!   request (dstack #391, #429, #533, #524, [`super::bridge`],
-//!   [`super::clock_figures`], [`super::sub_changes`],
-//!   [`super::resend_links`]) is relayed with its
+//! - A dstack-own request ([`is_own_request`]: the bridge, clock and loss
+//!   figures, the losses per flow, the subscription changes, the resend
+//!   links) is relayed with its
 //!   sender's address instead ([`Msg::Ask`]): its reply goes back to the
 //!   asker alone, so a member hands it over with that address
 //!   ([`Msg::SendTo`]) and the manager sends it from 8700 unicast, only a
-//!   bridge, clock, subscription-changes or resend-links reply
-//!   ([`is_direct_reply`]), only
-//!   to one host ([`is_unicast`]) it relayed a request from within
+//!   dstack-own reply ([`is_direct_reply`]), only to one host ([`is_unicast`]) it relayed a request from within
 //!   [`ASK_HOLD_NS`] ([`Asks`]). An older member or manager reads neither
 //!   message and drops it: that device answers no bridge figures until
 //!   both run a dstack that knows them; a manager older than dstack #429
@@ -222,6 +219,19 @@ pub fn is_loss_reply(packet: &[u8]) -> bool {
         && l::parse_figures(body).is_ok()
 }
 
+/// Whether `packet` is a losses-per-flow reply ([`super::flow_losses`],
+/// dstack #710), as [`is_loss_reply`].
+pub fn is_flow_losses_reply(packet: &[u8]) -> bool {
+    use super::flow_losses as f;
+    let Some((head, body)) = packet.split_first_chunk::<{ super::HEADER_LEN }>() else {
+        return false;
+    };
+    head[0..2] == super::START_INFO.to_be_bytes()
+        && usize::from(u16::from_be_bytes([head[2], head[3]])) == packet.len()
+        && head[24..32] == f::REPLY_OPCODE
+        && f::parse(body).is_ok()
+}
+
 /// Whether `packet` is a subscription-changes reply
 /// ([`super::sub_changes`], dstack #533): the info start code, its length
 /// field the datagram's, its opcode, and a body that reads as a page
@@ -268,7 +278,7 @@ pub fn is_own_request(opcode: &[u8; 8]) -> bool {
 /// is no known kind's reply. A known kind's reply passes only by its own
 /// check, whose body must read whole.
 fn is_newer_own_reply(packet: &[u8]) -> bool {
-    use super::{bridge, clock_figures, loss_figures, resend_links, sub_changes};
+    use super::{bridge, clock_figures, flow_losses, loss_figures, resend_links, sub_changes};
     let Some(head) = packet.first_chunk::<{ super::HEADER_LEN }>() else {
         return false;
     };
@@ -279,6 +289,7 @@ fn is_newer_own_reply(packet: &[u8]) -> bool {
         resend_links::STATE_REPLY_CODE[1],
         resend_links::SWITCH_REPLY_CODE[1],
         loss_figures::REPLY_CODE[1],
+        flow_losses::REPLY_CODE[1],
     ];
     head[0..2] == super::START_INFO.to_be_bytes()
         && usize::from(u16::from_be_bytes([head[2], head[3]])) == packet.len()
@@ -288,7 +299,7 @@ fn is_newer_own_reply(packet: &[u8]) -> bool {
 
 /// Whether `packet` is a reply a member may hand to one asker
 /// ([`Msg::SendTo`]): a bridge, a clock, a subscription-changes, a
-/// resend-links or a loss-figures reply, or a framed reply of a dstack-own code a newer
+/// resend-links, a loss-figures or a losses-per-flow reply, or a framed reply of a dstack-own code a newer
 /// member knows (dstack #587: the info start code, its length field the
 /// datagram's, an even code in `d5 b0..=fe` that is no known kind's).
 pub fn is_direct_reply(packet: &[u8]) -> bool {
@@ -297,6 +308,7 @@ pub fn is_direct_reply(packet: &[u8]) -> bool {
         || is_sub_changes_reply(packet)
         || is_resend_reply(packet)
         || is_loss_reply(packet)
+        || is_flow_losses_reply(packet)
         || is_newer_own_reply(packet)
 }
 

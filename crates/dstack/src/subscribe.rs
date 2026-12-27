@@ -828,6 +828,14 @@ impl Manager {
         })
     }
 
+    /// The number of the flow in `slot`, of this device's flows since its
+    /// start (another flow in the slot has another), and whether its audio
+    /// may come: granted, or multicast.
+    pub fn flow_number(&self, slot: usize) -> Option<(u32, bool)> {
+        let f = self.flows.get(slot)?.as_ref()?;
+        Some((f.generation, !f.asked()))
+    }
+
     /// The RX channels whose status changed since the last call (the
     /// channel-change notification, plan Task 6).
     pub fn changed(&mut self) -> Vec<usize> {

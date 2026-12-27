@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.0
+
+- **The losses per RX flow over the network (#710, requested by dcontroller).** The loss figures count a whole device, so a receiver with one bad transmitter showed only that it loses. A new request on the info port (`07 xx d5 bd`, answered as `07 2a d5 bc`, to the asker only) states for each RX flow the device has: its slot, the transmitter's address, whether it is asked for, unicast or multicast, its number and begin, its packets, gaps, lost frames and frames a packet, and how often a flow of that transmitter was asked for again because of loss (1.3.0).
+- The counts are the flow's own, from its grant on: a flow asked for again starts from 0 under a new number, so a reader takes a difference only where slot and number are the same. The table is in `dstack::info::flow_losses`.
+- The loss figures keep their shape. A device older than this does not answer the new request.
+- API, only added to: `info::client::flow_losses`, `info::{FlowLosses, FlowLoss, FlowState}`, `Beat::flow_losses`, `LossSlot::run_start_unix_ms`, `Manager::flow_number`, `RxShared::flow_losses`; new kinds in `info::Kind` and `info::client::Ask`. `dlink`'s API is unchanged.
+- No latency change.
+
 ## 1.3.0
 
 - **A flow that keeps losing packets is asked for again (#707, requested by iemmixer).** On 27.12.2026 a hardware transmitter skipped 15 % of the packets of one of its two flows to a receiver for 48 minutes; the loss began when another receiver of it started, and new flow requests ended it at once. Until now a receiver only logged such a loss. A unicast flow that misses at least 1 % of its packets in each of five seconds in a row, with no drop at our own socket (which only Linux tells), is now ended and asked for again in the same round; the other flows run on.

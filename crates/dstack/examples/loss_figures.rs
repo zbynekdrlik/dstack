@@ -2,7 +2,7 @@
 // Copyright (C) 2026 dstack contributors.
 
 //! How much audio the dstack devices at an address lost since their start
-//! (dstack #673): one line per answer.
+//! (dstack #673), then one line per RX flow (dstack #710).
 //! `cargo run --release --example loss_figures -- <our Dante address> <device address>...`
 //!
 //! Several devices on one PC share its address: each answers, and one ask
@@ -30,6 +30,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         match client::loss_figures(&sock, address.parse()?, id, Duration::from_secs(3)) {
             Ok(f) => println!("{arg}: {f:?}"),
+            Err(e) => println!("{arg}: {e}"),
+        }
+        match client::flow_losses(&sock, address.parse()?, id, Duration::from_secs(3)) {
+            Ok(f) => f.flows.iter().for_each(|f| println!("{arg}:   {f:?}")),
             Err(e) => println!("{arg}: {e}"),
         }
     }

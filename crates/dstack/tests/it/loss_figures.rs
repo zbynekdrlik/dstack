@@ -99,6 +99,8 @@ fn a_running_device_answers_its_loss_figures_to_the_asker() {
     }
     let client_sock = client::unicast_socket(ip).unwrap();
     let read = client::loss_figures(&client_sock, ip, Some(ours), BOUND);
+    // dstack #710: its losses per flow: it has none.
+    let flows = client::flow_losses(&client_sock, ip, Some(ours), BOUND);
     let stopped = host.stop(Duration::from_secs(5));
     assert!(matches!(stopped, host::Stopped::Done), "{stopped:?}");
 
@@ -119,6 +121,8 @@ fn a_running_device_answers_its_loss_figures_to_the_asker() {
             assert_eq!(r.get(key), want, "{key}");
         }
     }
+    let flows = flows.expect("the client reads the losses per flow");
+    assert_eq!((flows.sequence, flows.flows.len()), (1, 0), "{flows:?}");
     let f = read.expect("the client reads the figures");
     assert_eq!((f.app, f.engine), (Some(app), None), "{f:?}");
     assert!(f.sequence > 2, "{f:?}");

@@ -24,9 +24,9 @@ use super::limit::{self, Limit};
 use super::sendwatch::{self, Recover, SendWatch};
 use super::unanswered::Unanswered;
 use super::{
-    Beat, Changes, ClockFigures, FigureSlot, Follower, HEARTBEAT_EVERY, HEARTBEAT_GROUP,
-    HEARTBEAT_PORT, INFO_GROUP, INFO_PORT, InfoBuilder, LossFigures, LossSlot, RECV_BUFFER,
-    REQUEST_PORT, Records, never_answered, peak_byte, share,
+    Beat, Changes, ClockFigures, FigureSlot, FlowLosses, Follower, HEARTBEAT_EVERY,
+    HEARTBEAT_GROUP, HEARTBEAT_PORT, INFO_GROUP, INFO_PORT, InfoBuilder, LossFigures, LossSlot,
+    RECV_BUFFER, REQUEST_PORT, Records, never_answered, peak_byte, share,
 };
 use crate::arc::who::Record;
 use crate::clock::{ClockStats, PtpClock};
@@ -142,6 +142,17 @@ impl Beat for Sources {
             &self.rx,
             &self.tx,
             pump.as_deref(),
+            crate::stream::wake::unix_ms_now(),
+        ))
+    }
+
+    /// Its losses per RX flow (dstack #710).
+    fn flow_losses(&self) -> Option<FlowLosses> {
+        let m = self.manager.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(super::flow_losses::losses_of(
+            &m,
+            &self.rx,
+            self.loss.run_start_unix_ms(),
             crate::stream::wake::unix_ms_now(),
         ))
     }
@@ -577,6 +588,7 @@ fn direct_reply(
     mc.bridge_within(bound, Instant::now(), datagram, beat.bridge())
         .or_else(|| mc.clock_within(bound, Instant::now(), datagram, || beat.clock_figures()))
         .or_else(|| mc.loss_within(bound, Instant::now(), datagram, || beat.loss_figures()))
+        .or_else(|| mc.flow_losses_within(bound, Instant::now(), datagram, || beat.flow_losses()))
         .or_else(|| mc.sub_changes_within(bound, Instant::now(), datagram, beat.sub_changes()))
         .or_else(|| mc.resend_state_within(bound, Instant::now(), datagram, || beat.resend_state()))
         .or_else(|| {

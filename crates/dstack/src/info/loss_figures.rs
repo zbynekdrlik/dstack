@@ -65,8 +65,9 @@
 //! One lost piece of audio can show in more than one count (a re-bootstrap
 //! and the blocks it skipped, a block the app never got and so answered
 //! too late): the counts say where, they are not to be
-//! added up. A flow's own figures are in the log (`RX packets missing from
-//! a flow`) and in the resend links ([`super::resend_links`]).
+//! added up. Which transmitter's flow lost is in the losses per flow
+//! ([`super::flow_losses`]), in the log (`RX packets missing from a flow`)
+//! and in the resend links ([`super::resend_links`]).
 //!
 //! **The bound:** at most [`super::limit::PER_SPAN`] replies a second, one
 //! bound for every asker, a kind of its own; the figures are read after it.
@@ -208,6 +209,11 @@ impl LossSlot {
             run_start_unix_ms,
             app: Mutex::new(None),
         }
+    }
+
+    /// When the device started, ms since the Unix epoch.
+    pub fn run_start_unix_ms(&self) -> u64 {
+        self.run_start_unix_ms
     }
 
     /// The app's own counts since the device's start, which only grow. The
