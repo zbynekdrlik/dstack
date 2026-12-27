@@ -7,8 +7,9 @@
 //! user can swap) and puts it under the Service Control Manager as
 //! service [`NAME`] (account [`ACCOUNT`], started at boot, restarted
 //! after a failure ([`RESTARTS`]), its own unrestricted service SID for
-//! the Dante-leg group's firewall rule), `uninstall` removes it, `status`
-//! reads it, and `run` is the command line the SCM starts.
+//! the Dante-leg group's firewall rule) and lets UDP in for it through the
+//! Windows firewall ([`RULE`]), `uninstall` removes both, `status` reads
+//! the service, and `run` is the command line the SCM starts.
 //!
 //! Every decision is here, pure and tested on every OS: the command line,
 //! the service's config ([`config`]), the status the SCM is told at each

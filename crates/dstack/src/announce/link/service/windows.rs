@@ -563,8 +563,10 @@ fn uninstall() -> Result<(), String> {
         }
         Err(e) => return Err(failed("the service", e)),
     }
-    if netsh(disallow_args()).is_ok() {
-        println!("dmdns: the firewall rule \"{RULE}\" removed");
+    match netsh(disallow_args()) {
+        Ok(()) => println!("dmdns: the firewall rule \"{RULE}\" removed"),
+        // An install from before the rule has none.
+        Err(e) => println!("dmdns: no firewall rule \"{RULE}\" removed: {e}"),
     }
     let exe = std::env::current_exe().map_err(|e| format!("this program's path: {e}"))?;
     let running = std::fs::canonicalize(&exe).unwrap_or(exe);
