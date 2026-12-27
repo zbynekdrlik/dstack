@@ -396,14 +396,35 @@ pub const RULE: &str = "dstack mDNS hub (dmdns) UDP in";
 /// (dstack #612): Windows' firewall as shipped drops what comes in for a
 /// program without a rule, so the questions for this PC's devices.
 pub fn allow_args(exe: &Path) -> Vec<OsString> {
-    let _ = exe;
-    Vec::new()
+    let mut program = OsString::from("program=");
+    program.push(exe);
+    let mut args = rule_args("add");
+    args.extend([
+        "dir=in".into(),
+        "action=allow".into(),
+        program,
+        "protocol=UDP".into(),
+        "profile=any".into(),
+        "enable=yes".into(),
+    ]);
+    args
 }
 
 /// `netsh`'s arguments that remove every rule named [`RULE`] (it fails
 /// when there is none).
 pub fn disallow_args() -> Vec<OsString> {
-    Vec::new()
+    rule_args("delete")
+}
+
+/// `netsh advfirewall firewall <verb> rule name=<`[`RULE`]`>`.
+fn rule_args(verb: &str) -> Vec<OsString> {
+    vec![
+        "advfirewall".into(),
+        "firewall".into(),
+        verb.into(),
+        "rule".into(),
+        format!("name={RULE}").into(),
+    ]
 }
 
 /// How a service run ended, as the SCM is told (`SERVICE_STOPPED`'s exit
