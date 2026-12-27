@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.1
+
+- **`dmdns service install` lets what comes in for `dmdns` through the Windows firewall (#612, reported by dasio).** Windows' firewall as shipped drops what comes in for a program without a rule. On such a PC 43 of 92 mDNS datagrams from others were dropped, among them the questions for its devices: a controller that started anew found them 30 s after all others, while `dmdns` read healthy. The install now makes the inbound rule `dstack mDNS hub (dmdns) UDP in` for the installed program, every profile; `uninstall` removes it. A PC with `dmdns` already on it gets the rule with the next `service install`.
+- The Block rules of `dante-leg.ps1` still win over it. No API change, no latency change.
+
 ## 1.4.0
 
 - **The losses per RX flow over the network (#710, requested by dcontroller).** The loss figures count a whole device, so a receiver with one bad transmitter showed only that it loses. A new request on the info port (`07 xx d5 bd`, answered as `07 2a d5 bc`, to the asker only) states for each RX flow the device has: its slot, the transmitter's address, whether it is asked for, unicast or multicast, its number and begin, its packets, gaps, lost frames and frames a packet, and how often a flow of that transmitter was asked for again because of loss (1.3.0).
