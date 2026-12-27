@@ -14,8 +14,9 @@
 //!
 //! **What bounds it:** a cut is a short silence of that flow, so
 //! - only a unicast flow we were granted, only while its transmitter may be
-//!   asked now and every channel of it resolves to that transmitter: no
-//!   flow is given up that could not be asked for at once;
+//!   asked now and one request can carry all its channels: the stop and
+//!   that request are made together, before any other channel's, so none
+//!   of them takes the TX flow it gives back;
 //! - one flow of a transmitter at a time, the one asked for longest ago
 //!   first;
 //! - a pause of [`LOSS_PAUSE_NS`] after the first try, four times as long
@@ -23,13 +24,16 @@
 //!   [`LOSS_CLEAN_NS`] without a bad second give the tries back.
 //!
 //! A second in which our own socket dropped packets is never a bad one:
-//! that loss is this box's, and a new flow would not end it.
+//! that loss is this box's, and a new flow would not end it. Only Linux
+//! tells those drops ([`crate::media::rx::RxShared::socket_drops`]); on
+//! Windows, and for packets our card lost, the tries alone bound what a
+//! cut in vain costs.
 
 use std::collections::BTreeSet;
 
 use tracing::{info, warn};
 
-use super::resolve::{MulticastLookup, Resolver};
+use super::resolve::{Advertised, Resolver};
 use super::{Action, MAX_FLOWS, Manager};
 use crate::media::late::Loss;
 
@@ -54,8 +58,8 @@ pub const MAX_LOSSY: usize = 64;
 pub struct LossAsks {
     /// Since the device started.
     pub count: u64,
-    /// The newest, on the control side's clock, ns.
-    pub last_ns: u64,
+    /// The newest's wall time, ms since the Unix epoch.
+    pub last_unix_ms: u64,
 }
 
 /// A flow's losses, as the looks since it was made found them.
@@ -71,13 +75,15 @@ pub(super) struct LossRun {
 /// A transmitter whose flow was asked for again because of loss.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Lossy {
-    asks: LossAsks,
+    pub(super) asks: LossAsks,
+    /// Its newest try, on the control side's clock.
+    pub(super) last: u64,
     /// Tries since it last ran clean.
-    tries: u32,
+    pub(super) tries: u32,
     /// Its newest bad second.
-    bad: u64,
+    pub(super) bad: u64,
     /// That its flow is left as it is was said.
-    told: bool,
+    pub(super) told: bool,
 }
 
 /// The pause after the `tries`-th try.
@@ -120,9 +126,15 @@ impl Manager {
         Some(self.lossy.get(&f.to)?.asks)
     }
 
-    /// Ends each flow that keeps losing and may be asked for again now
-    /// (see the module), its channels left for this round's requests.
-    pub(super) fn end_lossy(&mut self, resolver: &dyn Resolver, now: u64, out: &mut Vec<Action>) {
+    /// Ends each flow that keeps losing and asks for it again, when that
+    /// may be done now (see the module).
+    pub(super) fn ask_lossy(
+        &mut self,
+        resolver: &dyn Resolver,
+        now: u64,
+        packets: &[u64; MAX_FLOWS],
+        out: &mut Vec<Action>,
+    ) {
         for p in self.lossy.values_mut() {
             if now.saturating_sub(p.bad) >= LOSS_CLEAN_NS {
                 (p.tries, p.told) = (0, false);
@@ -133,47 +145,51 @@ impl Manager {
             .iter()
             .enumerate()
             .filter_map(|(slot, f)| Some((slot, f.as_ref()?)))
-            .filter(|(_, f)| f.loss.seconds >= LOSS_SECONDS && f.handle.is_some() && !f.upgrade)
+            .filter(|(_, f)| f.loss.seconds >= LOSS_SECONDS)
             .map(|(slot, f)| (f.since, slot))
             .collect();
         losing.sort_unstable();
-        let mut ended = BTreeSet::new();
         for (_, slot) in losing {
-            let Some(f) = &self.flows[slot] else { continue };
+            let Some(f) = self.flows[slot].clone() else {
+                continue;
+            };
+            // A multicast flow is its transmitter's own: never ended here.
             let (to, Some(handle)) = (f.to, f.handle) else {
                 continue;
             };
-            if ended.contains(&to)
-                || !self.may_request(to, now)
-                || !self.loss_try(slot, now)
-                || !self.askable(slot, resolver)
-            {
+            // A request made this round is in flight: one flow at a time.
+            if !self.may_request(to, now) || !self.loss_try(slot, now) {
                 continue;
             }
+            let Some(waiting) = self.waiting_of(slot, resolver) else {
+                continue;
+            };
             let p = self.lossy.entry(to).or_insert(Lossy {
                 asks: LossAsks {
                     count: 0,
-                    last_ns: now,
+                    last_unix_ms: 0,
                 },
+                last: now,
                 tries: 0,
                 bad: now,
                 told: false,
             });
             p.asks = LossAsks {
                 count: p.asks.count + 1,
-                last_ns: now,
+                last_unix_ms: crate::stream::wake::unix_ms_now(),
             };
+            p.last = now;
             p.tries += 1;
             info!(
                 slot = slot + 1,
-                device = %self.flow_device(slot).unwrap_or("-"),
-                attempt = self.lossy[&to].tries,
+                device = %f.name,
+                attempt = p.tries,
                 of = LOSS_TRIES,
                 "RX flow keeps losing packets that never reached our socket: it is ended and asked for again (dstack #707)"
             );
-            ended.insert(to);
             out.push(Action::Stop { to, handle });
             self.ask_again(slot, now);
+            out.extend(self.request(&waiting, now, packets, false));
         }
     }
 
@@ -188,7 +204,7 @@ impl Manager {
             return !full;
         };
         if p.tries < LOSS_TRIES {
-            return p.tries == 0 || now.saturating_sub(p.asks.last_ns) >= pause(p.tries);
+            return p.tries == 0 || now.saturating_sub(p.last) >= pause(p.tries);
         }
         if !p.told {
             p.told = true;
@@ -202,19 +218,30 @@ impl Manager {
         false
     }
 
-    /// Whether every channel of the flow in `slot` can be asked for in this
-    /// round: its record known, at the flow's transmitter, and no read of
-    /// that transmitter's multicast flows to wait for.
-    fn askable(&self, slot: usize, resolver: &dyn Resolver) -> bool {
-        let to = self.flows[slot].as_ref().map(|f| f.to);
-        let routed = self.routes.iter().flatten();
-        routed.filter(|r| r.flow.slot == slot).all(|r| {
-            let (device, channel) = (&r.sub.tx_device, &r.sub.tx_channel);
-            resolver.lookup(device, channel).is_some_and(|a| {
-                Some(a.control) == to
-                    && a.rate == self.rate
-                    && resolver.multicast(device, channel, &a) != MulticastLookup::Unknown
-            })
-        })
+    /// The channels of the flow in `slot` with their records, in RX order,
+    /// when one request can carry them all ([`Manager::request`]): every
+    /// record known (one at another address left the flow in
+    /// [`Manager::reresolve`] already), at our rate, in one format, with
+    /// the slots and a frame count for them. `None` otherwise: the flow is
+    /// kept, a bad one is better than none.
+    fn waiting_of(&self, slot: usize, resolver: &dyn Resolver) -> Option<Vec<(usize, Advertised)>> {
+        let format = |a: &Advertised| (a.nchan, a.bits, a.dbcp1);
+        let mut waiting: Vec<(usize, Advertised)> = Vec::new();
+        let mut ids = BTreeSet::new();
+        for (rx, route) in self.routes.iter().enumerate() {
+            let Some(r) = route.as_ref().filter(|r| r.flow.slot == slot) else {
+                continue;
+            };
+            let a = resolver.lookup(&r.sub.tx_device, &r.sub.tx_channel)?;
+            let first = waiting.first().map_or(a, |w| w.1);
+            if a.rate != self.rate || format(&a) != format(&first) {
+                return None;
+            }
+            ids.insert(a.tx_channel_id);
+            waiting.push((rx, a));
+        }
+        let first = waiting.first()?.1;
+        self.unicast_fpp(self.source_of(&waiting), &first)?;
+        (ids.len() <= self.flow_slots(&first)).then_some(waiting)
     }
 }

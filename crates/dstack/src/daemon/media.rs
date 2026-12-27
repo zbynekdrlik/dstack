@@ -47,7 +47,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tracing::{info, warn};
 
@@ -962,7 +962,7 @@ impl Driver {
     }
 
     /// Sends the manager's datagrams, one task each; finished tasks are
-    /// reaped. A request leaves once the stops of the same round to its
+    /// reaped. Each request leaves once the stops of the same round to its
     /// transmitter are answered, [`STOP_FIRST`] later at most (dstack
     /// #707).
     fn act(&mut self, actions: Vec<Action>) {
@@ -970,7 +970,7 @@ impl Driver {
         while self.stops.try_join_next().is_some() {}
         // dstack #707: this round's stops by transmitter; each closes its
         // end once it is answered (or was not).
-        let mut stopping: HashMap<SocketAddrV4, Vec<oneshot::Receiver<()>>> = HashMap::new();
+        let mut stopping: HashMap<SocketAddrV4, Vec<watch::Receiver<()>>> = HashMap::new();
         for action in actions {
             match action {
                 Action::Request { flow, to, req } => {
@@ -988,12 +988,12 @@ impl Driver {
                     );
                     let client = Arc::clone(&self.client);
                     let answers = self.answers.clone();
-                    let first = stopping.remove(&to).unwrap_or_default();
+                    let first = stopping.get(&to).cloned().unwrap_or_default();
                     self.requests.spawn(async move {
                         let ended = async {
-                            for stop in first {
+                            for mut stop in first {
                                 // Only ever closed, never sent on.
-                                let _ = stop.await;
+                                let _ = stop.changed().await;
                             }
                         };
                         // Past the wait it is asked all the same.
@@ -1009,7 +1009,7 @@ impl Driver {
                     let device = self.names.get(&to).map_or("-", String::as_str).to_owned();
                     info!(device = %device, %to, peer, "RX flow stop sent");
                     let client = Arc::clone(&self.client);
-                    let (done, ended) = oneshot::channel::<()>();
+                    let (done, ended) = watch::channel(());
                     stopping.entry(to).or_default().push(ended);
                     self.stops.spawn(async move {
                         let _done = done;

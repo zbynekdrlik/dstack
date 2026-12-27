@@ -591,7 +591,7 @@ impl Manager {
         }
         self.reresolve(resolver);
         self.close(now, &mut out);
-        self.end_lossy(resolver, now, &mut out);
+        self.ask_lossy(resolver, now, packets, &mut out);
         let (pending, shared) = self.resolve(resolver);
         for (rx, a, m) in shared {
             self.receive_multicast(rx, &a, &m, now, packets);

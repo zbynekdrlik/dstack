@@ -774,9 +774,7 @@ fn rx_part(j: &mut Json, media: &Media) {
             j.num("loss_asks", f.loss_asks.map_or(0, |a| a.count));
         }
         if let Some(a) = f.loss_asks {
-            let ago_ms = media.rx.now_ns().saturating_sub(a.last_ns) / 1_000_000;
-            let at = crate::stream::wake::unix_ms_now().saturating_sub(ago_ms);
-            j.num("last_loss_ask_unix_ms", at);
+            j.num("last_loss_ask_unix_ms", a.last_unix_ms);
         }
         j.num("late", lane.late);
         j.num("late_at_read", lane.late_at_read);

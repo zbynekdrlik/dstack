@@ -15,7 +15,7 @@ const RATE: u64 = 1_000;
 /// look of the loss watch.
 struct Rig {
     m: Manager,
-    net: Fake,
+    net: Shared,
     now: u64,
     packets: [u64; MAX_FLOWS],
     /// The flows running now: what the transmitters send.
@@ -32,8 +32,11 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
-        let net = peer_network();
-        net.add("other", "TX 1", adv(OTHER_IP, 21));
+        let net = Shared {
+            records: peer_network(),
+            ..Shared::default()
+        };
+        net.records.add("other", "TX 1", adv(OTHER_IP, 21));
         let mut m = manager();
         for id in 1..=8 {
             m.set(id - 1, Some(sub(&format!("TX {id}"), "peer-device")));
@@ -252,12 +255,220 @@ fn a_flow_that_could_not_be_asked_for_is_kept() {
     let bad = |first, _| if first == 5 { 150 } else { 0 };
     let mut r = Rig::new();
     r.run(3, |_, _| 0);
-    r.net.remove("peer-device", "TX 7");
+    r.net.records.remove("peer-device", "TX 7");
     r.run(20, bad);
     assert_eq!(r.stopped, 0);
-    r.net.add("peer-device", "TX 7", adv(PEER_IP, 7));
+    r.net.records.add("peer-device", "TX 7", adv(PEER_IP, 7));
     r.run(1, bad);
     assert_eq!(r.again(5).len(), 1);
+}
+
+/// The peer's TX 7 changed to `a` while the flow of TX 5 to 8 loses: the
+/// stops in 20 s, and how often it is asked for once the record is back.
+fn with_record(a: Advertised) -> (usize, usize) {
+    let bad = |first, _| if first == 5 { 150 } else { 0 };
+    let mut r = Rig::new();
+    r.run(3, |_, _| 0);
+    r.net.records.add("peer-device", "TX 7", a);
+    r.run(20, bad);
+    let stopped = r.stopped;
+    r.net.records.add("peer-device", "TX 7", adv(PEER_IP, 7));
+    r.run(1, bad);
+    (stopped, r.again(5).len())
+}
+
+/// Nor while one request cannot carry its channels: at another rate, or
+/// with records that disagree (a channel whose own record went is known
+/// from an ARC read, with other slots). They would be silent.
+#[test]
+fn a_flow_no_one_request_could_carry_is_kept() {
+    let a = adv(PEER_IP, 7);
+    assert_eq!(with_record(Advertised { rate: 48_000, ..a }), (0, 1));
+    assert_eq!(with_record(Advertised { nchan: 8, ..a }), (0, 1));
+    assert_eq!(with_record(Advertised { bits: 16, ..a }), (0, 1));
+    assert_eq!(with_record(Advertised { dbcp1: 0x1101, ..a }), (0, 1));
+}
+
+/// Every record of the peer changed alike: the stops in 12 s of loss on
+/// the flow of TX 5 to 8.
+fn with_every_record(change: impl Fn(Advertised) -> Advertised) -> usize {
+    let mut r = Rig::new();
+    r.run(3, |_, _| 0);
+    for id in 1..=8 {
+        let a = change(adv(PEER_IP, id));
+        r.net.records.add("peer-device", &format!("TX {id}"), a);
+    }
+    r.run(12, |first, _| if first == 5 { 150 } else { 0 });
+    r.stopped
+}
+
+/// Nor when its transmitter offers fewer slots now than the flow has
+/// channels, no frame count that fits, or another rate for all.
+#[test]
+fn a_flow_its_transmitter_no_longer_offers_whole_is_kept() {
+    let slots = |nchan| with_every_record(move |a| Advertised { nchan, ..a });
+    assert_eq!((slots(3), slots(4)), (0, 1));
+    let none_fits = |a| Advertised {
+        fpp_min: 200,
+        fpp_max: 200,
+        ..a
+    };
+    assert_eq!(with_every_record(none_fits), 0);
+    assert_eq!(with_every_record(|a| Advertised { rate: 48_000, ..a }), 0);
+}
+
+/// Two of our RX channels on one TX channel take one slot.
+#[test]
+fn a_tx_channel_two_of_ours_take_counts_once() {
+    let mut r = Rig::new();
+    r.m.set(9, Some(sub("TX 5", "peer-device")));
+    r.run(12, |first, _| if first == 5 { 150 } else { 0 });
+    assert_eq!(r.again(5).len(), 1);
+    assert_eq!(r.m.rx_route(9), r.m.rx_route(4));
+}
+
+/// Channels of the same transmitter that wait for a TX flow, earlier in RX
+/// order, do not take the one the losing flow gives back.
+#[test]
+fn the_flow_given_back_is_asked_for_by_its_own_channels() {
+    let bad = |first, _| if first == 5 { 150 } else { 0 };
+    let mut r = Rig::new();
+    for rx in 0..4 {
+        r.m.set(rx, None);
+    }
+    r.run(3, |_, _| 0);
+    // Seen losing, then the others come in the round it is asked for.
+    r.run(5, bad);
+    for id in 1..=4 {
+        r.m.set(id - 1, Some(sub(&format!("TX {id}"), "peer-device")));
+    }
+    r.run(5, bad);
+    let (round, _) = &r.rounds[0];
+    assert!(stops(round).len() == 1 && requests(round).len() == 1);
+    assert_eq!(requests(round)[0].2.channels[0], Some(5), "{round:?}");
+    r.run(12, |_, _| 0);
+    assert_eq!(r.m.status(0), Some(SubStatus::Receiving));
+}
+
+/// A device that took its own unicast flow over a coarser multicast one
+/// (dstack #297) asks for that unicast flow again, not for the group.
+#[test]
+fn a_losing_flow_of_our_own_is_not_traded_for_the_coarse_multicast() {
+    let net = Shared::default();
+    let fine = Advertised {
+        fpp_max: 4,
+        ..adv(PEER_IP, 1)
+    };
+    net.records.add("peer-device", "TX 1", fine);
+    let cfg = DeviceConfig {
+        arc_rx_fpp: Some(4),
+        ..cfg()
+    };
+    let mut m = Manager::new(&cfg, "test-device", OUR_IP, ports());
+    m.set(0, Some(sub("TX 1", "peer-device")));
+    let (flow, _, _) = requests(&m.tick(0, &NONE, &net))[0].clone();
+    m.answered(flow, Answer::Granted(handle(0, 7)), 0);
+    net.set("peer-device", mics());
+    let mut packets = NONE;
+    let round = (1..20).find_map(|second| {
+        packets[flow.slot] += 750;
+        let lost = Loss {
+            slot: flow.slot,
+            gaps: 250,
+            frames: 1_000,
+            drops: 0,
+        };
+        m.note_losses(second * S, &packets, &[lost]);
+        let out = m.tick(second * S, &packets, &net);
+        (!out.is_empty()).then_some(out)
+    });
+    let round = round.expect("asked again");
+    assert!(
+        matches!(round[..], [Action::Stop { .. }, Action::Request { .. }]),
+        "{round:?}"
+    );
+}
+
+/// A transmitter's multicast flow that loses packets is neither ended nor
+/// asked for: it is every receiver's.
+#[test]
+fn a_losing_multicast_flow_is_left_alone() {
+    let mut r = Rig::new();
+    for id in 3..=8 {
+        r.m.set(id - 1, None);
+    }
+    r.net.set("peer-device", mics());
+    r.run(2, |_, _| 0);
+    let slot = (0..MAX_FLOWS)
+        .find(|&s| r.m.rx_plan(s).group.is_some())
+        .unwrap();
+    let other = r.slot_of(21);
+    for _ in 0..30 {
+        r.now += S;
+        r.packets[slot] += 750;
+        r.packets[other] += RATE;
+        let lost = Loss {
+            slot,
+            gaps: 250,
+            frames: 250 * 32,
+            drops: 0,
+        };
+        r.m.note_losses(r.now, &r.packets, &[lost]);
+        assert_eq!(r.m.tick(r.now, &r.packets, &r.net), []);
+    }
+    assert_eq!(r.m.status(0), Some(SubStatus::ReceivingMulticast));
+    assert_eq!(r.m.loss_asks(slot), None);
+}
+
+/// Less than one packet missing and nothing come is a pause, not a loss.
+#[test]
+fn a_part_of_a_packet_is_no_loss() {
+    let mut r = Rig::new();
+    r.run(3, |_, _| 0);
+    let slot = r.slot_of(5);
+    for _ in 0..7 {
+        let part = Loss {
+            slot,
+            gaps: 1,
+            frames: 15,
+            drops: 0,
+        };
+        r.m.note_losses(r.now, &r.packets, &[part]);
+    }
+    r.now += 20 * S;
+    r.packets[slot] += 1;
+    assert_eq!(stops(&r.m.tick(r.now, &r.packets, &r.net)).len(), 0);
+}
+
+/// With as many transmitters kept as allowed, another's flow stays as it
+/// is; the kept ones' go on.
+#[test]
+fn the_transmitters_kept_are_bounded() {
+    let bad = |first, _| if first == 1 { 0 } else { 150 };
+    let kept = |n: usize| {
+        let mut r = Rig::new();
+        r.run(2, |_, _| 0);
+        for k in 0..n {
+            let ip = Ipv4Addr::new(10, 0, 1, u8::try_from(k).unwrap());
+            let p = super::lossy::Lossy {
+                asks: LossAsks {
+                    count: 1,
+                    last_unix_ms: 1,
+                },
+                last: 0,
+                tries: 1,
+                bad: 0,
+                told: false,
+            };
+            r.m.lossy.insert(SocketAddrV4::new(ip, 4455), p);
+        }
+        r.run(12, bad);
+        (r.again(5).len(), r.again(21).len())
+    };
+    assert_eq!(kept(super::lossy::MAX_LOSSY - 2), (1, 1));
+    assert_eq!(kept(super::lossy::MAX_LOSSY).0, 0);
+    let one_left = kept(super::lossy::MAX_LOSSY - 1);
+    assert_eq!(one_left.0 + one_left.1, 1);
 }
 
 /// A transmitter that refuses the new request is asked by the ordinary

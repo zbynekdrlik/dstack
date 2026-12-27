@@ -13,35 +13,41 @@ use crate::test_log::Captured;
 const FRAMES: u32 = 32;
 const PACKETS: u32 = 40;
 
-/// A transmitter with one TX flow: a request while it runs is refused, a
-/// stop ends it. A stop is taken in only after `slow`, and answered.
-async fn single_flow(slow: Duration) -> (SocketAddrV4, UnboundedReceiver<u16>) {
-    let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+/// A transmitter with one TX flow: a request is refused while it runs,
+/// which it does until a stop was worked on for `slow` and answered.
+async fn single_flow(slow: Duration) -> (SocketAddrV4, UnboundedReceiver<(u16, bool)>) {
+    let sock = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
     let addr = v4(sock.local_addr().unwrap());
     let (tx, ops) = mpsc::unbounded_channel();
+    let running = Arc::new(AtomicBool::new(false));
     tokio::spawn(async move {
         let mut buf = [0u8; 2048];
-        let (mut running, mut cookie) = (false, 0u8);
+        let mut cookie = 0u8;
         while let Ok((n, from)) = sock.recv_from(&mut buf).await {
             let Ok((h, _)) = Header::parse(&buf[..n]) else {
                 continue;
             };
-            let answer = match h.op1 {
-                op::REQUEST if running => reply(&h, status::TOO_MANY_TX_FLOWS, &[]),
-                op::REQUEST => {
-                    running = true;
-                    cookie += 1;
+            if h.op1 == op::REQUEST {
+                let free = !running.swap(true, Ordering::SeqCst);
+                cookie += 1;
+                let answer = if free {
                     reply(&h, status::OK, &[0, 0, 0, 0, 0, cookie])
-                }
-                op::STOP => {
+                } else {
+                    reply(&h, status::TOO_MANY_TX_FLOWS, &[])
+                };
+                let _ = tx.send((h.op1, free));
+                sock.send_to(&answer, from).await.unwrap();
+            } else if h.op1 == op::STOP {
+                let _ = tx.send((h.op1, true));
+                let (sock, running) = (Arc::clone(&sock), Arc::clone(&running));
+                let answer = reply(&h, status::OK, &[]);
+                // The socket goes on being read meanwhile.
+                tokio::spawn(async move {
                     tokio::time::sleep(slow).await;
-                    running = false;
-                    reply(&h, status::OK, &[])
-                }
-                _ => continue,
-            };
-            let _ = tx.send(h.op1);
-            sock.send_to(&answer, from).await.unwrap();
+                    running.store(false, Ordering::SeqCst);
+                    sock.send_to(&answer, from).await.unwrap();
+                });
+            }
         }
     });
     (addr, ops)
@@ -99,8 +105,11 @@ async fn a_flow_that_skips_packets_is_asked_for_again_once_the_old_one_ended() {
         }
     }
     assert_eq!(requests, 2, "{}", log.text());
-    let order: Vec<u16> = std::iter::from_fn(|| ops.try_recv().ok()).collect();
-    assert_eq!(order, [op::REQUEST, op::STOP, op::REQUEST]);
+    let order: Vec<(u16, bool)> = std::iter::from_fn(|| ops.try_recv().ok()).collect();
+    assert_eq!(
+        order,
+        [(op::REQUEST, true), (op::STOP, true), (op::REQUEST, true)]
+    );
     let slot = flow_slots(&media)[0];
     let asks = lock(&media.manager).loss_asks(slot).expect("one ask");
     assert_eq!(asks.count, 1);
@@ -113,42 +122,63 @@ async fn a_flow_that_skips_packets_is_asked_for_again_once_the_old_one_ended() {
     assert!(at.abs_diff(now) < 60_000, "{at} at {now}");
 }
 
-/// A transmitter that never answers a stop is asked all the same.
+/// A driver at the transmitter `to`, the stop of a flow there, and
+/// `requests` new requests to it, all of one round.
+fn a_round(media: &Arc<Media>, to: SocketAddrV4, requests: u16) -> (Driver, Answers, Vec<Action>) {
+    let ids = 1..=requests * 2;
+    let records = ids.clone().fold(Records::default(), |r, id| {
+        r.with("FOH-Card", &format!("TX {id}"), advert(to, id))
+    });
+    for id in ids {
+        let taken = Some(sub(&format!("TX {id}"), "FOH-Card"));
+        lock(&media.manager).set(usize::from(id) - 1, taken);
+    }
+    let (driver, answers, _changes) = driver_of(media);
+    let now = media.rx.now_ns();
+    let mut actions = vec![Action::Stop { to, handle: OLD }];
+    actions.extend(lock(&media.manager).tick(now, &[0; MAX_FLOWS], &records));
+    assert_eq!(actions.len(), 1 + usize::from(requests), "{actions:?}");
+    (driver, answers, actions)
+}
+
+const OLD: Handle = [0, 0, 0, 3, 0xab, 0xcd];
+
+/// A transmitter that never answers a stop is asked all the same, every
+/// request of the round after the same moment.
 #[tokio::test(flavor = "current_thread")]
-async fn a_stop_without_an_answer_holds_the_request_only_a_moment() {
+async fn a_stop_without_an_answer_holds_the_requests_only_a_moment() {
     let dir = tempfile::tempdir().unwrap();
-    let device = device_at(dir.path());
-    let media = media_on(&device, Arc::new(Unready));
-    let handle: Handle = [0, 0, 0, 3, 0xab, 0xcd];
-    let mut t = stand_in(Ipv4Addr::LOCALHOST, Grant::Handle(handle)).await;
-    let records = Records::default().with("FOH-Card", "TX 2", advert(t.addr, 2));
-    lock(&media.manager).set(4, Some(sub("TX 2", "FOH-Card")));
-    let (mut driver, mut answers, _changes) = driver_of(&media);
-    driver.tick(&records);
-    answer_next(&mut driver, &mut answers).await;
-    let request = {
-        let mut m = lock(&media.manager);
-        let slot = flow_slots_of(&m)[0];
-        m.stop_all();
-        let again = m.tick(
-            media.rx.now_ns() + 20_000_000_000,
-            &[0; MAX_FLOWS],
-            &records,
-        );
-        assert_eq!(again.len(), 1, "slot {slot}: {again:?}");
-        again.into_iter().next().unwrap()
-    };
+    let media = media_on(&device_at(dir.path()), Arc::new(Unready));
+    let mut t = stand_in(Ipv4Addr::LOCALHOST, Grant::Handle([0, 0, 0, 4, 1, 1])).await;
+    let (mut driver, mut answers, actions) = a_round(&media, t.addr, 2);
     let asked = Instant::now();
-    driver.act(vec![Action::Stop { to: t.addr, handle }, request]);
-    assert!(matches!(
-        answer_next(&mut driver, &mut answers).await,
-        Answer::Granted(_)
-    ));
-    assert!(asked.elapsed() >= STOP_FIRST, "{:?}", asked.elapsed());
-    assert_eq!(t.stops.recv().await, Some(handle));
+    driver.act(actions);
+    for _ in 0..2 {
+        let answer = answer_next(&mut driver, &mut answers).await;
+        assert!(matches!(answer, Answer::Granted(_)), "{answer:?}");
+        assert!(asked.elapsed() >= STOP_FIRST, "{:?}", asked.elapsed());
+    }
+    assert_eq!(t.stops.recv().await, Some(OLD));
     t.task.abort();
 }
 
-fn flow_slots_of(m: &Manager) -> Vec<usize> {
-    (0..MAX_FLOWS).filter(|&s| m.flow(s).is_some()).collect()
+/// An answered stop lets the request go at once (one of 20 tries: a busy
+/// test box may hold any of them).
+#[tokio::test(flavor = "current_thread")]
+async fn an_answered_stop_lets_the_request_go() {
+    let mut took = Vec::new();
+    for _ in 0..20 {
+        let dir = tempfile::tempdir().unwrap();
+        let media = media_on(&device_at(dir.path()), Arc::new(Unready));
+        let (to, _ops) = single_flow(Duration::ZERO).await;
+        let (mut driver, mut answers, actions) = a_round(&media, to, 1);
+        let asked = Instant::now();
+        driver.act(actions);
+        answer_next(&mut driver, &mut answers).await;
+        took.push(asked.elapsed());
+        if asked.elapsed() < STOP_FIRST {
+            return;
+        }
+    }
+    panic!("{took:?}");
 }
