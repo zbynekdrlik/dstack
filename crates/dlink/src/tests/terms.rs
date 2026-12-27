@@ -80,6 +80,54 @@ fn a_device_with_both_directions_keeps_its_rx_as_late_as_an_rx_only_one() {
     assert_eq!(margins(base().tx(["Out"])), (288, None));
 }
 
+/// dstack #705: an app says itself how late a received block may still
+/// reach it, from W to what the RX rings hold; nothing else moves.
+#[test]
+fn an_app_sets_how_late_a_received_block_may_reach_it() {
+    let base = || Config::new("rx-margin", "/tmp/never-written.toml").sample_rate(96_000);
+    let both = || base().rx(["In"]).tx(["Out"]);
+    let set = |c: Config, ns: u64| c.rx_work_margin_ns(ns).device();
+    let mut wanted = both().device().unwrap();
+    assert_eq!(wanted.rx_work_margin, Some(1_440));
+    wanted.rx_work_margin = Some(3_840);
+    assert_eq!(set(both(), 40_000_000).unwrap(), wanted);
+    // Shorter than the default too, down to W (576), up to the rings' 4096.
+    for (ns, samples) in [(6_000_000, 576), (42_666_667, 4_096)] {
+        assert_eq!(
+            set(both(), ns).unwrap().rx_work_margin,
+            Some(samples),
+            "{ns}"
+        );
+    }
+    for (ns, samples) in [(5_989_583, 575), (42_677_084, 4_097)] {
+        assert_eq!(
+            set(both(), ns).unwrap_err(),
+            vec![format!(
+                "rx_work_margin_ns: {ns} is {samples} samples at 96000 Hz; \
+                 576 to 4096 (W, the stack's largest margin)"
+            )]
+        );
+    }
+    // Beside the app's own W, and on an RX-only device (W 15 ms).
+    let own_w = both().work_margin_ns(20_000_000);
+    assert_eq!(
+        set(own_w.clone(), 40_000_000).unwrap().rx_work_margin,
+        Some(3_840)
+    );
+    assert!(set(own_w, 19_000_000).is_err());
+    let rx_only = set(base().rx(["In"]), 40_000_000).unwrap();
+    assert_eq!(
+        (rx_only.work_margin, rx_only.rx_work_margin),
+        (1_440, Some(3_840))
+    );
+    // No RX, nothing to hand on; and one problem beside another is listed.
+    let tx_only = set(base().tx(["Out"]), 40_000_000).unwrap();
+    assert_eq!(tx_only.rx_work_margin, None);
+    let two = set(both().network_latency_ns(1).receive_buffer_ns(1), 1).unwrap_err();
+    assert_eq!(two.len(), 2, "{two:?}");
+    assert!(two[1].starts_with("rx_work_margin_ns: 1 is "), "{two:?}");
+}
+
 /// dstack #244: an app that sets no receive buffer keeps the P of v0.6.105
 /// (the old 15 ms budget's split; dstack #1's tables), for both directions
 /// and RX only, every common rate pair, blocks 128 and 256: (b) = P - 1 ms,

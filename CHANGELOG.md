@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- **`dlink::Config::rx_work_margin_ns`: an app says how late a received block may still reach it (#705, requested by obs).** Since 1.0.7 a device that receives and sends keeps its received audio while its pump is up to 15 ms late. On stream-snv the pump was 17.3 ms late on air (27.12.2026) and 16.1 ms (24.12.2026), and the sound of that time was lost although it stood complete in the receive buffer. The app can now allow up to what that buffer holds: 42.6 ms at 96 kHz, 85.3 ms at 48 kHz.
+- Set it in an app that places each block by its `play_at` and plays it later than that, such as OBS with a sync offset. An app that writes the blocks into a bridge FIFO leaves it unset: its FIFO has run dry long before, and the late blocks would only make it deeper.
+- Unset, everything is as in 1.1.6 (15 ms, or the work margin where that is more). A value under the work margin or over the buffer is refused at the start, by name. The margin in force stands as `rx_margin` in the start line and in the pump's warning.
+- No latency change, no other API change.
+
 ## 1.1.6
 
 - **A Windows device whose mDNS socket hears nobody but itself notices it and opens the socket again (#703, reported by dasio).** On 26.12.2026 the SoundGrid bridge at PP was out of Dante discovery for up to 88 minutes while its second card's link was up: its flows ran on, but a receiver that started then did not find it. After a minute without another host's datagram the device now asks twice, for answers on the group and for direct ones; when others answer only directly, it opens the socket again, at first after about 70 s, then at most every 10 minutes while it lasts, with a warning in the log. Why Windows stopped the delivery is not known, nor yet whether a new socket cures it on that PC.
