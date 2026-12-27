@@ -389,6 +389,23 @@ pub fn grant_args(dir: &std::path::Path) -> Vec<OsString> {
     ]
 }
 
+/// The inbound firewall rule's name ([`allow_args`], [`disallow_args`]).
+pub const RULE: &str = "dstack mDNS hub (dmdns) UDP in";
+
+/// `netsh`'s arguments that let UDP in for the installed binary `exe`
+/// (dstack #612): Windows' firewall as shipped drops what comes in for a
+/// program without a rule, so the questions for this PC's devices.
+pub fn allow_args(exe: &Path) -> Vec<OsString> {
+    let _ = exe;
+    Vec::new()
+}
+
+/// `netsh`'s arguments that remove every rule named [`RULE`] (it fails
+/// when there is none).
+pub fn disallow_args() -> Vec<OsString> {
+    Vec::new()
+}
+
 /// How a service run ended, as the SCM is told (`SERVICE_STOPPED`'s exit
 /// code).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

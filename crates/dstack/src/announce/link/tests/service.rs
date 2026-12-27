@@ -320,6 +320,42 @@ fn the_log_is_under_program_data_s_dstack_folder() {
 }
 
 #[test]
+fn the_install_lets_udp_in_for_the_installed_program_only() {
+    assert_eq!(
+        allow_args(Path::new(r"C:\Program Files\dstack\dmdns.exe")),
+        [
+            "advfirewall",
+            "firewall",
+            "add",
+            "rule",
+            "name=dstack mDNS hub (dmdns) UDP in",
+            "dir=in",
+            "action=allow",
+            r"program=C:\Program Files\dstack\dmdns.exe",
+            "protocol=UDP",
+            "profile=any",
+            "enable=yes",
+        ]
+        .map(OsString::from)
+    );
+}
+
+#[test]
+fn the_uninstall_removes_the_rule_by_its_name() {
+    assert_eq!(
+        disallow_args(),
+        [
+            "advfirewall",
+            "firewall",
+            "delete",
+            "rule",
+            "name=dstack mDNS hub (dmdns) UDP in",
+        ]
+        .map(OsString::from)
+    );
+}
+
+#[test]
 fn a_failure_s_exit_is_its_win32_error_or_a_service_specific_one() {
     assert_eq!(
         exit_of(&io::Error::from_raw_os_error(10048)),
