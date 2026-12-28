@@ -92,6 +92,60 @@ pub fn fields_starting() -> Map<String, Value> {
     m
 }
 
+/// What dlisten is, for the API's thread.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Phase {
+    /// Starting or running.
+    #[default]
+    On,
+    /// Switched off.
+    Off,
+    /// Its start failed with this error; it is tried again.
+    Failed(String),
+}
+
+/// The contract fields of a dlisten whose start failed with `why`, with
+/// the output it would play on.
+pub fn fields_failed(_output: Option<&str>, _why: &str) -> Map<String, Value> {
+    fields_starting()
+}
+
+/// Why nothing can be asked of a dlisten in `phase`, if so.
+pub fn refusal(phase: &Phase) -> Option<String> {
+    match phase {
+        Phase::On => None,
+        Phase::Off | Phase::Failed(_) => Some("dlisten is off: switch it on first".into()),
+    }
+}
+
+/// A start that failed and is tried again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    why: String,
+    tries: u32,
+}
+
+/// Every how many failed tries one is logged though nothing changed (a
+/// minute at one try in 5 s).
+pub const LOG_TRIES: u32 = 12;
+
+impl Failed {
+    pub fn new(why: String) -> Self {
+        Self { why, tries: 1 }
+    }
+
+    /// The last start's error.
+    pub fn why(&self) -> &str {
+        &self.why
+    }
+
+    /// One more start failed, with `why`: whether to log it.
+    pub fn again(&mut self, _why: String) -> bool {
+        self.tries = self.tries.wrapping_add(1);
+        true
+    }
+}
+
 /// The config: the output it plays on, or would (`None`: the default).
 pub fn config_of(output: Option<&str>) -> Value {
     json!({ "output": output })
@@ -118,11 +172,12 @@ pub fn schema() -> Value {
 
 /// The picker lists: the output names a config may give. Off, dlisten
 /// reads no output list (it holds no device): an empty list and why.
-pub fn sources(outputs: &[String], on: bool) -> Value {
-    if on {
-        json!({ "outputs": outputs, "errors": [] })
-    } else {
-        json!({ "outputs": [], "errors": ["dlisten is off: no output list is read"] })
+pub fn sources(outputs: &[String], phase: &Phase) -> Value {
+    match phase {
+        Phase::On => json!({ "outputs": outputs, "errors": [] }),
+        Phase::Off | Phase::Failed(_) => {
+            json!({ "outputs": [], "errors": ["dlisten is off: no output list is read"] })
+        }
     }
 }
 
@@ -203,6 +258,7 @@ pub fn start_off(loaded: &Result<Settings, String>, api: bool) -> (bool, Option<
 pub fn switch<S>(
     on: bool,
     current: &mut Option<S>,
+    _failed: &mut Option<Failed>,
     settings_file: &Path,
     start: impl FnOnce() -> Result<S, String>,
     stop: impl FnOnce(S),
@@ -332,10 +388,10 @@ mod tests {
         let s = schema();
         assert_eq!(s["properties"]["output"]["x-options"], "outputs");
         assert_eq!(s["additionalProperties"], false);
-        let on = sources(&names(), true);
+        let on = sources(&names(), &Phase::On);
         assert_eq!(on["outputs"], json!(names()));
         assert_eq!(on["errors"], json!([]));
-        let off = sources(&names(), false);
+        let off = sources(&names(), &Phase::Off);
         assert_eq!(off["outputs"], json!([]));
         assert_eq!(
             off["errors"],
@@ -424,6 +480,7 @@ mod tests {
         switch(
             false,
             &mut current,
+            &mut None,
             &file,
             || panic!("no start"),
             |s| stopped.push(s),
@@ -442,6 +499,7 @@ mod tests {
         switch(
             false,
             &mut current,
+            &mut None,
             &file,
             || panic!("no start"),
             |_| panic!("no stop"),
@@ -450,6 +508,7 @@ mod tests {
         switch(
             true,
             &mut current,
+            &mut None,
             &file,
             || Ok(Fake(2)),
             |_| panic!("no stop"),
@@ -462,6 +521,7 @@ mod tests {
         switch(
             true,
             &mut current,
+            &mut None,
             &file,
             || panic!("no start"),
             |_| panic!("no stop"),
@@ -482,6 +542,7 @@ mod tests {
         let e = switch(
             true,
             &mut current,
+            &mut None,
             &file,
             || Err("no output".into()),
             |_| panic!("no stop"),
@@ -502,6 +563,7 @@ mod tests {
         let e = switch(
             false,
             &mut current,
+            &mut None,
             &file,
             || panic!("no start"),
             |_| panic!("no stop"),
@@ -513,6 +575,7 @@ mod tests {
         let e = switch(
             true,
             &mut current,
+            &mut None,
             &file,
             || panic!("no start"),
             |_| panic!("no stop"),
@@ -527,6 +590,7 @@ mod tests {
         let e = switch(
             false,
             &mut current,
+            &mut None,
             &under,
             || panic!("no start"),
             |_| panic!("no stop"),
@@ -536,9 +600,102 @@ mod tests {
         assert_eq!(current, Some(Fake(1)), "off refused: the session stays");
         let mut off: Option<Fake> = None;
         let mut stopped = Vec::new();
-        let e = switch(true, &mut off, &under, || Ok(Fake(3)), |s| stopped.push(s)).unwrap_err();
+        let e = switch(
+            true,
+            &mut off,
+            &mut None,
+            &under,
+            || Ok(Fake(3)),
+            |s| stopped.push(s),
+        )
+        .unwrap_err();
         assert!(e.starts_with("not kept for the next start"), "{e}");
         assert_eq!(off, None);
         assert_eq!(stopped, vec![Fake(3)], "the new session is stopped again");
+    }
+
+    const TAKEN: &str = "the Dante device pc-dlisten did not start: ARC on UDP 4442: in use";
+
+    /// dstack #713, mbc 28.12.2026: dlisten's ports were another app's, and
+    /// its status said "starting" for five minutes.
+    #[test]
+    fn a_failed_start_is_bad_and_names_the_reason() {
+        let m = fields_failed(Some("Headphones"), TAKEN);
+        assert_eq!(m["health"], "bad");
+        assert_eq!(m["problems"], json!([TAKEN]));
+        assert_eq!(m["state"], "on");
+        assert_eq!(m["output"], "Headphones");
+        let line = m["line"].as_str().unwrap();
+        assert!(line.contains(TAKEN), "{line}");
+        assert_eq!(fields_failed(None, TAKEN)["output"], Value::Null);
+        let failed = Phase::Failed(TAKEN.into());
+        assert_eq!(refusal(&Phase::On), None);
+        assert_eq!(
+            refusal(&Phase::Off).as_deref(),
+            Some("dlisten is off: switch it on first")
+        );
+        assert_eq!(
+            refusal(&failed),
+            Some(format!("dlisten did not start: {TAKEN}"))
+        );
+        assert_eq!(
+            sources(&[], &failed),
+            json!({"outputs": [], "errors": [format!("dlisten did not start: {TAKEN}")]})
+        );
+    }
+
+    #[test]
+    fn a_repeated_failure_is_logged_when_it_changes_and_once_a_minute() {
+        let mut f = Failed::new("a".into());
+        let logged: Vec<bool> = (0..2 * LOG_TRIES).map(|_| f.again("a".into())).collect();
+        let at: Vec<usize> = (0..logged.len()).filter(|&i| logged[i]).collect();
+        // The first failure was logged by its maker: tries 13 and 25.
+        assert_eq!(at, [11, 23]);
+        assert!(f.again("b".into()));
+        assert_eq!(f.why(), "b");
+        assert!(!f.again("b".into()));
+    }
+
+    /// Off while the start keeps failing: kept for the next start and tried
+    /// no more; on tries at once and keeps the newest reason.
+    #[test]
+    fn a_dlisten_that_did_not_start_switches_off_and_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pc-dlisten.settings");
+        let mut current: Option<Fake> = None;
+        let mut failed = Some(Failed::new("taken".into()));
+        let e = switch(
+            true,
+            &mut current,
+            &mut failed,
+            &file,
+            || Err("still taken".into()),
+            |_| panic!("no stop"),
+        )
+        .unwrap_err();
+        assert_eq!(e, "the start failed: still taken");
+        assert_eq!(failed.as_ref().map(Failed::why), Some("still taken"));
+        switch(
+            true,
+            &mut current,
+            &mut failed,
+            &file,
+            || Ok(Fake(1)),
+            |_| panic!("no stop"),
+        )
+        .unwrap();
+        assert_eq!((current.take(), failed), (Some(Fake(1)), None));
+        let mut failed = Some(Failed::new("taken".into()));
+        switch(
+            false,
+            &mut current,
+            &mut failed,
+            &file,
+            || panic!("no start"),
+            |_| panic!("no stop"),
+        )
+        .unwrap();
+        assert_eq!((current, failed), (None, None));
+        assert!(settings::load(&file).unwrap().off);
     }
 }

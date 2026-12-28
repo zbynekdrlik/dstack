@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use dlisten::contract::{self as said, Ticket};
+use dlisten::contract::{self as said, Phase, Ticket};
 use dstack_endpoint::contract::{self, Info, Service};
 use serde_json::{Map, Value};
 
@@ -30,13 +30,14 @@ const OUTCOME: Duration = Duration::from_secs(120);
 /// What the main loop last saw.
 #[derive(Debug, Default)]
 pub struct View {
-    /// The status fields ([`said::fields_on`] / [`said::fields_off`]).
+    /// The status fields ([`said::fields_on`], [`said::fields_off`],
+    /// [`said::fields_failed`]).
     pub fields: Map<String, Value>,
     /// The output played, or that would play.
     pub output: Option<String>,
-    /// The outputs' names (empty while off).
+    /// The outputs' names (empty with no session).
     pub outputs: Vec<String>,
-    pub on: bool,
+    pub phase: Phase,
 }
 
 /// The view shared by the main loop and the API's thread.
@@ -97,8 +98,8 @@ impl Service for Api {
     }
 
     fn apply_config(&self, config: Value, caller: &str) -> Result<Value, String> {
-        if !lock(&self.view).on {
-            return Err("dlisten is off: switch it on first".into());
+        if let Some(why) = said::refusal(&lock(&self.view).phase) {
+            return Err(why);
         }
         let output = said::output_asked(&config)?;
         let caller = caller.to_string();
@@ -118,7 +119,7 @@ impl Service for Api {
 
     fn sources(&self) -> Value {
         let v = lock(&self.view);
-        said::sources(&v.outputs, v.on)
+        said::sources(&v.outputs, &v.phase)
     }
 
     fn switchable(&self) -> bool {

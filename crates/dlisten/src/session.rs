@@ -219,7 +219,7 @@ impl Session {
         let buffer = cli::link_config(o, &name, state.clone())
             .bridge_buffer()
             .ok_or_else(|| "dlisten: the device config states no app buffer".to_string())?;
-        let free = with_free_ports(o, &place)
+        let free = with_free_ports(o, &place, &state)
             .map_err(|e| format!("the Dante device {name} did not start: {e}"))?;
         // The place is there now (`with_free_ports` waited for it, dstack
         // #225), so `Link::start`, which fails at once on a place not
@@ -751,13 +751,18 @@ impl Session {
 }
 
 /// `o` with the control ports and process id [`dstack_endpoint::slots::pick`]
-/// gives on `place` (a free set when another Dante device on the address
-/// holds the defaults; dasio, FOH, 10.11.2026), once `place` is there
+/// gives on `place` (its set of last time, kept beside `state`, dstack
+/// #713; else a free one when another Dante device on the address holds the
+/// defaults; dasio, FOH, 10.11.2026), once `place` is there
 /// (`pick_when_there`, dstack #225).
-fn with_free_ports(o: &cli::Options, place: &dlink::Place) -> Result<cli::Options, String> {
+fn with_free_ports(
+    o: &cli::Options,
+    place: &dlink::Place,
+    state: &std::path::Path,
+) -> Result<cli::Options, String> {
     let mut o = o.clone();
     (o.ports, o.process_id) =
-        dstack_endpoint::slots::pick_when_there(place, o.ports, o.process_id, |p| {
+        dstack_endpoint::slots::pick_when_there(place, state, o.ports, o.process_id, |p| {
             dlink::wait_for_place(p).map_err(|e| e.to_string())
         })?;
     Ok(o)

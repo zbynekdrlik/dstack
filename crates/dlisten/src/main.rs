@@ -16,6 +16,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use dlisten::cli::{self, Command, Options};
+use dlisten::contract::{Failed, Phase};
 use dlisten::outputs;
 use dstack_endpoint::host::{self, init_log};
 
@@ -45,6 +46,9 @@ const API_EVERY: u32 = 4;
 /// Every how many ticks the output devices are read again (5 s; every tick
 /// for a while after trouble, [`dlisten::follow::look_due`], dstack #598).
 const OUTPUTS_EVERY: u32 = 20;
+/// Every how many ticks a failed start is tried again (5 s; a run with the
+/// contract API, dstack #713).
+const START_EVERY: u32 = 20;
 
 fn main() -> ExitCode {
     #[cfg(windows)]
@@ -140,13 +144,13 @@ fn run(o: &Options) -> Result<(), String> {
     // The API first (a bind failure ends the start before any device),
     // with a status from its first answer.
     let view = api::Shared::default();
-    show(&view, None, off_output.as_deref(), problem.as_deref());
+    show(&view, None, None, off_output.as_deref(), problem.as_deref());
     if !off {
         let mut v = view
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         v.fields = dlisten::contract::fields_starting();
-        v.on = true;
+        v.phase = Phase::On;
     }
     if let Some(addr) = o.api {
         api::start(
@@ -157,6 +161,8 @@ fn run(o: &Options) -> Result<(), String> {
             events.clone(),
         )?;
     }
+    // A start that failed, tried again below.
+    let mut failed: Option<Failed> = None;
     let mut session = if off {
         tracing::info!(
             settings = %settings_file.display(),
@@ -170,11 +176,24 @@ fn run(o: &Options) -> Result<(), String> {
         }
         None
     } else {
-        Some(Session::start(o, events.clone())?)
+        match Session::start(o, events.clone()) {
+            Ok(s) => Some(s),
+            // With the contract API dlisten stays up, says why and tries
+            // again: its failure box stands on a desktop nobody sees (a
+            // start at logon), and the status then said "starting" for as
+            // long (dstack #713).
+            Err(e) if o.api.is_some() => {
+                tracing::error!("dlisten: {e}: tried again every 5 s");
+                failed = Some(Failed::new(e));
+                None
+            }
+            Err(e) => return Err(e),
+        }
     };
     show(
         &view,
         session.as_mut(),
+        failed.as_ref(),
         off_output.as_deref(),
         problem.as_deref(),
     );
@@ -203,10 +222,27 @@ fn run(o: &Options) -> Result<(), String> {
                     break Err(format!("the Dante device ended: {why}"));
                 }
             }
+            if let Some(f) = failed.as_mut()
+                && ticks.is_multiple_of(START_EVERY)
+            {
+                match Session::start(o, events.clone()) {
+                    Ok(s) => {
+                        tracing::info!("dlisten: started after failed tries");
+                        session = Some(s);
+                        failed = None;
+                    }
+                    Err(e) => {
+                        if f.again(e) {
+                            tracing::error!("dlisten: {}: tried again every 5 s", f.why());
+                        }
+                    }
+                }
+            }
             if ticks.is_multiple_of(API_EVERY) {
                 show(
                     &view,
                     session.as_mut(),
+                    failed.as_ref(),
                     off_output.as_deref(),
                     problem.as_deref(),
                 );
@@ -223,7 +259,7 @@ fn run(o: &Options) -> Result<(), String> {
                         tracing::warn!("dlisten: the output {n}: {e}");
                     }
                 }
-                None => tracing::warn!("dlisten: the output {n}: dlisten is off"),
+                None => tracing::warn!("dlisten: the output {n}: dlisten has no device"),
             },
             Ok(Event::Config {
                 output,
@@ -239,10 +275,12 @@ fn run(o: &Options) -> Result<(), String> {
                     );
                     continue;
                 }
-                let done = match session.as_mut() {
-                    Some(s) => s.choose_output_named(&output),
-                    None => Err("dlisten is off: switch it on first".into()),
-                };
+                let done =
+                    match session.as_mut() {
+                        Some(s) => s.choose_output_named(&output),
+                        None => Err(dlisten::contract::refusal(&phase_of(failed.as_ref()))
+                            .unwrap_or_default()),
+                    };
                 match &done {
                     Ok(()) => tracing::info!(
                         caller,
@@ -258,6 +296,7 @@ fn run(o: &Options) -> Result<(), String> {
                 show(
                     &view,
                     session.as_mut(),
+                    failed.as_ref(),
                     off_output.as_deref(),
                     problem.as_deref(),
                 );
@@ -283,6 +322,7 @@ fn run(o: &Options) -> Result<(), String> {
                 let done = dlisten::contract::switch(
                     on,
                     &mut session,
+                    &mut failed,
                     &settings_file,
                     || Session::start(o, events.clone()),
                     Session::stop,
@@ -312,6 +352,7 @@ fn run(o: &Options) -> Result<(), String> {
                 show(
                     &view,
                     session.as_mut(),
+                    failed.as_ref(),
                     off_output.as_deref(),
                     problem.as_deref(),
                 );
@@ -342,12 +383,18 @@ fn off_output_of(
         .or_else(|| o.output.clone())
 }
 
-/// Refreshes the contract API's view from the session (or the off state
-/// with the output it would play, `off_output`; `problem` makes an off
-/// dlisten bad).
+/// The phase of a dlisten with no session: its start failed, or it is off.
+fn phase_of(failed: Option<&Failed>) -> Phase {
+    failed.map_or(Phase::Off, |f| Phase::Failed(f.why().to_string()))
+}
+
+/// Refreshes the contract API's view from the session, or with none from
+/// the failed start (`failed`), else the off state; both with the output it
+/// would play, `off_output`. `problem` makes an off dlisten bad.
 fn show(
     view: &api::Shared,
     session: Option<&mut Session>,
+    failed: Option<&Failed>,
     off_output: Option<&str>,
     problem: Option<&str>,
 ) {
@@ -356,13 +403,16 @@ fn show(
             fields: dlisten::contract::fields_on(&s.app_json()),
             output: s.output_name(),
             outputs: s.output_names(),
-            on: true,
+            phase: Phase::On,
         },
         None => api::View {
-            fields: dlisten::contract::fields_off(off_output, problem),
+            fields: match failed {
+                Some(f) => dlisten::contract::fields_failed(off_output, f.why()),
+                None => dlisten::contract::fields_off(off_output, problem),
+            },
             output: off_output.map(str::to_string),
             outputs: Vec::new(),
-            on: false,
+            phase: phase_of(failed),
         },
     };
     *view

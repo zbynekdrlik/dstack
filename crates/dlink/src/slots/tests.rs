@@ -4,6 +4,28 @@ use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 
 use super::*;
 
+/// A device's state file in a folder of its own, removed with the guard.
+fn state() -> (Gone, PathBuf) {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("dlink-slots-{}-{n}", std::process::id()));
+    let state = dir.join("device.toml");
+    (Gone(dir), state)
+}
+
+struct Gone(PathBuf);
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Every slot but `taken` is free.
+fn but(taken: &[u16]) -> impl Fn(&Ports) -> bool + '_ {
+    move |p| !taken.iter().any(|&k| slot(k).0 == *p)
+}
+
 #[test]
 fn slots_count_up_from_dante_s_defaults() {
     assert_eq!(
@@ -133,23 +155,33 @@ fn a_port_held_on_the_wildcard_address_does_not_bind() {
 
 #[test]
 fn given_ports_win_and_a_named_interface_keeps_the_defaults() {
+    let (_dir, state) = state();
     let given = slot(5);
     assert_eq!(
-        pick(&Place::Ip(Ipv4Addr::LOCALHOST), Some(given.0), Some(5)),
+        pick(
+            &Place::Ip(Ipv4Addr::LOCALHOST),
+            &state,
+            Some(given.0),
+            Some(5)
+        ),
         (Some(given.0), Some(5))
     );
     assert_eq!(
-        pick(&Place::Ip(Ipv4Addr::LOCALHOST), None, Some(3)),
+        pick(&Place::Ip(Ipv4Addr::LOCALHOST), &state, None, Some(3)),
         (None, Some(3))
     );
-    assert_eq!(pick(&Place::Iface("eth1".into()), None, None), (None, None));
+    assert_eq!(
+        pick(&Place::Iface("eth1".into()), &state, None, None),
+        (None, None)
+    );
 }
 
 #[test]
 fn on_an_address_the_first_free_slot_is_picked() {
+    let (_dir, state) = state();
     // Slot 0's ARC held on loopback: slot 0 is skipped unless it was free.
     let held = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 4440));
-    let (p, id) = pick(&Place::Ip(Ipv4Addr::LOCALHOST), None, None);
+    let (p, id) = pick(&Place::Ip(Ipv4Addr::LOCALHOST), &state, None, None);
     let (p, id) = (p.expect("a free slot"), id.expect("its id"));
     assert_eq!(slot(id), (p, id));
     if held.is_ok() {
@@ -159,13 +191,14 @@ fn on_an_address_the_first_free_slot_is_picked() {
 
 #[test]
 fn the_place_is_waited_for_before_its_ports_are_probed() {
+    let (_dir, state) = state();
     // dstack #225: probed before the address is on an interface, every
     // slot fails to bind and the device keeps Dante's defaults, beside
     // another device of the PC once the address is there.
     let given = slot(5);
     let place = Place::Ip(Ipv4Addr::LOCALHOST);
     let waited = std::cell::Cell::new(0);
-    let got = pick_when_there(&place, Some(given.0), Some(5), |p| {
+    let got = pick_when_there(&place, &state, Some(given.0), Some(5), |p| {
         assert_eq!(p, &place);
         waited.set(waited.get() + 1);
         Ok(())
@@ -173,7 +206,7 @@ fn the_place_is_waited_for_before_its_ports_are_probed() {
     assert_eq!(got, Ok((Some(given.0), Some(5))));
     assert_eq!(waited.get(), 1);
     let iface = Place::Iface("eth1".into());
-    let got = pick_when_there(&iface, None, None, |p| {
+    let got = pick_when_there(&iface, &state, None, None, |p| {
         assert_eq!(p, &iface);
         waited.set(waited.get() + 1);
         Ok(())
@@ -182,7 +215,62 @@ fn the_place_is_waited_for_before_its_ports_are_probed() {
     assert_eq!(waited.get(), 2);
     // A wait that ends in an error (a place refused) is the pick's.
     assert_eq!(
-        pick_when_there(&place, None, None, |_| Err("refused".to_string())),
+        pick_when_there(&place, &state, None, None, |_| Err("refused".to_string())),
         Err("refused".to_string())
     );
+}
+
+/// dstack #713, mbc 28.12.2026: slot 1 dasio's, 2 dlisten's (fixed), 3
+/// smixer's. After a restart smixer was there before dlisten and took its
+/// slot, and dlisten had no device.
+#[test]
+fn a_device_gets_its_slot_of_last_time_whoever_starts_first() {
+    let (_dir, state) = state();
+    assert_eq!(pick_free(&state, but(&[0, 1, 2])), Some(slot(3)));
+    // The restart: dlisten is not there yet.
+    assert_eq!(pick_free(&state, but(&[0, 1])), Some(slot(3)));
+    assert_eq!(pick_free(&state, but(&[])), Some(slot(3)));
+}
+
+/// A slot kept while the device it is fixed to was away: found taken once,
+/// the device moves and keeps the new one.
+#[test]
+fn a_kept_slot_that_is_taken_gives_way_for_good() {
+    let (_dir, state) = state();
+    assert_eq!(pick_free(&state, but(&[0, 1])), Some(slot(2)));
+    assert_eq!(pick_free(&state, but(&[0, 1, 2])), Some(slot(3)));
+    assert_eq!(pick_free(&state, but(&[0, 1])), Some(slot(3)));
+}
+
+/// Two devices of one PC keep one slot each; no free slot changes nothing.
+#[test]
+fn each_state_file_has_its_own_slot() {
+    let ((_a, first), (_b, second)) = (state(), state());
+    assert_eq!(pick_free(&first, but(&[])), Some(slot(0)));
+    assert_eq!(pick_free(&second, but(&[0])), Some(slot(1)));
+    assert_eq!(pick_free(&second, |_| false), None);
+    assert_eq!(pick_free(&second, but(&[])), Some(slot(1)));
+    assert_eq!(pick_free(&first, but(&[])), Some(slot(0)));
+    assert_eq!(
+        kept_file(Path::new("/s/pc-dlisten.toml")),
+        PathBuf::from("/s/pc-dlisten.slot")
+    );
+}
+
+/// What is no slot in the file (cut, by hand, past the last) counts as
+/// none kept; a file that cannot be written does not stop the pick.
+#[test]
+fn a_kept_file_that_says_no_slot_is_as_none() {
+    let (_dir, state) = state();
+    std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+    for text in ["", "x", "-1", "15", "70000"] {
+        std::fs::write(kept_file(&state), text).unwrap();
+        assert_eq!(pick_free(&state, but(&[0])), Some(slot(1)), "{text:?}");
+        assert_eq!(pick_free(&state, but(&[])), Some(slot(1)), "{text:?}");
+    }
+    std::fs::write(kept_file(&state), "14\n").unwrap();
+    assert_eq!(pick_free(&state, but(&[])), Some(slot(14)));
+    // Its folder is a file: nothing can be kept there.
+    let under = kept_file(&state).join("device.toml");
+    assert_eq!(pick_free(&under, but(&[0])), Some(slot(1)));
 }

@@ -18,6 +18,7 @@
 //! wildcard socket holds the port, Linux while any socket does.
 
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::path::{Path, PathBuf};
 
 use crate::{Place, Ports};
 
@@ -59,30 +60,35 @@ pub fn binds_with(ip: Ipv4Addr, ports: &Ports, try_bind: impl Fn(SocketAddrV4) -
     })
 }
 
+/// Where a device whose state is in `state` keeps its slot: the file next
+/// to it with `.slot` in place of its extension.
+pub fn kept_file(state: &Path) -> PathBuf {
+    state.with_extension("slot")
+}
+
+/// The slot of a device whose state is in `state`, `free` saying which
+/// ports are free.
+fn pick_free(_state: &Path, free: impl Fn(&Ports) -> bool) -> Option<(Ports, u16)> {
+    first_free(free)
+}
+
 /// The ports and process id a device on `place` starts with: the ones
 /// given (`--ports`, `--process-id`) when either is, else on an address the
 /// first free slot ([`first_free`], [`binds`]); `None`s keep the defaults
 /// (an interface by name, or no free slot: the start then names the port).
-pub fn pick(place: &Place, ports: Option<Ports>, id: Option<u16>) -> (Option<Ports>, Option<u16>) {
+pub fn pick(
+    place: &Place,
+    state: &Path,
+    ports: Option<Ports>,
+    id: Option<u16>,
+) -> (Option<Ports>, Option<u16>) {
     if ports.is_some() || id.is_some() {
         return (ports, id);
     }
     let Place::Ip(ip) = place else {
         return (None, None);
     };
-    match first_free(|p| binds(*ip, p)) {
-        Some((p, k)) => {
-            tracing::info!(
-                arc = p.arc,
-                cmc = p.cmc,
-                flows = p.flows,
-                process_id = k,
-                "the device's control ports: the first set free on its address"
-            );
-            (Some(p), Some(k))
-        }
-        None => (None, None),
-    }
+    pick_free(state, |p| binds(*ip, p)).unzip()
 }
 
 /// [`pick`] once `place` is there: `wait` (`dlink::wait_for_place` in the
@@ -92,12 +98,13 @@ pub fn pick(place: &Place, ports: Option<Ports>, id: Option<u16>) -> (Option<Por
 /// wait's error is the pick's.
 pub fn pick_when_there(
     place: &Place,
+    state: &Path,
     ports: Option<Ports>,
     id: Option<u16>,
     wait: impl FnOnce(&Place) -> Result<(), String>,
 ) -> Result<(Option<Ports>, Option<u16>), String> {
     wait(place)?;
-    Ok(pick(place, ports, id))
+    Ok(pick(place, state, ports, id))
 }
 
 #[cfg(test)]
