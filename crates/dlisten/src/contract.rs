@@ -106,15 +106,25 @@ pub enum Phase {
 
 /// The contract fields of a dlisten whose start failed with `why`, with
 /// the output it would play on.
-pub fn fields_failed(_output: Option<&str>, _why: &str) -> Map<String, Value> {
-    fields_starting()
+pub fn fields_failed(output: Option<&str>, why: &str) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("health".into(), json!("bad"));
+    m.insert("problems".into(), json!([why]));
+    m.insert("state".into(), json!("on"));
+    m.insert(
+        "line".into(),
+        json!(format!("not started, tried again every 5 s: {why}")),
+    );
+    m.insert("output".into(), json!(output));
+    m
 }
 
 /// Why nothing can be asked of a dlisten in `phase`, if so.
 pub fn refusal(phase: &Phase) -> Option<String> {
     match phase {
         Phase::On => None,
-        Phase::Off | Phase::Failed(_) => Some("dlisten is off: switch it on first".into()),
+        Phase::Off => Some("dlisten is off: switch it on first".into()),
+        Phase::Failed(why) => Some(format!("dlisten did not start: {why}")),
     }
 }
 
@@ -140,9 +150,11 @@ impl Failed {
     }
 
     /// One more start failed, with `why`: whether to log it.
-    pub fn again(&mut self, _why: String) -> bool {
+    pub fn again(&mut self, why: String) -> bool {
+        let log = self.why != why || self.tries.is_multiple_of(LOG_TRIES);
         self.tries = self.tries.wrapping_add(1);
-        true
+        self.why = why;
+        log
     }
 }
 
@@ -170,13 +182,16 @@ pub fn schema() -> Value {
     })
 }
 
-/// The picker lists: the output names a config may give. Off, dlisten
-/// reads no output list (it holds no device): an empty list and why.
+/// The picker lists: the output names a config may give. Off or not
+/// started, dlisten reads no output list: an empty list and why.
 pub fn sources(outputs: &[String], phase: &Phase) -> Value {
     match phase {
         Phase::On => json!({ "outputs": outputs, "errors": [] }),
-        Phase::Off | Phase::Failed(_) => {
+        Phase::Off => {
             json!({ "outputs": [], "errors": ["dlisten is off: no output list is read"] })
+        }
+        Phase::Failed(why) => {
+            json!({ "outputs": [], "errors": [format!("dlisten did not start: {why}")] })
         }
     }
 }
@@ -255,30 +270,41 @@ pub fn start_off(loaded: &Result<Settings, String>, api: bool) -> (bool, Option<
 /// - on: the start first, then the file; a failed save stops the new
 ///   session again and refuses;
 /// - a settings file that cannot be read refuses before anything changes.
+///
+/// `failed` is a start tried again (dstack #713), so dlisten is on with no
+/// session: off keeps the file and ends the tries, on tries now.
 pub fn switch<S>(
     on: bool,
     current: &mut Option<S>,
-    _failed: &mut Option<Failed>,
+    failed: &mut Option<Failed>,
     settings_file: &Path,
     start: impl FnOnce() -> Result<S, String>,
     stop: impl FnOnce(S),
 ) -> Result<(), String> {
     // Read first, also for no change: an Ok always means a readable file.
     let mut saved = settings::load(settings_file)?;
-    if on == current.is_some() {
+    if on == current.is_some() && (on || failed.is_none()) {
         return Ok(());
     }
     saved.off = !on;
     if on {
-        let started = start().map_err(|e| format!("the start failed: {e}"))?;
+        let started = start().map_err(|e| {
+            let said = format!("the start failed: {e}");
+            if let Some(f) = failed.as_mut() {
+                f.again(e);
+            }
+            said
+        })?;
         if let Err(e) = settings::save(settings_file, &saved) {
             stop(started);
             return Err(format!("not kept for the next start: {e}"));
         }
         *current = Some(started);
+        *failed = None;
     } else {
         settings::save(settings_file, &saved)
             .map_err(|e| format!("not kept for the next start: {e}"))?;
+        *failed = None;
         if let Some(s) = current.take() {
             stop(s);
         }

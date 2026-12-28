@@ -183,8 +183,8 @@ impl Session {
         let want = Want::of(o.output.as_deref());
         // At logon Windows' audio may not be up yet (dstack #661). A named
         // run starts without its output and waits for it itself (#506). A
-        // run with the contract API must answer it meanwhile, and its
-        // service manager starts it again: its start fails at once.
+        // run with the contract API must answer it meanwhile, and the main
+        // loop starts it again (#713): its start fails at once.
         let (devices, outputs) = if want == Want::Free && o.api.is_none() {
             let choice = Choice {
                 wanted: None,

@@ -16,6 +16,11 @@
 //! on the address and then on the wildcard address (no options, the probe
 //! closed before the next): Windows refuses that second bind while a
 //! wildcard socket holds the port, Linux while any socket does.
+//!
+//! A device keeps its slot beside its state file ([`kept_file`]) and takes
+//! it again at the next start while it is free (dstack #713: after a
+//! restart of a PC an app was there before the one fixed to slot 2, took
+//! that slot, and the other had no device).
 
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -67,14 +72,54 @@ pub fn kept_file(state: &Path) -> PathBuf {
 }
 
 /// The slot of a device whose state is in `state`, `free` saying which
-/// ports are free.
-fn pick_free(_state: &Path, free: impl Fn(&Ports) -> bool) -> Option<(Ports, u16)> {
-    first_free(free)
+/// ports are free: the one it had last time while that is free, else the
+/// first free one, kept for the next start.
+fn pick_free(state: &Path, free: impl Fn(&Ports) -> bool) -> Option<(Ports, u16)> {
+    let file = kept_file(state);
+    let last = kept(&file);
+    let same = last.map(slot).filter(|(p, _)| free(p));
+    let (p, k) = same.or_else(|| first_free(free))?;
+    if last != Some(k) {
+        if let Err(e) = keep(&file, k) {
+            tracing::warn!(slot = k, "the device's control ports are not kept: {e}");
+        }
+        if let Some(last) = last {
+            tracing::warn!(
+                last,
+                slot = k,
+                "the device's control ports of last time are taken: it moves to others"
+            );
+        }
+    }
+    tracing::info!(
+        arc = p.arc,
+        cmc = p.cmc,
+        flows = p.flows,
+        process_id = k,
+        same = last == Some(k),
+        "the device's control ports: its set of last time, else the first free on its address"
+    );
+    Some((p, k))
+}
+
+/// The slot in `file`; what is none (no file yet, a cut one) is `None`.
+fn kept(file: &Path) -> Option<u16> {
+    let text = std::fs::read_to_string(file).ok()?;
+    text.trim().parse().ok().filter(|&k| k < SLOTS)
+}
+
+/// Writes slot `k` into `file`, its folder made first.
+fn keep(file: &Path, k: u16) -> std::io::Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(file, format!("{k}\n"))
 }
 
 /// The ports and process id a device on `place` starts with: the ones
 /// given (`--ports`, `--process-id`) when either is, else on an address the
-/// first free slot ([`first_free`], [`binds`]); `None`s keep the defaults
+/// slot it had last time ([`kept_file`] of its state file `state`), or the
+/// first free one ([`first_free`], [`binds`]); `None`s keep the defaults
 /// (an interface by name, or no free slot: the start then names the port).
 pub fn pick(
     place: &Place,
