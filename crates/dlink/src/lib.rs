@@ -824,6 +824,33 @@ pub fn wait_for_place(place: &Place) -> Result<(), HostError> {
         .map_err(HostError::Run)
 }
 
+/// Whether `place` is there now, looked up once ([`wait_for_place`]
+/// without its wait, dstack #713), for an app that tries its start again
+/// itself. A place not there yet is [`HostError::Run`] too, as from
+/// [`Link::start`].
+pub fn place_there(place: &Place) -> Result<(), HostError> {
+    if dstack::host::test_run::TestRun::from_env()
+        .loopback(place)
+        .is_some()
+    {
+        return Ok(());
+    }
+    let addrs = dstack::host::interfaces()
+        .map_err(|e| HostError::Run(format!("the box's interfaces: {e}")))?;
+    dstack::daemon::pick_interface(place, &addrs)
+        .map(drop)
+        .map_err(HostError::Run)
+}
+
+/// [`default_route_place`] looked up once (dstack #713): no default route
+/// yet is [`HostError::Run`].
+pub fn default_route_place_now() -> Result<Place, HostError> {
+    dstack::host::default_route()
+        .and_then(|a| a.ok_or_else(|| "the box has no default route yet".to_string()))
+        .map(Place::Ip)
+        .map_err(HostError::Run)
+}
+
 /// The default route's address as the device's place, for an app given no
 /// address or interface (dsend, dlisten), waited for while the box has no
 /// default route yet (at boot; dstack #230), with no time limit and the

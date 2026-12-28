@@ -508,3 +508,14 @@ fn an_app_says_that_it_is_the_main_audio() {
     assert!(cfg(true).main_audio);
     assert!(!cfg(false).main_audio);
 }
+
+/// dstack #713: looked up once, an address no interface holds is an error
+/// at once ([`wait_for_place`] would wait for it).
+#[test]
+fn a_place_not_there_is_an_error_at_once() {
+    let place = Place::Ip(std::net::Ipv4Addr::new(192, 0, 2, 77));
+    assert_eq!(
+        place_there(&place).map_err(|e| e.to_string()),
+        Err("no interface of this box holds the address".to_string())
+    );
+}

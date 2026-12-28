@@ -169,3 +169,4 @@ One line per ticket: issue, commits, tests (RED -> GREEN where a bug), decisions
 - 27.12: #629 closed: the approved-programs filter is on at Poprad too (resolume-pp, stream-pp, strih-pp), with SNV's other proven things on resolume-pp (dmdns, dtray, the 5353 rule). Not proven: a reboot of those three.
 - 27.12: #707 v1.3.0 (PR #709, merge d2da05ea, tag v1.3.0): a unicast flow that keeps losing packets is ended and asked for again by itself (RED bf319fc1, GREEN 0cf2a5a7, review 96e8ba2a). iemmixer takes it before 31.12.
 - 27.12: #710 v1.4.0 (PR #711, merge c5fe9576, tag v1.4.0): the losses per RX flow over the info port (`info/flow_losses.rs`), for dcontroller's Map.
+- 27.12: #612 v1.4.1 (PR #712, merge acafda62, tag v1.4.1): `dmdns service install` makes its inbound firewall rule (dasio#372); on resolume-pp, resolume-snv, mbc and FOH.

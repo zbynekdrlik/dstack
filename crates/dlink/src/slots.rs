@@ -16,8 +16,15 @@
 //! on the address and then on the wildcard address (no options, the probe
 //! closed before the next): Windows refuses that second bind while a
 //! wildcard socket holds the port, Linux while any socket does.
+//!
+//! A device keeps its slot beside its state file ([`kept_file`]) and takes
+//! it again at the next start while it is free (dstack #713: after a
+//! restart of a PC an app was there before the one fixed to slot 2, took
+//! that slot, and the other had no device).
 
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::{Place, Ports};
 
@@ -59,30 +66,102 @@ pub fn binds_with(ip: Ipv4Addr, ports: &Ports, try_bind: impl Fn(SocketAddrV4) -
     })
 }
 
+/// Where a device whose state is in `state` keeps its slot: the file next
+/// to it with `.slot` in place of its extension.
+pub fn kept_file(state: &Path) -> PathBuf {
+    state.with_extension("slot")
+}
+
+/// How often a kept slot that is taken is looked at, [`LOOK`] apart (3 s),
+/// before the device moves: the run before may still be closing it.
+const LOOKS: u32 = 16;
+const LOOK: Duration = Duration::from_millis(200);
+
+/// The slot of a device whose state is in `state`, `free` saying which
+/// ports are free: the one it had last time once that is free within
+/// [`LOOKS`] looks (`pause` between two), else the first free one, kept for
+/// the next start.
+fn pick_free(
+    state: &Path,
+    free: impl Fn(&Ports) -> bool,
+    mut pause: impl FnMut(),
+) -> Option<(Ports, u16)> {
+    let file = kept_file(state);
+    let last = kept(&file).unwrap_or_else(|e| {
+        tracing::warn!("the device's kept control ports are not read: {e}");
+        None
+    });
+    let same = last.map(slot).filter(|(p, _)| {
+        (0..LOOKS).any(|n| {
+            if n > 0 {
+                pause();
+            }
+            free(p)
+        })
+    });
+    let (p, k) = same.or_else(|| first_free(free))?;
+    if last != Some(k) {
+        if let Err(e) = keep(&file, k) {
+            tracing::warn!(slot = k, "the device's control ports are not kept: {e}");
+        }
+        if let Some(last) = last {
+            tracing::warn!(
+                last,
+                slot = k,
+                "the device's control ports of last time are taken: it moves to others"
+            );
+        }
+    }
+    tracing::info!(
+        arc = p.arc,
+        cmc = p.cmc,
+        flows = p.flows,
+        process_id = k,
+        same = last == Some(k),
+        "the device's control ports: its set of last time, else the first free on its address"
+    );
+    Some((p, k))
+}
+
+/// The slot in `file`: `None` with no file yet, or one that says none (a
+/// cut one).
+fn kept(file: &Path) -> std::io::Result<Option<u16>> {
+    match std::fs::read_to_string(file) {
+        Ok(text) => Ok(text.trim().parse().ok().filter(|&k| k < SLOTS)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Writes slot `k` into `file`, its folder made first: into a file beside
+/// it, then renamed, so a failed write leaves the old one.
+fn keep(file: &Path, k: u16) -> std::io::Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let new = file.with_extension("slot.tmp");
+    std::fs::write(&new, format!("{k}\n"))?;
+    std::fs::rename(&new, file)
+}
+
 /// The ports and process id a device on `place` starts with: the ones
 /// given (`--ports`, `--process-id`) when either is, else on an address the
-/// first free slot ([`first_free`], [`binds`]); `None`s keep the defaults
+/// slot it had last time ([`kept_file`] of its state file `state`), or the
+/// first free one ([`first_free`], [`binds`]); `None`s keep the defaults
 /// (an interface by name, or no free slot: the start then names the port).
-pub fn pick(place: &Place, ports: Option<Ports>, id: Option<u16>) -> (Option<Ports>, Option<u16>) {
+pub fn pick(
+    place: &Place,
+    state: &Path,
+    ports: Option<Ports>,
+    id: Option<u16>,
+) -> (Option<Ports>, Option<u16>) {
     if ports.is_some() || id.is_some() {
         return (ports, id);
     }
     let Place::Ip(ip) = place else {
         return (None, None);
     };
-    match first_free(|p| binds(*ip, p)) {
-        Some((p, k)) => {
-            tracing::info!(
-                arc = p.arc,
-                cmc = p.cmc,
-                flows = p.flows,
-                process_id = k,
-                "the device's control ports: the first set free on its address"
-            );
-            (Some(p), Some(k))
-        }
-        None => (None, None),
-    }
+    pick_free(state, |p| binds(*ip, p), || std::thread::sleep(LOOK)).unzip()
 }
 
 /// [`pick`] once `place` is there: `wait` (`dlink::wait_for_place` in the
@@ -92,12 +171,13 @@ pub fn pick(place: &Place, ports: Option<Ports>, id: Option<u16>) -> (Option<Por
 /// wait's error is the pick's.
 pub fn pick_when_there(
     place: &Place,
+    state: &Path,
     ports: Option<Ports>,
     id: Option<u16>,
     wait: impl FnOnce(&Place) -> Result<(), String>,
 ) -> Result<(Option<Ports>, Option<u16>), String> {
     wait(place)?;
-    Ok(pick(place, ports, id))
+    Ok(pick(place, state, ports, id))
 }
 
 #[cfg(test)]

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.0
+
+- **A device keeps its control ports (#713, requested by dcontroller).** An app without fixed ports took the first set free at that moment, so its set depended on who starts first. On 28.12.2026, after a restart of a PC, an app was there before `dlisten` and took the set `dlisten` is fixed to; its device was away for five minutes, until a person stepped in. `dlink::slots` now keeps a device's set beside its state file (`<state>.slot`), takes it again at the next start, and moves to the first free one only when it stays taken for 3 s.
+- **API change:** `slots::pick(place, state, ports, id)` and `slots::pick_when_there(place, state, ports, id, wait)` take the device's state file. What to port: give the path the `Config` has. The first start with this version still takes the first free set and keeps it.
+- API, added: `dlink::place_there` and `dlink::default_route_place_now`, the looks without a wait.
+- **`dlisten` whose device does not start says why (#713).** With the contract API it stays up, reads `health: bad` with the reason in `problems` (a taken port is named there), and tries again every 5 s, so it also comes back by itself. The same holds for an address that is not there yet and for a device that ended by itself; an output that does not open is tried again while the device runs. Until now it stood behind a message box nobody saw, and its status said "starting". Without the API it ends as before.
+- No latency change.
+
 ## 1.4.1
 
 - **`dmdns service install` lets what comes in for `dmdns` through the Windows firewall (#612, reported by dasio).** Windows' firewall as shipped drops what comes in for a program without a rule. On such a PC 43 of 92 mDNS datagrams from others were dropped, among them the questions for its devices: a controller that started anew found them 30 s after all others, while `dmdns` read healthy. The install now makes the inbound rule `dstack mDNS hub (dmdns) UDP in` for the installed program, every profile; `uninstall` removes it. A PC with `dmdns` already on it gets the rule with the next `service install`.
