@@ -42,6 +42,10 @@ pub struct AppView<'a> {
     /// The `--output` text a run waits for while no output matches it
     /// (dstack #506): the line says so and the state is "warn".
     pub waiting_for: Option<&'a str>,
+    /// The current output did not open and is tried again (dstack #713: a
+    /// run with the contract API keeps its device meanwhile): the line says
+    /// so and the state is "warn".
+    pub unopened: bool,
     /// The command line's `--output` text (dstack #507), kept after a
     /// choice in dtray named the run after another output: dtray warns
     /// when the output playing is not the one it names (the next start
@@ -69,6 +73,9 @@ pub fn short_line(v: &AppView<'_>) -> String {
         .current
         .and_then(|c| v.outputs.get(c))
         .map_or_else(|| "no output".to_string(), |o| status_name(o));
+    if v.unopened {
+        return format!("{output} did not open, tried again every 5 s: nothing plays, {audio}");
+    }
     format!(
         "{output} ({} Hz): {audio}, depth {:.1} ms, {} underruns",
         v.snap.out_rate, v.snap.depth_ms, v.snap.underruns
@@ -87,7 +94,7 @@ pub fn short_line(v: &AppView<'_>) -> String {
 /// while it fits.
 pub fn app_status(v: &AppView<'_>) -> String {
     let s = v.snap;
-    let state = if v.waiting_for.is_some() {
+    let state = if v.waiting_for.is_some() || v.unopened {
         "warn"
     } else {
         state(s, v.underruns_before)
@@ -161,6 +168,7 @@ mod tests {
             outputs: &outs,
             current: Some(1),
             waiting_for: None,
+            unopened: false,
             pinned: None,
         };
         let text = app_status(&v);
@@ -219,6 +227,7 @@ mod tests {
             outputs: &outs,
             current: None,
             waiting_for: Some("Headphones"),
+            unopened: false,
             pinned: Some("Headphones"),
         };
         let j: serde_json::Value = serde_json::from_str(&app_status(&v)).unwrap();
@@ -244,6 +253,7 @@ mod tests {
         let playing = AppView {
             current: Some(0),
             waiting_for: None,
+            unopened: false,
             ..v
         };
         let j: serde_json::Value = serde_json::from_str(&app_status(&playing)).unwrap();
@@ -254,6 +264,7 @@ mod tests {
         let none = AppView {
             current: None,
             waiting_for: None,
+            unopened: false,
             ..v
         };
         assert!(short_line(&none).starts_with("no output (44100 Hz)"));
@@ -272,6 +283,7 @@ mod tests {
             outputs: &outs,
             current: Some(0),
             waiting_for: None,
+            unopened: false,
             pinned: None,
         };
         let text = app_status(&v);
@@ -317,6 +329,7 @@ mod tests {
             outputs: &outs,
             current: Some(150),
             waiting_for: None,
+            unopened: false,
             pinned: None,
         };
         let j: serde_json::Value = serde_json::from_str(&app_status(&v)).unwrap();
@@ -409,5 +422,28 @@ mod tests {
         assert!(flowing(&[], &[ch(rx, 1)]), "a first reading");
         assert!(!flowing(&[], &[]));
         assert_eq!(written(&[ch(None, 4), ch(None, 9)]), [4, 9]);
+    }
+
+    /// dstack #713: the output is taken by another program; the device
+    /// runs on and the status does not read ok.
+    #[test]
+    fn an_output_that_did_not_open_warns_and_is_named() {
+        let outs = names(2);
+        let v = AppView {
+            snap: &snap(),
+            underruns_before: 2,
+            flowing: true,
+            outputs: &outs,
+            current: Some(1),
+            waiting_for: None,
+            unopened: true,
+            pinned: None,
+        };
+        let j: serde_json::Value = serde_json::from_str(&app_status(&v)).unwrap();
+        assert_eq!(j["state"], "warn");
+        assert_eq!(
+            j["line"],
+            "Output 1 did not open, tried again every 5 s: nothing plays, audio flowing"
+        );
     }
 }

@@ -174,6 +174,7 @@ fn given_ports_win_and_a_named_interface_keeps_the_defaults() {
         pick(&Place::Iface("eth1".into()), &state, None, None),
         (None, None)
     );
+    assert!(!kept_file(&state).exists(), "nothing picked, nothing kept");
 }
 
 #[test]
@@ -226,10 +227,10 @@ fn the_place_is_waited_for_before_its_ports_are_probed() {
 #[test]
 fn a_device_gets_its_slot_of_last_time_whoever_starts_first() {
     let (_dir, state) = state();
-    assert_eq!(pick_free(&state, but(&[0, 1, 2])), Some(slot(3)));
+    assert_eq!(pick_free(&state, but(&[0, 1, 2]), || ()), Some(slot(3)));
     // The restart: dlisten is not there yet.
-    assert_eq!(pick_free(&state, but(&[0, 1])), Some(slot(3)));
-    assert_eq!(pick_free(&state, but(&[])), Some(slot(3)));
+    assert_eq!(pick_free(&state, but(&[0, 1]), || ()), Some(slot(3)));
+    assert_eq!(pick_free(&state, but(&[]), || ()), Some(slot(3)));
 }
 
 /// A slot kept while the device it is fixed to was away: found taken once,
@@ -237,20 +238,20 @@ fn a_device_gets_its_slot_of_last_time_whoever_starts_first() {
 #[test]
 fn a_kept_slot_that_is_taken_gives_way_for_good() {
     let (_dir, state) = state();
-    assert_eq!(pick_free(&state, but(&[0, 1])), Some(slot(2)));
-    assert_eq!(pick_free(&state, but(&[0, 1, 2])), Some(slot(3)));
-    assert_eq!(pick_free(&state, but(&[0, 1])), Some(slot(3)));
+    assert_eq!(pick_free(&state, but(&[0, 1]), || ()), Some(slot(2)));
+    assert_eq!(pick_free(&state, but(&[0, 1, 2]), || ()), Some(slot(3)));
+    assert_eq!(pick_free(&state, but(&[0, 1]), || ()), Some(slot(3)));
 }
 
 /// Two devices of one PC keep one slot each; no free slot changes nothing.
 #[test]
 fn each_state_file_has_its_own_slot() {
     let ((_a, first), (_b, second)) = (state(), state());
-    assert_eq!(pick_free(&first, but(&[])), Some(slot(0)));
-    assert_eq!(pick_free(&second, but(&[0])), Some(slot(1)));
-    assert_eq!(pick_free(&second, |_| false), None);
-    assert_eq!(pick_free(&second, but(&[])), Some(slot(1)));
-    assert_eq!(pick_free(&first, but(&[])), Some(slot(0)));
+    assert_eq!(pick_free(&first, but(&[]), || ()), Some(slot(0)));
+    assert_eq!(pick_free(&second, but(&[0]), || ()), Some(slot(1)));
+    assert_eq!(pick_free(&second, |_| false, || ()), None);
+    assert_eq!(pick_free(&second, but(&[]), || ()), Some(slot(1)));
+    assert_eq!(pick_free(&first, but(&[]), || ()), Some(slot(0)));
     assert_eq!(
         kept_file(Path::new("/s/pc-dlisten.toml")),
         PathBuf::from("/s/pc-dlisten.slot")
@@ -265,12 +266,47 @@ fn a_kept_file_that_says_no_slot_is_as_none() {
     std::fs::create_dir_all(state.parent().unwrap()).unwrap();
     for text in ["", "x", "-1", "15", "70000"] {
         std::fs::write(kept_file(&state), text).unwrap();
-        assert_eq!(pick_free(&state, but(&[0])), Some(slot(1)), "{text:?}");
-        assert_eq!(pick_free(&state, but(&[])), Some(slot(1)), "{text:?}");
+        assert_eq!(
+            pick_free(&state, but(&[0]), || ()),
+            Some(slot(1)),
+            "{text:?}"
+        );
+        assert_eq!(
+            pick_free(&state, but(&[]), || ()),
+            Some(slot(1)),
+            "{text:?}"
+        );
     }
     std::fs::write(kept_file(&state), "14\n").unwrap();
-    assert_eq!(pick_free(&state, but(&[])), Some(slot(14)));
+    assert_eq!(pick_free(&state, but(&[]), || ()), Some(slot(14)));
     // Its folder is a file: nothing can be kept there.
     let under = kept_file(&state).join("device.toml");
-    assert_eq!(pick_free(&under, but(&[0])), Some(slot(1)));
+    assert_eq!(pick_free(&under, but(&[0]), || ()), Some(slot(1)));
+}
+
+/// A restart while the run before still closes its sockets: the device
+/// waits for its own slot instead of taking another device's.
+#[test]
+fn a_kept_slot_is_waited_for_a_moment() {
+    let (_dir, state) = state();
+    assert_eq!(pick_free(&state, but(&[0]), || ()), Some(slot(1)));
+    let pauses = std::cell::Cell::new(0);
+    let until = |n: u32| {
+        let pauses = &pauses;
+        move |p: &Ports| *p != slot(1).0 || pauses.get() >= n
+    };
+    let pause = || pauses.set(pauses.get() + 1);
+    assert_eq!(pick_free(&state, until(3), pause), Some(slot(1)));
+    assert_eq!(pauses.get(), 3, "no longer than needed");
+    pauses.set(0);
+    assert_eq!(pick_free(&state, until(LOOKS), pause), Some(slot(0)));
+    assert_eq!(pauses.get(), LOOKS - 1, "then it moves");
+}
+
+#[test]
+fn no_file_keeps_nothing_and_an_unreadable_one_is_an_error() {
+    let (_dir, state) = state();
+    assert_eq!(kept(&kept_file(&state)).unwrap(), None);
+    std::fs::create_dir_all(kept_file(&state)).unwrap();
+    assert!(kept(&kept_file(&state)).is_err());
 }

@@ -131,6 +131,7 @@ struct Shown {
     names: Vec<String>,
     current: Option<usize>,
     waiting_for: Option<String>,
+    unopened: bool,
     pinned: Option<String>,
 }
 
@@ -202,7 +203,11 @@ impl Session {
         let place = match &o.place {
             Some(p) => p.clone(),
             None => {
-                let p = host::routed_ipv4()?;
+                let p = if o.api.is_some() {
+                    dlink::default_route_place_now().map_err(|e| e.to_string())?
+                } else {
+                    host::routed_ipv4()?
+                };
                 tracing::info!(
                     place = ?p,
                     "dlisten: no --ip or --iface, so the default route's address (name the Dante NIC with --ip)"
@@ -271,7 +276,10 @@ impl Session {
         match current {
             Some(index) => {
                 if let Err(e) = session.play(index) {
-                    if session.named().is_none() {
+                    // With the contract API the device stays and only the
+                    // output is tried again: a new start each 5 s would
+                    // bring the device up and down without end (#713).
+                    if session.named().is_none() && o.api.is_none() {
                         session.stop();
                         return Err(e);
                     }
@@ -443,6 +451,7 @@ impl Session {
                 .missing
                 .as_ref()
                 .and_then(|_| self.named().map(str::to_string)),
+            unopened: self.playing.is_none() && self.current.is_some() && self.missing.is_none(),
             pinned: self.pinned.clone(),
         };
         *lock(&self.shown) = shown;
@@ -515,6 +524,7 @@ impl Session {
                 outputs: &shown.names,
                 current: shown.current,
                 waiting_for: shown.waiting_for.as_deref(),
+                unopened: shown.unopened,
                 pinned: shown.pinned.as_deref(),
             })
         });
@@ -545,6 +555,7 @@ impl Session {
             outputs: &shown.names,
             current: shown.current,
             waiting_for: shown.waiting_for.as_deref(),
+            unopened: shown.unopened,
             pinned: shown.pinned.as_deref(),
         })
     }
@@ -763,7 +774,15 @@ fn with_free_ports(
     let mut o = o.clone();
     (o.ports, o.process_id) =
         dstack_endpoint::slots::pick_when_there(place, state, o.ports, o.process_id, |p| {
-            dlink::wait_for_place(p).map_err(|e| e.to_string())
+            // With the contract API the main loop is the wait (it tries
+            // the start again every 5 s): a place not there is said in the
+            // status, and an off or a stop is heard meanwhile (#713).
+            if o.api.is_some() {
+                dlink::place_there(p)
+            } else {
+                dlink::wait_for_place(p)
+            }
+            .map_err(|e| e.to_string())
         })?;
     Ok(o)
 }

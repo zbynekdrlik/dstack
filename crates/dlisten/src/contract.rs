@@ -9,6 +9,8 @@
 //!   `state` (dtray's ok/warn/bad) as the contract's `health`, its line the
 //!   one problem when not ok, and `state` the contract's on/off. Off, it is
 //!   `health: ok` (off and fine), no problems, and the output it would play.
+//!   Not started ([`Phase::Failed`], tried again), it is on and `bad` with
+//!   the start's error.
 //! - Config: `{"output": <the output's name>}`, the output it plays on
 //!   (tray's choice, kept for the next start); the other options are the
 //!   command line's.
@@ -295,7 +297,10 @@ pub fn switch<S>(
             }
             said
         })?;
-        if let Err(e) = settings::save(settings_file, &saved) {
+        // A failed start's file says on already: nothing to save.
+        if failed.is_none()
+            && let Err(e) = settings::save(settings_file, &saved)
+        {
             stop(started);
             return Err(format!("not kept for the next start: {e}"));
         }
@@ -723,5 +728,20 @@ mod tests {
         .unwrap();
         assert_eq!((current, failed), (None, None));
         assert!(settings::load(&file).unwrap().off);
+        // On again after a failed start saves nothing (its file says on), so
+        // a file that cannot be written does not refuse it.
+        settings::save(&file, &Settings::default()).unwrap();
+        std::fs::create_dir(settings::temp_for(&file)).unwrap();
+        let mut current = None;
+        switch(
+            true,
+            &mut current,
+            &mut Some(Failed::new("taken".into())),
+            &file,
+            || Ok(Fake(2)),
+            |_| panic!("no stop"),
+        )
+        .unwrap();
+        assert_eq!(current, Some(Fake(2)));
     }
 }

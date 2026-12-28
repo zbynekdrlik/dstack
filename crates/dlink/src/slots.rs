@@ -24,6 +24,7 @@
 
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::{Place, Ports};
 
@@ -71,13 +72,33 @@ pub fn kept_file(state: &Path) -> PathBuf {
     state.with_extension("slot")
 }
 
+/// How often a kept slot that is taken is looked at, [`LOOK`] apart (3 s),
+/// before the device moves: the run before may still be closing it.
+const LOOKS: u32 = 16;
+const LOOK: Duration = Duration::from_millis(200);
+
 /// The slot of a device whose state is in `state`, `free` saying which
-/// ports are free: the one it had last time while that is free, else the
-/// first free one, kept for the next start.
-fn pick_free(state: &Path, free: impl Fn(&Ports) -> bool) -> Option<(Ports, u16)> {
+/// ports are free: the one it had last time once that is free within
+/// [`LOOKS`] looks (`pause` between two), else the first free one, kept for
+/// the next start.
+fn pick_free(
+    state: &Path,
+    free: impl Fn(&Ports) -> bool,
+    mut pause: impl FnMut(),
+) -> Option<(Ports, u16)> {
     let file = kept_file(state);
-    let last = kept(&file);
-    let same = last.map(slot).filter(|(p, _)| free(p));
+    let last = kept(&file).unwrap_or_else(|e| {
+        tracing::warn!("the device's kept control ports are not read: {e}");
+        None
+    });
+    let same = last.map(slot).filter(|(p, _)| {
+        (0..LOOKS).any(|n| {
+            if n > 0 {
+                pause();
+            }
+            free(p)
+        })
+    });
     let (p, k) = same.or_else(|| first_free(free))?;
     if last != Some(k) {
         if let Err(e) = keep(&file, k) {
@@ -102,18 +123,25 @@ fn pick_free(state: &Path, free: impl Fn(&Ports) -> bool) -> Option<(Ports, u16)
     Some((p, k))
 }
 
-/// The slot in `file`; what is none (no file yet, a cut one) is `None`.
-fn kept(file: &Path) -> Option<u16> {
-    let text = std::fs::read_to_string(file).ok()?;
-    text.trim().parse().ok().filter(|&k| k < SLOTS)
+/// The slot in `file`: `None` with no file yet, or one that says none (a
+/// cut one).
+fn kept(file: &Path) -> std::io::Result<Option<u16>> {
+    match std::fs::read_to_string(file) {
+        Ok(text) => Ok(text.trim().parse().ok().filter(|&k| k < SLOTS)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
-/// Writes slot `k` into `file`, its folder made first.
+/// Writes slot `k` into `file`, its folder made first: into a file beside
+/// it, then renamed, so a failed write leaves the old one.
 fn keep(file: &Path, k: u16) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(file, format!("{k}\n"))
+    let new = file.with_extension("slot.tmp");
+    std::fs::write(&new, format!("{k}\n"))?;
+    std::fs::rename(&new, file)
 }
 
 /// The ports and process id a device on `place` starts with: the ones
@@ -133,7 +161,7 @@ pub fn pick(
     let Place::Ip(ip) = place else {
         return (None, None);
     };
-    pick_free(state, |p| binds(*ip, p)).unzip()
+    pick_free(state, |p| binds(*ip, p), || std::thread::sleep(LOOK)).unzip()
 }
 
 /// [`pick`] once `place` is there: `wait` (`dlink::wait_for_place` in the

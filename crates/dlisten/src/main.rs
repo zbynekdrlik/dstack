@@ -9,7 +9,8 @@
 //! and `<state file>.log`), Ctrl+C, and `--autostart`. On Windows it is a
 //! GUI-subsystem program: its output goes to the console it was started
 //! from, if any. Exit codes: 0 done, 1 a failure (the
-//! device or the output did not start), 2 a usage error.
+//! device or the output did not start; with `--api` it stays up instead,
+//! says so in its status and tries again, dstack #713), 2 a usage error.
 
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -219,7 +220,16 @@ fn run(o: &Options) -> Result<(), String> {
                     tracing::info!("dlisten: {}", s.line());
                 }
                 if let Some(why) = s.ended() {
-                    break Err(format!("the Dante device ended: {why}"));
+                    let e = format!("the Dante device ended: {why}");
+                    if o.api.is_none() {
+                        break Err(e);
+                    }
+                    // As a failed start: said in the status, tried again.
+                    tracing::error!("dlisten: {e}: started again within 5 s");
+                    if let Some(s) = session.take() {
+                        s.stop();
+                    }
+                    failed = Some(Failed::new(e));
                 }
             }
             if let Some(f) = failed.as_mut()
@@ -308,7 +318,7 @@ fn run(o: &Options) -> Result<(), String> {
                 ticket,
                 reply,
             }) => {
-                let before = if session.is_some() { "on" } else { "off" };
+                let before = phase_word(session.is_some(), failed.is_some());
                 let asked = if on { "on" } else { "off" };
                 if !ticket.take() {
                     tracing::warn!(
@@ -327,7 +337,7 @@ fn run(o: &Options) -> Result<(), String> {
                     || Session::start(o, events.clone()),
                     Session::stop,
                 );
-                let after = if session.is_some() { "on" } else { "off" };
+                let after = phase_word(session.is_some(), failed.is_some());
                 off_output = off_output_of(&dlisten::settings::load(&settings_file), o);
                 match &done {
                     Ok(()) => {
@@ -381,6 +391,16 @@ fn off_output_of(
         .ok()
         .and_then(|s| s.output.clone())
         .or_else(|| o.output.clone())
+}
+
+/// The switch's log word for a dlisten with a session, a failed start or
+/// neither.
+fn phase_word(session: bool, failed: bool) -> &'static str {
+    match (session, failed) {
+        (true, _) => "on",
+        (false, true) => "on, not started",
+        (false, false) => "off",
+    }
 }
 
 /// The phase of a dlisten with no session: its start failed, or it is off.
