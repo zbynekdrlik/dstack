@@ -49,6 +49,41 @@ pub fn share_port(ip: Ipv4Addr) -> u16 {
     SHARE_BASE + (u32::from(ip) & 0x3ff) as u16
 }
 
+/// A member's manager is gone after this many looks in a row without one
+/// (one every [`LEASE_EVERY`]).
+pub const GONE_AFTER: u32 = 3;
+
+/// A change in whether a member has a manager ([`Lookout`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen {
+    Gone,
+    Back,
+}
+
+/// A member's count of looks without a manager (dstack #716): each change
+/// told once.
+#[derive(Debug, Default)]
+pub struct Lookout {
+    missed: u32,
+}
+
+impl Lookout {
+    /// One look: whether nobody listens on the manager's port.
+    pub fn look(&mut self, absent: bool) -> Option<Seen> {
+        let was_gone = self.missed >= GONE_AFTER;
+        self.missed = if absent {
+            self.missed.saturating_add(1)
+        } else {
+            0
+        };
+        match (was_gone, self.missed >= GONE_AFTER) {
+            (false, true) => Some(Seen::Gone),
+            (true, false) => Some(Seen::Back),
+            _ => None,
+        }
+    }
+}
+
 /// Where a member's packet goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dest {

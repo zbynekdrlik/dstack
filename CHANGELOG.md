@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.2
+
+- **A device starts also when another account holds the info port (#716, reported by dasio).** On a PC where Audinate's ConMon runs before our apps, Windows refuses UDP 8700 to an app of the logged-on user (10013), and the app's whole device ended at its start: no sound because of a port that only serves information. The refusal now counts like a held port: the device starts, plays, and goes on trying for the port every second.
+- **A device nobody answers for says so.** When no dstack device on the address holds the port for it for three seconds, one warning names it, and ConMon as the usual holder; the status key `info_port` reads `manager`, `member` or `none`. While it is `none`, a controller reads no clock and no loss figures of the device. The cure on the PC: ConMon's start type Manual (an installed Dante Controller may set it back).
+- API, only added to: `ctl::InfoPort`, `ctl::Requests::info_port`, the field `ctl::RequestCounts::info_port`; `host::info_port_held` and `host::member_or` take `PermissionDenied` as held. Nothing to port, no latency change.
+
 ## 1.5.1
 
 - **A far bridge no longer stays silent when the path's delay stays above the buffer (#543).** After a long Wi-Fi hold the datagrams of a far sender sometimes went on coming more than the buffer's ceiling (1.5 s) late. Every one of them came after its release and was dropped, while the stream counted as alive: on two notebooks' bridges this was up to 46 s of silence a minute, for minutes. Once new datagrams come after their release for a second, the stream now starts again with the buffer it learned: one silence of at most that second and the buffer, counted in `restarts`, with a warning in the log.

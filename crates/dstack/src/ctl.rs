@@ -367,6 +367,31 @@ pub struct RequestCounts {
     /// The recoveries those failures asked: the multicast interface named
     /// again or the info socket reopened (dstack #340).
     pub info_send_recoveries: u64,
+    /// The device's place at the info port.
+    pub info_port: InfoPort,
+}
+
+/// Who answers the device's info requests (dstack #716).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum InfoPort {
+    /// The device holds the port, for itself and its members.
+    Manager,
+    /// Another device's process on the address holds it for this one.
+    #[default]
+    Member,
+    /// Nobody: the port is not to be had and no manager is there.
+    Unanswered,
+}
+
+impl InfoPort {
+    /// The status key's word.
+    pub fn word(self) -> &'static str {
+        match self {
+            InfoPort::Manager => "manager",
+            InfoPort::Member => "member",
+            InfoPort::Unanswered => "none",
+        }
+    }
 }
 
 /// The device's request counts (cumulative; see the module).
@@ -382,6 +407,7 @@ struct Table {
     uncounted: u64,
     info_send_errors: u64,
     info_send_recoveries: u64,
+    info_port: InfoPort,
 }
 
 impl Table {
@@ -445,6 +471,11 @@ impl Requests {
         lock(&self.0).info_send_recoveries += 1;
     }
 
+    /// The device's place at the info port is `port` now.
+    pub fn info_port(&self, port: InfoPort) {
+        lock(&self.0).info_port = port;
+    }
+
     pub fn counts(&self) -> RequestCounts {
         let t = lock(&self.0);
         RequestCounts {
@@ -461,6 +492,7 @@ impl Requests {
             uncounted: t.uncounted,
             info_send_errors: t.info_send_errors,
             info_send_recoveries: t.info_send_recoveries,
+            info_port: t.info_port,
         }
     }
 }

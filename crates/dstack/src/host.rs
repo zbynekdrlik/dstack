@@ -262,6 +262,7 @@ fn bind_sockets(
                 Some(sock)
             }
             Err(e) => {
+                let why = e.to_string();
                 member_or(e).map_err(|e| {
                     run_failed(format!(
                         "the info server on UDP {}: {e}",
@@ -270,6 +271,7 @@ fn bind_sockets(
                 })?;
                 info!(
                     port = info::REQUEST_PORT,
+                    error = %why,
                     "the info port is held on this address: a member of its manager"
                 );
                 None
@@ -286,8 +288,11 @@ fn bind_sockets(
 
 /// Whether binding the info port failed because another socket holds it on
 /// the address (another device of ours: this one joins it as a member).
+/// `PermissionDenied` is Windows' answer when a wildcard socket of another
+/// account holds it (Audinate's ConMon beside a user's app, dstack #716).
 pub fn info_port_held(e: &std::io::Error) -> bool {
-    e.kind() == std::io::ErrorKind::AddrInUse
+    use std::io::ErrorKind::{AddrInUse, PermissionDenied};
+    matches!(e.kind(), AddrInUse | PermissionDenied)
 }
 
 /// A failed bind of the info port: `Ok` when it is held on the address (the
