@@ -5,6 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT=$(mktemp -d)
+export EVENTS=sched/sched_switch
 export OUT UNITS=sched-ring-say.service READER_CPUS=0 CPUS=1 HOURS=1 QUIET_S=2 MAX_SAVES=2
 ring=/sys/kernel/tracing/instances/sched-ring
 trap './sched-ring.sh stop >/dev/null; rm -rf "$OUT"' EXIT
@@ -42,6 +43,7 @@ sleep 4
 [ "$(saved)" = 1 ] || fail "one moment made two records"
 grep -q 'missed=11' "$OUT"/*.txt || fail "the first line was passed over"
 [ -d "$ring" ] || fail "the ring is gone after the first record"
+grep -q irq "$ring/set_event" && fail "the second ring records more than the first"
 say 21
 wait_saved 2
 for ((i = 0; i < 50; i++)); do [ -d "$ring" ] || break; sleep 0.2; done

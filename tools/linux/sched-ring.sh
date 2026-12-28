@@ -11,6 +11,9 @@
 # UNITS        whose journal is followed (needed by start)
 # CPUS         the CPUs recorded, as a hex mask (default 3: CPUs 0 and 1)
 # READER_CPUS  where the reader may run (default 4-15), in the idle class
+# EVENTS       what is recorded (default: thread switches and interrupts). The
+#              softirq pair cost 4 to 8 points of a CPU that receives video;
+#              long softirq work shows without it, as a gap with no switch
 # HOURS        it ends by itself after so long (default 168)
 # Records: /var/lib/sched-ring/*.dat, read with `trace-cmd report -t <file>` on
 # another PC. At most MAX_SAVES of them, then the ring is taken away.
@@ -28,7 +31,7 @@ QUIET_S=${QUIET_S:-10}
 PATTERN='engine pump lost or overran blocks.* missed=[1-9]'
 NAME=sched-ring
 RING=$TRACEFS/instances/$NAME
-EVENTS="sched/sched_switch irq/irq_handler_entry irq/irq_handler_exit irq/softirq_entry irq/softirq_exit"
+EVENTS=${EVENTS:-sched/sched_switch irq/irq_handler_entry irq/irq_handler_exit}
 
 ring_on() {
     mkdir "$RING"
@@ -86,6 +89,7 @@ start() {
     systemd-run --quiet --collect --unit="$NAME" \
         -p CPUSchedulingPolicy=idle -p IOSchedulingClass=idle -p CPUAffinity="$READER_CPUS" \
         -p RuntimeMaxSec="${HOURS}h" -p ExecStopPost="$SELF _off" \
+        -E EVENTS="$EVENTS" -E CPUS="$CPUS" -E RING_KB="$RING_KB" \
         -E UNITS="$UNITS" -E OUT="$OUT" -E MAX_SAVES="$MAX_SAVES" -E QUIET_S="$QUIET_S" \
         "$SELF" _watch
     trap - ERR
@@ -96,7 +100,8 @@ status() {
     if [ ! -d "$RING" ]; then
         echo "off"
     else
-        echo "on: tracing $(cat "$RING/tracing_on"), CPUs $(cat "$RING/tracing_cpumask"), $(cat "$RING/buffer_size_kb") KB each"
+        EVENTS_ON=$(tr '\n' ' ' <"$RING/set_event")
+        echo "on: tracing $(cat "$RING/tracing_on"), CPUs $(cat "$RING/tracing_cpumask"), $(cat "$RING/buffer_size_kb") KB each, $EVENTS_ON"
         systemctl show "$NAME" -p ActiveState -p ActiveEnterTimestamp -p CPUUsageNSec -p MemoryCurrent
         # How far back the ring reaches, per CPU.
         grep -HE "^(oldest event ts|now ts|entries|dropped events)" "$RING"/per_cpu/cpu*/stats |
