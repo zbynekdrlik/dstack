@@ -92,3 +92,14 @@ fn only_a_datagram_100_ms_ahead_of_its_release_ends_a_late_time() {
         assert_eq!(give(&mut b, 1_310 * MS, 23), then, "after {seq}");
     }
 }
+
+#[test]
+fn a_copy_of_the_newest_or_one_just_due_never_starts_the_stream_again() {
+    // Datagram 0 is the newest taken; datagram 2 begins at the very frame
+    // the release stands at, so it is in time.
+    for (seq, then) in [(0, Arrival::Duplicate), (2, Arrival::Stored)] {
+        let mut b = late_at_310();
+        assert_eq!(give(&mut b, 1_310 * MS, seq), then, "datagram {seq}");
+        assert_eq!(b.counters().read().restarts, 0);
+    }
+}
