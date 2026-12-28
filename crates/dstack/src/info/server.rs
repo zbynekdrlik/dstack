@@ -30,7 +30,7 @@ use super::{
 };
 use crate::arc::who::Record;
 use crate::clock::{ClockStats, PtpClock};
-use crate::ctl::{Requests, info_op};
+use crate::ctl::{InfoPort, Requests, info_op};
 use crate::media::rx::{MAX_FLOWS, RxShared};
 use crate::media::tx::TxShared;
 use crate::subscribe::Manager;
@@ -400,6 +400,7 @@ impl Served {
     where
         S: AsyncFn(&UdpSocket, &[u8], SocketAddrV4) -> io::Result<usize>,
     {
+        ctx.requests.info_port(InfoPort::Manager);
         let _ = self
             .out(sock, &mc.board_info(), ctx.to.info, ctx, send)
             .await;
@@ -653,6 +654,55 @@ async fn recv_share(
     }
 }
 
+/// A member without a manager that cannot take the port (dstack #716).
+pub(super) const NO_MANAGER: &str = "UDP 8700 is held and no dstack device on this address \
+    answers for it: the device answers no info requests (a controller reads no clock and no loss \
+    figures), its audio goes on; tried again every second";
+
+/// Who holds the port, as far as the bind's answer tells.
+pub(super) fn holder(kind: io::ErrorKind) -> &'static str {
+    if kind == io::ErrorKind::PermissionDenied {
+        ". A program of another account holds it on all addresses, as Audinate's ConMon (the \
+         service conmon) does when it starts first: stop it and set its start type to Manual"
+    } else {
+        ""
+    }
+}
+
+/// Whether anybody listens on the manager's loopback port: an empty
+/// datagram (every manager drops it) from a socket of its own, which keeps
+/// the closed port's report the member's own socket has switched off.
+pub(super) struct Probe(UdpSocket);
+
+impl Probe {
+    pub(super) async fn open(manager: std::net::SocketAddr) -> io::Result<Probe> {
+        let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        sock.connect(manager).await?;
+        Ok(Probe(sock))
+    }
+
+    /// Whether the last datagram found the port closed; sends the next.
+    pub(super) fn absent(&self) -> bool {
+        let closed = |e: &io::Error| {
+            matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset
+            )
+        };
+        let mut buf = [0u8; 1];
+        let mut absent = matches!(self.0.try_recv(&mut buf), Err(e) if closed(&e));
+        // A send may hand over the report of the one before (Linux) and
+        // is then not sent itself.
+        if let Err(e) = self.0.try_send(&[])
+            && closed(&e)
+        {
+            absent = true;
+            let _ = self.0.try_send(&[]);
+        }
+        absent
+    }
+}
+
 /// A member of the address's info port ([`share`]) on `sock` (a loopback
 /// socket): registers with the manager at `manager` every
 /// [`share::LEASE_EVERY`], answers each relayed request with `mc`'s identity
@@ -674,6 +724,9 @@ pub async fn serve_member(
     // The manager may end while this device sends to it: off Windows' report
     // of the closed port, or the next receive fails (dasio 1.11).
     crate::winsock::no_connreset(&sock)?;
+    requests.info_port(InfoPort::Member);
+    let probe = Probe::open(manager).await?;
+    let mut lookout = share::Lookout::default();
     let id = share::Msg::Register(mc.id.device_id).encode();
     let hand = |dest, packet: Vec<u8>| share::Msg::Send(dest, packet).encode();
     sock.send_to(&id, manager).await?;
@@ -708,10 +761,28 @@ pub async fn serve_member(
                 }
             }
             _ = lease.tick() => {
-                if let Ok(own) = UdpSocket::bind(own_at).await {
-                    crate::winsock::no_connreset(&own)?;
-                    info!("the info port is free: this device is the address's manager now");
-                    return Ok((own, mc));
+                let refused = match UdpSocket::bind(own_at).await {
+                    Ok(own) => {
+                        crate::winsock::no_connreset(&own)?;
+                        info!("the info port is free: this device is the address's manager now");
+                        return Ok((own, mc));
+                    }
+                    Err(e) => e,
+                };
+                match lookout.look(probe.absent()) {
+                    Some(share::Seen::Gone) => {
+                        requests.info_port(InfoPort::Unanswered);
+                        warn!(
+                            error = %refused,
+                            "{NO_MANAGER}{}",
+                            holder(refused.kind())
+                        );
+                    }
+                    Some(share::Seen::Back) => {
+                        requests.info_port(InfoPort::Member);
+                        info!("a manager holds the info port again: this device is its member");
+                    }
+                    None => {}
                 }
                 Some(id.clone())
             }

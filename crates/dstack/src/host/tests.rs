@@ -474,7 +474,9 @@ fn wait_is_the_device_thread_s_own_end() {
 fn only_a_held_info_port_makes_a_member() {
     use std::io::{Error, ErrorKind};
     assert!(info_port_held(&Error::from(ErrorKind::AddrInUse)));
-    assert!(!info_port_held(&Error::from(ErrorKind::PermissionDenied)));
+    // Windows' answer when the wildcard socket in the way is another
+    // account's: Audinate's ConMon and a user's app (dstack #716).
+    assert!(info_port_held(&Error::from(ErrorKind::PermissionDenied)));
     assert!(!info_port_held(&Error::from(ErrorKind::AddrNotAvailable)));
 }
 
@@ -482,8 +484,9 @@ fn only_a_held_info_port_makes_a_member() {
 fn a_held_info_port_makes_a_member_any_other_bind_error_ends_the_start() {
     use std::io::{Error, ErrorKind};
     assert!(member_or(Error::from(ErrorKind::AddrInUse)).is_ok());
-    let other = member_or(Error::from(ErrorKind::PermissionDenied)).unwrap_err();
-    assert_eq!(other.kind(), ErrorKind::PermissionDenied);
+    assert!(member_or(Error::from(ErrorKind::PermissionDenied)).is_ok());
+    let other = member_or(Error::from(ErrorKind::AddrNotAvailable)).unwrap_err();
+    assert_eq!(other.kind(), ErrorKind::AddrNotAvailable);
 }
 
 /// dstack #104: the local status endpoint listens on 127.0.0.1 and its

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use tokio::net::UdpSocket;
 
-use crate::ctl::Requests;
+use crate::ctl::{InfoPort, Requests};
 use crate::media::rx::RxShared;
 use crate::media::tx::TxShared;
 use crate::subscribe::Manager;
@@ -1219,6 +1219,48 @@ async fn a_send_from_an_unregistered_sender_is_dropped() {
     let got = tokio::time::timeout(Duration::from_millis(200), info_rx.recv_from(&mut buf)).await;
     assert!(got.is_err(), "nothing sent for a stranger");
     manager.abort();
+}
+
+/// dstack #716: the manager is gone and the port cannot be had: the member
+/// says so in its status, and that a manager is there again.
+#[tokio::test]
+async fn a_member_without_a_manager_shows_that_nobody_answers_its_info_requests() {
+    let (_at, _info_rx, _beat_rx, to, holder) = loopback(NEVER).await;
+    let held = v4(holder.local_addr().unwrap());
+    let manager = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let manager_at = manager.local_addr().unwrap();
+    let requests = Arc::new(Requests::default());
+    let member = tokio::spawn(serve_member(
+        UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+        manager_at,
+        held,
+        InfoBuilder::new(identity()),
+        to,
+        Arc::new(NoClock),
+        Arc::new(Changes::default()),
+        Arc::clone(&requests),
+    ));
+    let reads = async |want: InfoPort| {
+        let end = std::time::Instant::now() + Duration::from_secs(15);
+        while requests.counts().info_port != want {
+            assert!(std::time::Instant::now() < end, "never {want:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    // With a manager it stays a member past the looks that name one gone.
+    tokio::time::sleep(share::LEASE_EVERY * (share::GONE_AFTER + 1)).await;
+    assert_eq!(requests.counts().info_port, InfoPort::Member);
+    drop(manager);
+    reads(InfoPort::Unanswered).await;
+    let _back = UdpSocket::bind(manager_at).await.unwrap();
+    reads(InfoPort::Member).await;
+    member.abort();
+}
+
+#[test]
+fn only_a_port_of_another_account_names_conmon() {
+    assert!(server::holder(std::io::ErrorKind::PermissionDenied).contains("ConMon"));
+    assert_eq!(server::holder(std::io::ErrorKind::AddrInUse), "");
 }
 
 /// dasio (1.11, Windows): the manager device stopped while the address's

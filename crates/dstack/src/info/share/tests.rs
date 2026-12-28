@@ -97,3 +97,18 @@ fn only_loopback_senders_register_and_at_most_32() {
     );
     assert_eq!(m.live(1).len(), MAX_MEMBERS);
 }
+
+#[test]
+fn a_manager_is_gone_after_three_looks_in_a_row_and_back_at_the_first_answer() {
+    let mut l = Lookout::default();
+    let said: Vec<_> = [
+        true, true, false, true, true, true, true, false, false, true,
+    ]
+    .into_iter()
+    .map(|absent| l.look(absent))
+    .collect();
+    let mut want = vec![None; 10];
+    want[5] = Some(Seen::Gone);
+    want[7] = Some(Seen::Back);
+    assert_eq!(said, want);
+}

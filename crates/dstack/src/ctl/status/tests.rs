@@ -186,6 +186,10 @@ const WORDS: &[&str] = &[
     "uncounted",
     "info_send_errors",
     "info_send_recoveries",
+    "info_port",
+    "manager",
+    "member",
+    "none",
     "tx",
     "tx_bytes",
     "nic_other_in_mbit",
@@ -379,7 +383,7 @@ fn a_fresh_device_s_status_is_its_name_and_numbers() {
         s,
         "{\"clock\":{\"ready\":0,\"epoch\":0,\"polls\":0,\"re_anchors\":0,\"holdovers\":0,\
          \"holdover\":0,\"freq_ppb\":-750,\"source\":\"dsync\"},\"requests\":[],\"sent\":[],\"uncounted\":0,\
-         \"info_send_errors\":0,\"info_send_recoveries\":0,\"tx\":[],\"tx_bytes\":0,\"tx_thread\":{\"oversleep_max_us\":0,\"pass_max_us\":0},\"name\":\"test-device\",\"rx\":[],\"rx_poll_errors\":0,\"channels\":[],\
+         \"info_send_errors\":0,\"info_send_recoveries\":0,\"info_port\":\"member\",\"tx\":[],\"tx_bytes\":0,\"tx_thread\":{\"oversleep_max_us\":0,\"pass_max_us\":0},\"name\":\"test-device\",\"rx\":[],\"rx_poll_errors\":0,\"channels\":[],\
          \"sources\":[],\"checks\":[]}"
     );
 }
@@ -477,7 +481,7 @@ fn the_status_names_the_clock_requests_channels_sources_and_checks() {
              \"holdover\":0,\"freq_ppb\":-750,\"source\":\"dsync\"},\
              \"requests\":[{\"port\":4440,\"peer\":1,\"op\":8704,\"n\":1}],\
              \"sent\":[{\"peer\":1,\"op\":256,\"n\":1}],\"uncounted\":0,\
-             \"info_send_errors\":3,\"info_send_recoveries\":1,\"tx\":[],\"tx_bytes\":0,\"tx_thread\":{\"oversleep_max_us\":0,\"pass_max_us\":0},\
+             \"info_send_errors\":3,\"info_send_recoveries\":1,\"info_port\":\"member\",\"tx\":[],\"tx_bytes\":0,\"tx_thread\":{\"oversleep_max_us\":0,\"pass_max_us\":0},\
              \"name\":\"test-device\",\"rx\":[],"
         ),
         "{s}"
@@ -1429,3 +1433,20 @@ mod engine;
 mod leg_load;
 mod mdns;
 mod network;
+
+#[test]
+fn the_status_names_who_answers_the_info_requests() {
+    use crate::ctl::InfoPort;
+    let dir = tempfile::tempdir().unwrap();
+    let device = device_at(dir.path());
+    let media = media_on(&device, Arc::new(Unready));
+    for (port, word) in [
+        (InfoPort::Manager, "manager"),
+        (InfoPort::Unanswered, "none"),
+        (InfoPort::Member, "member"),
+    ] {
+        media.requests.info_port(port);
+        let s = status(&media);
+        assert!(s.contains(&format!("\"info_port\":\"{word}\"")), "{s}");
+    }
+}
