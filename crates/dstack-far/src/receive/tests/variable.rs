@@ -7,7 +7,7 @@
 
 use super::*;
 
-const VAR: Settings = Settings {
+pub(super) const VAR: Settings = Settings {
     buffer_ns: 300_000_000,
     max_buffer_ns: 1_500_000_000,
     nack_grace_ns: 10_000_000,

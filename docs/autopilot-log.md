@@ -170,3 +170,4 @@ One line per ticket: issue, commits, tests (RED -> GREEN where a bug), decisions
 - 27.12: #707 v1.3.0 (PR #709, merge d2da05ea, tag v1.3.0): a unicast flow that keeps losing packets is ended and asked for again by itself (RED bf319fc1, GREEN 0cf2a5a7, review 96e8ba2a). iemmixer takes it before 31.12.
 - 27.12: #710 v1.4.0 (PR #711, merge c5fe9576, tag v1.4.0): the losses per RX flow over the info port (`info/flow_losses.rs`), for dcontroller's Map.
 - 27.12: #612 v1.4.1 (PR #712, merge acafda62, tag v1.4.1): `dmdns service install` makes its inbound firewall rule (dasio#372); on resolume-pp, resolume-snv, mbc and FOH.
+- 28.12: #713 v1.5.0 (PR #714, merge 7c6f1617, tag v1.5.0): a device keeps its control ports, dlisten says why it did not start and tries again; on mbc, FOH and strih-pp, the fault repeated on mbc.
