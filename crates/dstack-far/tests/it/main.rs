@@ -9,5 +9,6 @@ mod lossy;
 #[path = "../../../dstack/tests/it/one_device.rs"]
 mod one_device;
 mod rename;
+mod standing_delay;
 mod trial;
 mod whole_path;
