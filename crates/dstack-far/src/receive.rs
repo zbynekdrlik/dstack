@@ -46,6 +46,9 @@
 //!   or a sample index that does not follow the sequence) and restarts.
 //! - **A stream** is one sender run (its id). Another id, or a datagram
 //!   after [`Settings::idle_ns`] of nothing, starts the buffer again.
+//!   So does a path whose delay stays past the ceiling: once new
+//!   datagrams come after their release for [`LATE_NS`], the next one
+//!   starts the stream again with the buffer learned (a restart).
 //!   While nothing plays (before the first datagram's time, or idle) the
 //!   caller releases silence of its own ([`Due::Silence`]), not counted.
 
@@ -112,6 +115,9 @@ pub const SHRINK_PPM: f64 = 500.0;
 pub const GAP_MARGIN_NS: i64 = 100_000_000;
 /// The minutes the worst gap is kept for.
 pub const GAP_MINUTES: usize = 10;
+/// New datagrams that come after their release for this long, none
+/// [`GAP_MARGIN_NS`] ahead of it, start the stream again.
+pub const LATE_NS: i64 = 1_000_000_000;
 /// The default idle: nothing for 3 s. Past the buffer, so a stall the
 /// buffer rides never restarts the stream (and drops what it holds).
 pub const IDLE_NS: u64 = 3_000_000_000;
@@ -399,7 +405,26 @@ struct Stream {
     window_lead: Option<f64>,
     integral: f64,
     last_arrival_ns: i64,
+    /// Since when new datagrams come after their release, none
+    /// [`GAP_MARGIN_NS`] ahead of it.
+    late_since: Option<i64>,
     idle: bool,
+}
+
+impl Stream {
+    /// Notes how a datagram that follows the stream comes to its release;
+    /// true when the stream must start again on it ([`LATE_NS`]).
+    fn stays_late(&mut self, now_ns: i64, head: &Audio) -> bool {
+        let new = head.seq.wrapping_sub(self.highest) as i32 > 0;
+        if new && head.first < self.play {
+            return now_ns - *self.late_since.get_or_insert(now_ns) >= LATE_NS;
+        }
+        let margin = GAP_MARGIN_NS as f64 * f64::from(self.rate) / 1e9;
+        if head.first as f64 - self.line.pos(now_ns) >= margin {
+            self.late_since = None;
+        }
+        false
+    }
 }
 
 /// What the caller releases now.
@@ -562,6 +587,7 @@ impl FarBuffer {
             window_lead: None,
             integral: 0.0,
             last_arrival_ns: now_ns,
+            late_since: None,
             idle: false,
         });
     }
@@ -581,7 +607,7 @@ impl FarBuffer {
             None => true,
             Some(s) => s.id != head.stream || now_ns - s.last_arrival_ns > idle_ns,
         };
-        let started = restart && (1..=MAX_RATE).contains(&head.rate) && head.first < MAX_FIRST;
+        let mut started = restart && (1..=MAX_RATE).contains(&head.rate) && head.first < MAX_FIRST;
         if started {
             self.start(now_ns, head);
         }
@@ -612,6 +638,20 @@ impl FarBuffer {
         s.note_gap(now_ns, now_ns - s.last_arrival_ns);
         s.last_arrival_ns = now_ns;
         s.idle = false;
+        if s.stays_late(now_ns, head) {
+            tracing::warn!(
+                stream = s.id,
+                buffer_ms = s.buffer_ms(),
+                "far: the sender's datagrams come after their release: the stream starts again"
+            );
+            Counters::add(&self.counters.concealed, s.tail);
+            self.start(now_ns, head);
+            started = true;
+        }
+        // `start` left a stream.
+        let Some(s) = self.stream.as_mut() else {
+            return Arrival::Refused;
+        };
         if end > s.newest_end {
             Counters::add(&self.counters.concealed, s.tail);
             s.tail = 0;

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1
+
+- **A far bridge no longer stays silent when the path's delay stays above the buffer (#543).** After a long Wi-Fi hold the datagrams of a far sender sometimes went on coming more than the buffer's ceiling (1.5 s) late. Every one of them came after its release and was dropped, while the stream counted as alive: on two notebooks' bridges this was up to 46 s of silence a minute, for minutes. Once new datagrams come after their release for a second, the stream now starts again with the buffer it learned: one silence of at most that second and the buffer, counted in `restarts`, with a warning in the log.
+- For whom: an app that runs a far bridge (dcontroller, `dsend --bridge`). The far sender is unchanged. No API change but the added `receive::LATE_NS`, no latency change, nothing changed for Dante devices.
+
 ## 1.5.0
 
 - **A device keeps its control ports (#713, requested by dcontroller).** An app without fixed ports took the first set free at that moment, so its set depended on who starts first. On 28.12.2026, after a restart of a PC, an app was there before `dlisten` and took the set `dlisten` is fixed to; its device was away for five minutes, until a person stepped in. `dlink::slots` now keeps a device's set beside its state file (`<state>.slot`), takes it again at the next start, and moves to the first free one only when it stays taken for 3 s.

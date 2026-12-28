@@ -61,3 +61,34 @@ fn a_queue_that_drains_within_a_second_never_starts_the_stream_again() {
     assert_eq!((c.restarts, c.idles), (0, 0), "{c:?} {concealed:?}");
     assert!(concealed[7..].iter().all(|&n| n == 0), "{concealed:?}");
 }
+
+/// A stream whose release is at 310 ms, with a new datagram late there.
+fn late_at_310() -> FarBuffer {
+    let mut b = FarBuffer::new(T300);
+    give(&mut b, 0, 0);
+    release(&mut b, 310 * MS);
+    assert_eq!(give(&mut b, 310 * MS, 1), Arrival::Duplicate);
+    b
+}
+
+#[test]
+fn the_stream_starts_again_a_second_after_the_first_late_datagram() {
+    let mut b = late_at_310();
+    release(&mut b, 500 * MS);
+    assert_eq!(give(&mut b, 1_310 * MS - 1, 2), Arrival::Duplicate);
+    assert_eq!(b.counters().read().restarts, 0);
+    assert_eq!(give(&mut b, 1_310 * MS, 3), Arrival::Started);
+    assert_eq!(b.counters().read().restarts, 1);
+}
+
+#[test]
+fn only_a_datagram_100_ms_ahead_of_its_release_ends_a_late_time() {
+    // At 310 ms the line is at the stream's frame 480: datagram 22 is
+    // 100 ms ahead of it, datagram 21 is 95 ms.
+    for (seq, then) in [(22, Arrival::Duplicate), (21, Arrival::Started)] {
+        let mut b = late_at_310();
+        assert_eq!(give(&mut b, 310 * MS, seq), Arrival::Stored);
+        release(&mut b, 500 * MS);
+        assert_eq!(give(&mut b, 1_310 * MS, 23), then, "after {seq}");
+    }
+}
