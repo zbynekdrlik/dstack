@@ -2301,3 +2301,167 @@ fn an_old_state_s_resend_from_loads_and_is_not_written_again() {
     let state = DeviceState::load_or_default(&cfg).expect("a mixed file loads");
     assert_eq!(state.resend_off, ["mixer"]);
 }
+
+/// The test device with these RX and TX channels, its state file in `dir`.
+fn config_named(dir: &Path, rx: &[&str], tx: &[&str]) -> DeviceConfig {
+    DeviceConfig {
+        rx: rx.iter().map(ToString::to_string).collect(),
+        tx: tx.iter().map(ToString::to_string).collect(),
+        ..config_in(dir)
+    }
+}
+
+/// Loads `old`'s state, has `change` on it and saves it.
+fn saved_state(old: &DeviceConfig, change: impl FnOnce(&mut DeviceState)) {
+    let mut state = DeviceState::load_or_default(old).unwrap();
+    change(&mut state);
+    state.save(&old.state_file).unwrap();
+}
+
+/// The state file without what the versions before 1.5.3 do not write.
+fn without_the_record(cfg: &DeviceConfig) {
+    let text = fs::read_to_string(&cfg.state_file).unwrap();
+    let old: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_ne!(old.len(), text.lines().count(), "no record in {text}");
+    fs::write(&cfg.state_file, old.join("\n")).unwrap();
+}
+
+#[test]
+fn a_channel_the_config_renames_takes_the_new_name_and_keeps_its_subscription() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = config_named(dir.path(), &["Voc L", "Voc R", "Band"], &["Out", "Click"]);
+    saved_state(&old, |s| {
+        assert!(s.set_subscription(&old, 0, Some(sub("TX 1", "peer-device"))));
+        // Dante Controller's names, under a config that stays as it is.
+        s.rx[2] = "DC Band".into();
+        s.tx[1] = "DC Click".into();
+    });
+    // The config renames RX 1 and TX 1 and gives RX 1's old name to a new one.
+    let new = config_named(
+        dir.path(),
+        &["Song L", "Voc R", "Band", "Voc L"],
+        &["Main", "Click"],
+    );
+    let log = logged(|| {
+        let state = DeviceState::load_or_default(&new).unwrap();
+        assert_eq!(state.rx, ["Song L", "Voc R", "DC Band", "Voc L"]);
+        assert_eq!(state.tx, ["Main", "DC Click"]);
+        assert_eq!(state.subscription(0), Some(&sub("TX 1", "peer-device")));
+        assert_eq!(state.subscription(3), None);
+    });
+    assert!(
+        log.contains("the config renamed channels (saved) rx=[1] tx=[1]"),
+        "{log}"
+    );
+    for name in ["Song", "Voc", "Band", "Main", "Click"] {
+        assert!(!log.contains(name), "{log} holds a name");
+    }
+    // Saved, and the next start changes nothing.
+    let saved = fs::read(&new.state_file).unwrap();
+    let state = DeviceState::load_or_default(&new).unwrap();
+    assert_eq!(state.rx, ["Song L", "Voc R", "DC Band", "Voc L"]);
+    assert_eq!(fs::read(&new.state_file).unwrap(), saved);
+    // A new config name wins over Dante Controller's, as the device's does.
+    let third = config_named(
+        dir.path(),
+        &["Song L", "Voc R", "Drums", "Voc L"],
+        &["Main", "Click"],
+    );
+    let state = DeviceState::load_or_default(&third).unwrap();
+    assert_eq!(state.rx, ["Song L", "Voc R", "Drums", "Voc L"]);
+    assert_eq!(state.tx, ["Main", "DC Click"]);
+}
+
+#[test]
+fn a_file_without_the_record_keeps_its_names_but_the_device_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = config_named(dir.path(), &["A", "B", "C"], &["Out"]);
+    saved_state(&old, |s| {
+        assert!(s.set_subscription(&old, 0, Some(sub("TX 1", "peer-device"))));
+    });
+    without_the_record(&old);
+    // wall-songs, 29.12.2026: two names given to others and used again for
+    // new channels. C has another name too, which nothing else needs.
+    let new = config_named(dir.path(), &["X", "Y", "Z", "A", "b"], &["Out"]);
+    let state = DeviceState::load_or_default(&new).unwrap();
+    assert_eq!(state.rx, ["X", "Y", "C", "A", "b"]);
+    assert_eq!(state.subscription(0), Some(&sub("TX 1", "peer-device")));
+    assert_eq!(DeviceState::load_or_default(&new).unwrap(), state);
+    // The names are recorded now: the next change is followed.
+    let next = config_named(dir.path(), &["X", "Y", "Z2", "A", "b"], &["Out"]);
+    assert_eq!(
+        DeviceState::load_or_default(&next).unwrap().rx,
+        ["X", "Y", "Z2", "A", "b"]
+    );
+}
+
+#[test]
+fn a_kept_name_gives_way_to_a_channel_the_config_names_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = config_named(dir.path(), &["A", "B"], &["Out", "Click"]);
+    saved_state(&old, |s| {
+        s.rx[0] = "Pad".into();
+        s.tx[0] = "Aux".into();
+    });
+    // A new RX and a new TX channel need the names Dante Controller gave.
+    let new = config_named(dir.path(), &["A", "B", "pad"], &["Out", "Click", "Aux"]);
+    let log = logged(|| {
+        let state = DeviceState::load_or_default(&new).unwrap();
+        assert_eq!(state.rx, ["A", "B", "pad"]);
+        assert_eq!(state.tx, ["Out", "Click", "Aux"]);
+    });
+    assert!(
+        log.contains(" WARN ") && log.contains("rx=[1] tx=[1]"),
+        "{log}"
+    );
+    assert!(!log.contains("Pad") && !log.contains("Aux"), "{log}");
+    // Two names swapped in Dante Controller clash with nothing: they stay.
+    saved_state(&new, |s| s.rx.swap(0, 1));
+    let more = config_named(
+        dir.path(),
+        &["A", "B", "pad", "D"],
+        &["Out", "Click", "Aux"],
+    );
+    let state = DeviceState::load_or_default(&more).unwrap();
+    assert_eq!(state.rx, ["B", "A", "pad", "D"]);
+}
+
+#[test]
+fn channels_at_the_config_s_own_names_are_cut_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = config_named(dir.path(), &["Voc", "Band", "Pad", "Click"], &["Out"]);
+    saved_state(&old, |_| {});
+    let new = config_named(dir.path(), &["Voc", "Band"], &["Out"]);
+    assert_eq!(
+        DeviceState::load_or_default(&new).unwrap().rx,
+        ["Voc", "Band"]
+    );
+    // One Dante Controller renamed is still not dropped.
+    let old = config_named(dir.path(), &["Voc", "Band", "Pad"], &["Out"]);
+    saved_state(&old, |s| s.rx[2] = "DC Pad".into());
+    let message = DeviceState::load_or_default(&new).unwrap_err().to_string();
+    assert!(message.contains("(channel 3)"), "{message}");
+}
+
+#[test]
+fn a_version_before_the_record_reads_the_state_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config_named(dir.path(), &["A # \"x\"", "B"], &["Out"]);
+    saved_state(&cfg, |_| {});
+    let text = fs::read_to_string(&cfg.state_file).unwrap();
+    // The keys it knows (it refuses any other), the record in comments.
+    let table: toml::Table = toml::from_str(&text).unwrap();
+    let keys: Vec<&str> = table.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["config_name", "name", "rx", "tx"], "{text}");
+    assert!(text.lines().any(|l| l.starts_with("#@ ")), "{text}");
+    // A record nobody can read counts as none.
+    let broken = text.replace("#@ rx = [", "#@ rx = ");
+    assert_ne!(broken, text);
+    fs::write(&cfg.state_file, broken).unwrap();
+    let new = config_named(dir.path(), &["A2", "B"], &["Out"]);
+    assert_eq!(DeviceState::load_or_default(&new).unwrap().rx[1], "B");
+    assert_eq!(
+        DeviceState::load_or_default(&new).unwrap().rx[0],
+        "A # \"x\""
+    );
+}
