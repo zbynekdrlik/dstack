@@ -486,3 +486,70 @@ fn a_pull_that_does_not_fit_its_fifo_or_device_is_refused() {
 }
 
 mod shared;
+
+/// dstack #720: the time of the last frame pulled, on the app's own clock.
+#[test]
+fn a_pull_tells_when_its_last_frame_is_to_be_heard() {
+    let mut r = rig(0);
+    let wall = || 7_000_000_000;
+    assert_eq!(r.pull.heard_at(wall), None, "nothing pulled yet");
+    r.pull.pull();
+    // The position T is heard P later: now.
+    assert_eq!(r.pull.heard_at(wall), Some(7_000_000_000));
+    // The caller comes 5 ms late: the frame's time is the same.
+    r.clock.sleep_until(ns_of(T + P + 240, RATE));
+    assert_eq!(r.pull.heard_at(wall), Some(7_000_000_000 - 5_000_000));
+    assert_eq!(r.pull.heard_at(|| 7_005_000_000), Some(7_000_000_000));
+    // The read goes to the end of what is due, whatever the FIFO holds.
+    assert_eq!(r.pull.pull(), 240);
+    assert_eq!(r.pull.heard_at(|| 7_005_000_000), Some(7_005_000_000));
+    // Forgotten with the position.
+    r.pull.drain_idle();
+    assert_eq!(r.pull.heard_at(wall), None);
+    r.pull.pull();
+    assert!(r.pull.heard_at(wall).is_some());
+    r.clock.set_ready(false);
+    r.pull.pull();
+    r.clock.set_ready(true);
+    assert_eq!(r.pull.heard_at(wall), None, "the media clock was away");
+}
+
+#[test]
+fn two_clocks_are_paired_by_their_narrowest_look() {
+    // The app's clock, one value a read; the media clock counts its reads.
+    let look = |walls: &[i64]| {
+        let mut walls = walls.iter().copied();
+        let mut reads = 0;
+        let media = || {
+            reads += 1;
+            Some(reads)
+        };
+        let got = pair(media, || walls.next().unwrap_or(0));
+        (got, walls.count())
+    };
+    assert_eq!(look(&[100, 100 + PAIR_NEAR_NS, 7]), (Some((1, 2_100)), 1));
+    // Held up in the first look, not in the second.
+    assert_eq!(
+        look(&[0, 900_000, 900_100, 900_300]),
+        (Some((2, 900_200)), 0)
+    );
+    // One ns too wide each time but once: eight looks, the narrowest.
+    let mut walls = Vec::new();
+    for k in 0..PAIR_TRIES as i64 {
+        walls.extend([
+            k * 100_000,
+            k * 100_000 + if k == 3 { 4_001 } else { 5_000 },
+        ]);
+    }
+    walls.push(1);
+    assert_eq!(look(&walls), (Some((4, 302_000)), 1));
+    // The clock was set back in the first look.
+    assert_eq!(look(&[9_000, 10, 20, 30]), (Some((2, 25)), 0));
+    assert_eq!(pair(|| None, || 0), None, "no media time");
+    let mut back = 0;
+    let falls = || {
+        back -= 1;
+        back
+    };
+    assert_eq!(pair(|| Some(1), falls), None);
+}
