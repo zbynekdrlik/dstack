@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.1
+
+- **dtray shows the latency a device is set to, also when it is none of Dante's six (#722).** The Latency field of dlink's own devices was empty, because their latency (network latency plus buffer) is not in Dante's list. It now stands in the list at its place and is selected. Only `dtray` changes; no API or latency change, nothing to port.
+
 ## 1.6.0
 
 - **Received sound on a tape by its time: `dlink::tape` (#720, requested by streamer, out of vswitcher).** For an app that cuts sound to pictures or files. `Taped::start(config, place, tape)` keeps a device with two RX channels running and lays its sound on a `Tape`: ten seconds of left and right at 48 kHz, whatever the network's rate, by the place in samples since 1970 on the computer's clock. `Tape::read(from, count)` gives the sound of a time, `Tape::reaches(place)` says whether it has come up to there, `tape::place(ns)` is the place of a time. The delay of the converter and of the pull is taken out, so the same sound has the same place after every restart, to a sample or two.
