@@ -60,9 +60,29 @@ fn choices_are_dante_s_values_within_the_range_both_ends_included() {
     assert_eq!(values(&c), DANTE_NS.to_vec());
     assert_eq!(c.iter().filter(|c| c.checked).count(), 1);
     assert!(c[0].checked);
-    // A configured value that is none of Dante's checks nothing.
-    let c = choices(&settings(Some(0), Some(u32::MAX), Some(3_000_000)));
-    assert!(c.iter().all(|c| !c.checked));
+}
+
+#[test]
+fn a_configured_value_that_is_none_of_dante_s_stands_at_its_place_checked() {
+    // #722: dlink's devices state the network latency plus their buffer,
+    // and the panel's field stayed empty.
+    for (ns, at) in [
+        (125_000, 0),
+        (3_000_000, 4),
+        (9_000_000, 5),
+        (13_041_666, 6),
+    ] {
+        let c = choices(&settings(Some(0), Some(u32::MAX), Some(ns)));
+        assert_eq!(c.len(), DANTE_NS.len() + 1);
+        assert!(c.is_sorted_by_key(|c| c.ns), "{c:?}");
+        assert_eq!(c.iter().position(|c| c.checked), Some(at));
+        assert_eq!(c.iter().filter(|c| c.checked).count(), 1);
+        assert_eq!((c[at].ns, c[at].label.clone()), (ns, label(ns)));
+    }
+    // What is set is shown also outside the range the device states.
+    let c = choices(&settings(Some(3_000_000), Some(4_000_000), Some(9_000_000)));
+    assert_eq!(values(&c), [9_000_000]);
+    assert!(c[0].checked);
 }
 
 #[test]

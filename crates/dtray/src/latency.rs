@@ -44,19 +44,28 @@ pub fn label_wide(ns: u64) -> String {
 }
 
 /// The menu of a device with `settings`: each of [`DANTE_NS`] from its
-/// minimum to its maximum, both included, the configured one checked.
-/// None when the device names no range (no value is guessed).
+/// minimum to its maximum, both included, and the configured one checked,
+/// at its place by size also when it is none of those (#722: a dlink
+/// device's is its network latency plus its buffer). None when the device
+/// names no range (no value is guessed).
 pub fn choices(settings: &Settings) -> Vec<Choice> {
     let (Some(min), Some(max)) = (settings.latency_min_ns, settings.latency_max_ns) else {
         return Vec::new();
     };
-    DANTE_NS
-        .iter()
-        .filter(|&&ns| min <= ns && ns <= max)
-        .map(|&ns| Choice {
+    let configured = settings.latency_configured_ns;
+    let mut values: Vec<u32> = DANTE_NS
+        .into_iter()
+        .filter(|&ns| min <= ns && ns <= max)
+        .chain(configured)
+        .collect();
+    values.sort_unstable();
+    values.dedup();
+    values
+        .into_iter()
+        .map(|ns| Choice {
             ns,
             label: label(ns),
-            checked: settings.latency_configured_ns == Some(ns),
+            checked: configured == Some(ns),
         })
         .collect()
 }
