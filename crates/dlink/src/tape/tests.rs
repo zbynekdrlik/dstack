@@ -46,7 +46,11 @@ fn sound_that_comes_again_takes_the_place() {
     let tape = Tape::default();
     tape.write(NOW, &count(1, 6));
     tape.write(NOW + 1, &count(11, 13));
-    assert_eq!(left(&tape, NOW, 6), [1.0, 11.0, 12.0, 4.0, 5.0, 0.0]);
+    assert_eq!(left(&tape, NOW, 6), [1.0, 11.0, 12.0, 0.0, 0.0, 0.0]);
+    assert_eq!([3, 4].map(|n| tape.reaches(NOW + n)), [true, false]);
+    // What was there does not come back after a gap.
+    tape.write(NOW + 5, &count(21, 22));
+    assert_eq!(left(&tape, NOW, 6), [1.0, 11.0, 12.0, 0.0, 0.0, 21.0]);
 }
 
 #[test]

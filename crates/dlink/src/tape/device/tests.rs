@@ -33,7 +33,15 @@ fn deck() -> (Deck, Arc<ManualClock>) {
         RATE,
     );
     let pull = pull.unwrap();
-    (Deck { pull, rx, stylus }, clock)
+    (
+        Deck {
+            pull,
+            rx,
+            stylus,
+            start: 1,
+        },
+        clock,
+    )
 }
 
 /// dstack #720: a thread held up for as long as the device keeps the sound
@@ -67,4 +75,33 @@ fn a_thread_held_up_goes_on_at_the_right_time() {
     assert!(jumped && near(now, behind), "{now:?}, {behind}");
     let (jumped, now) = turn(712);
     assert!(!jumped && near(now, behind), "{now:?}, {behind}");
+}
+
+/// Sound whose time is not known (the media clock went away in the middle
+/// of a turn) is not kept to be laid down at a wrong one.
+#[test]
+fn sound_without_a_time_is_dropped() {
+    let (mut deck, clock) = deck();
+    let tape = Tape::default();
+    deck.turn(&tape, || APART);
+    clock.sleep_until(START + 5_000_000);
+    let goes = || {
+        clock.set_ready(false);
+        APART
+    };
+    assert!(!deck.turn(&tape, goes));
+    assert_eq!(deck.pull.stats().frames(), 480);
+    assert!(deck.stylus.fifo().is_empty());
+    assert!(!tape.reaches(1), "nothing written");
+}
+
+/// Dropped, the app's side takes the deck away, and with it the ports.
+#[test]
+fn nothing_is_left_of_a_device_after_its_stop() {
+    let shared = Arc::<Shared>::default();
+    let (deck, clock) = deck();
+    *held(&shared.deck) = Some(deck);
+    drop(Cleared(Arc::clone(&shared)));
+    assert!(held(&shared.deck).is_none());
+    assert_eq!(Arc::strong_count(&clock), 1);
 }

@@ -17,8 +17,9 @@
 //! clock keeps to the network's (dsync).
 //!
 //! Sound stays in one piece while its time is no more than 2 ms off (a
-//! clock that is steered). Further off it goes on at its time, counted as a
-//! jump.
+//! clock that is steered, or set by so little): its place is then that much
+//! off until it is further. Further off, and whenever the device's latency
+//! was set anew, it goes on at its time, counted as a jump.
 //!
 //! ```no_run
 //! use std::sync::Arc;
@@ -97,10 +98,11 @@ pub fn length(ns: i64) -> i64 {
 }
 
 impl Tape {
-    /// Writes `frames` from the place `at` on, over what was there. Places
-    /// skipped since the last write are silent. A write ten seconds or more
-    /// from the end of the last one (the first sound, a clock that was set)
-    /// begins a new tape.
+    /// Writes `frames` from the place `at` on, and there the tape ends:
+    /// what was on it further on (before the clock was set back) is gone.
+    /// Places skipped since the last write are silent. A write ten seconds
+    /// or more from the end of the last one (the first sound, a clock that
+    /// was set) begins a new tape.
     pub fn write(&self, at: u64, frames: &[Frame]) {
         let tape = &mut *held(&self.0);
         if at.abs_diff(tape.end) >= LENGTH {
@@ -113,11 +115,15 @@ impl Tape {
         for (place, frame) in (at..).zip(frames) {
             tape.frames[index(place)] = *frame;
         }
-        tape.end = tape.end.max(at + frames.len() as u64);
+        let end = at + frames.len() as u64;
+        for gone in end..tape.end {
+            tape.frames[index(gone)] = [0.0; 2];
+        }
+        tape.end = end;
     }
 
     /// Whether the sound has come up to this place (excluded): what is
-    /// before it does not change any more.
+    /// before it changes only when the sound jumps back ([`Counts::jumps`]).
     pub fn reaches(&self, place: u64) -> bool {
         held(&self.0).end >= place
     }

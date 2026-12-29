@@ -65,11 +65,15 @@ fn a_device_that_began_anew_goes_on_counting() {
     sum.add(counts(20, 6, 3));
     sum.add(counts(20, 7, 3));
     assert_eq!(sum.all(), counts(20, 7, 3));
-    sum.add(counts(4, 1, 2));
-    sum.add(counts(9, 2, 2));
-    assert_eq!(sum.all(), counts(29, 9, 6));
+    // It counts from 0, and may have more than the one before at once.
+    sum.gone();
+    sum.gone();
+    assert_eq!(sum.all(), counts(20, 7, 4), "one gap");
+    sum.add(counts(30, 2, 2));
+    assert_eq!(sum.all(), counts(50, 9, 6));
+    sum.gone();
     sum.add(counts(1, 1, 1));
-    assert_eq!(sum.all(), counts(30, 10, 8));
+    assert_eq!(sum.all(), counts(51, 10, 8));
 }
 
 #[test]
@@ -119,7 +123,12 @@ fn a_tally_tells_all_of_it_at_once() {
     let (counts, comes) = look(None, 2200);
     assert!(!comes);
     let lost = 10 + 96_000;
-    assert_eq!(counts, Counts { lost, ..told });
+    let gone = Counts {
+        lost,
+        gaps: 2,
+        ..told
+    };
+    assert_eq!(counts, gone);
     let (counts, _) = look(Some((run(2, 2, 0), 50, vec![48, 48])), 2300);
     let all = Counts {
         packets: 5,

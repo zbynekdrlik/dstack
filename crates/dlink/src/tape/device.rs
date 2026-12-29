@@ -25,8 +25,20 @@ const LOOK: Duration = Duration::from_millis(100);
 /// [`crate::tape`]). It starts again by itself, also when its network comes
 /// only later ([`Kept`]). Dropped, it stops.
 pub struct Taped {
+    // In this order: the device stops, and then the thread lets go of it.
     kept: Kept,
-    shared: Arc<Shared>,
+    shared: Cleared,
+}
+
+/// [`Shared`] in the app's hand. Dropped, it waits for the thread's turn
+/// and takes the deck away, so the ports are free and nothing is written any
+/// more.
+struct Cleared(Arc<Shared>);
+
+impl Drop for Cleared {
+    fn drop(&mut self) {
+        *held(&self.0.deck) = None;
+    }
 }
 
 /// What the device's start, the thread and the app share.
@@ -42,6 +54,8 @@ struct Deck {
     pull: RxPull,
     rx: Arc<RxShared>,
     stylus: Stylus,
+    /// Which start of the device it is of.
+    start: u64,
 }
 
 impl Deck {
@@ -49,16 +63,19 @@ impl Deck {
     /// jumped.
     fn turn(&mut self, tape: &Tape, wall: impl FnMut() -> i64) -> bool {
         self.pull.pull();
-        let heard = self.pull.heard_at(wall);
-        heard.is_some_and(|heard| self.stylus.write(tape, heard))
+        let Some(heard) = self.pull.heard_at(wall) else {
+            self.stylus.skip();
+            return false;
+        };
+        self.stylus.write(tape, heard, self.pull.latency())
     }
 }
 
 impl Taped {
     /// The device `config` says, with exactly two RX channels (left, right)
-    /// and no TX channel, on `place`; its sound goes on `tape`. The app's
-    /// rate ([`Config::sample_rate`]) says nothing here: the tape has 48 kHz,
-    /// and the device runs at [`Config::network_rate`].
+    /// and no TX channel, on `place`; its sound goes on `tape`. Set
+    /// [`Config::network_rate`], the rate the device runs at; the tape has
+    /// 48 kHz whatever [`Config::sample_rate`] says.
     ///
     /// It returns at once. An error is a config no device can start with.
     pub fn start(config: Config, place: Place, tape: Arc<Tape>) -> Result<Self, HostError> {
@@ -99,6 +116,7 @@ impl Taped {
             })
             .map_err(|why| HostError::Run(format!("the tape's thread: {why}")))?;
         let decks = Arc::clone(&shared);
+        let mut starts = 0;
         let kept = Kept::spawn(place, move |place| {
             // The one before may still hold the ports.
             *held(&decks.deck) = None;
@@ -110,21 +128,28 @@ impl Taped {
             let fifo = Arc::clone(stylus.fifo());
             let (link, pull) = Link::start_pulling_on(&config, place, map, Idle, fifo, source)?;
             let rx = Arc::clone(&link.media().rx);
-            *held(&decks.deck) = Some(Deck { pull, rx, stylus });
+            starts += 1;
+            *held(&decks.deck) = Some(Deck {
+                pull,
+                rx,
+                stylus,
+                start: starts,
+            });
             Ok(link)
         })?;
+        let shared = Cleared(shared);
         Ok(Self { kept, shared })
     }
 
     /// Whether sound comes on both channels: `false` once one of them has
     /// brought nothing for two seconds.
     pub fn comes(&self) -> bool {
-        held(&self.shared.told).1
+        held(&self.shared.0.told).1
     }
 
     /// The counts since this device was made, at most 0.1 s old.
     pub fn counts(&self) -> Counts {
-        held(&self.shared.told).0
+        held(&self.shared.0.told).0
     }
 
     /// The device: its state, and itself while it runs ([`Kept::with`]).
@@ -132,9 +157,13 @@ impl Taped {
         &self.kept
     }
 
-    /// Stops the device ([`Kept::stop`]). The tape keeps what is on it.
+    /// Stops the device ([`Kept::stop`]). Afterwards its ports are free
+    /// and the tape keeps what is on it.
     pub fn stop(self) -> Option<Stopped> {
-        self.kept.stop()
+        let Self { kept, shared } = self;
+        let stopped = kept.stop();
+        drop(shared);
+        stopped
     }
 }
 
@@ -144,12 +173,18 @@ fn record(shared: &Weak<Shared>, tape: &Tape, rate: u32) {
     let mut tally = Tally::default();
     let mut jumps = 0;
     let mut looked: Option<Instant> = None;
+    let mut start = 0;
     while let Some(shared) = shared.upgrade() {
         let mut deck = held(&shared.deck);
         if let Some(deck) = &mut *deck {
             jumps += u64::from(deck.turn(tape, unix_ns));
         }
         let now = Instant::now();
+        if let Some(deck) = deck.as_ref().filter(|deck| deck.start != start) {
+            // Also when it came between two looks.
+            start = deck.start;
+            tally.look(None, rate, now);
+        }
         if looked.is_none_or(|then| now.duration_since(then) >= LOOK) {
             looked = Some(now);
             let device = deck.as_ref().map(|deck| counts::of(&deck.rx));

@@ -4,8 +4,8 @@
 //! dstack #720: the sound of a real device on a tape by its time
 //! ([`dlink::tape`]). A sender codes each sample's own time into its level;
 //! a [`Taped`] device hears it, and what lies at a place must say that
-//! place's time, the same after a restart of the device and after the
-//! thread was held up. A mark that is off, or missing because the sender
+//! place's time, the same in every run and after a restart of the
+//! device. A mark that is off, or missing because the sender
 //! was held up, is looked for again: only a place that never comes right
 //! fails.
 
@@ -123,16 +123,34 @@ fn sound_lies_at_its_time_after_every_start_of_the_device() {
     // the device that hears it, 15 ms.
     let offset = sends.media().engine().unwrap().offset;
     let latency = offset as f64 * f64::from(RATE) / f64::from(NETWORK) + f64::from(RATE) * 0.015;
-    for start in 1..=3 {
+    for start in 1..=2 {
         let tape = Arc::new(Tape::default());
         let place = Place::Ip(Ipv4Addr::LOCALHOST);
         let sound =
             Taped::start_on(hears(dir.path()), place, Arc::clone(&tape), Clock::System).unwrap();
         until("the sound comes", 20, || sound.comes());
-        let late = late(&tape);
-        assert!((late - latency).abs() <= 2.0, "start {start}: {late}");
+        let first = late(&tape);
+        assert!((first - latency).abs() <= 2.0, "start {start}: {first}");
         assert_eq!(sound.kept().state().phase, Phase::Running);
-        assert!(sound.counts().packets > 100, "{:?}", sound.counts());
+        let before = sound.counts();
+        assert!(before.packets > 100, "{before:?}");
+        // The device ends by itself: the next start of it goes on.
+        sound.kept().end_device();
+        until("the device starts again", 20, || {
+            sound.kept().state().starts == 2
+        });
+        until("its sound comes", 20, || {
+            sound.counts().packets > before.packets + 1_000 && sound.comes()
+        });
+        let again = late(&tape);
+        assert!(
+            (again - latency).abs() <= 2.0,
+            "start {start} again: {again}"
+        );
+        let counts = sound.counts();
+        assert!(counts.gaps > before.gaps, "{before:?}, then {counts:?}");
+        let state = sound.kept().state();
+        assert_eq!((state.phase, state.starts), (Phase::Running, 2));
         assert_eq!(sound.stop(), Some(Stopped::Done));
     }
     assert_eq!(sends.stop(), Stopped::Done);

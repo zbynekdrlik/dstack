@@ -449,6 +449,9 @@ fn the_device_s_published_latency_moves_the_playout_point() {
     r.rx.set_device_latency(ns_of(P + 4, RATE));
     r.clock.sleep_until(ns_of(T + P + 20, RATE));
     assert_eq!(r.pull.pull(), 16);
+    // And with it the time of what was pulled: now, on any clock.
+    assert_eq!(r.pull.latency(), P + 4);
+    assert_eq!(r.pull.heard_at(|| 1_000), Some(1_000));
 }
 
 /// A pull of `channels` into a FIFO of `fifo` channels, on a device of two

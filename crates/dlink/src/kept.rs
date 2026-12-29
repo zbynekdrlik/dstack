@@ -95,6 +95,12 @@ impl Kept {
         self.0.state()
     }
 
+    /// TEST ONLY: the running device ends as if by itself, so the keeper
+    /// starts it again at its next look (at most 2 s). Nothing without one.
+    pub fn end_device(&self) {
+        self.0.end_device();
+    }
+
     /// Ends a wait at once, stops the running device and its keeper:
     /// the device's stop, `None` when none was running.
     pub fn stop(self) -> Option<Stopped> {
@@ -165,6 +171,19 @@ struct Shared<D> {
 struct Inner<D> {
     device: Option<D>,
     state: KeptState,
+    /// A test ended the running device ([`Kept::end_device`]).
+    ended: bool,
+}
+
+impl<D: Device> Inner<D> {
+    /// Why the running device ended, if it did.
+    fn why_ended(&self) -> Option<String> {
+        let device = self.device.as_ref()?;
+        match self.ended {
+            true => Some("a test ended it".to_string()),
+            false => device.ended(),
+        }
+    }
 }
 
 impl<D> Shared<D> {
@@ -221,6 +240,7 @@ impl<D: Device> Keeper<D> {
                     last_error: None,
                     looks: 0,
                 },
+                ended: false,
             }),
             stop: Mutex::new(false),
             woken: Condvar::new(),
@@ -246,6 +266,11 @@ impl<D: Device> Keeper<D> {
 
     pub(crate) fn with<R>(&self, f: impl FnOnce(&D) -> R) -> Option<R> {
         self.shared.inner().device.as_ref().map(f)
+    }
+
+    fn end_device(&self) {
+        let mut inner = self.shared.inner();
+        inner.ended = inner.device.is_some();
     }
 
     pub(crate) fn state(&self) -> KeptState {
@@ -355,6 +380,7 @@ impl<D: Device, S: FnMut(&Place) -> Result<D, HostError>> Run<D, S> {
             let starts = {
                 let mut i = self.shared.inner();
                 i.device = Some(device);
+                i.ended = false;
                 i.state.phase = Phase::Running;
                 i.state.starts += 1;
                 i.state.starts
@@ -434,7 +460,7 @@ impl<D: Device, S: FnMut(&Place) -> Result<D, HostError>> Run<D, S> {
             if self.shared.nap(self.periods.watch) {
                 return Watched::Stop;
             }
-            let ended = self.shared.inner().device.as_ref().and_then(Device::ended);
+            let ended = self.shared.inner().why_ended();
             if let Some(why) = ended {
                 warn!(why = %why, "dlink kept: the device ended by itself; it starts again");
                 return Watched::Again(Some(format!("the device ended: {why}")));

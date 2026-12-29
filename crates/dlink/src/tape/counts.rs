@@ -26,15 +26,15 @@ pub struct Counts {
     pub packets: u64,
     /// Samples missing, in the tape's rate (48 kHz): never received, and
     /// all of the time in which nothing came or no device ran (from one
-    /// second on), since the first sound. One missing on both channels
-    /// counts once.
+    /// second on), since the first sound. The channel that misses more
+    /// counts: both come in the same packets.
     pub lost: u64,
-    /// How often packets were missing between two that came, and one for
-    /// each start of the device after the first with sound.
+    /// How often packets were missing between two that came on a flow, and
+    /// one for each device that had sound and went.
     pub gaps: u64,
     /// How often the sound did not go on where it ended on the tape (the
     /// thread was held up longer than the device keeps, 0.34 s at 96 kHz;
-    /// a clock was set).
+    /// a clock or the device's latency was set).
     pub jumps: u64,
 }
 
@@ -91,7 +91,8 @@ pub(super) struct Tally {
 }
 
 impl Tally {
-    /// A look at `now` at a running device ([`of`]), or at none; the
+    /// A look at `now` at a running device ([`of`]), or at none (also once
+    /// between two starts, since each counts from 0); the
     /// counts (without the jumps, which are the thread's) and whether the
     /// sound comes.
     pub fn look(
@@ -107,7 +108,10 @@ impl Tally {
                 self.sum.add(run);
                 written
             }
-            None => Vec::new(),
+            None => {
+                self.sum.gone();
+                Vec::new()
+            }
         };
         let all = self.sum.all();
         let counts = Counts {
@@ -162,11 +166,15 @@ struct Sum {
 
 impl Sum {
     fn add(&mut self, now: Run) {
-        if now.packets < self.now.packets {
-            self.before = self.all();
-            self.before.gaps += 1;
-        }
         self.now = now;
+    }
+
+    /// There is no device: the next one counts from 0.
+    fn gone(&mut self) {
+        let had_sound = self.now.packets > 0;
+        self.before = self.all();
+        self.before.gaps += u64::from(had_sound);
+        self.now = Run::default();
     }
 
     fn all(&self) -> Run {

@@ -671,3 +671,25 @@ fn a_setup_error_is_kept_with_its_kind() {
     );
     drop(stop_within(k));
 }
+
+/// dstack #720: a test ends the running device, once; without one it does
+/// nothing.
+#[test]
+fn a_device_a_test_ended_starts_again_once() {
+    let (list, starts) = (List::default(), Starts::default());
+    let k = kept(&list, &starts);
+    k.end_device();
+    list.set(Some(on(FIRST)));
+    until("the device started", || k.state().starts == 1);
+    k.end_device();
+    until("the device started again", || k.state().starts == 2);
+    assert_eq!(starts.stops(), 1);
+    assert_eq!(
+        k.state().last_error.as_deref(),
+        Some("the device ended: a test ended it")
+    );
+    let looks = k.state().looks;
+    until("it is watched on", || k.state().looks > looks + 3);
+    assert_eq!(k.state().starts, 2);
+    drop(stop_within(k));
+}

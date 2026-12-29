@@ -55,9 +55,9 @@ impl Stylus {
         &self.fifo
     }
 
-    /// Writes what came. The last sample of it is to be heard at `heard`,
-    /// ns since 1970. Whether the sound jumped.
-    pub fn write(&mut self, tape: &Tape, heard: i64) -> bool {
+    /// Writes what came. It is to be heard until `heard`, ns since 1970,
+    /// with the device's `latency`. Whether the sound jumped.
+    pub fn write(&mut self, tape: &Tape, heard: i64, latency: u64) -> bool {
         let room = self.ours.len() / 2;
         self.frames.clear();
         while self.fifo.pop_planar(&mut self.network, PIECE) {
@@ -73,27 +73,36 @@ impl Stylus {
         let waits = (self.fifo.len() as f64 * self.converter.ratio()).round() as usize;
         let behind = self.converter.delay_frames() + self.frames.len() + waits;
         let begins = place(heard).saturating_sub(behind as u64);
-        self.needle.write(tape, begins, &self.frames)
+        self.needle.write(tape, begins, latency, &self.frames)
+    }
+
+    /// Forgets what came and is not written: its time is not known.
+    pub fn skip(&mut self) {
+        self.fifo.skip(self.fifo.len());
     }
 }
 
 /// Where the sound goes on.
 #[derive(Default)]
 struct Needle {
-    next: Option<u64>,
+    /// The place after the last sound, and the latency it was heard with.
+    next: Option<(u64, u64)>,
 }
 
 impl Needle {
     /// Writes sound that begins at the place `begins` by its time.
     /// Consecutive sound stays in one piece, although each time is a little
-    /// off. Whether it did not.
-    fn write(&mut self, tape: &Tape, begins: u64, frames: &[Frame]) -> bool {
+    /// off, but not across another latency, which moves the time for good.
+    /// Whether it jumped.
+    fn write(&mut self, tape: &Tape, begins: u64, latency: u64, frames: &[Frame]) -> bool {
         if frames.is_empty() {
             return false;
         }
-        let on = self.next.filter(|next| next.abs_diff(begins) <= NEAR);
+        let on = self
+            .next
+            .filter(|&(next, before)| before == latency && next.abs_diff(begins) <= NEAR);
         let jumped = match (on, self.next) {
-            (None, Some(next)) => {
+            (None, Some((next, _))) => {
                 warn!(
                     samples = begins as i64 - next as i64,
                     "dlink tape: the sound jumps, its time is not where the last one ended"
@@ -106,9 +115,9 @@ impl Needle {
             }
             (Some(_), _) => false,
         };
-        let at = on.unwrap_or(begins);
+        let at = on.map_or(begins, |(next, _)| next);
         tape.write(at, frames);
-        self.next = Some(at + frames.len() as u64);
+        self.next = Some((at + frames.len() as u64, latency));
         jumped
     }
 }
