@@ -139,16 +139,20 @@ fn sound_lies_at_its_time_after_every_start_of_the_device() {
         until("the device starts again", 20, || {
             sound.kept().state().starts == 2
         });
+        // The counts are up to 0.1 s old: the old device's going is a gap,
+        // and only what comes after it is the new one's.
+        until("the old one is counted gone", 20, || {
+            sound.counts().gaps > before.gaps
+        });
+        let gone = sound.counts().packets;
         until("its sound comes", 20, || {
-            sound.counts().packets > before.packets + 1_000 && sound.comes()
+            sound.counts().packets > gone + 3_000 && sound.comes()
         });
         let again = late(&tape);
         assert!(
             (again - latency).abs() <= 2.0,
             "start {start} again: {again}"
         );
-        let counts = sound.counts();
-        assert!(counts.gaps > before.gaps, "{before:?}, then {counts:?}");
         let state = sound.kept().state();
         assert_eq!((state.phase, state.starts), (Phase::Running, 2));
         assert_eq!(sound.stop(), Some(Stopped::Done));
