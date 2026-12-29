@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) 2026 dstack contributors.
+
+//! dstack #720: the sound of a real device on a tape by its time
+//! ([`dlink::tape`]). A sender codes each sample's own time into its level;
+//! a [`Taped`] device hears it, and what lies at a place must say that
+//! place's time, the same after a restart of the device and after the
+//! thread was held up. A mark that is off, or missing because the sender
+//! was held up, is looked for again: only a place that never comes right
+//! fails.
+
+use std::net::Ipv4Addr;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use dlink::tape::{Counts, RATE, Tape, Taped, place};
+use dlink::{Block, Clock, Config, HostError, Link, Map, Phase, Place, Ports, Process, Stopped};
+
+use crate::one_device;
+
+const NETWORK: u32 = 96_000;
+/// The ramp's length, samples of the network: 100 ms.
+const RAMP: u64 = 9_600;
+
+/// The time of each sample in its block as its level: a ramp of 100 ms, -0.5 to 0.5 on
+/// the left, the other way round on the right.
+struct Ramp;
+
+impl Process for Ramp {
+    fn process(&mut self, block: &mut Block<'_>) {
+        let Some(start) = block.start() else { return };
+        for (side, sign) in [(0, 1.0), (1, -1.0)] {
+            for (sample, out) in (start..).zip(block.output(side).iter_mut()) {
+                *out = sign * ((sample % RAMP) as f64 / RAMP as f64 - 0.5);
+            }
+        }
+    }
+}
+
+fn sender(dir: &Path) -> Link {
+    let config = Config::new("tape-sends", dir.join("sends.toml"))
+        .tx(["L", "R"])
+        .sample_rate(NETWORK)
+        .work_margin_ns(12_000_000);
+    let map = Map {
+        rx: vec![],
+        tx: vec![0, 1],
+    };
+    let place = Place::Ip(Ipv4Addr::LOCALHOST);
+    Link::start_on(&config, &place, map, Ramp, Clock::System).unwrap()
+}
+
+fn hears(dir: &Path) -> Config {
+    Config::new("tape-hears", dir.join("hears.toml"))
+        .rx(["L", "R"])
+        .network_rate(NETWORK)
+        .network_latency_ns(1_000_000)
+        .receive_buffer_ns(14_000_000)
+        .ports(Ports {
+            arc: 4441,
+            cmc: 8801,
+            flows: 4456,
+        })
+        .process_id(1)
+        .subscribe(1, "L", "tape-sends")
+        .subscribe(2, "R", "tape-sends")
+}
+
+fn now() -> u64 {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    place(now.unwrap().as_nanos() as i64)
+}
+
+/// How many places later than its block's time the sound lies, the median of
+/// 0.2 s that came just now and whole, both sides right.
+fn late(tape: &Tape) -> f64 {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        std::thread::sleep(Duration::from_millis(50));
+        let count = RATE as usize / 5;
+        let from = now() - 2 * count as u64;
+        let ramp = (RAMP * u64::from(RATE) / u64::from(NETWORK)) as f64;
+        let mut lates: Vec<f64> = (from..)
+            .zip(tape.read(from, count))
+            // Near its jump the filter bends the ramp.
+            .filter(|(_, [left, right])| left.abs() < 0.4 && (left + right).abs() < 1e-3)
+            .map(|(place, [left, _])| {
+                let sent = (f64::from(left) + 0.5) * ramp;
+                (place as f64 % ramp - sent).rem_euclid(ramp)
+            })
+            .collect();
+        lates.sort_by(f64::total_cmp);
+        let middle = lates.get(lates.len() / 2).copied().unwrap_or_default();
+        // A place or two on the ramp's jump read as anything.
+        let apart = |late: &&f64| (**late - middle).abs() > 0.1;
+        let off = lates.iter().filter(apart).count();
+        if lates.len() > count * 7 / 10 && off <= 8 {
+            return middle;
+        }
+        assert!(
+            Instant::now() < end,
+            "no whole sound: {} of {count} places, {off} of them apart from {middle}",
+            lates.len(),
+        );
+    }
+}
+
+fn until(what: &str, seconds: u64, mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(seconds);
+    while !done() {
+        assert!(Instant::now() < end, "not within {seconds} s: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn sound_lies_at_its_time_after_every_start_of_the_device() {
+    let _one = one_device::hold();
+    let dir = tempfile::tempdir().unwrap();
+    let sends = sender(dir.path());
+    // From a block's time to the stamps it is sent with, and the latency of
+    // the device that hears it, 15 ms.
+    let offset = sends.media().engine().unwrap().offset;
+    let latency = offset as f64 * f64::from(RATE) / f64::from(NETWORK) + f64::from(RATE) * 0.015;
+    for start in 1..=3 {
+        let tape = Arc::new(Tape::default());
+        let place = Place::Ip(Ipv4Addr::LOCALHOST);
+        let sound =
+            Taped::start_on(hears(dir.path()), place, Arc::clone(&tape), Clock::System).unwrap();
+        until("the sound comes", 20, || sound.comes());
+        let late = late(&tape);
+        assert!((late - latency).abs() <= 2.0, "start {start}: {late}");
+        assert_eq!(sound.kept().state().phase, Phase::Running);
+        assert!(sound.counts().packets > 100, "{:?}", sound.counts());
+        assert_eq!(sound.stop(), Some(Stopped::Done));
+    }
+    assert_eq!(sends.stop(), Stopped::Done);
+}
+
+#[test]
+fn what_no_longer_comes_is_counted_lost() {
+    let _one = one_device::hold();
+    let dir = tempfile::tempdir().unwrap();
+    let sends = sender(dir.path());
+    let place = Place::Ip(Ipv4Addr::LOCALHOST);
+    let tape = Arc::new(Tape::default());
+    let sound = Taped::start_on(hears(dir.path()), place, tape, Clock::System).unwrap();
+    until("the sound comes", 20, || sound.comes());
+    let before = sound.counts().lost;
+    let stopped = Instant::now();
+    assert_eq!(sends.stop(), Stopped::Done);
+    // Two seconds later the device itself counts no more.
+    let lost = || sound.counts().lost - before;
+    until("four seconds are lost", 10, || {
+        // Read before the time it is held against.
+        let now = lost();
+        let most = (stopped.elapsed().as_secs() + 2) * u64::from(RATE);
+        assert!(now <= most, "{now} of {most}: both sides counted");
+        now > 4 * u64::from(RATE)
+    });
+    assert!(!sound.comes());
+}
+
+#[test]
+fn a_taped_device_waits_for_its_network_and_refuses_what_it_cannot_be() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = |config| {
+        let place = Place::Iface("no-such-net".into());
+        Taped::start(config, place, Arc::default())
+    };
+    let sound = start(hears(dir.path())).unwrap();
+    assert_eq!((sound.comes(), sound.counts()), (false, Counts::default()));
+    assert_eq!(sound.stop(), None, "nothing ran");
+    let refused = |config: Config| match start(config) {
+        Err(HostError::Setup(why)) => why,
+        other => panic!("not refused: {:?}", other.err()),
+    };
+    let one = refused(hears(dir.path()).rx(["L"]));
+    assert!(one.contains("not 1 and 0"), "{one}");
+    let sends = refused(hears(dir.path()).tx(["L"]));
+    assert!(sends.contains("not 2 and 1"), "{sends}");
+    let named = Config::new("no name for Dante", dir.path().join("n.toml")).rx(["L", "R"]);
+    assert!(refused(named).contains("name"));
+    let rate = refused(hears(dir.path()).network_rate(0));
+    assert!(!rate.is_empty());
+}

@@ -191,6 +191,10 @@ exclude_re = [
   # Kept's public methods only call its Keeper's (unit tested); the same
   # whole-device test runs them.
   "kept.rs.*replace Kept::",
+  # dlink::tape's Taped is glue over a running device and its thread
+  # (dstack #720); its wiring is crates/dlink/tests/it/tape.rs. The place
+  # of the sound, the tape and the counts are unit tested.
+  "tape/device.rs.*(Taped::|record|unix_ns)",
   # Host glue only the whole-host tests run (they cannot run per mutant).
   "replace serve_device -> Result",
   # The device thread and its goodbye (dstack #442): glue over

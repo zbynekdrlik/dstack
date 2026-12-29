@@ -260,6 +260,7 @@ pub mod bridge;
 pub use dstack::logfile;
 pub mod rated;
 pub mod slots;
+pub mod tape;
 
 mod clock;
 mod kept;

@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) 2026 dstack contributors.
+
+//! Received sound laid down by its time (dstack #720, out of vswitcher for
+//! streamer): for an app that cuts sound to pictures or files and needs to
+//! know which moment each sample belongs to, not to play it on a clock of
+//! its own ([`crate::bridge::Player`]).
+//!
+//! [`Taped`] is a [`crate::Kept`] device with two RX channels. A thread of
+//! its own pulls them every 5 ms ([`crate::bridge::RxPull`]), converts them
+//! to 48 kHz whatever the network's rate, and writes them on a [`Tape`]: the
+//! last ten seconds, left and right, by the place in samples since 1970 on
+//! the computer's clock. The place of a sample is the time it is to be
+//! heard, its stamp plus the device's latency, with the delay of the
+//! converter and of the pull taken out. So the same sound has the same
+//! place after every restart, to a sample or two, as long as the computer's
+//! clock keeps to the network's (dsync).
+//!
+//! Sound stays in one piece while its time is no more than 2 ms off (a
+//! clock that is steered). Further off it goes on at its time, counted as a
+//! jump.
+//!
+//! ```no_run
+//! use std::sync::Arc;
+//! use dlink::tape::{Tape, Taped, place};
+//! use dlink::{Config, Place};
+//!
+//! let config = Config::new("streamer", "/var/lib/streamer/dlink.toml")
+//!     .rx(["In L", "In R"])
+//!     .network_rate(96_000);
+//! let tape = Arc::new(Tape::default());
+//! let sound = Taped::start(config, Place::Iface("eth0.70".into()), Arc::clone(&tape)).unwrap();
+//! // The sound of a picture that began at this time, ns since 1970.
+//! let from = place(1_800_000_000_033_333_300);
+//! if tape.reaches(from + 1600) {
+//!     let frames = tape.read(from, 1600);
+//! }
+//! println!("{:?}, comes: {}", sound.counts(), sound.comes());
+//! ```
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+mod counts;
+mod device;
+mod stylus;
+
+pub use counts::Counts;
+pub use device::Taped;
+
+/// Samples of a channel in a second of the tape.
+pub const RATE: u32 = 48_000;
+/// How many places a [`Tape`] keeps: ten seconds.
+pub const LENGTH: u64 = 10 * RATE as u64;
+
+/// Left and right, between -1 and 1.
+pub type Frame = [f32; 2];
+
+/// The sound of the last ten seconds by its time. Places are counted in
+/// samples since 1970 ([`place`]). One that nobody wrote to is silent.
+pub struct Tape(Mutex<Loop>);
+
+struct Loop {
+    /// Place `p` is at `p % LENGTH`.
+    frames: Vec<Frame>,
+    /// The place after the last one written.
+    end: u64,
+}
+
+impl Default for Tape {
+    fn default() -> Self {
+        Self(Mutex::new(Loop {
+            frames: vec![[0.0; 2]; LENGTH as usize],
+            end: 0,
+        }))
+    }
+}
+
+impl std::fmt::Debug for Tape {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tape")
+            .field("end", &held(&self.0).end)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The place on the tape of a time in ns since 1970, the nearest one (0
+/// before 1970).
+pub fn place(ns: i64) -> u64 {
+    u64::try_from(length(ns)).unwrap_or(0)
+}
+
+/// How many places so many ns are, to the nearest one.
+pub fn length(ns: i64) -> i64 {
+    let samples = i128::from(ns) * i128::from(RATE);
+    // It is less than what it is made from.
+    (samples + 500_000_000).div_euclid(1_000_000_000) as i64
+}
+
+impl Tape {
+    /// Writes `frames` from the place `at` on, over what was there. Places
+    /// skipped since the last write are silent. A write ten seconds or more
+    /// from the end of the last one (the first sound, a clock that was set)
+    /// begins a new tape.
+    pub fn write(&self, at: u64, frames: &[Frame]) {
+        let tape = &mut *held(&self.0);
+        if at.abs_diff(tape.end) >= LENGTH {
+            tape.frames.fill([0.0; 2]);
+            tape.end = at;
+        }
+        for silent in tape.end..at {
+            tape.frames[index(silent)] = [0.0; 2];
+        }
+        for (place, frame) in (at..).zip(frames) {
+            tape.frames[index(place)] = *frame;
+        }
+        tape.end = tape.end.max(at + frames.len() as u64);
+    }
+
+    /// Whether the sound has come up to this place (excluded): what is
+    /// before it does not change any more.
+    pub fn reaches(&self, place: u64) -> bool {
+        held(&self.0).end >= place
+    }
+
+    /// All that came from this place on, and the place after it, where the
+    /// next call goes on. A place ten seconds or more from the end gives
+    /// nothing and the end.
+    pub fn since(&self, place: u64) -> (Vec<Frame>, u64) {
+        let tape = held(&self.0);
+        let from = match tape.end.abs_diff(place) < LENGTH {
+            true => place,
+            false => tape.end,
+        };
+        let frames = (from..tape.end).map(|place| tape.frames[index(place)]);
+        (frames.collect(), tape.end)
+    }
+
+    /// The sound of `count` places from this one on, silent where nothing
+    /// came (yet) or it is no longer kept.
+    pub fn read(&self, from: u64, count: usize) -> Vec<Frame> {
+        let tape = held(&self.0);
+        let kept = tape.end.saturating_sub(LENGTH)..tape.end;
+        let places = (from..).take(count);
+        places
+            .map(|place| match kept.contains(&place) {
+                true => tape.frames[index(place)],
+                false => [0.0; 2],
+            })
+            .collect()
+    }
+}
+
+fn index(place: u64) -> usize {
+    (place % LENGTH) as usize
+}
+
+/// The lock, also after a thread that held it panicked: every state behind
+/// one here is whole between two statements.
+fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests;

@@ -22,6 +22,7 @@ mod resend_path;
 mod rx_pull;
 mod rx_pull_held;
 mod stop_frees;
+mod tape;
 mod tx_pull;
 mod tx_pull_counts;
 
