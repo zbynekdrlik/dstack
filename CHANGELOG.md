@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.0
+
+- **Received sound on a tape by its time: `dlink::tape` (#720, requested by streamer, out of vswitcher).** For an app that cuts sound to pictures or files. `Taped::start(config, place, tape)` keeps a device with two RX channels running and lays its sound on a `Tape`: ten seconds of left and right at 48 kHz, whatever the network's rate, by the place in samples since 1970 on the computer's clock. `Tape::read(from, count)` gives the sound of a time, `Tape::reaches(place)` says whether it has come up to there, `tape::place(ns)` is the place of a time. The delay of the converter and of the pull is taken out, so the same sound has the same place after every restart, to a sample or two.
+- `Taped::comes()` and `Taped::counts()`: whether sound comes, and the packets, samples lost (also while the device was away), gaps and jumps over all starts of the device.
+- `bridge::RxPull::heard_at(wall)`: the time at which what was pulled ends, on the app's own clock, exact also when the thread is held up. Until now an app could only take its clock before and after the pull.
+- `dtray` takes `wstack-tray` v0.19.1. On Linux a new icon picture no longer adds a folder to GTK's search path each time, which slowed the tray the longer it ran.
+- API, only added to. No latency change; nothing to port.
+
 ## 1.5.3
 
 - **A channel renamed in the config gets the new name, and the device starts (#718, reported by wall-songs).** The state file knew which device name came from the config, but not which channel names did. A changed channel name was ignored without a word, and a config that gave an old name to another channel ended the start: no device, no sound. The state now records the config's channel names. A name the config changes wins, the channel's subscription stays; a name set in Dante Controller stays as long as the config keeps its own. A kept name that another channel of the config needs gives way, with a warning that names the channels by number.

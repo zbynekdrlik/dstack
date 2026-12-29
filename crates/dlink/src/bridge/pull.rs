@@ -71,6 +71,7 @@ use dstack::clock::linked::HANDOVER_NS;
 use dstack::clock::{PtpClock, to_samples};
 use dstack::media::ring::SLOTS;
 use dstack::media::rx::{Intake, RxShared};
+use dstack::media::tx::ns_of;
 use dstack::stream::to_f64;
 
 use super::Fifo;
@@ -95,6 +96,37 @@ pub fn reach(capacity: usize) -> usize {
 pub fn back_room(rate: u32) -> u64 {
     let room = u128::from(HANDOVER_NS.unsigned_abs()) * u128::from(rate);
     u64::try_from(room.div_ceil(1_000_000_000)).unwrap_or(u64::MAX)
+}
+
+/// The most looks at the two clocks one [`RxPull::heard_at`] makes.
+pub const PAIR_TRIES: usize = 8;
+/// Two reads of a clock this close, ns, are close enough around a third:
+/// their middle is then at most 2 us off, a fifth of a sample at 96 kHz.
+/// The reads take well under 1 us, a preemption far more.
+pub const PAIR_NEAR_NS: i64 = 4_000;
+
+/// The media clock's time and `wall`'s at one moment: the media clock read
+/// between two reads of `wall`, their middle its moment. A thread preempted
+/// in between makes a wide pair, so of at most [`PAIR_TRIES`] the narrowest
+/// counts, and one within [`PAIR_NEAR_NS`] ends it. `None` when the media
+/// clock has no time, or `wall` went back in every one.
+fn pair(
+    mut media: impl FnMut() -> Option<u64>,
+    mut wall: impl FnMut() -> i64,
+) -> Option<(u64, i64)> {
+    let mut best: Option<(i64, u64, i64)> = None;
+    for _ in 0..PAIR_TRIES {
+        let before = wall();
+        let ns = media()?;
+        let wide = wall().saturating_sub(before);
+        if wide >= 0 && best.is_none_or(|(least, ..)| wide < least) {
+            best = Some((wide, ns, before.saturating_add(wide / 2)));
+        }
+        if best.is_some_and(|(least, ..)| least <= PAIR_NEAR_NS) {
+            break;
+        }
+    }
+    best.map(|(_, ns, at)| (ns, at))
 }
 
 /// The most drains one [`RxPull::drain_idle`] makes to empty the sockets
@@ -235,6 +267,8 @@ pub struct RxPull {
     /// Where the last read ended (`None`: none yet, or the clock was not
     /// ready).
     next: Option<u64>,
+    /// P as the last pull read it, samples.
+    latency: u64,
     /// P at the start, samples, while the device has no published one.
     playout: u64,
     rate: u32,
@@ -301,6 +335,7 @@ impl RxPull {
             channels,
             fifo,
             next: None,
+            latency: playout,
             playout,
             rate,
             stats: Arc::default(),
@@ -336,6 +371,7 @@ impl RxPull {
         self.intake.drain_into_rings(Some(ns));
         let playout = self.rx.playout().unwrap_or(self.playout);
         let end = to_samples(ns, self.rate).saturating_sub(playout);
+        self.latency = playout;
         match due(self.next, end, self.span as u64, self.back) {
             Due::Start(at) => {
                 self.next = Some(at);
@@ -352,6 +388,29 @@ impl RxPull {
                 self.read(from, to)
             }
         }
+    }
+
+    /// When what was pulled so far ends: the time the sample after its last
+    /// frame is to be heard (its position plus P), on the app's clock `wall`, ns (the system's time, a monotonic
+    /// clock): what an app needs to lay sound down by its time (dstack
+    /// #720, `dlink::tape`). It is the same for the same frame however late
+    /// the caller comes, and to within microseconds also when the thread is
+    /// held up in here (`pair`). It keeps no state: a `wall` that was set
+    /// is followed at once.
+    ///
+    /// `None` before the first pull and after one without a media clock.
+    /// What is still in the FIFO is the caller's to take off.
+    pub fn heard_at(&self, wall: impl FnMut() -> i64) -> Option<i64> {
+        let heard = ns_of(self.next?.saturating_add(self.latency), self.rate);
+        let (now, at) = pair(|| self.clock.now_ns(), wall)?;
+        Some(at.saturating_add(heard as i64 - now as i64))
+    }
+
+    /// The device's latency P as the last pull read it, samples: it moves
+    /// when somebody sets it over the network, and with it the time at which
+    /// the same sound is to be heard ([`RxPull::heard_at`]).
+    pub fn latency(&self) -> u64 {
+        self.latency
     }
 
     /// For a thread other than the consumer's while the consumer does not
