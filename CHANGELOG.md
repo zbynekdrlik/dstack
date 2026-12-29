@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.3
+
+- **A channel renamed in the config gets the new name, and the device starts (#718, reported by wall-songs).** The state file knew which device name came from the config, but not which channel names did. A changed channel name was ignored without a word, and a config that gave an old name to another channel ended the start: no device, no sound. The state now records the config's channel names. A name the config changes wins, the channel's subscription stays; a name set in Dante Controller stays as long as the config keeps its own. A kept name that another channel of the config needs gives way, with a warning that names the channels by number.
+- The first start with this version records the names and changes none: a name changed in the config before that has to be changed once more, or in Dante Controller. Only a clash is settled at once.
+- Channels with names of their own (`Mic 3`) can be taken out of the config again, unless they were renamed in Dante Controller or are subscribed.
+- The record stands in comment lines of the state file (`#@ ...`), so a version before this one still reads it after a rollback.
+- API, only added to: `device::ConfigNames`, the field `DeviceState::config_channels` (a literal of `DeviceState` without `..` needs it). No latency change.
+
 ## 1.5.2
 
 - **A device starts also when another account holds the info port (#716, reported by dasio).** On a PC where Audinate's ConMon runs before our apps, Windows refuses UDP 8700 to an app of the logged-on user (10013), and the app's whole device ended at its start: no sound because of a port that only serves information. The refusal now counts like a held port: the device starts, plays, and goes on trying for the port every second.

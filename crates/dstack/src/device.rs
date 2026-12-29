@@ -30,6 +30,9 @@
 //!   fewer channels gets the new ones at the config's names, one with more
 //!   is cut where nothing of its own would go ([`DeviceState::fit`]), and
 //!   the fitted state is saved at once.
+//! - It follows the config's channel names too (#718): one the config
+//!   changed since wins, a Controller's rename under an unchanged config
+//!   stays ([`ConfigNames`]).
 //! - Problems name a field and a channel number, never a name: the channel
 //!   names may be the band's labels (P6), and no log may hold one.
 
@@ -821,11 +824,15 @@ pub(crate) fn channel_problems(
 }
 
 /// The first channel past the config's `defaults` (its number, from 1)
-/// whose name in `names` is not its default name ([`default_past`]):
-/// a cut there would drop a rename.
-fn renamed_past(names: &[String], defaults: &[String]) -> Option<usize> {
+/// whose name in `names` is neither the one the config gave it
+/// (`recorded`) nor its default name ([`default_past`]): a cut there would
+/// drop a rename.
+fn renamed_past(names: &[String], defaults: &[String], recorded: &[String]) -> Option<usize> {
     (defaults.len()..names.len())
-        .find(|&i| default_past(defaults, i + 1).as_deref() != Some(names[i].as_str()))
+        .find(|&i| {
+            recorded.get(i) != Some(&names[i])
+                && default_past(defaults, i + 1).as_deref() != Some(names[i].as_str())
+        })
         .map(|i| i + 1)
 }
 
@@ -965,6 +972,11 @@ pub struct DeviceState {
     /// them (intercom's report on v0.5.11).
     #[serde(skip)]
     pub declared: BTreeSet<usize>,
+    /// The config's channel names this state was made with or last
+    /// followed ([`ConfigNames`]); `None` from a file written before the
+    /// state recorded them. In the file they stand in comment lines.
+    #[serde(skip)]
+    pub config_channels: Option<ConfigNames>,
 }
 
 /// [`DeviceState::resend_off`] in the file: `!<source>` each.
@@ -1010,6 +1022,7 @@ impl DeviceState {
             multicast: Vec::new(),
             resend_off: Vec::new(),
             declared: BTreeSet::new(),
+            config_channels: Some(ConfigNames::of(cfg)),
         }
     }
 
@@ -1201,15 +1214,18 @@ impl DeviceState {
             let len = state.subscriptions.len().max(state.rx.len());
             state.subscriptions.resize(len, None);
         }
+        state.config_channels = ConfigNames::read(&text);
+        state.follow_channel_names(cfg);
         let refit = state
             .fit(cfg)
             .map_err(|problems| invalid(problems.join("; ")))?;
         let renamed = state.follow_config_name(cfg);
+        let recorded = state.record_channel_names(cfg);
         let problems = state.problems(cfg);
         if !problems.is_empty() {
             return Err(invalid(problems.join("; ")));
         }
-        if renamed || refit.is_some() {
+        if renamed || recorded || refit.is_some() {
             state.save(path)?;
         }
         state.declare(cfg);
@@ -1230,8 +1246,8 @@ impl DeviceState {
     /// fewer channels than the config gets the config's names for the new
     /// ones (no subscription); its channels keep their names and
     /// subscriptions. One with more is cut to the config's count, but only
-    /// when every channel cut off is at its default name
-    /// (`default_past`) and, for RX, no subscription past the count is
+    /// when every channel cut off is at the name the config gave it, or its
+    /// default name (`default_past`), and, for RX, no subscription past the count is
     /// held: else nothing changes and the problems name the kind and the
     /// first channel by number (never a name). `None` when the counts
     /// already fit.
@@ -1245,8 +1261,13 @@ impl DeviceState {
         }
         let cuts_rx = refit.rx.0 > refit.rx.1;
         let mut out = Vec::new();
-        for (dir, names, defaults) in [("RX", &self.rx, &cfg.rx), ("TX", &self.tx, &cfg.tx)] {
-            if let Some(n) = renamed_past(names, defaults) {
+        let recorded = self.config_channels.as_ref();
+        for (dir, names, defaults, recorded) in [
+            ("RX", &self.rx, &cfg.rx, recorded.map(|c| &c.rx)),
+            ("TX", &self.tx, &cfg.tx, recorded.map(|c| &c.tx)),
+        ] {
+            let recorded = recorded.map_or(&[][..], Vec::as_slice);
+            if let Some(n) = renamed_past(names, defaults, recorded) {
                 out.push(format!(
                     "{} {dir} channels, the config {}: \
                      a renamed {dir} channel past the config's count (channel {n})",
@@ -1368,6 +1389,11 @@ impl DeviceState {
             toml::to_string(&kept)
         }
         .map_err(io::Error::other)?;
+        let record = match &self.config_channels {
+            Some(names) => names.lines().map_err(named)?,
+            None => String::new(),
+        };
+        let text = record + &text;
         let written = write_synced(&tmp, text.as_bytes())
             .and_then(|()| fs::rename(&tmp, path))
             .and_then(|()| sync_dir(path));
@@ -1626,7 +1652,10 @@ fn quoted(q: char, held: &str, keys: &[&str]) -> String {
     }
 }
 
+mod config_names;
 pub mod ports;
+
+pub use config_names::ConfigNames;
 
 #[cfg(test)]
 mod tests;

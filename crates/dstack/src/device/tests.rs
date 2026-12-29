@@ -1339,16 +1339,16 @@ fn a_channel_past_the_config_has_its_numbering_as_default_name() {
         // So a cut there counts as a rename, whatever the name.
         let mut longer = list.clone();
         longer.push("RX 9".into());
-        assert_eq!(renamed_past(&longer, &list), Some(list.len() + 1));
+        assert_eq!(renamed_past(&longer, &list, &[]), Some(list.len() + 1));
     }
     // Defaults only past the count: nothing is renamed; fewer names, none.
     assert_eq!(
-        renamed_past(&names(&["RX 1", "RX 2", "RX 3", "RX 4"]), &rx),
+        renamed_past(&names(&["RX 1", "RX 2", "RX 3", "RX 4"]), &rx, &[]),
         None
     );
-    assert_eq!(renamed_past(&names(&["RX 1"]), &rx), None);
+    assert_eq!(renamed_past(&names(&["RX 1"]), &rx, &[]), None);
     assert_eq!(
-        renamed_past(&names(&["RX 1", "RX 2", "RX 3", "RX 4", "RX 6"]), &rx),
+        renamed_past(&names(&["RX 1", "RX 2", "RX 3", "RX 4", "RX 6"]), &rx, &[]),
         Some(5)
     );
 }
