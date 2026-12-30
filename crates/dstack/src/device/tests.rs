@@ -2554,6 +2554,95 @@ fn each_channel_keeps_its_own_subscription_when_the_config_s_list_changes() {
     }
 }
 
+/// The lists a review of #726 found: several changes at once.
+#[test]
+fn a_list_changed_in_several_ways_at_once_mixes_no_subscriptions() {
+    let cases: [(&[&str], &[&str], &[&str]); 8] = [
+        // Renamed at its number behind channels that changed places.
+        (&["A", "B", "C"], &["B", "A", "X"], &["B=2", "A=1", "X=3"]),
+        (
+            &["A", "B", "C", "D"],
+            &["D", "X", "C", "A"],
+            &["D=4", "X=2", "C=3", "A=1"],
+        ),
+        // Put in before a rename: the channel behind the known one is it.
+        (
+            &["A", "B"],
+            &["N", "M", "A", "X"],
+            &["N=-", "M=-", "A=1", "X=2"],
+        ),
+        // Another case is the same name, and the config's spelling wins.
+        (&["A", "Gone", "voc"], &["A", "Voc"], &["A=1", "Voc=3"]),
+        // An old name on a new channel takes no other channel's sound.
+        (
+            &["A", "B", "C", "D", "E"],
+            &["X", "B", "C", "N", "D", "A"],
+            &["X=1", "B=2", "C=3", "N=-", "D=4", "A=-"],
+        ),
+        (
+            &["A", "B", "C", "D"],
+            &["C", "X", "Y", "D", "B"],
+            &["C=3", "X=2", "Y=-", "D=4", "B=-"],
+        ),
+        // It keeps its own where nothing else took it.
+        (
+            &["A", "B", "C", "D"],
+            &["B", "X", "C", "D", "A"],
+            &["B=2", "X=-", "C=3", "D=4", "A=1"],
+        ),
+        (&["A", "B"], &["C"], &["C=1"]),
+    ];
+    for (old, new, want) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        patched(&config_named(dir.path(), old, &["Out"]));
+        assert_eq!(
+            sources(&config_named(dir.path(), new, &["Out"])),
+            want,
+            "{old:?} to {new:?}"
+        );
+    }
+}
+
+#[test]
+fn a_config_that_takes_over_a_controller_s_name_means_that_channel() {
+    let cases: [(&[&str], &[&str]); 3] = [
+        (&["A", "bass"], &["A=1", "bass=3"]),
+        (
+            &["A", "New", "B", "Bass"],
+            &["A=1", "New=-", "B=2", "Bass=3"],
+        ),
+        // The channel's own name still stands: the other is a new channel.
+        (&["A", "B", "C", "Bass"], &["A=1", "B=2", "C=3", "Bass=-"]),
+    ];
+    for (new, want) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let old = config_named(dir.path(), &["A", "B", "C"], &["Out"]);
+        patched(&old);
+        saved_state(&old, |s| s.rx[2] = "Bass".into());
+        assert_eq!(
+            sources(&config_named(dir.path(), new, &["Out"])),
+            want,
+            "{new:?}"
+        );
+    }
+}
+
+#[test]
+fn a_record_that_is_not_of_the_file_s_lists_is_not_used_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = config_named(dir.path(), &["A", "B"], &["Out"]);
+    saved_state(&old, |s| s.tx.push("Two".into()));
+    let new = config_named(dir.path(), &["A", "B2"], &["Out", "Two"]);
+    let log = logged(|| {
+        let state = DeviceState::load_or_default(&new).unwrap();
+        assert_eq!(state.rx, ["A", "B"]);
+    });
+    assert!(
+        log.contains(" WARN ") && log.contains("recorded names are not of its channels"),
+        "{log}"
+    );
+}
+
 #[test]
 fn what_a_controller_set_moves_with_its_channel_and_goes_with_it() {
     let dir = tempfile::tempdir().unwrap();
