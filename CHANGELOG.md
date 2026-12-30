@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.2
+
+- The weekly version read names smixer and streamer too (#724). Repo only: no program, API or latency changes, and no release of its own.
+
 ## 1.6.1
 
 - **dtray shows the latency a device is set to, also when it is none of Dante's six (#722).** The Latency field of dlink's own devices was empty, because their latency (network latency plus buffer) is not in Dante's list. It now stands in the list at its place and is selected. Only `dtray` changes; no API or latency change, nothing to port.

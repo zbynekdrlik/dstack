@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
@@ -310,6 +311,18 @@ class OncePerWednesday(unittest.TestCase):
                                    "comment": "Wednesday read 2026-12-02: every consumer runs v0.6.179."})
         self.assertIn("| intercom | v0.6.178 | current (no library change to v0.6.179) |", body)
         self.assertTrue(body.endswith(cp.MARKER + "\n\nhand\n"))
+
+    def test_the_list_names_every_consumer_once(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "consumers.toml")
+        with open(path, "rb") as f:
+            rows = tomllib.load(f)["consumer"]
+        names = [r["name"] for r in rows]
+        self.assertEqual(len(names), len(set(names)))
+        for r in rows:
+            self.assertTrue(r["lock"].endswith("Cargo.lock"), r)
+        # Both embedded dstack for weeks with no weekly read naming them (#724).
+        self.assertIn("smixer", names)
+        self.assertIn("streamer", names)
 
     def test_the_workflow_runs_three_times_on_wednesday(self):
         wf = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".github", "workflows",
