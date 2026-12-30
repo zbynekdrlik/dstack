@@ -378,7 +378,7 @@ fn a_stream_stays_a_blocking_one() {
 #[test]
 fn a_stream_shut_by_its_writing_side_ends_the_wait() {
     let (ours, _theirs) = stream();
-    let writer = ours.try_clone().unwrap();
+    let writer = crate::winsock::ClonePrivate::clone_private(&ours).unwrap();
     let shuts = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(100));
         writer.shutdown(std::net::Shutdown::Both).unwrap();
