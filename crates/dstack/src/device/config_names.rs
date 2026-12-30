@@ -59,39 +59,61 @@ impl ConfigNames {
     }
 }
 
-/// For each channel of the new `config` the `recorded` channel it was
-/// (from 0), `None` for a new one.
+/// For each channel of the new `config` the channel of the state it was
+/// (from 0), `None` for a new one. `recorded` are the channels' names in
+/// the config the state was made with, `held` their names of now; names
+/// compare case aside, as Dante's do.
 ///
-/// - A name of the record is that channel, at whatever number. Except an
-///   old name past the old count whose own number has a name the record
-///   does not hold, with a channel in between that kept name and number:
-///   there the old number was renamed and its name given to a new channel
-///   (wall-songs, #718).
-/// - A name the record does not hold, right behind a known channel, is the
-///   record's next channel renamed, when that one is not in the config any
-///   more; else a new channel.
-fn origins(recorded: &[String], config: &[String]) -> Vec<Option<usize>> {
-    let stays = |k: usize| config.get(k) == Some(&recorded[k]);
+/// 1. A name of the record is that channel, at whatever number.
+/// 2. A name only the state holds (a controller gave it) is that channel,
+///    unless its recorded name stands in the config too.
+/// 3. Any other name is a channel renamed, when the state's next channel
+///    behind the one before it, or else the one at its own number, is not
+///    in the config any more; or it is a new channel.
+///
+/// One exception to 1 (wall-songs, #718): an old name past the old count
+/// whose own number has a name the record does not hold, with a channel in
+/// between that kept name and number. There the old number was renamed and
+/// its name given to a new channel; if no name took the old one over, the
+/// old name keeps it.
+fn origins(recorded: &[String], held: &[String], config: &[String]) -> Vec<Option<usize>> {
+    let find = |names: &[String], name: &String| {
+        (names.iter()).position(|other| other.eq_ignore_ascii_case(name))
+    };
+    let stays = |k: usize| (config.get(k)).is_some_and(|c| c.eq_ignore_ascii_case(&recorded[k]));
     let given_away = |was: usize, now: usize| {
         now >= recorded.len()
-            && config.get(was).is_some_and(|c| !recorded.contains(c))
+            && (config.get(was)).is_some_and(|c| find(recorded, c).is_none())
             && (was + 1..recorded.len()).any(stays)
     };
-    let mut from: Vec<Option<usize>> = (config.iter().enumerate())
-        .map(|(now, name)| {
-            let was = recorded.iter().position(|r| r == name)?;
-            (!given_away(was, now)).then_some(was)
-        })
-        .collect();
-    for now in 0..from.len() {
-        if from[now].is_some() {
-            continue;
-        }
-        let next = match now.checked_sub(1) {
-            None => Some(0),
-            Some(before) => from[before].map(|was| was + 1),
+    // The channels the exception holds back, with the old one each names.
+    let mut held_back = Vec::new();
+    let mut from = vec![None; config.len()];
+    for (now, name) in config.iter().enumerate() {
+        from[now] = match find(recorded, name) {
+            Some(was) if given_away(was, now) => {
+                held_back.push((now, was));
+                None
+            }
+            Some(was) => Some(was),
+            None => find(held, name).filter(|was| find(config, &recorded[*was]).is_none()),
         };
-        from[now] = next.filter(|was| *was < recorded.len() && !from.contains(&Some(*was)));
+    }
+    let waits = |now: usize| held_back.iter().any(|(held, _)| *held == now);
+    let take = |from: &mut Vec<Option<usize>>, now: usize, was: Option<usize>| {
+        if from[now].is_none() {
+            from[now] = was.filter(|w| *w < recorded.len() && !from.contains(&Some(*w)));
+        }
+    };
+    for now in (0..config.len()).filter(|now| !waits(*now)) {
+        let before = now.checked_sub(1).and_then(|before| from[before]);
+        take(&mut from, now, before.map(|was| was + 1));
+    }
+    for now in (0..config.len()).filter(|now| !waits(*now)) {
+        take(&mut from, now, Some(now));
+    }
+    for (now, was) in &held_back {
+        take(&mut from, *now, Some(*was));
     }
     from
 }
@@ -178,6 +200,9 @@ impl DeviceState {
                 && self.subscriptions.len() <= self.rx.len()
         });
         let Some(was) = was else {
+            if self.config_channels.is_some() {
+                warn!("the state file's recorded names are not of its channels: not used");
+            }
             let rx = elsewhere(&self.rx, &cfg.rx);
             let tx = elsewhere(&self.tx, &cfg.tx);
             if !(rx.is_empty() && tx.is_empty()) {
@@ -190,7 +215,10 @@ impl DeviceState {
             }
             return;
         };
-        let (rx_from, tx_from) = (origins(&was.rx, &cfg.rx), origins(&was.tx, &cfg.tx));
+        let (rx_from, tx_from) = (
+            origins(&was.rx, &self.rx, &cfg.rx),
+            origins(&was.tx, &self.tx, &cfg.tx),
+        );
         // What a controller set for a channel: a name of its own, a
         // subscription, a place in a multicast flow.
         let rx_set = |n: &usize| {

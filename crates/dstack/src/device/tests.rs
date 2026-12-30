@@ -2557,7 +2557,7 @@ fn each_channel_keeps_its_own_subscription_when_the_config_s_list_changes() {
 /// The lists a review of #726 found: several changes at once.
 #[test]
 fn a_list_changed_in_several_ways_at_once_mixes_no_subscriptions() {
-    let cases: [(&[&str], &[&str], &[&str]); 8] = [
+    let cases: [(&[&str], &[&str], &[&str]); 9] = [
         // Renamed at its number behind channels that changed places.
         (&["A", "B", "C"], &["B", "A", "X"], &["B=2", "A=1", "X=3"]),
         (
@@ -2589,6 +2589,11 @@ fn a_list_changed_in_several_ways_at_once_mixes_no_subscriptions() {
             &["A", "B", "C", "D"],
             &["B", "X", "C", "D", "A"],
             &["B=2", "X=-", "C=3", "D=4", "A=1"],
+        ),
+        (
+            &["A", "B", "C", "D", "E"],
+            &["C", "X", "Y", "Z", "E", "B"],
+            &["C=3", "X=4", "Y=-", "Z=-", "E=5", "B=2"],
         ),
         (&["A", "B"], &["C"], &["C=1"]),
     ];
