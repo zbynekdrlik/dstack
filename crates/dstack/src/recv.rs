@@ -75,7 +75,9 @@ pub fn recv_within(sock: &UdpSocket, buf: &mut [u8], wait: Duration) -> io::Resu
 /// one that ended by `SO_RCVTIMEO` gave os error 997, a receive still under
 /// way, and the link was given up). The stream stays a blocking one, for
 /// the writes on it; it must have one reader and no read timeout of its
-/// own. Elsewhere its read timeout is left set.
+/// own. The wait there does not see a stream shut on this side while the
+/// other side says nothing (windows-2025, #730): who shuts it tells the
+/// reader. Elsewhere its read timeout is left set.
 pub fn stream_within(
     stream: &TcpStream,
     buf: &mut [u8],

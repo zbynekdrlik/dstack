@@ -122,7 +122,8 @@ pub fn read_ended(read: &io::Result<usize>) -> Option<String> {
 }
 
 /// Why the link ends after a read (`read`: [`read_ended`]'s word): also
-/// when a frame could not be sent (`writes` false), whatever the read says.
+/// when a frame could not be sent (`writes` false: the stream is shut then,
+/// which a wait on Windows does not see, [`crate::recv::stream_within`]).
 pub fn link_ended(read: Option<String>, writes: bool) -> Option<String> {
     read.or_else(|| (!writes).then(|| "a frame to the hub could not be sent".into()))
 }

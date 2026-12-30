@@ -355,6 +355,42 @@ fn a_link_ends_with_its_reads_or_its_writes() {
     assert!(unsent.contains("could not be sent"), "{unsent}");
 }
 
+/// dstack #730: a hub that hangs (it reads nothing and closes nothing). The
+/// write that finds no room ends the link, and its thread sees that though
+/// nothing comes from the other side.
+#[test]
+fn a_link_to_a_hub_that_hangs_ends_once_a_write_fails() {
+    use super::super::wire::write_frame;
+    let listener = TcpListener::bind((LO, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hangs = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let welcome = ToDevice::Welcome {
+            proto: PROTO,
+            version: "hangs".into(),
+        };
+        write_frame(&mut s, &welcome.encode().unwrap()).unwrap();
+        (s, listener)
+    });
+    let link = Link::shared(Ipv4Addr::new(127, 0, 0, 4), addr, "link-test").unwrap();
+    let held = hangs.join().unwrap();
+    let mut rec = record("hangs", Ipv4Addr::new(127, 0, 0, 4));
+    rec.txt = vec!["x".repeat(60_000)];
+    // More than the buffers of both ends hold; the write that waits in vain
+    // takes a second.
+    let since = Instant::now();
+    while link.up() && since.elapsed() < Duration::from_secs(20) {
+        link.register(&rec, "hangs");
+    }
+    assert!(!link.up(), "the link goes on");
+    assert_eq!(
+        link.settle(Duration::ZERO),
+        Err(super::super::client::Settle::NotLinked)
+    );
+    drop(link);
+    drop(held);
+}
+
 /// A hub that welcomes and then answers nothing: a Sync is not confirmed
 /// within its wait.
 #[test]
