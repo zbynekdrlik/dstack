@@ -228,7 +228,8 @@ impl Taped {
         *held(&self.shared.0.sent)
     }
 
-    /// Whether a receiver takes the device's sound now.
+    /// Whether a receiver takes the device's sound now, in a flow of its
+    /// own: who hears a multicast flow, the sender does not know.
     pub fn taken(&self) -> bool {
         let takes = |link: &Link| !link.media().tx.receiver_flows().is_empty();
         self.kept.with(takes).unwrap_or(false)

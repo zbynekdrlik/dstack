@@ -43,9 +43,9 @@ pub struct Counts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Sent {
     /// Samples that left as silence, in the tape's rate (48 kHz), because
-    /// nothing was written there, or too late, since the first sound that
-    /// was. An app that stops writing is counted on; the time in which no
-    /// device ran is not.
+    /// nothing was written there, or too late, from the first place the app
+    /// wrote to on. An app that stops writing is counted on; the time in
+    /// which no device ran is not.
     pub silent: u64,
     /// How often the sound did not go on where it was on the tape (a clock
     /// was set).

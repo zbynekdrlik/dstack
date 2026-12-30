@@ -99,7 +99,7 @@ const fn places(ms: u64) -> u64 {
 
 #[test]
 fn each_sample_leaves_at_its_place() {
-    for rate in [96_000, 48_000, 44_100] {
+    for rate in [96_000, 48_000, 44_100, 88_200, 176_400, 192_000] {
         let mut rig = Rig::new(rate);
         // Written 100 ms ahead in pieces of a picture: silence, then a step.
         let step = place(wall(400)) + 7;
@@ -162,60 +162,190 @@ fn what_is_not_written_in_time_is_silent_and_counted() {
     assert_eq!(rig.sent.jumps, 0);
 }
 
+/// An app that is late from its first write on hears of it, and so does one
+/// that stopped before the device started again.
+#[test]
+fn an_app_that_is_always_late_is_counted() {
+    let mut rig = Rig::new(96_000);
+    // The device runs already: what it waits for ends 28 ms ahead.
+    rig.turn(0);
+    for ms in (0..500).step_by(5) {
+        rig.tape.write(place(wall(ms + 20)), &level(0.5, places(5)));
+        rig.turn(ms);
+        rig.fill(ms);
+    }
+    assert!(rig.left.0.iter().all(|&s| s == 0.0));
+    let silent = rig.sent.silent;
+    assert!(silent.abs_diff(places(500)) < places(20), "{silent}");
+    let tape = std::mem::take(&mut rig.tape);
+    let mut rig = Rig::new(96_000);
+    rig.tape = tape;
+    (500..600).step_by(5).for_each(|ms| rig.turn(ms));
+    // The last sound ended at 520 ms; at 595 ms 28 ms more are laid down.
+    let silent = rig.sent.silent;
+    assert!(silent.abs_diff(places(103)) < places(5), "{silent}");
+    // The device ended: nothing is sent, and nothing counted.
+    let Rig {
+        mut head,
+        lane,
+        tape,
+        mut sent,
+        ..
+    } = rig;
+    drop(lane);
+    let before = sent;
+    head.turn(&tape, Some((START + 700 * MS, wall(700))), &mut sent);
+    assert_eq!(sent, before);
+}
+
+const RAMP: u64 = places(100);
+
+/// A level that says its place.
+fn ramp(place: u64) -> f64 {
+    (place % RAMP) as f64 / RAMP as f64 - 0.5
+}
+
+impl Rig {
+    /// Writes 1.5 s that say their places, the first at 100 ms.
+    fn write_ramp(&mut self) {
+        let from = place(wall(100));
+        let frame = |place| [ramp(place) as f32, 0.0];
+        let frames: Vec<Frame> = (from..from + places(1_500)).map(frame).collect();
+        self.tape.write(from, &frames);
+    }
+
+    /// How many samples of the last so many ms that left do not say the
+    /// place they left at, the computer's clock `apart` from the media one.
+    fn wrong(&self, ms: u64, apart: i64) -> usize {
+        let count = to_samples(ms * MS, self.rate) as usize;
+        let first = self.left.0.len() - count;
+        let place_of = |at| place(ns_of(self.from + at as u64, self.rate) as i64 + apart);
+        (first..first + count)
+            // Near its jump the filter bends the ramp.
+            .filter(|&at| ramp(place_of(at)).abs() < 0.4)
+            .filter(|&at| (self.left.0[at] - ramp(place_of(at))).abs() > 1e-3)
+            .count()
+    }
+}
+
 /// A thread held up for 0.15 s loses nothing of what was written; held up
-/// longer than anything was laid down, it goes on at the right time.
+/// longer than anything was laid down, it goes on at the right time at
+/// once, with no old sound in it.
 #[test]
 fn a_thread_held_up_goes_on_at_the_right_time() {
     let mut rig = Rig::new(96_000);
-    let begins = place(wall(100));
-    let ramp = |n: u64| (n % 4800) as f32 / 4800.0 - 0.5;
-    let frames: Vec<Frame> = (0..places(1_500)).map(|n| [ramp(n), 0.0]).collect();
-    rig.tape.write(begins, &frames);
-    let mut run = |turns: &mut dyn Iterator<Item = u64>, until: u64| {
-        for ms in turns {
+    rig.write_ramp();
+    for ms in (0..305).step_by(5) {
+        rig.turn(ms);
+        rig.fill(ms);
+    }
+    rig.fill(450);
+    assert_eq!((rig.sent, rig.wrong(300, APART)), (Sent::default(), 0));
+    // The last turn, at 300 ms, laid down 200 ms.
+    rig.fill(900);
+    let missed = rig.left.0.len();
+    for ms in (900..1_000).step_by(5) {
+        rig.turn(ms);
+        rig.fill(ms);
+    }
+    // Exactly what left as silence is counted: some 0.4 s.
+    let begins = to_samples(START + 110 * MS, 96_000) - rig.from;
+    let heard = &rig.left.0[begins as usize..];
+    let silent = heard.iter().filter(|s| **s == 0.0).count() as u64 / 2;
+    assert!(
+        rig.sent.silent.abs_diff(silent) < 40,
+        "{silent}, {:?}",
+        rig.sent
+    );
+    assert!(silent.abs_diff(places(400)) < places(4), "{silent}");
+    assert_eq!(rig.sent.jumps, 0);
+    // From the first loud sample on.
+    let loud = (missed..).find(|&at| rig.left.0[at] != 0.0).unwrap();
+    let ms = (rig.left.0.len() - loud) as u64 / 96;
+    assert!(ms > 85, "{ms}");
+    assert_eq!(rig.wrong(ms, APART), 0);
+}
+
+/// A turn without a clock changes nothing of what is laid down.
+#[test]
+fn a_turn_without_a_clock_is_let_go() {
+    let mut rig = Rig::new(96_000);
+    rig.write_ramp();
+    for ms in (0..600).step_by(5) {
+        match ms % 100 {
+            50 => rig.head.turn(&rig.tape, None, &mut rig.sent),
+            _ => rig.turn(ms),
+        }
+        rig.fill(ms);
+    }
+    assert_eq!((rig.sent, rig.wrong(450, APART)), (Sent::default(), 0));
+}
+
+/// The computer's clock is set, by itself: 1 ms is let go, more is
+/// followed at once, over what was already laid down.
+#[test]
+fn a_clock_that_was_set_is_followed_at_once() {
+    for (set, jumps) in [(1, 0), (-1, 0), (3, 1), (50, 1), (-50, 1)] {
+        let mut rig = Rig::new(96_000);
+        rig.write_ramp();
+        for ms in (0..400).step_by(5) {
             rig.turn(ms);
             rig.fill(ms);
         }
-        rig.fill(until);
-        // How far the last sample's level is from what its place says.
-        let last = rig.from + rig.left.0.len() as u64 - 1;
-        let at = place(ns_of(last, 96_000) as i64 + APART);
-        let off = rig.left.0.last().unwrap() - f64::from(ramp(at - begins));
-        (rig.sent, off.abs() < 1e-3)
-    };
-    assert_eq!(run(&mut (0..305).step_by(5), 450), (Sent::default(), true));
-    let (sent, right) = run(&mut (455..505).step_by(5), 900);
-    assert_eq!((sent, right), (Sent::default(), false), "nothing laid down");
-    let (sent, right) = run(&mut (900..1_000).step_by(5), 995);
-    assert!(right, "{sent:?}");
-    // From 0.2 s after the last turn at 500 ms to 20 ms after the next one.
-    assert!(sent.silent.abs_diff(places(220)) < places(5), "{sent:?}");
-    assert_eq!(sent.jumps, 0);
+        let apart = APART + set * MS as i64;
+        for ms in (400..500).step_by(5) {
+            let clocks = (START + ms * MS, (START + ms * MS) as i64 + apart);
+            rig.head.turn(&rig.tape, Some(clocks), &mut rig.sent);
+            rig.fill(ms);
+        }
+        assert_eq!((rig.sent.jumps, rig.sent.silent), (jumps, 0), "{set}");
+        let of = if jumps == 0 { APART } else { apart };
+        assert_eq!(rig.wrong(85, of), 0, "{set}");
+    }
 }
 
+/// The media clock is set, alone or with the computer's: a jump, and the
+/// sound goes on from there.
 #[test]
-fn a_clock_that_was_set_is_a_jump() {
-    let mut rig = Rig::new(RATE);
-    rig.tape.write(place(wall(0)), &level(0.5, places(2_000)));
-    rig.turn(0);
-    assert_eq!(rig.sent, Sent::default());
-    let mut turn = |media: u64, wall: i64| {
-        rig.head.turn(&rig.tape, Some((media, wall)), &mut rig.sent);
-        (rig.sent.jumps, rig.head.next.unwrap().stamp)
-    };
-    // The computer's clock alone: 1 ms is let go, 3 ms are followed.
-    assert_eq!(turn(START + 5 * MS, wall(6)).0, 0);
-    assert_eq!(turn(START + 10 * MS, wall(13)).0, 1);
-    // The media clock goes back and on by an hour.
-    let ahead = |stamp: u64, media| stamp - to_samples(media, RATE);
-    for (n, media) in [(2, START - 3_600_000 * MS), (3, START)] {
-        let (jumps, stamp) = turn(media, wall(15));
-        assert_eq!(jumps, n);
-        assert!(ahead(stamp, media) < places(250), "{stamp}");
+fn a_media_clock_that_was_set_is_a_jump() {
+    let hour = 3_600_000 * MS as i64;
+    for (alone, set) in [(true, -hour), (true, hour), (false, -hour), (false, hour)] {
+        let mut rig = Rig::new(RATE);
+        rig.write_ramp();
+        rig.turn(0);
+        assert_eq!(rig.sent, Sent::default());
+        // Before the app's first sound nothing can jump.
+        let media = (START + 200 * MS).wrapping_add_signed(set);
+        let tape = Tape::default();
+        let begins = if alone { wall(200) } else { wall(200) + set };
+        tape.write(place(wall(0)) - places(500), &level(0.5, places(3_000)));
+        let turn = |rig: &mut Rig, tape: &Tape| {
+            rig.head.next = Some(Next {
+                place: place(wall(200)) + places(100),
+                stamp: to_samples(START + 300 * MS, RATE),
+            });
+            rig.head.turn(tape, Some((media, begins)), &mut rig.sent);
+            rig.sent
+        };
+        assert_eq!(turn(&mut rig, &Tape::default()), Sent::default());
+        let sent = turn(&mut rig, &tape);
+        assert_eq!(sent.jumps, 1, "{alone} {set}");
+        let stamp = rig.head.next.unwrap().stamp - to_samples(media, RATE);
+        assert!(stamp < places(250), "{alone} {set}: {stamp}");
     }
-    assert_eq!(rig.sent.silent, 0, "a jump is no silence");
-    rig.head.turn(&rig.tape, None, &mut rig.sent);
-    assert!(rig.head.next.is_none(), "no clock, no place");
+}
+
+/// Sound laid down after the TX thread read its stamps is counted.
+#[test]
+fn what_was_read_before_it_was_laid_down_is_counted() {
+    let mut rig = Rig::new(96_000);
+    rig.write_ramp();
+    // The TX thread is 300 ms further than the clock this thread read.
+    rig.fill(300);
+    rig.turn(100);
+    // 200 ms are laid down, but for the 2 ms it begins after the reader.
+    let silent = rig.sent.silent;
+    assert!(silent.abs_diff(places(197)) < places(2), "{silent}");
 }
 
 /// A latency set in Dante Controller moves the stamps of the same block.

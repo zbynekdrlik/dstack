@@ -92,3 +92,34 @@ fn a_clock_that_was_set_begins_a_new_tape() {
         assert_eq!(left(&tape, NOW, 3), [0.0; 3]);
     }
 }
+
+/// dstack #728: a piece for the way out, with what nobody wrote since the
+/// tape's first sound. One that is not whole yet is given only at its last
+/// moment.
+#[test]
+fn a_piece_tells_what_nobody_wrote() {
+    let tape = Tape::default();
+    let cut = |from, last| {
+        let mut out = [9.0; 12];
+        let cut = tape.cut(from, &mut out, last);
+        (cut.map(|cut| (cut.written, cut.missing)), out)
+    };
+    assert_eq!(cut(NOW, false).0, None, "nothing yet");
+    assert_eq!(cut(NOW, true), (Some((0, 0)), [0.0; 12]));
+    assert!(!tape.has(NOW));
+    tape.write(NOW + 2, &count(1, 2));
+    tape.write(NOW + 4, &count(3, 4));
+    assert_eq!([1, 2].map(|n| tape.has(NOW + n)), [false, true]);
+    assert_eq!(cut(NOW, false).0, None, "one short");
+    let (found, out) = cut(NOW, true);
+    assert_eq!(found, Some((2, 2)));
+    assert_eq!(out[..6], [0.0, 0.0, 1.0, 0.0, 3.0, 0.0]);
+    assert_eq!(out[6..], [0.0, 0.0, -1.0, 0.0, -3.0, 0.0]);
+    tape.write(NOW + 5, &count(4, 5));
+    assert_eq!(cut(NOW, false).0, Some((3, 1)), "it reaches its end");
+    // What the tape no longer keeps is not taken for what lies there now.
+    tape.write(NOW + LENGTH + 2, &count(7, 8));
+    let (found, out) = cut(NOW, false);
+    assert_eq!(found, Some((2, 2)));
+    assert_eq!(out[2], 0.0);
+}

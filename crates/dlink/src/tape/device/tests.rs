@@ -96,6 +96,37 @@ fn sound_without_a_time_is_dropped() {
     assert!(!tape.reaches(1), "nothing written");
 }
 
+/// dstack #728: a deck that also sends takes the app's tape by its own two
+/// clocks; what was not in time is counted.
+#[test]
+fn a_deck_that_sends_takes_the_app_s_tape() {
+    let config = Config::new("tape-sends", "/nowhere/tape.toml")
+        .rx(["L", "R"])
+        .tx(["L", "R"])
+        .sample_rate(RATE);
+    let (head, _lane) = Head::new(&config.device().unwrap()).unwrap();
+    let (mut deck, clock) = deck();
+    let app = Arc::new(Tape::default());
+    deck.out = Some((head, Arc::clone(&app)));
+    let mut sent = Sent::default();
+    let mut send = |deck: &mut Deck, ms: u64| {
+        clock.sleep_until(START + ms * 1_000_000);
+        let wall = || clock.now_ns().unwrap() as i64 + APART;
+        deck.send(wall, &mut sent);
+        sent
+    };
+    let at = place(START as i64 + APART + 100_000_000);
+    app.write(at, &[[0.5; 2]; 480]);
+    assert_eq!(send(&mut deck, 0), Sent::default());
+    // It ends at 110 ms: from then on each 100 ms are 100 ms of silence.
+    let silent = send(&mut deck, 160).silent;
+    let later = send(&mut deck, 260).silent - silent;
+    assert!(
+        silent > 0 && later.abs_diff(4_800) <= 64,
+        "{silent}, {later}"
+    );
+}
+
 /// Dropped, the app's side takes the deck away, and with it the ports.
 #[test]
 fn nothing_is_left_of_a_device_after_its_stop() {

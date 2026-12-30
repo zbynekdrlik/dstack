@@ -35,6 +35,9 @@ const AHEAD_NS: u64 = 200_000_000;
 /// Until so long before the TX thread reads a place, ns, the app may still
 /// write it: a few turns of the tape's thread.
 const WAITS_NS: u64 = 20_000_000;
+/// Sound that begins (anew) begins so long after what the TX thread may
+/// read next, ns.
+const CLEAR_NS: u64 = 2_000_000;
 
 /// The sound of the TX channels by the stamp it leaves with.
 type Rings = Arc<[Ring; 2]>;
@@ -51,8 +54,11 @@ pub(super) struct Head {
     waits: u64,
     ahead: u64,
     next: Option<Next>,
-    /// Whether the app has written sound: silence counts from there on.
-    began: bool,
+    /// The first stamp laid down since the sound began (anew): what comes
+    /// before it only fills the converter.
+    from: u64,
+    /// Whether the app's sound was seen (and told).
+    seen: bool,
     /// One piece before the converter and after it: all of the left
     /// channel, then all of the right one.
     ours: Vec<f64>,
@@ -89,7 +95,8 @@ impl Head {
             waits: reads + to_samples(WAITS_NS, rate),
             ahead: reads + to_samples(AHEAD_NS, rate),
             next: None,
-            began: false,
+            from: 0,
+            seen: false,
             ours: vec![0.0; 2 * PIECE],
             network: vec![0.0; 2 * made],
             samples: vec![0; made],
@@ -106,92 +113,92 @@ impl Head {
 
     /// Lays down what is due and what the app has written further on.
     /// `clocks` is the media clock and the computer's at one moment, ns;
-    /// without them nothing is known of any place.
+    /// without them nothing new is known of any place.
     pub fn turn(&mut self, tape: &Tape, clocks: Option<(u64, i64)>, sent: &mut Sent) {
-        let Some((media, wall)) = clocks else {
-            self.next = None;
+        let Some((media, wall)) = clocks else { return };
+        if Arc::strong_count(&self.rings) == 1 {
+            // The device ended and its lane with it: nothing is sent.
             return;
-        };
+        }
         let now = to_samples(media, self.rate);
         // The converter's sound is a little late: what goes in now comes
         // out so many stamps on.
         let delay = self.converter.delay_frames() as u64;
         let rate = self.rate;
         let due = |stamp: u64| {
-            let heard = ns_of(stamp + delay, rate) as i64 - media as i64;
-            place(wall.saturating_add(heard))
+            let leaves = ns_of(stamp + delay, rate) as i64 - media as i64;
+            place(wall.saturating_add(leaves))
         };
-        let begin = |stamp| Next {
-            place: due(stamp),
-            stamp,
-        };
-        let mut next = match self.next {
-            Some(next) if next.stamp < now + self.reads => {
-                // Held up for longer than was laid down, or, past what a
-                // tape keeps, the media clock was set.
-                let late = at_ours(now + self.waits - next.stamp, rate);
-                match late < LENGTH {
-                    _ if !self.began => {}
-                    true => sent.silent += late,
-                    false => sent.jumps += 1,
-                }
-                begin(now + self.waits)
+        let begins = now + self.reads + to_samples(CLEAR_NS, rate);
+        let goes_on = self.next.filter(|next| {
+            let time = due(next.stamp).abs_diff(next.place) <= NEAR;
+            let late = at_ours(begins.saturating_sub(next.stamp), rate);
+            let early = next.stamp > now + self.ahead + self.network.len() as u64;
+            let held_up = next.stamp < now + self.reads;
+            if time && !early && !held_up {
+                return true;
             }
-            // The media clock went back.
-            Some(next) if next.stamp > now + self.ahead + self.network.len() as u64 => {
-                sent.jumps += u64::from(self.began);
-                begin(now + self.waits)
+            if !tape.has(next.place) {
+                // The app has written nothing that could be missed.
+            } else if time && !early && late < LENGTH {
+                // The thread was held up for longer than was laid down.
+                sent.silent += late;
+            } else {
+                warn!("dlink tape: a clock was set, the sound that is sent jumps");
+                sent.jumps += 1;
             }
-            Some(next) => next,
-            None => begin(now + self.waits),
-        };
+            false
+        });
+        let mut next = goes_on.unwrap_or_else(|| {
+            // Laid down anew by its time, over what lies there: first what
+            // the converter needs from before it.
+            self.converter.reset();
+            self.from = begins;
+            let stamp = begins.saturating_sub(2 * delay);
+            Next {
+                place: due(stamp),
+                stamp,
+            }
+        });
         while next.stamp < now + self.ahead {
-            let at = due(next.stamp);
-            if at.abs_diff(next.place) > NEAR {
-                if self.began {
-                    warn!(
-                        samples = at as i64 - next.place as i64,
-                        "dlink tape: the sound that is sent jumps, its time is not where the last one ended"
-                    );
-                    sent.jumps += 1;
-                }
-                next.place = at;
-            }
-            let Some((before, after)) = tape.cut(
-                next.place,
-                &mut self.ours,
-                // The last moment for this piece.
-                next.stamp < now + self.waits + self.network.len() as u64 / 2,
-            ) else {
+            // The last moment for this piece.
+            let last = next.stamp < now + self.waits + self.network.len() as u64 / 2;
+            let Some(cut) = tape.cut(next.place, &mut self.ours, last) else {
                 break;
             };
-            if self.began {
-                sent.silent += before + after;
-            } else if before < PIECE as u64 {
+            if cut.written > 0 && !self.seen {
                 info!("dlink tape: the app's sound is sent");
-                self.began = true;
-                sent.silent += after;
+                self.seen = true;
+            }
+            let (made, after) = self.lay(next.stamp);
+            if next.stamp >= self.from {
+                // What was read before it was laid down left as silence too.
+                sent.silent += cut.missing.max(at_ours(after, rate));
             }
             next = Next {
                 place: next.place + PIECE as u64,
-                stamp: next.stamp + self.lay(next.stamp),
+                stamp: next.stamp + made,
             };
         }
         self.next = Some(next);
     }
 
-    /// Converts the piece and lays it down from `stamp` on; how long it is.
-    fn lay(&mut self, stamp: u64) -> u64 {
+    /// Converts the piece and lays it down from `stamp` on, but nothing
+    /// before [`Head::from`]; how long it is, and how much of it the TX
+    /// thread had already read.
+    fn lay(&mut self, stamp: u64) -> (u64, u64) {
         let room = self.samples.len();
         let made = (self.converter).process(&self.ours, PIECE, &mut self.network, room);
         let (_, count) = made.expect("the buffers are as long as the converter wants them");
+        let skip = (self.from.saturating_sub(stamp) as usize).min(count);
+        let mut after = 0;
         for (ring, side) in self.rings.iter().zip(self.network.chunks_exact(room)) {
-            for (sample, &level) in self.samples.iter_mut().zip(&side[..count]) {
+            for (sample, &level) in self.samples.iter_mut().zip(&side[skip..count]) {
                 *sample = quantize(level, 32);
             }
-            ring.put_at(stamp, &self.samples[..count]);
+            after = ring.put_at(stamp + skip as u64, &self.samples[..count - skip]);
         }
-        count as u64
+        (count as u64, after as u64)
     }
 }
 

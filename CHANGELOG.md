@@ -2,7 +2,7 @@
 
 ## 1.7.0
 
-- **A `Taped` device that also sends (#728, requested by streamer).** `Taped::start_both(config, place, rx, tx)` keeps a device with two RX and two TX channels: `rx` is the tape its sound goes on, as before; `tx` is a tape the app writes, and each sample leaves at its place (samples since 1970 on the computer's clock), at the network's rate, whatever the thread of the app or of the tape does meanwhile. A receiver hears it its own latency later. Write it 0.1 s or more ahead: what is written is taken at once, up to 0.2 s ahead; what is not written some 40 ms before its place leaves as silence.
+- **A `Taped` device that also sends (#728, requested by streamer).** `Taped::start_both(config, place, rx, tx)` keeps a device with two RX and two TX channels: `rx` is the tape its sound goes on, as before; `tx` is a tape the app writes, and each sample leaves at its place (samples since 1970 on the computer's clock), at the network's rate. A receiver hears it its own latency later. Write it 0.1 s or more ahead: what is written is taken at once, up to 0.2 s ahead, so a thread held up for less loses nothing. What is not written 30 ms plus the device's work margin and block before its place (some 40 ms unless the app sets a larger margin) leaves as silence.
 - `Taped::sent()`: the samples that left as silence because nothing was written in time, and the jumps. `Taped::taken()`: whether a receiver takes the sound.
 - API, only added to (`tape::Sent`, `Taped::{start_both, start_both_on, sent, taken}`). A device with two RX channels only is unchanged. No latency change; nothing to port.
 
