@@ -1276,6 +1276,8 @@ fn a_cut_that_would_drop_a_rename_or_a_subscription_is_refused_by_kind_and_numbe
         let mut state = DeviceState::from_config(&wide);
         edit(&mut state, &wide);
         state.save(&narrow.state_file).unwrap();
+        // With the record the config says which channels it dropped (#726).
+        without_the_record(&narrow);
         let before = fs::read(&narrow.state_file).unwrap();
         let err = DeviceState::load_or_default(&narrow).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
@@ -1339,16 +1341,16 @@ fn a_channel_past_the_config_has_its_numbering_as_default_name() {
         // So a cut there counts as a rename, whatever the name.
         let mut longer = list.clone();
         longer.push("RX 9".into());
-        assert_eq!(renamed_past(&longer, &list, &[]), Some(list.len() + 1));
+        assert_eq!(renamed_past(&longer, &list), Some(list.len() + 1));
     }
     // Defaults only past the count: nothing is renamed; fewer names, none.
     assert_eq!(
-        renamed_past(&names(&["RX 1", "RX 2", "RX 3", "RX 4"]), &rx, &[]),
+        renamed_past(&names(&["RX 1", "RX 2", "RX 3", "RX 4"]), &rx),
         None
     );
-    assert_eq!(renamed_past(&names(&["RX 1"]), &rx, &[]), None);
+    assert_eq!(renamed_past(&names(&["RX 1"]), &rx), None);
     assert_eq!(
-        renamed_past(&names(&["RX 1", "RX 2", "RX 3", "RX 4", "RX 6"]), &rx, &[]),
+        renamed_past(&names(&["RX 1", "RX 2", "RX 3", "RX 4", "RX 6"]), &rx),
         Some(5)
     );
 }
@@ -2436,9 +2438,21 @@ fn channels_at_the_config_s_own_names_are_cut_with_it() {
         DeviceState::load_or_default(&new).unwrap().rx,
         ["Voc", "Band"]
     );
-    // One Dante Controller renamed is still not dropped.
+    // One Dante Controller renamed goes too: the record says the config took
+    // it out (#726). A file without the record does not, and is refused.
     let old = config_named(dir.path(), &["Voc", "Band", "Pad"], &["Out"]);
     saved_state(&old, |s| s.rx[2] = "DC Pad".into());
+    let kept = fs::read(&old.state_file).unwrap();
+    let log = logged(|| {
+        let state = DeviceState::load_or_default(&new).unwrap();
+        assert_eq!(state.rx, ["Voc", "Band"]);
+    });
+    assert!(
+        log.contains(" WARN ") && log.contains("rx=[3] tx=[]"),
+        "{log}"
+    );
+    fs::write(&old.state_file, kept).unwrap();
+    without_the_record(&old);
     let message = DeviceState::load_or_default(&new).unwrap_err().to_string();
     assert!(message.contains("(channel 3)"), "{message}");
 }
@@ -2464,4 +2478,359 @@ fn a_version_before_the_record_reads_the_state_file() {
         DeviceState::load_or_default(&new).unwrap().rx[0],
         "A # \"x\""
     );
+}
+
+/// dstack #726 (smixer): a state file whose channels a controller
+/// subscribed, each to a source of its own.
+fn patched(cfg: &DeviceConfig) {
+    saved_state(cfg, |s| {
+        for rx in 0..cfg.rx.len() {
+            let source = format!("TX {}", rx + 1);
+            assert!(s.set_subscription(cfg, rx, Some(sub(&source, "peer-device"))));
+        }
+    });
+}
+
+/// Loads `cfg`: each RX channel's name and source (`-` for none), then
+/// the same again from the file it saved.
+fn sources(cfg: &DeviceConfig) -> Vec<String> {
+    let read = || {
+        let state = DeviceState::load_or_default(cfg).unwrap();
+        assert!(state.problems(cfg).is_empty());
+        (state.rx.iter().enumerate())
+            .map(|(rx, name)| {
+                let from = state.subscription(rx).map_or("-", |s| &s.tx_channel);
+                format!("{name}={}", from.trim_start_matches("TX "))
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = read();
+    assert_eq!(read(), first, "the saved file gives another state");
+    first
+}
+
+#[test]
+fn each_channel_keeps_its_own_subscription_when_the_config_s_list_changes() {
+    let old = ["One", "Gone", "Three", "Four"];
+    let cases: [(&[&str], &[&str]); 9] = [
+        // Taken out of the middle, put into it, both, at the ends.
+        (&["One", "Three", "Four"], &["One=1", "Three=3", "Four=4"]),
+        (
+            &["One", "Gone", "New", "Three", "Four"],
+            &["One=1", "Gone=2", "New=-", "Three=3", "Four=4"],
+        ),
+        (
+            &["One", "Three", "Four", "New"],
+            &["One=1", "Three=3", "Four=4", "New=-"],
+        ),
+        (
+            &["New", "One", "Gone", "Three", "Four"],
+            &["New=-", "One=1", "Gone=2", "Three=3", "Four=4"],
+        ),
+        (&["One", "Gone", "Three"], &["One=1", "Gone=2", "Three=3"]),
+        // Put in another order.
+        (
+            &["Four", "Gone", "Three", "One"],
+            &["Four=4", "Gone=2", "Three=3", "One=1"],
+        ),
+        // One taken out, the one behind it renamed too.
+        (&["One", "Three", "Vier"], &["One=1", "Three=3", "Vier=4"]),
+        // Renamed, and the old name on a new channel (#718).
+        (
+            &["Song", "Gone", "Three", "Four", "One"],
+            &["Song=1", "Gone=2", "Three=3", "Four=4", "One=-"],
+        ),
+        // Nothing left of the old list but the numbers.
+        (&["A", "B", "C", "D"], &["A=1", "B=2", "C=3", "D=4"]),
+    ];
+    for (new, want) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        patched(&config_named(dir.path(), &old, &["Out"]));
+        assert_eq!(
+            sources(&config_named(dir.path(), new, &["Out"])),
+            want,
+            "{new:?}"
+        );
+    }
+}
+
+/// The lists a review of #726 found: several changes at once.
+#[test]
+fn a_list_changed_in_several_ways_at_once_mixes_no_subscriptions() {
+    let cases: [(&[&str], &[&str], &[&str]); 11] = [
+        // Renamed at its number behind channels that changed places.
+        (&["A", "B", "C"], &["B", "A", "X"], &["B=2", "A=1", "X=3"]),
+        (
+            &["A", "B", "C", "D"],
+            &["D", "X", "C", "A"],
+            &["D=4", "X=2", "C=3", "A=1"],
+        ),
+        // Put in before a rename: the channel behind the known one is it.
+        (
+            &["A", "B"],
+            &["N", "M", "A", "X"],
+            &["N=-", "M=-", "A=1", "X=2"],
+        ),
+        // Another case is the same name, and the config's spelling wins.
+        (&["A", "Gone", "voc"], &["A", "Voc"], &["A=1", "Voc=3"]),
+        // An old name on a new channel takes no other channel's sound.
+        (
+            &["A", "B", "C", "D", "E"],
+            &["X", "B", "C", "N", "D", "A"],
+            &["X=1", "B=2", "C=3", "N=-", "D=4", "A=-"],
+        ),
+        (
+            &["A", "B", "C", "D"],
+            &["C", "X", "Y", "D", "B"],
+            &["C=3", "X=2", "Y=-", "D=4", "B=-"],
+        ),
+        // The name at its old number is the renamed one, not one before it.
+        (
+            &["A", "B", "C", "D"],
+            &["B", "V", "W", "D", "C"],
+            &["B=2", "V=-", "W=3", "D=4", "C=-"],
+        ),
+        // Two renamed at their numbers, the two others in each other's place.
+        (
+            &["A", "B", "C", "D"],
+            &["C", "V", "A", "W"],
+            &["C=3", "V=2", "A=1", "W=4"],
+        ),
+        (
+            &["A", "B", "C", "D"],
+            &["B", "X", "C", "D", "A"],
+            &["B=2", "X=-", "C=3", "D=4", "A=1"],
+        ),
+        (
+            &["A", "B", "C", "D", "E"],
+            &["C", "X", "Y", "Z", "E", "B"],
+            &["C=3", "X=2", "Y=-", "Z=4", "E=5", "B=-"],
+        ),
+        (&["A", "B"], &["C"], &["C=1"]),
+    ];
+    for (old, new, want) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        patched(&config_named(dir.path(), old, &["Out"]));
+        assert_eq!(
+            sources(&config_named(dir.path(), new, &["Out"])),
+            want,
+            "{old:?} to {new:?}"
+        );
+    }
+}
+
+#[test]
+fn a_config_that_takes_over_a_controller_s_name_means_that_channel() {
+    let cases: [(&[&str], &[&str]); 3] = [
+        (&["A", "bass"], &["A=1", "bass=3"]),
+        (
+            &["A", "New", "B", "Bass"],
+            &["A=1", "New=-", "B=2", "Bass=3"],
+        ),
+        // The channel's own name still stands: the other is a new channel.
+        (&["A", "B", "C", "Bass"], &["A=1", "B=2", "C=3", "Bass=-"]),
+    ];
+    for (new, want) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let old = config_named(dir.path(), &["A", "B", "C"], &["Out"]);
+        patched(&old);
+        saved_state(&old, |s| s.rx[2] = "Bass".into());
+        assert_eq!(
+            sources(&config_named(dir.path(), new, &["Out"])),
+            want,
+            "{new:?}"
+        );
+    }
+}
+
+/// Every list of up to `left` more channels from the old ones not in it
+/// yet and one new name after another (`N0`, `N1`, ...).
+fn all_lists(old: &[&str], list: &mut Vec<String>, left: usize, out: &mut Vec<Vec<String>>) {
+    out.push(list.clone());
+    if left == 0 {
+        return;
+    }
+    let new = list.iter().filter(|n| n.starts_with('N')).count();
+    let next: Vec<String> = (old.iter().map(ToString::to_string))
+        .filter(|name| !list.contains(name))
+        .chain([format!("N{new}")])
+        .collect();
+    for name in next {
+        list.push(name);
+        all_lists(old, list, left - 1, out);
+        list.pop();
+    }
+}
+
+/// All lists of up to 4 old and 5 new channels: no channel gets another's
+/// subscription, and one whose name stays keeps its own, unless a new name
+/// has its old number (#718).
+#[test]
+fn no_short_list_gives_a_channel_another_s_subscription() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lists = 0;
+    for count in 0..=4 {
+        let old = &["A", "B", "C", "D"][..count];
+        let was = config_named(dir.path(), old, &["Out"]);
+        let mut state = DeviceState::from_config(&was);
+        for (rx, name) in old.iter().enumerate() {
+            assert!(state.set_subscription(&was, rx, Some(sub(name, "peer-device"))));
+        }
+        let mut all = Vec::new();
+        all_lists(old, &mut Vec::new(), 5, &mut all);
+        lists += all.len();
+        for new in all {
+            let names: Vec<&str> = new.iter().map(String::as_str).collect();
+            let mut state = state.clone();
+            state.follow_channel_names(&config_named(dir.path(), &names, &["Out"]));
+            assert_eq!(state.rx, new);
+            let of = |rx: usize| state.subscription(rx).map(|s| s.tx_channel.as_str());
+            for (rx, name) in names.iter().enumerate() {
+                let Some(before) = old.iter().position(|o| o == name) else {
+                    // A new name: none, or that of a channel no longer there
+                    // (or, #718, whose name went to a new channel).
+                    let from = of(rx).and_then(|s| names.iter().position(|n| *n == s));
+                    assert!(from.is_none_or(|i| i >= count), "{old:?} to {names:?}");
+                    continue;
+                };
+                let renamed = names.get(before).is_some_and(|n| n.starts_with('N'));
+                let own = of(rx) == Some(*name);
+                assert!(
+                    own || (of(rx).is_none() && rx >= count && renamed),
+                    "{old:?} to {names:?}"
+                );
+            }
+            let mut held: Vec<_> = (0..new.len()).filter_map(of).collect();
+            held.sort_unstable();
+            held.dedup();
+            assert_eq!(
+                held.len(),
+                (0..new.len()).filter_map(of).count(),
+                "{old:?} to {names:?}"
+            );
+        }
+    }
+    assert!(lists > 1_000, "{lists}");
+}
+
+/// A controller's name taken over is no rename of the number it stands at.
+#[test]
+fn a_name_taken_over_at_another_s_number_leaves_that_one_its_sound() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = config_named(dir.path(), &["A", "B", "C", "D"], &["Out"]);
+    patched(&old);
+    saved_state(&old, |s| s.rx[0] = "H".into());
+    let new = config_named(dir.path(), &["C", "H", "V", "D", "B"], &["Out"]);
+    assert_eq!(sources(&new), ["C=3", "H=1", "V=-", "D=4", "B=2"]);
+}
+
+#[test]
+fn a_record_that_is_not_of_the_file_s_lists_is_not_used_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = config_named(dir.path(), &["A", "B"], &["Out"]);
+    saved_state(&old, |s| s.tx.push("Two".into()));
+    let new = config_named(dir.path(), &["A", "B2"], &["Out", "Two"]);
+    let log = logged(|| {
+        let state = DeviceState::load_or_default(&new).unwrap();
+        assert_eq!(state.rx, ["A", "B"]);
+    });
+    assert!(
+        log.contains(" WARN ") && log.contains("recorded names are not of its channels"),
+        "{log}"
+    );
+}
+
+#[test]
+fn what_a_controller_set_moves_with_its_channel_and_goes_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = config_named(
+        dir.path(),
+        &["One", "Gone", "Three", "Four"],
+        &["Main", "Aux", "Click", "Talk"],
+    );
+    saved_state(&old, |s| {
+        assert!(s.set_subscription(&old, 1, Some(sub("TX 2", "peer-device"))));
+        assert!(s.set_subscription(&old, 2, Some(sub("TX 3", "peer-device"))));
+        s.rx[3] = "DC Four".into();
+        s.tx[2] = "DC Click".into();
+        s.set_multicast(0, &[1, 2, 4]);
+        s.set_multicast(1, &[2]);
+    });
+    let new = config_named(
+        dir.path(),
+        &["One", "Three", "Four"],
+        &["Main", "Click", "Talk"],
+    );
+    let log = logged(|| {
+        let state = DeviceState::load_or_default(&new).unwrap();
+        assert_eq!(state.rx, ["One", "Three", "DC Four"]);
+        assert_eq!(state.tx, ["Main", "DC Click", "Talk"]);
+        assert_eq!(state.subscription(1), Some(&sub("TX 3", "peer-device")));
+        assert_eq!(state.subscription(2), None);
+        let kept = |slot, channels: &[u16]| SavedMulticast {
+            slot,
+            channels: channels.to_vec(),
+        };
+        assert_eq!(state.multicast, [kept(0, &[1, 3])]);
+    });
+    // By number, never by name.
+    assert!(
+        log.contains("rx=[(3, 2), (4, 3)] tx=[(3, 2), (4, 3)]"),
+        "{log}"
+    );
+    assert!(
+        log.contains(" WARN ") && log.contains("rx=[2] tx=[2]"),
+        "{log}"
+    );
+    for name in ["One", "Gone", "Three", "Four", "Aux", "Click", "Talk"] {
+        assert!(!log.contains(name), "{log} holds a name");
+    }
+}
+
+#[test]
+fn a_channel_taken_out_with_nothing_set_for_it_is_no_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = config_named(dir.path(), &["One", "Gone", "Three"], &["Out", "Click"]);
+    saved_state(&old, |s| {
+        assert!(s.set_subscription(&old, 2, Some(sub("TX 3", "peer-device"))));
+    });
+    let new = config_named(dir.path(), &["One", "Three"], &["Out"]);
+    let log = logged(|| {
+        DeviceState::load_or_default(&new).unwrap();
+    });
+    assert!(!log.contains(" WARN "), "{log}");
+}
+
+#[test]
+fn a_file_without_the_record_warns_when_channels_stand_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = config_named(dir.path(), &["One", "Gone", "Three", "Four"], &["Out"]);
+    saved_state(&old, |s| {
+        assert!(s.set_subscription(&old, 0, Some(sub("TX 1", "peer-device"))));
+    });
+    without_the_record(&old);
+    // The same list, one put at the end: nothing moved.
+    let more = config_named(
+        dir.path(),
+        &["One", "Gone", "Three", "Four", "Five"],
+        &["Out"],
+    );
+    let log = logged(|| {
+        DeviceState::load_or_default(&more).unwrap();
+    });
+    assert!(!log.contains(" WARN "), "{log}");
+    without_the_record(&more);
+    let new = config_named(
+        dir.path(),
+        &["One", "New", "Gone", "Three", "Four", "FIVE"],
+        &["Out"],
+    );
+    let log = logged(|| {
+        DeviceState::load_or_default(&new).unwrap();
+    });
+    assert!(
+        log.contains(" WARN ") && log.contains("rx=[3, 4, 5, 6] tx=[]"),
+        "{log}"
+    );
+    assert!(!log.contains("Three"), "{log}");
 }

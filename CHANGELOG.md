@@ -1,8 +1,16 @@
 # Changelog
 
+## 1.6.3
+
+- **A channel put into the config's list, or taken out of it, leaves every other channel its own subscription (#726, reported by smixer).** The state file kept subscriptions by channel number: with a channel taken out of the middle, each one behind it received its neighbour's sound, and nothing said so. Now a channel is its name in the config. One that stands at another number takes along what a controller set for it: its subscription, its name, its place in a multicast flow we send. The log gives the old and the new numbers.
+- **A device whose config takes out a subscribed or renamed channel starts.** Until now a file with something set past the new count was refused, and there was no device. What was set for that channel goes with it, and a warning names the old numbers.
+- Both need the config's channel names in the state file, which v1.5.3 and later write at their first start. A file from before is read as it was: by number, refused where a cut would drop something; new is a warning when its names say that channels moved. **So an app still on a version before 1.5.3 starts this one once with its old channel list, before the list changes.**
+- A channel with a new name in the place of one that is gone still counts as renamed and keeps the subscription. A name the config takes over from Dante Controller means the channel that has it. Names compare case aside.
+- 1.6.2 has no release of its own; its change is in this one. No API change, no latency change, nothing to port.
+
 ## 1.6.2
 
-- The weekly version read names smixer and streamer too (#724). Repo only: no program, API or latency changes, and no release of its own.
+- The weekly version read names smixer and streamer too (#724). Repo only: no program, API or latency changes.
 
 ## 1.6.1
 

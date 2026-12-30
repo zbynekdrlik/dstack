@@ -4,6 +4,10 @@
 //! (dstack #718): what tells a name the config gave from one Dante
 //! Controller gave.
 //!
+//! - A channel is its config name: one that stands at another number in
+//!   the new config moved there, and what a controller set for it (its
+//!   subscription, its name, its place in a multicast flow) goes with it.
+//!   One that is gone takes that along ([`origins`], dstack #726).
 //! - A config that names a channel otherwise than the record renamed it,
 //!   and wins over any name the state holds, as the device's name does
 //!   ([`DeviceState::follow_config_name`]). A controller's rename under an
@@ -55,21 +59,114 @@ impl ConfigNames {
     }
 }
 
-/// Gives each channel whose config name is no longer the recorded one the
-/// config's; returns those channels (from 1).
-fn follow(names: &mut [String], recorded: &[String], config: &[String]) -> Vec<usize> {
-    let mut renamed = Vec::new();
-    for (i, (name, (was, now))) in names
-        .iter_mut()
-        .zip(recorded.iter().zip(config))
-        .enumerate()
-    {
-        if was != now {
-            name.clone_from(now);
-            renamed.push(i + 1);
+/// For each channel of the new `config` the channel of the state it was
+/// (from 0), `None` for a new one. `recorded` are the channels' names in
+/// the config the state was made with, `held` their names of now; names
+/// compare case aside, as Dante's do.
+///
+/// 1. A name of the record is that channel, at whatever number.
+/// 2. A name only the state holds (a controller gave it) is that channel,
+///    unless its recorded name stands in the config too.
+/// 3. Any other name is a channel renamed or a new one. It is the channel
+///    at its own number when all such names stand at numbers whose channels
+///    are gone (a list of the same length); else the one behind the channel
+///    before it, or else the one at its own number, where that is gone.
+///
+/// One exception to 1 (wall-songs, #718): an old name past the old count
+/// whose own number has a name of rule 3, with a channel in between that
+/// kept name and number. There the old number was renamed, and its old
+/// name is a new channel's.
+fn origins(recorded: &[String], held: &[String], config: &[String]) -> Vec<Option<usize>> {
+    let known = |name: &String| {
+        position(recorded, name).or_else(|| {
+            position(held, name).filter(|was| position(config, &recorded[*was]).is_none())
+        })
+    };
+    let stays = |k: usize| (config.get(k)).is_some_and(|c| c.eq_ignore_ascii_case(&recorded[k]));
+    let given_away = |was: usize| {
+        (config.get(was)).is_some_and(|c| known(c).is_none())
+            && (was + 1..recorded.len()).any(stays)
+    };
+    let mut from: Vec<Option<usize>> = config.iter().map(known).collect();
+    let open: Vec<usize> = (0..config.len()).filter(|n| from[*n].is_none()).collect();
+    let take = |from: &mut Vec<Option<usize>>, now: usize, was: usize| {
+        if from[now].is_none() && was < recorded.len() && !from.contains(&Some(was)) {
+            from[now] = Some(was);
+        }
+    };
+    for now in recorded.len()..config.len() {
+        if let Some(was) = from[now].filter(|was| given_away(*was)) {
+            from[now] = None;
+            take(&mut from, was, was);
         }
     }
-    renamed
+    let in_place =
+        config.len() == recorded.len() && open.iter().all(|now| !from.contains(&Some(*now)));
+    if !in_place {
+        for &now in &open {
+            let before = now.checked_sub(1).and_then(|before| from[before]);
+            if let Some(was) = before {
+                take(&mut from, now, was + 1);
+            }
+        }
+    }
+    for now in open {
+        take(&mut from, now, now);
+    }
+    from
+}
+
+/// Where `name` stands in `names`, case aside.
+fn position(names: &[String], name: &str) -> Option<usize> {
+    names.iter().position(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// What a new config did to one direction's channels, by number from 1.
+#[derive(Debug, Default)]
+struct Followed {
+    renamed: Vec<usize>,
+    /// Old and new number.
+    moved: Vec<(usize, usize)>,
+    /// Old numbers of the channels taken out.
+    gone: Vec<usize>,
+}
+
+/// The `names` at their channels' places in `config` (`from`, [`origins`]):
+/// a kept channel's name of now, a renamed or new one's of the config.
+fn follow(
+    names: &mut Vec<String>,
+    recorded: &[String],
+    config: &[String],
+    from: &[Option<usize>],
+) -> Followed {
+    let mut out = Followed::default();
+    let mut now = config.to_vec();
+    for (i, was) in from.iter().enumerate() {
+        let Some(was) = *was else { continue };
+        if recorded[was] == config[i] {
+            now[i].clone_from(&names[was]);
+        } else {
+            out.renamed.push(i + 1);
+        }
+        if was != i {
+            out.moved.push((was + 1, i + 1));
+        }
+    }
+    out.gone = (0..recorded.len())
+        .filter(|was| !from.contains(&Some(*was)))
+        .map(|was| was + 1)
+        .collect();
+    *names = now;
+    out
+}
+
+/// The channels of `config` (from 1) whose name the state holds at another
+/// number.
+fn elsewhere(names: &[String], config: &[String]) -> Vec<usize> {
+    (config.iter().enumerate())
+        .filter(|(i, name)| position(names, name).is_some_and(|was| was != *i))
+        .map(|(i, _)| i + 1)
+        .collect()
 }
 
 /// Gives a channel whose kept name another channel needs its config name
@@ -95,15 +192,85 @@ fn give_way(names: &mut [String], config: &[String], defaults_too: bool) -> Vec<
 }
 
 impl DeviceState {
-    /// Follows `cfg`'s channel names, before the counts are fitted.
+    /// Follows `cfg`'s channel names, before the counts are fitted: with
+    /// the record the lists are `cfg`'s afterwards, in its order. Without
+    /// one (or with one that is not of these lists) they stay as they are,
+    /// and a warning says when channels seem to have moved.
     pub(super) fn follow_channel_names(&mut self, cfg: &DeviceConfig) {
-        let Some(was) = &self.config_channels else {
+        let was = (self.config_channels.as_ref()).filter(|was| {
+            was.rx.len() == self.rx.len()
+                && was.tx.len() == self.tx.len()
+                && self.subscriptions.len() <= self.rx.len()
+        });
+        let Some(was) = was else {
+            if self.config_channels.is_some() {
+                warn!("the state file's recorded names are not of its channels: not used");
+            }
+            let rx = elsewhere(&self.rx, &cfg.rx);
+            let tx = elsewhere(&self.tx, &cfg.tx);
+            if !(rx.is_empty() && tx.is_empty()) {
+                warn!(
+                    ?rx,
+                    ?tx,
+                    "the config has channels at other numbers than the state file, \
+                     which does not say what moved: check their subscriptions"
+                );
+            }
             return;
         };
-        let rx = follow(&mut self.rx, &was.rx, &cfg.rx);
-        let tx = follow(&mut self.tx, &was.tx, &cfg.tx);
-        if !(rx.is_empty() && tx.is_empty()) {
-            info!(?rx, ?tx, "the config renamed channels (saved)");
+        let (rx_from, tx_from) = (
+            origins(&was.rx, &self.rx, &cfg.rx),
+            origins(&was.tx, &self.tx, &cfg.tx),
+        );
+        // What a controller set for a channel: a name of its own, a
+        // subscription, a place in a multicast flow.
+        let rx_set = |n: &usize| {
+            self.rx[n - 1] != was.rx[n - 1]
+                || matches!(self.subscriptions.get(n - 1), Some(Some(_)))
+        };
+        let tx_set = |n: &usize| {
+            self.tx[n - 1] != was.tx[n - 1]
+                || (self.multicast.iter()).any(|f| f.channels.iter().any(|&c| usize::from(c) == *n))
+        };
+        let (mut rx_names, mut tx_names) = (self.rx.clone(), self.tx.clone());
+        let rx = follow(&mut rx_names, &was.rx, &cfg.rx, &rx_from);
+        let tx = follow(&mut tx_names, &was.tx, &cfg.tx, &tx_from);
+        let lost_rx: Vec<usize> = rx.gone.iter().copied().filter(rx_set).collect();
+        let lost_tx: Vec<usize> = tx.gone.iter().copied().filter(tx_set).collect();
+
+        (self.rx, self.tx) = (rx_names, tx_names);
+        if !self.subscriptions.is_empty() {
+            let of = |was: &Option<usize>| self.subscriptions.get((*was)?).cloned().flatten();
+            self.subscriptions = rx_from.iter().map(of).collect();
+        }
+        for flow in &mut self.multicast {
+            let now = |c: &u16| {
+                let was = usize::from(*c).checked_sub(1)?;
+                let i = tx_from.iter().position(|from| *from == Some(was))?;
+                u16::try_from(i + 1).ok()
+            };
+            flow.channels = flow.channels.iter().filter_map(now).collect();
+        }
+        self.multicast.retain(|flow| !flow.channels.is_empty());
+
+        if !(rx.renamed.is_empty() && tx.renamed.is_empty()) {
+            info!(rx = ?rx.renamed, tx = ?tx.renamed, "the config renamed channels (saved)");
+        }
+        if !(rx.moved.is_empty() && tx.moved.is_empty()) {
+            info!(
+                rx = ?rx.moved,
+                tx = ?tx.moved,
+                "the config moved channels, each with what was set for it: \
+                 old and new number (saved)"
+            );
+        }
+        if !(lost_rx.is_empty() && lost_tx.is_empty()) {
+            warn!(
+                rx = ?lost_rx,
+                tx = ?lost_tx,
+                "the config took out channels a controller had set up: their names, \
+                 subscriptions and multicast flows are gone (old numbers, saved)"
+            );
         }
     }
 
