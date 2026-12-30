@@ -338,6 +338,11 @@ fn a_media_clock_that_was_set_is_a_jump() {
 /// Sound laid down after the TX thread read its stamps is counted.
 #[test]
 fn what_was_read_before_it_was_laid_down_is_counted() {
+    // Not when the app has written nothing.
+    let mut rig = Rig::new(96_000);
+    rig.fill(300);
+    rig.turn(100);
+    assert_eq!(rig.sent, Sent::default());
     let mut rig = Rig::new(96_000);
     rig.write_ramp();
     // The TX thread is 300 ms further than the clock this thread read.

@@ -171,7 +171,7 @@ impl Head {
                 self.seen = true;
             }
             let (made, after) = self.lay(next.stamp);
-            if next.stamp >= self.from {
+            if next.stamp >= self.from && tape.has(next.place) {
                 // What was read before it was laid down left as silence too.
                 sent.silent += cut.missing.max(at_ours(after, rate));
             }
