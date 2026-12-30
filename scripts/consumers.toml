@@ -38,3 +38,11 @@ lock = "Cargo.lock"
 [[consumer]]
 name = "wall-songs"
 lock = "Cargo.lock"
+
+[[consumer]]
+name = "smixer"
+lock = "Cargo.lock"
+
+[[consumer]]
+name = "streamer"
+lock = "Cargo.lock"
