@@ -67,55 +67,58 @@ impl ConfigNames {
 /// 1. A name of the record is that channel, at whatever number.
 /// 2. A name only the state holds (a controller gave it) is that channel,
 ///    unless its recorded name stands in the config too.
-/// 3. Any other name is a channel renamed, when the state's next channel
-///    behind the one before it, or else the one at its own number, is not
-///    in the config any more; or it is a new channel.
+/// 3. Any other name is a channel renamed or a new one. It is the channel
+///    at its own number when all such names stand at numbers whose channels
+///    are gone (a list of the same length); else the one behind the channel
+///    before it, or else the one at its own number, where that is gone.
 ///
 /// One exception to 1 (wall-songs, #718): an old name past the old count
-/// whose own number has a name the record does not hold, with a channel in
-/// between that kept name and number. There the old number was renamed and
-/// its name given to a new channel; if no name took the old one over, the
-/// old name keeps it.
+/// whose own number has a name of rule 3, with a channel in between that
+/// kept name and number. There the old number was renamed, and its old
+/// name is a new channel's.
 fn origins(recorded: &[String], held: &[String], config: &[String]) -> Vec<Option<usize>> {
-    let find = |names: &[String], name: &String| {
-        (names.iter()).position(|other| other.eq_ignore_ascii_case(name))
+    let known = |name: &String| {
+        position(recorded, name).or_else(|| {
+            position(held, name).filter(|was| position(config, &recorded[*was]).is_none())
+        })
     };
     let stays = |k: usize| (config.get(k)).is_some_and(|c| c.eq_ignore_ascii_case(&recorded[k]));
-    let given_away = |was: usize, now: usize| {
-        now >= recorded.len()
-            && (config.get(was)).is_some_and(|c| find(recorded, c).is_none())
+    let given_away = |was: usize| {
+        (config.get(was)).is_some_and(|c| known(c).is_none())
             && (was + 1..recorded.len()).any(stays)
     };
-    // The channels the exception holds back, with the old one each names.
-    let mut held_back = Vec::new();
-    let mut from = vec![None; config.len()];
-    for (now, name) in config.iter().enumerate() {
-        from[now] = match find(recorded, name) {
-            Some(was) if given_away(was, now) => {
-                held_back.push((now, was));
-                None
-            }
-            Some(was) => Some(was),
-            None => find(held, name).filter(|was| find(config, &recorded[*was]).is_none()),
-        };
-    }
-    let waits = |now: usize| held_back.iter().any(|(held, _)| *held == now);
-    let take = |from: &mut Vec<Option<usize>>, now: usize, was: Option<usize>| {
-        if from[now].is_none() {
-            from[now] = was.filter(|w| *w < recorded.len() && !from.contains(&Some(*w)));
+    let mut from: Vec<Option<usize>> = config.iter().map(known).collect();
+    let open: Vec<usize> = (0..config.len()).filter(|n| from[*n].is_none()).collect();
+    let take = |from: &mut Vec<Option<usize>>, now: usize, was: usize| {
+        if from[now].is_none() && was < recorded.len() && !from.contains(&Some(was)) {
+            from[now] = Some(was);
         }
     };
-    for now in (0..config.len()).filter(|now| !waits(*now)) {
-        let before = now.checked_sub(1).and_then(|before| from[before]);
-        take(&mut from, now, before.map(|was| was + 1));
+    for now in recorded.len()..config.len() {
+        if let Some(was) = from[now].filter(|was| given_away(*was)) {
+            from[now] = None;
+            take(&mut from, was, was);
+        }
     }
-    for now in (0..config.len()).filter(|now| !waits(*now)) {
-        take(&mut from, now, Some(now));
+    let in_place =
+        config.len() == recorded.len() && open.iter().all(|now| !from.contains(&Some(*now)));
+    if !in_place {
+        for &now in &open {
+            let before = now.checked_sub(1).and_then(|before| from[before]);
+            if let Some(was) = before {
+                take(&mut from, now, was + 1);
+            }
+        }
     }
-    for (now, was) in &held_back {
-        take(&mut from, *now, Some(*was));
+    for now in open {
+        take(&mut from, now, now);
     }
     from
+}
+
+/// Where `name` stands in `names`, case aside.
+fn position(names: &[String], name: &str) -> Option<usize> {
+    names.iter().position(|n| n.eq_ignore_ascii_case(name))
 }
 
 /// What a new config did to one direction's channels, by number from 1.
@@ -161,7 +164,7 @@ fn follow(
 /// number.
 fn elsewhere(names: &[String], config: &[String]) -> Vec<usize> {
     (config.iter().enumerate())
-        .filter(|(i, name)| names.get(*i) != Some(name) && names.contains(name))
+        .filter(|(i, name)| position(names, name).is_some_and(|was| was != *i))
         .map(|(i, _)| i + 1)
         .collect()
 }

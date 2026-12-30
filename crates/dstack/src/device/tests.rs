@@ -2643,6 +2643,76 @@ fn a_config_that_takes_over_a_controller_s_name_means_that_channel() {
     }
 }
 
+/// Every list of up to `left` more channels from the old ones not in it
+/// yet and one new name after another (`N0`, `N1`, ...).
+fn all_lists(old: &[&str], list: &mut Vec<String>, left: usize, out: &mut Vec<Vec<String>>) {
+    out.push(list.clone());
+    if left == 0 {
+        return;
+    }
+    let new = list.iter().filter(|n| n.starts_with('N')).count();
+    let next: Vec<String> = (old.iter().map(ToString::to_string))
+        .filter(|name| !list.contains(name))
+        .chain([format!("N{new}")])
+        .collect();
+    for name in next {
+        list.push(name);
+        all_lists(old, list, left - 1, out);
+        list.pop();
+    }
+}
+
+/// All lists of up to 4 old and 5 new channels: no channel gets another's
+/// subscription, and one whose name stays keeps its own, unless a new name
+/// has its old number (#718).
+#[test]
+fn no_short_list_gives_a_channel_another_s_subscription() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lists = 0;
+    for count in 0..=4 {
+        let old = &["A", "B", "C", "D"][..count];
+        let was = config_named(dir.path(), old, &["Out"]);
+        let mut state = DeviceState::from_config(&was);
+        for (rx, name) in old.iter().enumerate() {
+            assert!(state.set_subscription(&was, rx, Some(sub(name, "peer-device"))));
+        }
+        let mut all = Vec::new();
+        all_lists(old, &mut Vec::new(), 5, &mut all);
+        lists += all.len();
+        for new in all {
+            let names: Vec<&str> = new.iter().map(String::as_str).collect();
+            let mut state = state.clone();
+            state.follow_channel_names(&config_named(dir.path(), &names, &["Out"]));
+            assert_eq!(state.rx, new);
+            let of = |rx: usize| state.subscription(rx).map(|s| s.tx_channel.as_str());
+            for (rx, name) in names.iter().enumerate() {
+                let Some(before) = old.iter().position(|o| o == name) else {
+                    // A new name: none, or that of a channel no longer there
+                    // (or, #718, whose name went to a new channel).
+                    let from = of(rx).and_then(|s| names.iter().position(|n| *n == s));
+                    assert!(from.is_none_or(|i| i >= count), "{old:?} to {names:?}");
+                    continue;
+                };
+                let renamed = names.get(before).is_some_and(|n| n.starts_with('N'));
+                let own = of(rx) == Some(*name);
+                assert!(
+                    own || (of(rx).is_none() && rx >= count && renamed),
+                    "{old:?} to {names:?}"
+                );
+            }
+            let mut held: Vec<_> = (0..new.len()).filter_map(of).collect();
+            held.sort_unstable();
+            held.dedup();
+            assert_eq!(
+                held.len(),
+                (0..new.len()).filter_map(of).count(),
+                "{old:?} to {names:?}"
+            );
+        }
+    }
+    assert!(lists > 1_000, "{lists}");
+}
+
 /// A controller's name taken over is no rename of the number it stands at.
 #[test]
 fn a_name_taken_over_at_another_s_number_leaves_that_one_its_sound() {
