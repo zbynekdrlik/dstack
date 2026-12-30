@@ -12,9 +12,10 @@
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use dlink::tape::{Counts, RATE, Tape, Taped, place};
+use dlink::tape::{Counts, Frame, RATE, Sent, Tape, Taped, place};
 use dlink::{Block, Clock, Config, HostError, Link, Map, Phase, Place, Ports, Process, Stopped};
 
 use crate::one_device;
@@ -158,6 +159,79 @@ fn sound_lies_at_its_time_after_every_start_of_the_device() {
         assert_eq!(sound.stop(), Some(Stopped::Done));
     }
     assert_eq!(sends.stop(), Stopped::Done);
+}
+
+/// dstack #728: what an app writes on a tape a real device sends, each
+/// sample at its place: another one hears it its own latency later, at
+/// 96 kHz between two tapes of 48 kHz. Also after a restart of the device
+/// that sends.
+#[test]
+fn sound_from_a_tape_leaves_at_its_place() {
+    let _one = one_device::hold();
+    let dir = tempfile::tempdir().unwrap();
+    let here = || Place::Ip(Ipv4Addr::LOCALHOST);
+    let config = Config::new("tape-sends", dir.path().join("both.toml"))
+        .rx(["In L", "In R"])
+        .tx(["L", "R"])
+        .network_rate(NETWORK);
+    let app = Arc::new(Tape::default());
+    let sends = Taped::start_both_on(
+        config,
+        here(),
+        Arc::default(),
+        Arc::clone(&app),
+        Clock::System,
+    )
+    .unwrap();
+    // As an app that makes the sound of pictures: 1,600 places at once, 0.1 s
+    // ahead, the place of each as its level.
+    let stop = Arc::new(AtomicBool::new(false));
+    let writes = std::thread::spawn({
+        let stop = Arc::clone(&stop);
+        move || {
+            let ramp = RAMP * u64::from(RATE) / u64::from(NETWORK);
+            let mut at = now() / 1600 * 1600;
+            while !stop.load(Ordering::Relaxed) {
+                while at < now() + u64::from(RATE) / 10 {
+                    let level = |place| (place % ramp) as f32 / ramp as f32 - 0.5;
+                    let frame = |place| [level(place), -level(place)];
+                    let frames: Vec<Frame> = (at..at + 1600).map(frame).collect();
+                    app.write(at, &frames);
+                    at += 1600;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    });
+    let tape = Arc::new(Tape::default());
+    let hears =
+        Taped::start_on(hears(dir.path()), here(), Arc::clone(&tape), Clock::System).unwrap();
+    until("the sound comes", 20, || hears.comes() && sends.taken());
+    let latency = f64::from(RATE) * 0.015;
+    let first = late(&tape);
+    assert!((first - latency).abs() <= 2.0, "{first}");
+    sends.kept().end_device();
+    until("the device starts again", 20, || {
+        sends.kept().state().starts == 2 && sends.taken()
+    });
+    let gone = hears.counts().packets;
+    until("its sound comes", 20, || {
+        hears.counts().packets > gone + 3_000 && hears.comes()
+    });
+    let again = late(&tape);
+    assert!((again - latency).abs() <= 2.0, "again: {again}");
+    // An app that writes no more is heard as silence, and counted.
+    stop.store(true, Ordering::Relaxed);
+    writes.join().unwrap();
+    let before = sends.sent().silent;
+    until("a second of silence", 10, || {
+        sends.sent().silent > before + u64::from(RATE)
+    });
+    assert_eq!(sends.sent().jumps, 0);
+    assert_eq!(hears.sent(), Sent::default());
+    assert!(!hears.taken());
+    assert_eq!(hears.stop(), Some(Stopped::Done));
+    assert_eq!(sends.stop(), Some(Stopped::Done));
 }
 
 #[test]

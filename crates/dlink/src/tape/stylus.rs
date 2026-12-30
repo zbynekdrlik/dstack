@@ -19,7 +19,7 @@ const PIECE: usize = 64;
 const ROOM: usize = dstack::media::ring::SLOTS / 2 + PIECE;
 /// Sound goes on where the last one ended as long as its time is no more
 /// than so many places (2 ms) away.
-const NEAR: u64 = RATE as u64 / 500;
+pub(super) const NEAR: u64 = RATE as u64 / 500;
 
 /// The converter and the place it writes at, new for every start of the
 /// device.

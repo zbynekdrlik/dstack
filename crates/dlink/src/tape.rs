@@ -21,6 +21,15 @@
 //! off until it is further. Further off, and whenever the device's latency
 //! was set anew, it goes on at its time, counted as a jump.
 //!
+//! Such a device can send too ([`Taped::start_both`], dstack #728): the app
+//! writes its sound on a second [`Tape`], and each sample leaves at its
+//! place, whatever the network's rate; a receiver hears it its own latency
+//! later. Write it 0.1 s or more ahead. What is written is taken at once,
+//! up to 0.2 s ahead, and cannot be changed any more. What is not written
+//! in time leaves as silence ([`Sent`]): 30 ms before its place, and the
+//! device's work margin and block, together some 40 ms unless
+//! [`crate::Config::work_margin_ns`] says more.
+//!
 //! ```no_run
 //! use std::sync::Arc;
 //! use dlink::tape::{Tape, Taped, place};
@@ -43,9 +52,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 mod counts;
 mod device;
+mod head;
 mod stylus;
 
-pub use counts::Counts;
+pub use counts::{Counts, Sent};
 pub use device::Taped;
 
 /// Samples of a channel in a second of the tape.
@@ -61,8 +71,10 @@ pub type Frame = [f32; 2];
 pub struct Tape(Mutex<Loop>);
 
 struct Loop {
-    /// Place `p` is at `p % LENGTH`.
-    frames: Vec<Frame>,
+    /// Place `p` is at `p % LENGTH`, `None` where nobody wrote.
+    frames: Vec<Option<Frame>>,
+    /// The place of the first sound, once there is one.
+    begin: Option<u64>,
     /// The place after the last one written.
     end: u64,
 }
@@ -70,7 +82,8 @@ struct Loop {
 impl Default for Tape {
     fn default() -> Self {
         Self(Mutex::new(Loop {
-            frames: vec![[0.0; 2]; LENGTH as usize],
+            frames: vec![None; LENGTH as usize],
+            begin: None,
             end: 0,
         }))
     }
@@ -106,18 +119,18 @@ impl Tape {
     pub fn write(&self, at: u64, frames: &[Frame]) {
         let tape = &mut *held(&self.0);
         if at.abs_diff(tape.end) >= LENGTH {
-            tape.frames.fill([0.0; 2]);
-            tape.end = at;
+            tape.frames.fill(None);
+            (tape.begin, tape.end) = (Some(at), at);
         }
         for silent in tape.end..at {
-            tape.frames[index(silent)] = [0.0; 2];
+            tape.frames[index(silent)] = None;
         }
         for (place, frame) in (at..).zip(frames) {
-            tape.frames[index(place)] = *frame;
+            tape.frames[index(place)] = Some(*frame);
         }
         let end = at + frames.len() as u64;
         for gone in end..tape.end {
-            tape.frames[index(gone)] = [0.0; 2];
+            tape.frames[index(gone)] = None;
         }
         tape.end = end;
     }
@@ -137,7 +150,7 @@ impl Tape {
             true => place,
             false => tape.end,
         };
-        let frames = (from..tape.end).map(|place| tape.frames[index(place)]);
+        let frames = (from..tape.end).map(|place| tape.frames[index(place)].unwrap_or_default());
         (frames.collect(), tape.end)
     }
 
@@ -149,10 +162,59 @@ impl Tape {
         let places = (from..).take(count);
         places
             .map(|place| match kept.contains(&place) {
-                true => tape.frames[index(place)],
+                true => tape.frames[index(place)].unwrap_or_default(),
                 false => [0.0; 2],
             })
             .collect()
+    }
+}
+
+/// What [`Tape::cut`] found in a piece.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Cut {
+    /// Places with sound.
+    written: u64,
+    /// Places without, since the tape's first sound.
+    missing: u64,
+}
+
+impl Tape {
+    /// The piece from the place `from` on into `out`, all of the left
+    /// channel and then all of the right one, silent where nothing is.
+    /// `None` when the tape has not come up to its end yet, unless it is
+    /// the `last` moment.
+    fn cut(&self, from: u64, out: &mut [f64], last: bool) -> Option<Cut> {
+        let tape = held(&self.0);
+        let (left, right) = out.split_at_mut(out.len() / 2);
+        if tape.end < from + left.len() as u64 && !last {
+            return None;
+        }
+        let kept = tape.end.saturating_sub(LENGTH)..tape.end;
+        let mut cut = Cut {
+            written: 0,
+            missing: 0,
+        };
+        for ((place, left), right) in (from..).zip(left).zip(right) {
+            let frame = tape.frames[index(place)].filter(|_| kept.contains(&place));
+            if frame.is_some() {
+                cut.written += 1;
+            } else if tape.has(place) {
+                cut.missing += 1;
+            }
+            [*left, *right] = frame.unwrap_or_default().map(f64::from);
+        }
+        Some(cut)
+    }
+
+    /// Whether the tape's first sound is no later than this place.
+    fn has(&self, place: u64) -> bool {
+        held(&self.0).has(place)
+    }
+}
+
+impl Loop {
+    fn has(&self, place: u64) -> bool {
+        self.begin.is_some_and(|begin| begin <= place)
     }
 }
 

@@ -402,8 +402,13 @@ impl RxPull {
     /// What is still in the FIFO is the caller's to take off.
     pub fn heard_at(&self, wall: impl FnMut() -> i64) -> Option<i64> {
         let heard = ns_of(self.next?.saturating_add(self.latency), self.rate);
-        let (now, at) = pair(|| self.clock.now_ns(), wall)?;
+        let (now, at) = self.clocks(wall)?;
         Some(at.saturating_add(heard as i64 - now as i64))
+    }
+
+    /// The media clock's time and `wall`'s at one moment, ns (`pair`).
+    pub(crate) fn clocks(&self, wall: impl FnMut() -> i64) -> Option<(u64, i64)> {
+        pair(|| self.clock.now_ns(), wall)
     }
 
     /// The device's latency P as the last pull read it, samples: it moves
