@@ -52,7 +52,7 @@ use super::client::counted;
 use super::relay::{self, Counts, QueryCounts, Rate, Refusal, Relay, Retry, Route};
 use super::status::{Facts, Tally};
 use super::wire::{
-    Frames, MIN_PROTO, PROTO, RENAMED_MOST, ToDevice, ToHub, read_into, takes_renamed,
+    Frames, MIN_PROTO, PROTO, RENAMED_MOST, ToDevice, ToHub, read_within, takes_renamed,
 };
 use super::{LEASE, MAX_LINKS, MAX_RECORDS, WRITE_WAIT};
 use crate::winsock::ClonePrivate as _;
@@ -567,10 +567,7 @@ pub(crate) fn refuse(stream: &TcpStream, why: &str) {
     let mut sink = Frames::default();
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
-            break;
-        }
-        if !matches!(read_into(&mut s, &mut sink), Ok(n) if n > 0) {
+        if !matches!(read_within(stream, &mut sink, left), Ok(n) if n > 0) {
             break;
         }
         sink = Frames::default();
@@ -592,7 +589,7 @@ fn send<S: super::Stream>(w: &mut S, msg: &ToDevice) -> bool {
 
 /// The device's frames read from `stream` until a whole one or the read's
 /// end; `Err` carries why the link ends.
-fn next_frame(stream: &mut TcpStream, frames: &mut Frames) -> Result<ToHub, String> {
+fn next_frame(stream: &TcpStream, frames: &mut Frames) -> Result<ToHub, String> {
     loop {
         match frames.take() {
             Ok(Some(frame)) => {
@@ -601,7 +598,7 @@ fn next_frame(stream: &mut TcpStream, frames: &mut Frames) -> Result<ToHub, Stri
             Ok(None) => {}
             Err(e) => return Err(format!("a frame not read: {e}")),
         }
-        match read_into(stream, frames) {
+        match read_within(stream, frames, LEASE) {
             Ok(n) if n > 0 => {}
             other => return Err(ended(&other)),
         }
@@ -648,11 +645,10 @@ struct Forward {
 }
 
 /// A link's life: Hello, frames until it ends, its records withdrawn.
-fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
+fn serve_link(state: &State, id: u64, stream: TcpStream) {
     let _ = stream.set_nodelay(true);
     let set = stream
-        .set_read_timeout(Some(LEASE))
-        .and_then(|()| stream.set_write_timeout(Some(WRITE_WAIT)))
+        .set_write_timeout(Some(WRITE_WAIT))
         .and_then(|()| stream.clone_private());
     let writer = match set {
         Ok(w) => Arc::new(Mutex::new(w)),
@@ -662,7 +658,7 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
         }
     };
     let mut frames = Frames::default();
-    let device = match next_frame(&mut stream, &mut frames).and_then(|f| admit(&f, held_locally)) {
+    let device = match next_frame(&stream, &mut frames).and_then(|f| admit(&f, held_locally)) {
         Ok(d) => d,
         Err(why) => {
             state.totals.hit(&state.totals.links_refused);
@@ -718,7 +714,7 @@ fn serve_link(state: &State, id: u64, mut stream: TcpStream) {
         relay_tries: Retry::default(),
     };
     let why = loop {
-        match next_frame(&mut stream, &mut frames) {
+        match next_frame(&stream, &mut frames) {
             Ok(msg) => {
                 link.handle(msg);
                 link.tell_renamed();
