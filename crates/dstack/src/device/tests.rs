@@ -1276,6 +1276,8 @@ fn a_cut_that_would_drop_a_rename_or_a_subscription_is_refused_by_kind_and_numbe
         let mut state = DeviceState::from_config(&wide);
         edit(&mut state, &wide);
         state.save(&narrow.state_file).unwrap();
+        // With the record the config says which channels it dropped (#726).
+        without_the_record(&narrow);
         let before = fs::read(&narrow.state_file).unwrap();
         let err = DeviceState::load_or_default(&narrow).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
@@ -2436,9 +2438,21 @@ fn channels_at_the_config_s_own_names_are_cut_with_it() {
         DeviceState::load_or_default(&new).unwrap().rx,
         ["Voc", "Band"]
     );
-    // One Dante Controller renamed is still not dropped.
+    // One Dante Controller renamed goes too: the record says the config took
+    // it out (#726). A file without the record does not, and is refused.
     let old = config_named(dir.path(), &["Voc", "Band", "Pad"], &["Out"]);
     saved_state(&old, |s| s.rx[2] = "DC Pad".into());
+    let kept = fs::read(&old.state_file).unwrap();
+    let log = logged(|| {
+        let state = DeviceState::load_or_default(&new).unwrap();
+        assert_eq!(state.rx, ["Voc", "Band"]);
+    });
+    assert!(
+        log.contains(" WARN ") && log.contains("rx=[3] tx=[]"),
+        "{log}"
+    );
+    fs::write(&old.state_file, kept).unwrap();
+    without_the_record(&old);
     let message = DeviceState::load_or_default(&new).unwrap_err().to_string();
     assert!(message.contains("(channel 3)"), "{message}");
 }
