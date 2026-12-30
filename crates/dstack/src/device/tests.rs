@@ -2465,3 +2465,172 @@ fn a_version_before_the_record_reads_the_state_file() {
         "A # \"x\""
     );
 }
+
+/// dstack #726 (smixer): a state file whose channels a controller
+/// subscribed, each to a source of its own.
+fn patched(cfg: &DeviceConfig) {
+    saved_state(cfg, |s| {
+        for rx in 0..cfg.rx.len() {
+            let source = format!("TX {}", rx + 1);
+            assert!(s.set_subscription(cfg, rx, Some(sub(&source, "peer-device"))));
+        }
+    });
+}
+
+/// Loads `cfg`: each RX channel's name and source (`-` for none), then
+/// the same again from the file it saved.
+fn sources(cfg: &DeviceConfig) -> Vec<String> {
+    let read = || {
+        let state = DeviceState::load_or_default(cfg).unwrap();
+        assert!(state.problems(cfg).is_empty());
+        (state.rx.iter().enumerate())
+            .map(|(rx, name)| {
+                let from = state.subscription(rx).map_or("-", |s| &s.tx_channel);
+                format!("{name}={}", from.trim_start_matches("TX "))
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = read();
+    assert_eq!(read(), first, "the saved file gives another state");
+    first
+}
+
+#[test]
+fn each_channel_keeps_its_own_subscription_when_the_config_s_list_changes() {
+    let old = ["One", "Gone", "Three", "Four"];
+    let cases: [(&[&str], &[&str]); 9] = [
+        // Taken out of the middle, put into it, both, at the ends.
+        (&["One", "Three", "Four"], &["One=1", "Three=3", "Four=4"]),
+        (
+            &["One", "Gone", "New", "Three", "Four"],
+            &["One=1", "Gone=2", "New=-", "Three=3", "Four=4"],
+        ),
+        (
+            &["One", "Three", "Four", "New"],
+            &["One=1", "Three=3", "Four=4", "New=-"],
+        ),
+        (
+            &["New", "One", "Gone", "Three", "Four"],
+            &["New=-", "One=1", "Gone=2", "Three=3", "Four=4"],
+        ),
+        (&["One", "Gone", "Three"], &["One=1", "Gone=2", "Three=3"]),
+        // Put in another order.
+        (
+            &["Four", "Gone", "Three", "One"],
+            &["Four=4", "Gone=2", "Three=3", "One=1"],
+        ),
+        // One taken out, the one behind it renamed too.
+        (&["One", "Three", "Vier"], &["One=1", "Three=3", "Vier=4"]),
+        // Renamed, and the old name on a new channel (#718).
+        (
+            &["Song", "Gone", "Three", "Four", "One"],
+            &["Song=1", "Gone=2", "Three=3", "Four=4", "One=-"],
+        ),
+        // Nothing left of the old list but the numbers.
+        (&["A", "B", "C", "D"], &["A=1", "B=2", "C=3", "D=4"]),
+    ];
+    for (new, want) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        patched(&config_named(dir.path(), &old, &["Out"]));
+        assert_eq!(
+            sources(&config_named(dir.path(), new, &["Out"])),
+            want,
+            "{new:?}"
+        );
+    }
+}
+
+#[test]
+fn what_a_controller_set_moves_with_its_channel_and_goes_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = config_named(
+        dir.path(),
+        &["One", "Gone", "Three", "Four"],
+        &["Main", "Aux", "Click", "Talk"],
+    );
+    saved_state(&old, |s| {
+        assert!(s.set_subscription(&old, 1, Some(sub("TX 2", "peer-device"))));
+        assert!(s.set_subscription(&old, 2, Some(sub("TX 3", "peer-device"))));
+        s.rx[3] = "DC Four".into();
+        s.tx[2] = "DC Click".into();
+        s.set_multicast(0, &[1, 2, 4]);
+        s.set_multicast(1, &[2]);
+    });
+    let new = config_named(
+        dir.path(),
+        &["One", "Three", "Four"],
+        &["Main", "Click", "Talk"],
+    );
+    let log = logged(|| {
+        let state = DeviceState::load_or_default(&new).unwrap();
+        assert_eq!(state.rx, ["One", "Three", "DC Four"]);
+        assert_eq!(state.tx, ["Main", "DC Click", "Talk"]);
+        assert_eq!(state.subscription(1), Some(&sub("TX 3", "peer-device")));
+        assert_eq!(state.subscription(2), None);
+        let kept = |slot, channels: &[u16]| SavedMulticast {
+            slot,
+            channels: channels.to_vec(),
+        };
+        assert_eq!(state.multicast, [kept(0, &[1, 3])]);
+    });
+    // By number, never by name.
+    assert!(
+        log.contains("rx=[(3, 2), (4, 3)] tx=[(3, 2), (4, 3)]"),
+        "{log}"
+    );
+    assert!(
+        log.contains(" WARN ") && log.contains("rx=[2] tx=[2]"),
+        "{log}"
+    );
+    for name in ["One", "Gone", "Three", "Four", "Aux", "Click", "Talk"] {
+        assert!(!log.contains(name), "{log} holds a name");
+    }
+}
+
+#[test]
+fn a_channel_taken_out_with_nothing_set_for_it_is_no_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = config_named(dir.path(), &["One", "Gone", "Three"], &["Out", "Click"]);
+    saved_state(&old, |s| {
+        assert!(s.set_subscription(&old, 2, Some(sub("TX 3", "peer-device"))));
+    });
+    let new = config_named(dir.path(), &["One", "Three"], &["Out"]);
+    let log = logged(|| {
+        DeviceState::load_or_default(&new).unwrap();
+    });
+    assert!(!log.contains(" WARN "), "{log}");
+}
+
+#[test]
+fn a_file_without_the_record_warns_when_channels_stand_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = config_named(dir.path(), &["One", "Gone", "Three", "Four"], &["Out"]);
+    saved_state(&old, |s| {
+        assert!(s.set_subscription(&old, 0, Some(sub("TX 1", "peer-device"))));
+    });
+    without_the_record(&old);
+    // The same list, one put at the end: nothing moved.
+    let more = config_named(
+        dir.path(),
+        &["One", "Gone", "Three", "Four", "Five"],
+        &["Out"],
+    );
+    let log = logged(|| {
+        DeviceState::load_or_default(&more).unwrap();
+    });
+    assert!(!log.contains(" WARN "), "{log}");
+    without_the_record(&more);
+    let new = config_named(
+        dir.path(),
+        &["One", "New", "Gone", "Three", "Four", "Five"],
+        &["Out"],
+    );
+    let log = logged(|| {
+        DeviceState::load_or_default(&new).unwrap();
+    });
+    assert!(
+        log.contains(" WARN ") && log.contains("rx=[3, 4, 5, 6] tx=[]"),
+        "{log}"
+    );
+    assert!(!log.contains("Three"), "{log}");
+}
