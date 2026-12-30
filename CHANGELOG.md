@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.1
+
+- **Windows: a device no longer drops out of discovery for a second (#730, reported by dasio).** The link to the PC's mDNS hub (`dmdns`) was read with a socket timeout; a read that ended on it could give os error 997, and the link was given up: the device's Dante records were withdrawn until it was back, about a second later (its running flows went on). Both ends now read only when something is there (`recv::stream_within`), as the UDP readers have since #454. No API or latency change; nothing to port.
+
 ## 1.7.0
 
 - **A `Taped` device that also sends (#728, requested by streamer).** `Taped::start_both(config, place, rx, tx)` keeps a device with two RX and two TX channels: `rx` is the tape its sound goes on, as before; `tx` is a tape the app writes, and each sample leaves at its place (samples since 1970 on the computer's clock), at the network's rate. A receiver hears it its own latency later. Write it 0.1 s or more ahead: what is written is taken at once, up to 0.2 s ahead, so a thread held up for less loses nothing. What is not written 30 ms plus the device's work margin and block before its place (some 40 ms unless the app sets a larger margin) leaves as silence.

@@ -3,7 +3,8 @@
 
 //! The link's frames (dstack #612): a `u16` length (big-endian, the tag and
 //! payload's), a tag byte, the payload. Pure: no socket is touched; the
-//! reads and writes over a stream are [`read_into`] (into [`Frames`]) and [`write_frame`].
+//! reads and writes over a stream are [`read_within`] (into [`Frames`]) and
+//! [`write_frame`].
 //!
 //! Payload fields: a string is a `u16` length and its UTF-8 bytes, an
 //! address its 4 bytes, a port or a count a `u16`, an id a `u32`, all
@@ -17,7 +18,8 @@
 //! them before it sends anything ([`super::relay::check_query`]).
 
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
+use std::time::Duration;
 
 use super::super::mdns::Datagram;
 use super::super::names::Renamed;
@@ -451,6 +453,16 @@ const READ_BUF: usize = 16_384;
 pub fn read_into(r: &mut impl Read, frames: &mut Frames) -> io::Result<usize> {
     let mut buf = [0u8; READ_BUF];
     let n = r.read(&mut buf)?;
+    frames.push(&buf[..n]);
+    Ok(n)
+}
+
+/// [`read_into`] of a link's stream, waiting at most `wait` for bytes
+/// ([`crate::recv::stream_within`]): none within it is a timed-out read.
+pub fn read_within(stream: &TcpStream, frames: &mut Frames, wait: Duration) -> io::Result<usize> {
+    let mut buf = [0u8; READ_BUF];
+    let read = crate::recv::stream_within(stream, &mut buf, wait)?;
+    let n = read.ok_or(io::ErrorKind::TimedOut)?;
     frames.push(&buf[..n]);
     Ok(n)
 }

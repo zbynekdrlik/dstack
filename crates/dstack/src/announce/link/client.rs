@@ -43,7 +43,7 @@ use tracing::{info, warn};
 use super::super::mdns::{Heard, Listener, Taps, warn_at};
 use super::super::names::Names;
 use super::super::{Announcer, Registry, ServiceRecord};
-use super::wire::{Frames, MIN_PROTO, PROTO, ToDevice, ToHub, read_into, write_frame};
+use super::wire::{Frames, MIN_PROTO, PROTO, ToDevice, ToHub, read_within, write_frame};
 
 mod querier;
 use super::{CONNECT_WAIT, PING_EVERY, READ_WAIT, RECONNECT_EVERY, WELCOME_WAIT, WRITE_WAIT};
@@ -119,6 +119,13 @@ pub fn read_ended(read: &io::Result<usize>) -> Option<String> {
         }
         Err(e) => Some(e.to_string()),
     }
+}
+
+/// Why the link ends after a read (`read`: [`read_ended`]'s word): also
+/// when a frame could not be sent (`writes` false: the stream is shut then,
+/// which a wait on Windows does not see, [`crate::recv::stream_within`]).
+pub fn link_ended(read: Option<String>, writes: bool) -> Option<String> {
+    read.or_else(|| (!writes).then(|| "a frame to the hub could not be sent".into()))
 }
 
 /// One more on `counter`: the count now when it is to be warned about (the
@@ -287,15 +294,13 @@ fn handshake(to: SocketAddr, greeting: &Greeting) -> Result<(TcpStream, Frames, 
 }
 
 /// Connects to the hub at `to` and sends `hello`; the stream once
-/// welcomed (its read wait [`READ_WAIT`]), with any frame after the
-/// Welcome kept in the returned [`Frames`], and the Welcome's protocol.
+/// welcomed, with any frame after the Welcome kept in the returned [`Frames`], and the Welcome's protocol.
 fn handshake_as(to: SocketAddr, hello: &ToHub) -> Result<(TcpStream, Frames, u16), String> {
     let mut stream = TcpStream::connect_timeout(&to, CONNECT_WAIT)
         .map_err(|e| format!("no mDNS hub at {to}: {e}"))?;
     let setup = |s: &TcpStream| -> io::Result<()> {
         s.set_nodelay(true)?;
-        s.set_write_timeout(Some(WRITE_WAIT))?;
-        s.set_read_timeout(Some(READ_WAIT))
+        s.set_write_timeout(Some(WRITE_WAIT))
     };
     setup(&stream).map_err(|e| format!("the mDNS hub link's socket: {e}"))?;
     let frame = hello.encode().map_err(|e| e.to_string())?;
@@ -314,7 +319,7 @@ fn handshake_as(to: SocketAddr, hello: &ToHub) -> Result<(TcpStream, Frames, u16
                 WELCOME_WAIT.as_millis()
             ));
         }
-        if let Some(why) = read_ended(&read_into(&mut stream, &mut frames)) {
+        if let Some(why) = read_ended(&read_within(&stream, &mut frames, READ_WAIT)) {
             return Err(format!("the mDNS hub link ended at the Hello: {why}"));
         }
     }
@@ -666,7 +671,10 @@ fn run(
                 Err(e) => break Some(format!("a frame not read: {e}")),
             }
         };
-        let why = why.or_else(|| read_ended(&read_into(stream, frames)));
+        let why = why.or_else(|| {
+            let read = read_ended(&read_within(stream, frames, READ_WAIT));
+            link_ended(read, lock(&shared.inner).writer.is_some())
+        });
         if let Some(why) = why {
             shared.lost();
             let _closed = stream.shutdown(Shutdown::Both);

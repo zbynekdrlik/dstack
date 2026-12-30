@@ -2,7 +2,8 @@
 // Copyright (C) 2026 dstack contributors.
 
 use std::io;
-use std::net::UdpSocket;
+use std::io::Write as _;
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -295,4 +296,79 @@ fn a_timeout_read_gives_its_datagram_or_its_error_at_once() {
         Err(io::Error::from(io::ErrorKind::ConnectionRefused))
     });
     assert_eq!(got.unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+}
+
+/// Two ends of a stream on loopback.
+fn stream() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ours = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    (ours, listener.accept().unwrap().0)
+}
+
+/// dstack #730: a stream's read begins only when something is there, so
+/// none is under way when the wait ends.
+#[test]
+fn a_stream_is_read_only_when_something_is_there() {
+    let never = || -> io::Result<()> { panic!("nothing is there to read") };
+    let e = read_if_ready(|| Ok(false), never).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+    let failed = || Err(io::ErrorKind::NotConnected.into());
+    let e = read_if_ready(failed, never).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::NotConnected);
+    assert_eq!(read_if_ready(|| Ok(true), || Ok(5)).unwrap(), 5);
+}
+
+#[test]
+fn a_stream_gives_its_bytes_nothing_yet_and_its_end() {
+    let (ours, mut theirs) = stream();
+    let mut buf = [0u8; 16];
+    let wait = Duration::from_millis(30);
+    let begun = Instant::now();
+    assert_eq!(stream_within(&ours, &mut buf, wait).unwrap(), None);
+    assert!(begun.elapsed() >= wait, "{:?}", begun.elapsed());
+    assert_eq!(
+        stream_within(&ours, &mut buf, Duration::ZERO).unwrap(),
+        None
+    );
+    // It comes while the wait runs.
+    let writes = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        theirs.write_all(b"frame").unwrap();
+        theirs
+    });
+    let long = Duration::from_secs(5);
+    assert_eq!(stream_within(&ours, &mut buf, long).unwrap(), Some(5));
+    assert_eq!(&buf[..5], b"frame");
+    drop(writes.join().unwrap());
+    assert_eq!(stream_within(&ours, &mut buf, long).unwrap(), Some(0));
+}
+
+/// The writing side is the same socket: a write must still wait for room,
+/// and no receive on Windows may end by a timeout.
+#[test]
+fn a_stream_stays_a_blocking_one() {
+    let (mut ours, theirs) = stream();
+    let mut buf = [0u8; 16];
+    let wait = Duration::from_millis(5);
+    assert_eq!(stream_within(&ours, &mut buf, wait).unwrap(), None);
+    #[cfg(windows)]
+    assert_eq!(ours.read_timeout().unwrap(), None);
+    // More than the buffers of both ends hold.
+    let sent = vec![7u8; 16 << 20];
+    let all = sent.len();
+    let reads = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        let (mut n, mut buf) = (0, vec![0u8; 65_536]);
+        while n < all {
+            n += stream_within(&theirs, &mut buf, Duration::from_secs(10))
+                .unwrap()
+                .expect("the rest comes");
+        }
+        n
+    });
+    // In pieces: Windows takes one write whole, however long it is.
+    for piece in sent.chunks(65_536) {
+        ours.write_all(piece).unwrap();
+    }
+    assert_eq!(reads.join().unwrap(), all);
 }
