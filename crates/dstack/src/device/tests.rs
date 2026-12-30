@@ -2557,7 +2557,7 @@ fn each_channel_keeps_its_own_subscription_when_the_config_s_list_changes() {
 /// The lists a review of #726 found: several changes at once.
 #[test]
 fn a_list_changed_in_several_ways_at_once_mixes_no_subscriptions() {
-    let cases: [(&[&str], &[&str], &[&str]); 9] = [
+    let cases: [(&[&str], &[&str], &[&str]); 11] = [
         // Renamed at its number behind channels that changed places.
         (&["A", "B", "C"], &["B", "A", "X"], &["B=2", "A=1", "X=3"]),
         (
@@ -2584,7 +2584,18 @@ fn a_list_changed_in_several_ways_at_once_mixes_no_subscriptions() {
             &["C", "X", "Y", "D", "B"],
             &["C=3", "X=2", "Y=-", "D=4", "B=-"],
         ),
-        // It keeps its own where nothing else took it.
+        // The name at its old number is the renamed one, not one before it.
+        (
+            &["A", "B", "C", "D"],
+            &["B", "V", "W", "D", "C"],
+            &["B=2", "V=-", "W=3", "D=4", "C=-"],
+        ),
+        // Two renamed at their numbers, the two others in each other's place.
+        (
+            &["A", "B", "C", "D"],
+            &["C", "V", "A", "W"],
+            &["C=3", "V=2", "A=1", "W=4"],
+        ),
         (
             &["A", "B", "C", "D"],
             &["B", "X", "C", "D", "A"],
@@ -2593,7 +2604,7 @@ fn a_list_changed_in_several_ways_at_once_mixes_no_subscriptions() {
         (
             &["A", "B", "C", "D", "E"],
             &["C", "X", "Y", "Z", "E", "B"],
-            &["C=3", "X=4", "Y=-", "Z=-", "E=5", "B=2"],
+            &["C=3", "X=2", "Y=-", "Z=4", "E=5", "B=-"],
         ),
         (&["A", "B"], &["C"], &["C=1"]),
     ];
@@ -2630,6 +2641,17 @@ fn a_config_that_takes_over_a_controller_s_name_means_that_channel() {
             "{new:?}"
         );
     }
+}
+
+/// A controller's name taken over is no rename of the number it stands at.
+#[test]
+fn a_name_taken_over_at_another_s_number_leaves_that_one_its_sound() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = config_named(dir.path(), &["A", "B", "C", "D"], &["Out"]);
+    patched(&old);
+    saved_state(&old, |s| s.rx[0] = "H".into());
+    let new = config_named(dir.path(), &["C", "H", "V", "D", "B"], &["Out"]);
+    assert_eq!(sources(&new), ["C=3", "H=1", "V=-", "D=4", "B=2"]);
 }
 
 #[test]
@@ -2730,7 +2752,7 @@ fn a_file_without_the_record_warns_when_channels_stand_elsewhere() {
     without_the_record(&more);
     let new = config_named(
         dir.path(),
-        &["One", "New", "Gone", "Three", "Four", "Five"],
+        &["One", "New", "Gone", "Three", "Four", "FIVE"],
         &["Out"],
     );
     let log = logged(|| {
