@@ -21,6 +21,13 @@
 //! off until it is further. Further off, and whenever the device's latency
 //! was set anew, it goes on at its time, counted as a jump.
 //!
+//! Such a device can send too ([`Taped::start_both`], dstack #728): the app
+//! writes its sound on a second [`Tape`], and each sample leaves at its
+//! place, whatever the network's rate; a receiver hears it its own latency
+//! later. Write it 0.1 s or more ahead. What is written is taken at once,
+//! up to 0.2 s ahead, and cannot be changed any more; what is not written
+//! some 40 ms before its place leaves as silence ([`Sent`]).
+//!
 //! ```no_run
 //! use std::sync::Arc;
 //! use dlink::tape::{Tape, Taped, place};
@@ -43,9 +50,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 mod counts;
 mod device;
+mod head;
 mod stylus;
 
-pub use counts::Counts;
+pub use counts::{Counts, Sent};
 pub use device::Taped;
 
 /// Samples of a channel in a second of the tape.
@@ -61,8 +69,8 @@ pub type Frame = [f32; 2];
 pub struct Tape(Mutex<Loop>);
 
 struct Loop {
-    /// Place `p` is at `p % LENGTH`.
-    frames: Vec<Frame>,
+    /// Place `p` is at `p % LENGTH`, `None` where nobody wrote.
+    frames: Vec<Option<Frame>>,
     /// The place after the last one written.
     end: u64,
 }
@@ -70,7 +78,7 @@ struct Loop {
 impl Default for Tape {
     fn default() -> Self {
         Self(Mutex::new(Loop {
-            frames: vec![[0.0; 2]; LENGTH as usize],
+            frames: vec![None; LENGTH as usize],
             end: 0,
         }))
     }
@@ -106,18 +114,18 @@ impl Tape {
     pub fn write(&self, at: u64, frames: &[Frame]) {
         let tape = &mut *held(&self.0);
         if at.abs_diff(tape.end) >= LENGTH {
-            tape.frames.fill([0.0; 2]);
+            tape.frames.fill(None);
             tape.end = at;
         }
         for silent in tape.end..at {
-            tape.frames[index(silent)] = [0.0; 2];
+            tape.frames[index(silent)] = None;
         }
         for (place, frame) in (at..).zip(frames) {
-            tape.frames[index(place)] = *frame;
+            tape.frames[index(place)] = Some(*frame);
         }
         let end = at + frames.len() as u64;
         for gone in end..tape.end {
-            tape.frames[index(gone)] = [0.0; 2];
+            tape.frames[index(gone)] = None;
         }
         tape.end = end;
     }
@@ -137,7 +145,7 @@ impl Tape {
             true => place,
             false => tape.end,
         };
-        let frames = (from..tape.end).map(|place| tape.frames[index(place)]);
+        let frames = (from..tape.end).map(|place| tape.frames[index(place)].unwrap_or_default());
         (frames.collect(), tape.end)
     }
 
@@ -149,10 +157,39 @@ impl Tape {
         let places = (from..).take(count);
         places
             .map(|place| match kept.contains(&place) {
-                true => tape.frames[index(place)],
+                true => tape.frames[index(place)].unwrap_or_default(),
                 false => [0.0; 2],
             })
             .collect()
+    }
+}
+
+impl Tape {
+    /// The piece from the place `from` on into `out`, all of the left
+    /// channel and then all of the right one, silent where nothing is: how
+    /// many of its places nobody wrote, before its first sound and after
+    /// it. `None` when the tape has not come
+    /// up to its end yet, unless it is the `last` moment.
+    fn cut(&self, from: u64, out: &mut [f64], last: bool) -> Option<(u64, u64)> {
+        let tape = held(&self.0);
+        let (left, right) = out.split_at_mut(out.len() / 2);
+        if tape.end < from + left.len() as u64 && !last {
+            return None;
+        }
+        let kept = tape.end.saturating_sub(LENGTH)..tape.end;
+        let (mut before, mut after) = (0, 0);
+        let mut began = false;
+        for ((place, left), right) in (from..).zip(left).zip(right) {
+            let frame = tape.frames[index(place)].filter(|_| kept.contains(&place));
+            began |= frame.is_some();
+            match (began, frame) {
+                (false, _) => before += 1,
+                (true, None) => after += 1,
+                (true, Some(_)) => {}
+            }
+            [*left, *right] = frame.unwrap_or_default().map(f64::from);
+        }
+        Some((before, after))
     }
 }
 

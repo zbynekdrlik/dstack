@@ -38,6 +38,7 @@ fn deck() -> (Deck, Arc<ManualClock>) {
             pull,
             rx,
             stylus,
+            out: None,
             start: 1,
         },
         clock,

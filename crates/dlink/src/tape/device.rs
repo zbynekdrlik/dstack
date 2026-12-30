@@ -8,8 +8,10 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dstack::media::rx::RxShared;
+use dstack_resample::ConvertError;
 
-use super::counts::{self, Counts, Tally};
+use super::counts::{self, Counts, Sent, Tally};
+use super::head::Head;
 use super::stylus::Stylus;
 use super::{Tape, held};
 use crate::bridge::{Idle, RxPull};
@@ -22,7 +24,8 @@ const TURN: Duration = Duration::from_millis(5);
 const LOOK: Duration = Duration::from_millis(100);
 
 /// A Dante device whose two RX channels go on a [`Tape`] by their time (see
-/// [`crate::tape`]). It starts again by itself, also when its network comes
+/// [`crate::tape`]), and whose two TX channels, if it has them, come from
+/// another one. It starts again by itself, also when its network comes
 /// only later ([`Kept`]). Dropped, it stops.
 pub struct Taped {
     // In this order: the device stops, and then the thread lets go of it.
@@ -48,12 +51,16 @@ struct Shared {
     deck: Mutex<Option<Deck>>,
     /// The counts as of the last look, and whether the sound comes.
     told: Mutex<(Counts, bool)>,
+    /// What could not be sent.
+    sent: Mutex<Sent>,
 }
 
 struct Deck {
     pull: RxPull,
     rx: Arc<RxShared>,
     stylus: Stylus,
+    /// The way out and the app's tape, on a device that also sends.
+    out: Option<(Head, Arc<Tape>)>,
     /// Which start of the device it is of.
     start: u64,
 }
@@ -68,6 +75,13 @@ impl Deck {
             return false;
         };
         self.stylus.write(tape, heard, self.pull.latency())
+    }
+
+    /// Lays down what the app wrote, by the clock `wall`.
+    fn send(&mut self, wall: impl FnMut() -> i64, sent: &mut Sent) {
+        if let Some((head, tape)) = &mut self.out {
+            head.turn(tape, self.pull.clocks(wall), sent);
+        }
     }
 }
 
@@ -90,18 +104,57 @@ impl Taped {
         tape: Arc<Tape>,
         source: Clock,
     ) -> Result<Self, HostError> {
-        if (config.rx.len(), config.tx.len()) != (2, 0) {
+        Self::begin(config, place, tape, None, source)
+    }
+
+    /// [`Taped::start`] for a device that also sends (dstack #728): exactly
+    /// two RX and two TX channels (left, right). What it hears goes on
+    /// `rx`; what the app writes on `tx` is sent, each sample at its place
+    /// ([`crate::tape`]). What was not in time is in [`Taped::sent`].
+    pub fn start_both(
+        config: Config,
+        place: Place,
+        rx: Arc<Tape>,
+        tx: Arc<Tape>,
+    ) -> Result<Self, HostError> {
+        let clock = config.clock(Clock::Linked);
+        Self::start_both_on(config, place, rx, tx, clock)
+    }
+
+    /// [`Taped::start_both`] on the clock `source` (as [`Link::start_on`]).
+    pub fn start_both_on(
+        config: Config,
+        place: Place,
+        rx: Arc<Tape>,
+        tx: Arc<Tape>,
+        source: Clock,
+    ) -> Result<Self, HostError> {
+        // The tape's thread converts, so the device has nothing to.
+        let rate = config.device_rate();
+        Self::begin(config.sample_rate(rate), place, rx, Some(tx), source)
+    }
+
+    fn begin(
+        config: Config,
+        place: Place,
+        tape: Arc<Tape>,
+        app: Option<Arc<Tape>>,
+        source: Clock,
+    ) -> Result<Self, HostError> {
+        let sends = if app.is_some() { 2 } else { 0 };
+        if (config.rx.len(), config.tx.len()) != (2, sends) {
             return Err(HostError::Setup(format!(
-                "a taped device has 2 RX channels and no TX channel, not {} and {}",
+                "this taped device has 2 RX channels and {sends} TX channels, not {} and {}",
                 config.rx.len(),
                 config.tx.len()
             )));
         }
-        config
+        let device = config
             .device()
             .map_err(|problems| HostError::Setup(problems.join("; ")))?;
         let rate = config.device_rate();
-        let stylus = move || Stylus::new(rate).map_err(|why| HostError::Setup(why.to_string()));
+        let refused = |why: ConvertError| HostError::Setup(why.to_string());
+        let stylus = move || Stylus::new(rate).map_err(refused);
         stylus()?;
         let shared = Arc::<Shared>::default();
         thread::Builder::new()
@@ -123,16 +176,33 @@ impl Taped {
             let stylus = stylus()?;
             let map = Map {
                 rx: vec![0, 1],
-                tx: Vec::new(),
+                tx: (0..sends).collect(),
             };
             let fifo = Arc::clone(stylus.fifo());
-            let (link, pull) = Link::start_pulling_on(&config, place, map, Idle, fifo, source)?;
+            let (link, pull, out) = match &app {
+                None => {
+                    let (link, pull) =
+                        Link::start_pulling_on(&config, place, map, Idle, fifo, source)?;
+                    (link, pull, None)
+                }
+                Some(app) => {
+                    let (head, lane) = Head::new(&device).map_err(refused)?;
+                    let runs = lane.device();
+                    let (link, pull) = Link::start_pulling_with_tx_on(
+                        &config, place, map, Idle, fifo, lane, source,
+                    )?;
+                    // It is new with every start.
+                    let _ = runs.set(Arc::clone(&link.media().rx));
+                    (link, pull, Some((head, Arc::clone(app))))
+                }
+            };
             let rx = Arc::clone(&link.media().rx);
             starts += 1;
             *held(&decks.deck) = Some(Deck {
                 pull,
                 rx,
                 stylus,
+                out,
                 start: starts,
             });
             Ok(link)
@@ -150,6 +220,18 @@ impl Taped {
     /// The counts since this device was made, at most 0.1 s old.
     pub fn counts(&self) -> Counts {
         held(&self.shared.0.told).0
+    }
+
+    /// What a device that also sends ([`Taped::start_both`]) sent as
+    /// silence, and its jumps, since it was made.
+    pub fn sent(&self) -> Sent {
+        *held(&self.shared.0.sent)
+    }
+
+    /// Whether a receiver takes the device's sound now.
+    pub fn taken(&self) -> bool {
+        let takes = |link: &Link| !link.media().tx.receiver_flows().is_empty();
+        self.kept.with(takes).unwrap_or(false)
     }
 
     /// The device: its state, and itself while it runs ([`Kept::with`]).
@@ -178,6 +260,7 @@ fn record(shared: &Weak<Shared>, tape: &Tape, rate: u32) {
         let mut deck = held(&shared.deck);
         if let Some(deck) = &mut *deck {
             jumps += u64::from(deck.turn(tape, unix_ns));
+            deck.send(unix_ns, &mut held(&shared.sent));
         }
         let now = Instant::now();
         if let Some(deck) = deck.as_ref().filter(|deck| deck.start != start) {

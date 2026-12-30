@@ -38,6 +38,20 @@ pub struct Counts {
     pub jumps: u64,
 }
 
+/// What a [`super::Taped`] device that also sends could not send as it was
+/// written, since it was made, over every start of the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Sent {
+    /// Samples that left as silence, in the tape's rate (48 kHz), because
+    /// nothing was written there, or too late, since the first sound that
+    /// was. An app that stops writing is counted on; the time in which no
+    /// device ran is not.
+    pub silent: u64,
+    /// How often the sound did not go on where it was on the tape (a clock
+    /// was set).
+    pub jumps: u64,
+}
+
 /// What one start of a device has counted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct Run {
