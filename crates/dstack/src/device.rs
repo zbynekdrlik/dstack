@@ -30,9 +30,10 @@
 //!   fewer channels gets the new ones at the config's names, one with more
 //!   is cut where nothing of its own would go ([`DeviceState::fit`]), and
 //!   the fitted state is saved at once.
-//! - It follows the config's channel names too (#718): one the config
-//!   changed since wins, a Controller's rename under an unchanged config
-//!   stays ([`ConfigNames`]).
+//! - It follows the config's channel names too (#718, #726): a channel that
+//!   stands at another number takes its subscription there, one taken out
+//!   takes it along, a name the config changed since wins, and a
+//!   Controller's rename under an unchanged config stays ([`ConfigNames`]).
 //! - Problems name a field and a channel number, never a name: the channel
 //!   names may be the band's labels (P6), and no log may hold one.
 
@@ -824,15 +825,11 @@ pub(crate) fn channel_problems(
 }
 
 /// The first channel past the config's `defaults` (its number, from 1)
-/// whose name in `names` is neither the one the config gave it
-/// (`recorded`) nor its default name ([`default_past`]): a cut there would
-/// drop a rename.
-fn renamed_past(names: &[String], defaults: &[String], recorded: &[String]) -> Option<usize> {
+/// whose name in `names` is not its default name ([`default_past`]): a cut
+/// there would drop a rename.
+fn renamed_past(names: &[String], defaults: &[String]) -> Option<usize> {
     (defaults.len()..names.len())
-        .find(|&i| {
-            recorded.get(i) != Some(&names[i])
-                && default_past(defaults, i + 1).as_deref() != Some(names[i].as_str())
-        })
+        .find(|&i| default_past(defaults, i + 1).as_deref() != Some(names[i].as_str()))
         .map(|i| i + 1)
 }
 
@@ -1215,21 +1212,27 @@ impl DeviceState {
             state.subscriptions.resize(len, None);
         }
         state.config_channels = ConfigNames::read(&text);
+        let before = (state.rx.len(), state.tx.len());
         state.follow_channel_names(cfg);
-        let refit = state
+        state
             .fit(cfg)
             .map_err(|problems| invalid(problems.join("; ")))?;
+        let refit = Refit {
+            rx: (before.0, state.rx.len()),
+            tx: (before.1, state.tx.len()),
+        };
+        let refitted = refit.rx.0 != refit.rx.1 || refit.tx.0 != refit.tx.1;
         let renamed = state.follow_config_name(cfg);
         let recorded = state.record_channel_names(cfg);
         let problems = state.problems(cfg);
         if !problems.is_empty() {
             return Err(invalid(problems.join("; ")));
         }
-        if renamed || recorded || refit.is_some() {
+        if renamed || recorded || refitted {
             state.save(path)?;
         }
         state.declare(cfg);
-        if let Some(refit) = refit {
+        if refitted {
             info!(
                 rx_before = refit.rx.0,
                 rx_after = refit.rx.1,
@@ -1246,11 +1249,12 @@ impl DeviceState {
     /// fewer channels than the config gets the config's names for the new
     /// ones (no subscription); its channels keep their names and
     /// subscriptions. One with more is cut to the config's count, but only
-    /// when every channel cut off is at the name the config gave it, or its
-    /// default name (`default_past`), and, for RX, no subscription past the count is
-    /// held: else nothing changes and the problems name the kind and the
-    /// first channel by number (never a name). `None` when the counts
-    /// already fit.
+    /// when every channel cut off is at its default name (`default_past`)
+    /// and, for RX, no subscription past the count is held: else nothing
+    /// changes and the problems name the kind and the first channel by
+    /// number (never a name). `None` when the counts already fit. At a load
+    /// only a file without the config's channel names ([`ConfigNames`])
+    /// needs it: with them the lists have followed the config already.
     pub fn fit(&mut self, cfg: &DeviceConfig) -> Result<Option<Refit>, Vec<String>> {
         let refit = Refit {
             rx: (self.rx.len(), cfg.rx.len()),
@@ -1261,13 +1265,8 @@ impl DeviceState {
         }
         let cuts_rx = refit.rx.0 > refit.rx.1;
         let mut out = Vec::new();
-        let recorded = self.config_channels.as_ref();
-        for (dir, names, defaults, recorded) in [
-            ("RX", &self.rx, &cfg.rx, recorded.map(|c| &c.rx)),
-            ("TX", &self.tx, &cfg.tx, recorded.map(|c| &c.tx)),
-        ] {
-            let recorded = recorded.map_or(&[][..], Vec::as_slice);
-            if let Some(n) = renamed_past(names, defaults, recorded) {
+        for (dir, names, defaults) in [("RX", &self.rx, &cfg.rx), ("TX", &self.tx, &cfg.tx)] {
+            if let Some(n) = renamed_past(names, defaults) {
                 out.push(format!(
                     "{} {dir} channels, the config {}: \
                      a renamed {dir} channel past the config's count (channel {n})",
