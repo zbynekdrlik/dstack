@@ -9,7 +9,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::super::client::{Link, Told, older_hub, ping_due, read_ended, welcomed};
+use super::super::client::{Link, Told, link_ended, older_hub, ping_due, read_ended, welcomed};
 use super::super::hub::Hub;
 use super::super::wire::{MIN_PROTO, PROTO, ToDevice};
 use super::super::{PING_EVERY, Search, WELCOME_WAIT};
@@ -342,6 +342,17 @@ fn a_read_goes_on_with_bytes_or_an_empty_wait_and_ends_otherwise() {
     assert_eq!(read_ended(&Ok(0)).as_deref(), Some("the hub closed it"));
     let reset = read_ended(&Err(Error::from(ErrorKind::ConnectionReset)));
     assert!(reset.is_some_and(|w| !w.is_empty()));
+}
+
+/// A link that can write no more ends, also when its reads see nothing.
+#[test]
+fn a_link_ends_with_its_reads_or_its_writes() {
+    let closed = || Some("the hub closed it".to_string());
+    assert_eq!(link_ended(None, true), None);
+    assert_eq!(link_ended(closed(), true), closed());
+    assert_eq!(link_ended(closed(), false), closed());
+    let unsent = link_ended(None, false).unwrap();
+    assert!(unsent.contains("could not be sent"), "{unsent}");
 }
 
 /// A hub that welcomes and then answers nothing: a Sync is not confirmed

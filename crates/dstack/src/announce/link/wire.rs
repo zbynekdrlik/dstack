@@ -3,7 +3,8 @@
 
 //! The link's frames (dstack #612): a `u16` length (big-endian, the tag and
 //! payload's), a tag byte, the payload. Pure: no socket is touched; the
-//! reads and writes over a stream are [`read_into`] (into [`Frames`]) and [`write_frame`].
+//! reads and writes over a stream are [`read_within`] (into [`Frames`]) and
+//! [`write_frame`].
 //!
 //! Payload fields: a string is a `u16` length and its UTF-8 bytes, an
 //! address its 4 bytes, a port or a count a `u16`, an id a `u32`, all

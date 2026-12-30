@@ -366,6 +366,26 @@ fn a_stream_stays_a_blocking_one() {
         }
         n
     });
-    ours.write_all(&sent).unwrap();
+    // In pieces: Windows takes one write whole, however long it is.
+    for piece in sent.chunks(65_536) {
+        ours.write_all(piece).unwrap();
+    }
     assert_eq!(reads.join().unwrap(), all);
+}
+
+/// A link's writing side shuts the stream when a write fails, while the
+/// reader waits and the other side says nothing: the wait ends then.
+#[test]
+fn a_stream_shut_by_its_writing_side_ends_the_wait() {
+    let (ours, _theirs) = stream();
+    let writer = ours.try_clone().unwrap();
+    let shuts = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        writer.shutdown(std::net::Shutdown::Both).unwrap();
+    });
+    let begun = Instant::now();
+    let read = stream_within(&ours, &mut [0u8; 16], Duration::from_secs(5));
+    assert!(!matches!(read, Ok(None)), "{read:?}");
+    assert!(begun.elapsed() < Duration::from_secs(2), "{read:?}");
+    shuts.join().unwrap();
 }

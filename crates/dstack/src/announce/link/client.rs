@@ -121,6 +121,12 @@ pub fn read_ended(read: &io::Result<usize>) -> Option<String> {
     }
 }
 
+/// Why the link ends after a read (`read`: [`read_ended`]'s word): also
+/// when a frame could not be sent (`writes` false), whatever the read says.
+pub fn link_ended(read: Option<String>, writes: bool) -> Option<String> {
+    read.or_else(|| (!writes).then(|| "a frame to the hub could not be sent".into()))
+}
+
 /// One more on `counter`: the count now when it is to be warned about (the
 /// 1st, 2nd, 4th, ... [`warn_at`]), else `None`.
 pub fn counted(counter: &AtomicU64) -> Option<u64> {
@@ -664,7 +670,10 @@ fn run(
                 Err(e) => break Some(format!("a frame not read: {e}")),
             }
         };
-        let why = why.or_else(|| read_ended(&read_within(stream, frames, READ_WAIT)));
+        let why = why.or_else(|| {
+            let read = read_ended(&read_within(stream, frames, READ_WAIT));
+            link_ended(read, lock(&shared.inner).writer.is_some())
+        });
         if let Some(why) = why {
             shared.lost();
             let _closed = stream.shutdown(Shutdown::Both);

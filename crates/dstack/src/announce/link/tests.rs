@@ -189,7 +189,6 @@ fn a_frame_sent_whole_keeps_the_stream_and_a_cut_one_closes_it() {
 /// a reference to it.
 #[test]
 fn a_failed_write_on_a_real_stream_shuts_it_both_ways() {
-    use std::io::Read;
     use std::net::{Shutdown, TcpListener, TcpStream};
     use std::time::Instant;
     for by_ref in [false, true] {
@@ -198,7 +197,6 @@ fn a_failed_write_on_a_real_stream_shuts_it_both_ways() {
         let (_peer, _) = l.accept().unwrap();
         // The next write fails (EPIPE, WSAESHUTDOWN).
         ours.shutdown(Shutdown::Write).unwrap();
-        ours.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let sent = if by_ref {
             send_or_close(&mut &ours, &[0x05])
         } else {
@@ -206,14 +204,8 @@ fn a_failed_write_on_a_real_stream_shuts_it_both_ways() {
         };
         assert!(!sent);
         let since = Instant::now();
-        let read = ours.read(&mut [0u8; 1]);
-        let timed_out = read.as_ref().is_err_and(|e| {
-            matches!(
-                e.kind(),
-                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-            )
-        });
-        assert!(!timed_out, "by_ref {by_ref}: {read:?}");
+        let read = crate::recv::stream_within(&ours, &mut [0u8; 1], Duration::from_secs(2));
+        assert!(!matches!(read, Ok(None)), "by_ref {by_ref}: {read:?}");
         assert!(since.elapsed() < Duration::from_secs(1), "by_ref {by_ref}");
     }
 }
