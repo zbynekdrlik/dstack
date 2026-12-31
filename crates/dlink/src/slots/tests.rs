@@ -154,7 +154,7 @@ fn a_port_held_on_the_wildcard_address_does_not_bind() {
 }
 
 #[test]
-fn given_ports_win_and_a_named_interface_keeps_the_defaults() {
+fn given_ports_win_and_an_interface_not_there_keeps_the_defaults() {
     let (_dir, state) = state();
     let given = slot(5);
     assert_eq!(
@@ -171,7 +171,7 @@ fn given_ports_win_and_a_named_interface_keeps_the_defaults() {
         (None, Some(3))
     );
     assert_eq!(
-        pick(&Place::Iface("eth1".into()), &state, None, None),
+        pick(&Place::Iface("no-such-net".into()), &state, None, None),
         (None, None)
     );
     assert!(!kept_file(&state).exists(), "nothing picked, nothing kept");
@@ -232,7 +232,7 @@ fn the_place_is_waited_for_before_its_ports_are_probed() {
     });
     assert_eq!(got, Ok((Some(given.0), Some(5))));
     assert_eq!(waited.get(), 1);
-    let iface = Place::Iface("eth1".into());
+    let iface = Place::Iface("no-such-net".into());
     let got = pick_when_there(&iface, &state, None, None, |p| {
         assert_eq!(p, &iface);
         waited.set(waited.get() + 1);
