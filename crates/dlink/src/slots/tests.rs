@@ -190,6 +190,32 @@ fn on_an_address_the_first_free_slot_is_picked() {
     }
 }
 
+/// dstack #735, songs-snv 1.1.2027: dsend on its leg's name beside three
+/// Dante devices took Dante's defaults and had no device.
+#[test]
+fn a_named_interface_is_probed_on_its_address() {
+    let at = |name: &str, last: u8| IfAddr {
+        name: name.into(),
+        ip: Ipv4Addr::new(192, 0, 2, last),
+        netmask: Ipv4Addr::new(255, 255, 255, 0),
+    };
+    let leg = Place::Iface("leg".into());
+    let given = |list: Vec<IfAddr>| address(&leg, || Ok(list));
+    assert_eq!(
+        given(vec![at("lan", 7), at("leg", 10)]),
+        Some(Ipv4Addr::new(192, 0, 2, 10))
+    );
+    // Not there, or not clear which: the defaults, and the start says why.
+    assert_eq!(given(vec![at("lan", 7)]), None);
+    assert_eq!(given(vec![at("leg", 10), at("leg", 11)]), None);
+    assert_eq!(address(&leg, || Err(std::io::Error::other("unread"))), None);
+    // An address needs no lookup.
+    assert_eq!(
+        address(&Place::Ip(OURS), || panic!("not looked up")),
+        Some(OURS)
+    );
+}
+
 #[test]
 fn the_place_is_waited_for_before_its_ports_are_probed() {
     let (_dir, state) = state();

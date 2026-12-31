@@ -26,6 +26,8 @@ use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use dstack::daemon::IfAddr;
+
 use crate::{Place, Ports};
 
 /// How many slots are tried: ARC 4440-4454 never meets flows 4455 up.
@@ -158,10 +160,21 @@ pub fn pick(
     if ports.is_some() || id.is_some() {
         return (ports, id);
     }
-    let Place::Ip(ip) = place else {
+    let Some(ip) = address(place, dstack::host::interfaces) else {
         return (None, None);
     };
-    pick_free(state, |p| binds(*ip, p), || std::thread::sleep(LOOK)).unzip()
+    pick_free(state, |p| binds(ip, p), || std::thread::sleep(LOOK)).unzip()
+}
+
+/// The address the slots are probed on for a device on `place`.
+fn address(
+    place: &Place,
+    _interfaces: impl FnOnce() -> std::io::Result<Vec<IfAddr>>,
+) -> Option<Ipv4Addr> {
+    match place {
+        Place::Ip(ip) => Some(*ip),
+        Place::Iface(_) => None,
+    }
 }
 
 /// [`pick`] once `place` is there: `wait` (`dlink::wait_for_place` in the
