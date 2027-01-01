@@ -5,6 +5,7 @@
 //! destination it was read for, so the TX thread counts lateness against
 //! it only while the slot still sends there.
 
+use crate::flows::unheard::FlowTimes;
 use std::net::SocketAddrV4;
 use std::sync::atomic::Ordering;
 
@@ -74,6 +75,37 @@ impl TxShared {
             .filter(|(_, f)| !f.expired && !f.multicast)
             .map(|(slot, f)| (slot, f.dest, f.rx_host.clone()))
             .collect()
+    }
+
+    /// The unicast flows `pick` takes (its slot, whether it is given up),
+    /// with their times (dstack #744).
+    fn flow_times(&self, pick: impl Fn(usize, bool) -> bool) -> Vec<FlowTimes> {
+        self.lock()
+            .table
+            .flows()
+            .filter(|(slot, f)| !f.multicast && pick(*slot, f.expired))
+            .map(|(slot, f)| FlowTimes {
+                slot,
+                dest: f.dest,
+                asked: f.asked_ns,
+                heard: f.came_ns,
+                device: f.rx_host.clone(),
+            })
+            .collect()
+    }
+
+    /// The flows in `slots`, one bit each, as [`TxShared::sync`] returns
+    /// the ones it gave up.
+    pub fn given_up(&self, slots: u32) -> Vec<FlowTimes> {
+        if slots == 0 {
+            return Vec::new();
+        }
+        self.flow_times(|slot, _| slots >> slot & 1 == 1)
+    }
+
+    /// The flows sending now to a receiver.
+    pub fn live_flows(&self) -> Vec<FlowTimes> {
+        self.flow_times(|_, expired| !expired)
     }
 
     /// What an app's status loop reads of the TX side (dstack #325, the

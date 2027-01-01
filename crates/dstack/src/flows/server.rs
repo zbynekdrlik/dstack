@@ -53,10 +53,11 @@ use tokio::time::MissedTickBehavior;
 use tracing::{debug, info, warn};
 
 use super::control::{self, FlowRequest, Unread, op, status};
+use super::unheard::{Change, Unheard};
 use crate::arc::gaps::{self, Gap, Gaps};
 use crate::ctl::{Requests, header_op};
 use crate::device::DeviceConfig;
-use crate::media::tx::{FPP_MAX, MAX_FLOWS, TxShared, TxTable, sendable};
+use crate::media::tx::{FPP_MAX, TxShared, TxTable, sendable};
 use crate::wire::{Header, WireError, read_u16, reply};
 
 /// The most requests of one peer read in any [`SPAN`].
@@ -485,6 +486,7 @@ pub async fn serve(
     let mut check = tokio::time::interval(GAP_CHECK);
     check.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut held = Held::default();
+    let mut unheard = Unheard::default();
     loop {
         let report = tokio::select! {
             got = sock.recv_from(&mut buf) => {
@@ -529,10 +531,9 @@ pub async fn serve(
             }
             _ = expiry.tick() => {
                 replay(&sock, &shared, &mut held, shared.clock_ready()).await;
-                let expired = shared.sync(shared.now_ns());
-                for slot in (0..MAX_FLOWS).filter(|s| expired >> s & 1 == 1) {
-                    info!(slot, "TX flow expired: nothing from its receiver for 4 s");
-                }
+                let now = shared.now_ns();
+                let expired = shared.sync(now);
+                watch(&mut unheard, &shared, expired, now);
                 None
             }
             _ = check.tick() => gaps.flush(Instant::now()),
@@ -543,6 +544,39 @@ pub async fn serve(
                 counts = %report,
                 "flow-control requests refused, not answered or over the bound in a minute (peer id, opcode)"
             );
+        }
+    }
+}
+
+/// One tick's look at the receivers that are not heard, `expired` the flows
+/// given up at it ([`TxShared::sync`]): what moved is logged and shown.
+fn watch(unheard: &mut Unheard, shared: &TxShared, expired: u32, now: u64) {
+    let mut changes = Vec::new();
+    if !unheard.is_empty() {
+        changes = unheard.look(&shared.live_flows(), now);
+    }
+    for flow in shared.given_up(expired) {
+        info!(slot = flow.slot, dest = %flow.dest, "TX flow expired: nothing from its receiver for 4 s");
+        changes.extend(unheard.gave_up(&flow, now));
+    }
+    if changes.is_empty() {
+        return;
+    }
+    for change in changes {
+        tell(change);
+    }
+    shared.unheard.set(unheard.first());
+}
+
+/// Logs what [`Unheard`] tells.
+fn tell(change: Change) {
+    match change {
+        Change::Unheard(dest) => warn!(
+            %dest,
+            "a receiver keeps asking for our flow and nothing comes from it: our audio does not reach it (a firewall on the way?), while its subscription reads connected"
+        ),
+        Change::Ended(ip) => {
+            info!(%ip, "the receiver that was not heard is heard again, or asks no more")
         }
     }
 }

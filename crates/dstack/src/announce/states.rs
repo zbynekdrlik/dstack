@@ -4,12 +4,15 @@
 //! The device's states its ARC record carries beside its names, for a
 //! controller on another PC (dcontroller alarms on them): a local client
 //! below the network floor (dstack #323), a Dante leg without a working
-//! filter (dstack #609), mDNS outside the PC's hub (dstack #612) and a
-//! resend link without a lease (dstack #524). Each
+//! filter (dstack #609), mDNS outside the PC's hub (dstack #612), a
+//! resend link without a lease (dstack #524) and a receiver that keeps
+//! asking for a flow and is never heard (dstack #744). Each
 //! key is present only while its state is worth an alarm, so a healthy
 //! device's records are byte for byte as before; [`States`] is that set,
 //! and the daemon announces again only when it changes (`daemon::serve`,
 //! at its tick).
+
+use std::net::SocketAddrV4;
 
 use crate::announce::link::Via;
 use crate::host::leg_filter::Verdict;
@@ -58,6 +61,15 @@ pub const MDNS_KEY: &str = "dstack_mdns";
 /// it through [`crate::discover::Device::resend_missing`].
 pub const RESEND_KEY: &str = "dstack_resend";
 
+/// The ARC record's TXT key naming a receiver that our audio does not reach
+/// (`dstack_unheard=192.0.2.10:14593`, dstack #744): it asks for its flow
+/// again and again and nothing comes from it, so each flow is given up
+/// ([`crate::flows::unheard`]), while its subscription reads connected. Its
+/// address and the port it named when it was first told; of several, the lowest address.
+/// Absent while there is none. A controller reads it through
+/// [`crate::discover::Device::unheard`].
+pub const UNHEARD_KEY: &str = "dstack_unheard";
+
 /// The states the ARC record carries, each kept only while it is worth an
 /// alarm: two values are equal exactly when the record's TXT is the same,
 /// so a change that leaves the TXT as it was (a `filtered` leg checked for
@@ -68,6 +80,7 @@ pub struct States {
     leg_filter: Option<&'static str>,
     mdns: Option<&'static str>,
     resend: Option<&'static str>,
+    unheard: Option<SocketAddrV4>,
 }
 
 impl States {
@@ -84,6 +97,7 @@ impl States {
             leg_filter: leg_filter_word(leg_filter),
             mdns: mdns_word(mdns),
             resend: None,
+            unheard: None,
         }
     }
 
@@ -96,8 +110,13 @@ impl States {
         }
     }
 
+    /// These states with the receiver our audio does not reach.
+    pub fn with_unheard(self, unheard: Option<SocketAddrV4>) -> Self {
+        States { unheard, ..self }
+    }
+
     /// The ARC record's TXT entries, in this order: [`OLD_CLIENT_KEY`],
-    /// [`LEG_FILTER_KEY`], [`MDNS_KEY`], [`RESEND_KEY`]; none for a healthy
+    /// [`LEG_FILTER_KEY`], [`MDNS_KEY`], [`RESEND_KEY`], [`UNHEARD_KEY`]; none for a healthy
     /// device.
     pub fn txt(&self) -> Vec<String> {
         let mut txt = Vec::new();
@@ -112,6 +131,9 @@ impl States {
         }
         if let Some(word) = self.resend {
             txt.push(format!("{RESEND_KEY}={word}"));
+        }
+        if let Some(dest) = self.unheard {
+            txt.push(format!("{UNHEARD_KEY}={dest}"));
         }
         txt
     }

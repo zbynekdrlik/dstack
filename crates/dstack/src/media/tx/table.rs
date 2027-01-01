@@ -26,6 +26,13 @@ pub struct TxFlow {
     /// Bytes per sample: the request's bits / 8, as inferno takes them.
     pub bps: u8,
     pub cookie: u16,
+    /// When the receiver asked for the flow, or asked again after it had
+    /// expired (the control side's ns).
+    pub asked_ns: u64,
+    /// When a datagram last came from the receiver (the control side's ns);
+    /// `asked_ns` while none did. Asking again does not count, as it does
+    /// for `heard_ns`.
+    pub came_ns: u64,
     /// When a datagram from the receiver last kept the flow alive (the
     /// control side's ns).
     pub heard_ns: u64,
@@ -89,6 +96,10 @@ impl TxTable {
             flow.channels.clone_from(&req.channels);
             flow.fpp = req.fpp;
             flow.bps = bps;
+            if flow.expired {
+                flow.asked_ns = now;
+                flow.came_ns = now;
+            }
             flow.heard_ns = now;
             flow.expired = false;
             return Ok((slot, control::handle(slot as u32, flow.cookie)));
@@ -107,6 +118,8 @@ impl TxTable {
                     fpp: req.fpp,
                     bps,
                     cookie,
+                    asked_ns: now,
+                    came_ns: now,
                     heard_ns: now,
                     expired: false,
                     multicast: false,
@@ -149,6 +162,10 @@ impl TxTable {
         let (slot, _) = self.get(h).ok_or(status::FLOW_NOT_FOUND)?;
         if let Some(flow) = self.flows[slot].as_mut() {
             flow.channels = channels.to_vec();
+            if flow.expired {
+                flow.asked_ns = now;
+                flow.came_ns = now;
+            }
             flow.heard_ns = now;
             flow.expired = false;
         }
@@ -166,6 +183,7 @@ impl TxTable {
             .filter(|f| !f.expired)
         {
             flow.heard_ns = now;
+            flow.came_ns = now;
         }
     }
 

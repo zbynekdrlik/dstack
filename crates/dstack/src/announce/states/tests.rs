@@ -23,6 +23,7 @@ fn the_keys_are_dstack_s_own_names() {
     assert_eq!(LEG_FILTER_KEY, "dstack_leg_filter");
     assert_eq!(MDNS_KEY, "dstack_mdns");
     assert_eq!(RESEND_KEY, "dstack_resend");
+    assert_eq!(UNHEARD_KEY, "dstack_unheard");
 }
 
 /// dstack #609: only a verdict worth an alarm is a value; a filtered leg
@@ -94,25 +95,28 @@ fn the_txt_names_each_state_in_a_fixed_order() {
         Some(Verdict::Open),
         Some(Via::Process),
     )
-    .with_resend(Some(Missing::Silent));
+    .with_resend(Some(Missing::Silent))
+    .with_unheard(Some("192.0.2.10:14593".parse().unwrap()));
     assert_eq!(
         all.txt(),
         [
             "dstack_old_client=0.6.20",
             "dstack_leg_filter=open",
             "dstack_mdns=process",
-            "dstack_resend=silent"
+            "dstack_resend=silent",
+            "dstack_unheard=192.0.2.10:14593"
         ]
     );
     assert_eq!(
         all.describe(),
-        "dstack_old_client=0.6.20 dstack_leg_filter=open dstack_mdns=process dstack_resend=silent"
+        "dstack_old_client=0.6.20 dstack_leg_filter=open dstack_mdns=process dstack_resend=silent dstack_unheard=192.0.2.10:14593"
     );
     assert_eq!(
         States::default().with_resend(Some(Missing::NoFlow)).txt(),
         ["dstack_resend=no_flow"]
     );
     assert_eq!(States::default().with_resend(None), States::default());
+    assert_eq!(States::default().with_unheard(None), States::default());
     assert_eq!(
         States::new(None, Some(Verdict::Unknown), None).txt(),
         ["dstack_leg_filter=unknown"]

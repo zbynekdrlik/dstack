@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::flows::control::{FlowRequest, Handle, build_request, build_stop, build_update, split};
 use crate::media::ring::Ring;
-use crate::media::tx::{KEEPALIVE_TIMEOUT_NS, Transmitter, TxFlow};
+use crate::media::tx::{KEEPALIVE_TIMEOUT_NS, MAX_FLOWS, Transmitter, TxFlow};
 use crate::wire::tests::Rng;
 use crate::wire::{HEADER_LEN, request as datagram};
 
@@ -156,6 +156,8 @@ fn a_request_is_answered_with_its_handle_and_the_flow_is_in_the_table() {
                 fpp: 32,
                 bps: 3,
                 cookie,
+                asked_ns: 0,
+                came_ns: 0,
                 heard_ns: 0,
                 expired: false,
                 multicast: false,
@@ -478,6 +480,7 @@ fn update_sets_the_channels_and_revives_an_expired_flow() {
     let f = dev.table.flow(0).unwrap();
     assert_eq!(f.channels, [Some(3), None, Some(4)]);
     assert_eq!((f.expired, f.heard_ns), (false, 5 * KEEPALIVE_TIMEOUT_NS));
+    assert_eq!(f.asked_ns, f.heard_ns, "asked for anew");
     assert_eq!(dev.table.plan(0).dest, Some(RX));
 }
 
@@ -1085,3 +1088,4 @@ async fn a_request_before_the_clock_is_held_and_granted_once_ready() {
 
 mod held_replay;
 mod ready_race;
+mod unheard;
