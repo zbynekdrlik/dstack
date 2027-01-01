@@ -1608,6 +1608,32 @@ fn a_subscription_is_made_and_answered_as_inferno_answers_it() {
     }
 }
 
+/// Taken off over the network, by netaudio (0x3014) and by Dante Controller
+/// (0x3010 without names), a declared source stays off after the next start
+/// (dstack #739).
+#[test]
+fn a_declared_source_taken_off_over_the_network_stays_off_after_a_start() {
+    for (op, body) in [
+        (op::RX_UNSUBSCRIBE, unsubscribe(5)),
+        (op::RX_SUBSCRIBE, subscriptions(&[(5, None)])),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config_in(dir.path());
+        cfg.subscribe = vec![crate::device::Declared {
+            rx: 5,
+            tx_channel: "TX 1".into(),
+            tx_device: "peer-device".into(),
+        }];
+        let mut device = Device::load(cfg.clone()).unwrap();
+        assert!(device.state.subscription(4).is_some());
+        let flows = NoFlows::new(&device);
+        let packet = request(NETAUDIO, 10, op, 0, &body);
+        assert!(decode(answer(&mut device, &flows, &packet)).changed);
+        let back = Device::load(cfg).unwrap();
+        assert_eq!(back.state.subscription(4), None, "{op:#06x}");
+    }
+}
+
 #[test]
 fn a_subscription_inferno_passes_over_changes_nothing() {
     let mut dev = Dev::new(config());

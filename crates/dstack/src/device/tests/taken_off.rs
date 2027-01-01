@@ -122,10 +122,42 @@ fn what_was_taken_off_goes_with_its_channel_when_the_list_changes() {
     // The channel leaves the list: nothing is left of it for the one that
     // takes its number.
     let fewer = config_declaring(dir.path(), &["New", "A", "C"], &["New", "A", "C"]);
-    assert_eq!(
-        sources(&load(&fewer)),
-        [Some("TX New"), Some("TX A"), Some("TX C")]
+    let log = logged(|| {
+        assert_eq!(
+            sources(&load(&fewer)),
+            [Some("TX New"), Some("TX A"), Some("TX C")]
+        );
+    });
+    assert!(
+        log.contains(" WARN ") && log.contains("rx=[3] tx=[]"),
+        "{log}"
     );
+}
+
+/// Renamed at its number it is the same channel (#726): still taken off,
+/// whatever source the config declares for the new name.
+#[test]
+fn what_was_taken_off_stays_off_when_the_channel_is_renamed() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = config_declaring(dir.path(), &["A", "B"], &["A", "B"]);
+    saved_state(&old, |s| assert!(s.set_subscription(&old, 1, None)));
+    let renamed = config_declaring(dir.path(), &["A", "X"], &["A", "X"]);
+    assert_eq!(sources(&load(&renamed)), [Some("TX A"), None]);
+}
+
+/// A source written into the file by hand counts, and ends the memory.
+#[test]
+fn a_source_in_the_file_wins_over_what_was_taken_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config_declaring(dir.path(), &["A", "B"], &["A", "B"]);
+    saved_state(&cfg, |s| assert!(s.set_subscription(&cfg, 1, None)));
+    let mut text = fs::read_to_string(&cfg.state_file).unwrap();
+    text += "\n[[subscriptions]]\nrx = 2\ntx_channel = \"TX 9\"\ntx_device = \"other-device\"\n";
+    fs::write(&cfg.state_file, text).unwrap();
+    let log = logged(|| assert_eq!(sources(&load(&cfg)), [Some("TX A"), Some("TX 9")]));
+    assert!(!log.contains("taken off"), "{log}");
+    let text = fs::read_to_string(&cfg.state_file).unwrap();
+    assert!(!text.contains("taken_off"), "{text}");
 }
 
 /// A config that stops declaring the channel ends it: declared again later,
