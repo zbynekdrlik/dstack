@@ -151,8 +151,10 @@ $script:MdnsCapBitsPerSecond = 200000
 # (Dante Virtual Soundcard), and the dstack flow range (slot k: RX
 # 29800+64k..+31, TX the next 32, and its resend port 31848+k, dstack #524).
 $script:DanteUdpPorts = @('319-320', '4321', '4440-4486', '5353', '8700-8708', '8800-8831', '14336-14591', '29800-31879')
-# The ports of these that unicast audio is sent from: Dante Virtual
-# Soundcard's and our devices' flow range. The receiver names the port an
+# The ranges of these that unicast audio is sent from: Dante Virtual
+# Soundcard's and our devices' flow range (whole, with the RX ports our
+# keepalives leave from, and the resend ports). Each is written exactly as in
+# DanteUdpPorts: the rule below leaves them out by their text. The receiver names the port an
 # audio flow goes to, and no upper end of that is known: a Yamaha card names
 # one two higher at each new subscription (dstack #744).
 $script:AudioUdpPorts = @('14336-14591', '29800-31879')
@@ -296,7 +298,9 @@ function Get-DanteLegRules {
     # (32768-65535, both OSes' ranges: our devices' answers) passes. The
     # audio ports are in neither rule: what leaves from them goes to the port
     # its receiver named, whatever it is (#744; Windows would drop it without
-    # a word).
+    # a word). Linux keeps the groups out of this; here a program bound to an
+    # audio port could reach one, which would take a thirteenth rule (the
+    # group's rules are counted by others); `dleg` decides who may send.
     [void]$rules.Add([ordered]@{
             DisplayName = "$($script:Group): UDP out"
             Direction   = 'Outbound'; Protocol = 'UDP'

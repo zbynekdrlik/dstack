@@ -1275,7 +1275,9 @@ fn only_a_port_of_another_account_names_conmon() {
 /// taking its device down. The member must survive and take over.
 #[tokio::test]
 async fn a_member_outlives_a_dead_manager_and_takes_the_port_when_it_frees() {
-    let (_at, _info_rx, _beat_rx, to, holder) = loopback(Duration::from_millis(50)).await;
+    let (_, _info_rx, _beat_rx, to, _) = loopback(Duration::from_millis(50)).await;
+    // Freed below: an address of this test alone, as in the test above.
+    let holder = UdpSocket::bind("127.0.44.2:0").await.unwrap();
     let held = v4(holder.local_addr().unwrap());
     let manager = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let manager_at = manager.local_addr().unwrap();

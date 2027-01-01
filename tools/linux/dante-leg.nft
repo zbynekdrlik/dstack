@@ -17,7 +17,8 @@
 # dstack #239), and dsync's status port 8898, which dsync's node watch on
 # dev1 reads on every node (dsync#179, dstack #264; in only: the reply is
 # the inbound connection's, established). TCP out: 22 and 8092 only. UDP out:
-# Dante's ports and groups only (dstack #609), plus replies and DHCP.
+# Dante's ports and groups (dstack #609), audio to the port its receiver
+# names (dstack #744), replies and DHCP.
 #
 # The port sets are read by crates/dstack/tests/it/dante_leg.rs, which checks
 # them against the ports the code binds: change both together.
@@ -39,8 +40,9 @@ table inet dstack_dante_leg {
 		elements = { 319-320, 4321, 4440-4486, 5353, 8700-8708, 8800-8831, 14336-14591, 29800-31879 }
 	}
 
-	# The ports of dante_udp that unicast audio is sent from: Dante Virtual
-	# Soundcard's and our devices' flow range. The receiver names the port an
+	# The ranges of dante_udp that unicast audio is sent from: Dante Virtual
+	# Soundcard's and our devices' flow range (whole, with the RX ports our
+	# keepalives leave from, and the resend ports). The receiver names the port an
 	# audio flow goes to, and no upper end of that is known: a Yamaha card
 	# names one two higher at each new subscription (dstack #744).
 	set audio_udp {
@@ -115,11 +117,12 @@ table inet dstack_dante_leg {
 		# WS-Discovery 3702 to their groups are dropped). From a Dante
 		# port only to an asker's ephemeral port (32768-65535: Linux's and
 		# Windows' ranges): our devices' answers leave even when conntrack
-		# forgot the request, and nothing else uses a Dante port as a pass.
-		# From an audio port to any port: the receiver chose it (#744).
+		# forgot the request; a control port is no pass to anything else.
+		# From an audio port to any port of one device: the receiver chose
+		# it (#744). Never to a group: those keep the line above.
 		# DHCP's request. Any other UDP out on the leg is dropped, counted.
 		udp dport @dante_udp accept
-		udp sport @audio_udp accept
+		udp sport @audio_udp ip daddr != 224.0.0.0/4 accept
 		udp sport @dante_udp udp dport 32768-65535 accept
 		udp sport 68 udp dport 67 accept
 		# An admin host reaching another PC on its Dante address.

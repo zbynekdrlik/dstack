@@ -196,7 +196,7 @@ fn both_rulesets_carry_the_same_sets() {
 /// end of that is known: a Yamaha card names one two higher at each new
 /// subscription and passed 14591 on 1.1.2027 (dstack #744), where both
 /// filters dropped our sound without a word. So what leaves from an audio
-/// port passes to any port: exactly the ports audio is sent from, none of
+/// port passes to any port: the ranges audio is sent from, none of
 /// the control ports (a program on 5353 still sends nowhere else, #610).
 #[test]
 fn both_rulesets_let_audio_out_to_whatever_port_its_receiver_names() {
@@ -228,7 +228,7 @@ fn both_rulesets_let_audio_out_to_whatever_port_its_receiver_names() {
     // The rule stands in chain `out` and nowhere else.
     let rule = |part: &str| {
         part.lines()
-            .filter(|l| l.trim() == "udp sport @audio_udp accept")
+            .filter(|l| l.trim() == "udp sport @audio_udp ip daddr != 224.0.0.0/4 accept")
             .count()
     };
     let (before, out) = NFT.split_at(NFT.find("chain out {").expect("chain out"));

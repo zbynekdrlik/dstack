@@ -52,7 +52,8 @@ pub const DANTE_UDP_PORTS: &[&str] = &[
     "29800-31879",
 ];
 
-/// The ranges of [`DANTE_UDP_PORTS`] unicast audio is sent from
+/// The ranges of [`DANTE_UDP_PORTS`] unicast audio is sent from, each
+/// written as it is there, our RX and resend ports with them
 /// (`$script:AudioUdpPorts`): what leaves from them goes to whatever port
 /// its receiver named (dstack #744).
 pub const AUDIO_UDP_PORTS: &[&str] = &["14336-14591", "29800-31879"];

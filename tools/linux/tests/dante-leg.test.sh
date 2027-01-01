@@ -206,16 +206,20 @@ done
 # An audio flow goes to the port its receiver names, whatever it is (a
 # Yamaha card's passes 14591, dstack #744): from a flow port every port
 # passes, from a control port none of these.
-for from in 14336 29832 29960 31847; do
+for from in 14336 14591 29832 29960 31847 31879; do
     for to in 14593 20000 1900 32767; do
         got="$(python3 "$dir/udpfrom.py" 203.0.113.1 "$from" 203.0.113.2 "$to")"
         [ "$got" = "sent" ] || fail "audio from $from to the receiver's $to on the leg: $got, not sent"
     done
 done
-for from in 4440 4455 5353 8700 8800 14592 29799; do
+for from in 4440 4455 5353 8700 8800 14335 14592 29799 31880; do
     got="$(python3 "$dir/udpfrom.py" 203.0.113.1 "$from" 203.0.113.2 14593)"
     [ "$got" = "dropped" ] || fail "UDP out from $from to 14593 on the leg: $got, not dropped"
 done
+# A group is no receiver: from a flow port SSDP stays off the leg too.
+ip route add 224.0.0.0/4 dev tl0 2>/dev/null || true
+got="$(python3 "$dir/udpfrom.py" 203.0.113.1 29832 239.255.255.250 1900)"
+[ "$got" = "dropped" ] || fail "UDP out from 29832 to SSDP's group on the leg: $got, not dropped"
 # A non-Dante source port is no answer: to an ephemeral port it is dropped.
 got="$(python3 "$dir/udpfrom.py" 203.0.113.1 9999 203.0.113.2 50000)"
 [ "$got" = "dropped" ] || fail "UDP out from 9999 to 50000 on the leg: $got, not dropped"
@@ -252,7 +256,7 @@ wait "$listen_peer" 2>/dev/null || true
 wait "$peer" 2>/dev/null || true
 rm -r "$dir"
 
-echo "dante-leg.nft: TCP in to 22, 8092 and 8898 only, out to 22 and 8092 only; UDP out to Dante's ports only, answers to an asker pass"
+echo "dante-leg.nft: TCP in to 22, 8092 and 8898 only, out to 22 and 8092 only; UDP out to Dante's ports, from an audio port to any receiver's, answers to an asker pass"
 
 # The notrack table, with a dummy interface as the leg (192.0.2.0/24 is
 # TEST-NET-1) and lo as the other NIC.
