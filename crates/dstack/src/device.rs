@@ -1254,10 +1254,13 @@ impl DeviceState {
         if !problems.is_empty() {
             return Err(invalid(problems.join("; ")));
         }
-        // A channel the config no longer declares: declared again later, its
-        // source is wanted anew.
+        // Ended: a channel the config no longer declares (declared again
+        // later, its source is wanted anew), and one the file holds a source
+        // for (written by hand).
         let taken_off = state.taken_off.len();
-        state.taken_off.retain(|&rx| declares(cfg, rx));
+        let subscriptions = &state.subscriptions;
+        (state.taken_off)
+            .retain(|&rx| declares(cfg, rx) && !matches!(subscriptions.get(rx), Some(Some(_))));
         let forgotten = state.taken_off.len() != taken_off;
         if renamed || recorded || refitted || forgotten {
             state.save(path)?;

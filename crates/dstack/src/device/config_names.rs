@@ -261,10 +261,11 @@ impl DeviceState {
             origins(&was.tx, &self.tx, &cfg.tx),
         );
         // What a controller set for a channel: a name of its own, a
-        // subscription, a place in a multicast flow.
+        // subscription or its removal, a place in a multicast flow.
         let rx_set = |n: &usize| {
             self.rx[n - 1] != was.rx[n - 1]
                 || matches!(self.subscriptions.get(n - 1), Some(Some(_)))
+                || self.taken_off.contains(&(n - 1))
         };
         let tx_set = |n: &usize| {
             self.tx[n - 1] != was.tx[n - 1]
