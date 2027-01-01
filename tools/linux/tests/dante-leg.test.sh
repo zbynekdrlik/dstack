@@ -203,6 +203,19 @@ for to in 32768 65535; do
     got="$(python3 "$dir/udpfrom.py" 203.0.113.1 8701 203.0.113.2 "$to")"
     [ "$got" = "sent" ] || fail "UDP out from 8701 to $to (the asker range's edge): $got, not sent"
 done
+# An audio flow goes to the port its receiver names, whatever it is (a
+# Yamaha card's passes 14591, dstack #744): from a flow port every port
+# passes, from a control port none of these.
+for from in 14336 29832 29960 31847; do
+    for to in 14593 20000 1900 32767; do
+        got="$(python3 "$dir/udpfrom.py" 203.0.113.1 "$from" 203.0.113.2 "$to")"
+        [ "$got" = "sent" ] || fail "audio from $from to the receiver's $to on the leg: $got, not sent"
+    done
+done
+for from in 4440 4455 5353 8700 8800 14592 29799; do
+    got="$(python3 "$dir/udpfrom.py" 203.0.113.1 "$from" 203.0.113.2 14593)"
+    [ "$got" = "dropped" ] || fail "UDP out from $from to 14593 on the leg: $got, not dropped"
+done
 # A non-Dante source port is no answer: to an ephemeral port it is dropped.
 got="$(python3 "$dir/udpfrom.py" 203.0.113.1 9999 203.0.113.2 50000)"
 [ "$got" = "dropped" ] || fail "UDP out from 9999 to 50000 on the leg: $got, not dropped"

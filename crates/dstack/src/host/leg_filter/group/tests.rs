@@ -10,14 +10,16 @@ pub(crate) const ADAPTER: &str = "{00000000-1111-2222-3333-444444444444}";
 
 /// The group as read on a PC with dante-leg.ps1 v0.6.300 installed
 /// (17.12.2026, `Get-ItemProperty` of the rules' key; its adapter's GUID
-/// replaced by [`ADAPTER`], nothing else changed).
+/// replaced by [`ADAPTER`], nothing else changed), its rule `UDP out, from
+/// Dante's ports` as read on songs-snv on 1.1.2027 with dstack #744's local
+/// ports.
 pub(crate) const STORE: [&str; 12] = [
     "v2.33|Action=Block|Active=TRUE|Dir=In|Protocol=6|LPort2_10=1-21|LPort2_10=23-8091|LPort2_10=8093-8897|LPort2_10=8899-65535|IF={00000000-1111-2222-3333-444444444444}|Name=dstack Dante leg: TCP in|EmbedCtxt=dstack Dante leg|",
     "v2.33|Action=Block|Active=TRUE|Dir=Out|Protocol=6|RPort2_10=1-21|RPort2_10=23-8091|RPort2_10=8093-65535|IF={00000000-1111-2222-3333-444444444444}|Name=dstack Dante leg: TCP out|EmbedCtxt=dstack Dante leg|",
     "v2.33|Action=Block|Active=TRUE|Dir=In|Protocol=17|LPort2_10=1-318|LPort2_10=321-4320|LPort2_10=4322-4439|LPort2_10=4487-5352|LPort2_10=5354-8699|LPort2_10=8709-8799|LPort2_10=8832-14335|LPort2_10=14592-29799|LPort2_10=31880-49151|LA4=0.0.0.0-223.255.255.255|LA4=224.0.1.0-224.0.1.128|LA4=224.0.1.133-238.255.255.255|LA4=240.0.0.0-255.255.255.255|IF={00000000-1111-2222-3333-444444444444}|Name=dstack Dante leg: UDP in|EmbedCtxt=dstack Dante leg|",
     "v2.33|Action=Block|Active=TRUE|Dir=In|Protocol=17|LPort2_10=49152-65535|RPort2_10=1-5352|RPort2_10=5354-65535|LA4=0.0.0.0-223.255.255.255|LA4=224.0.1.0-224.0.1.128|LA4=224.0.1.133-238.255.255.255|LA4=240.0.0.0-255.255.255.255|IF={00000000-1111-2222-3333-444444444444}|Name=dstack Dante leg: UDP in, ephemeral ports|EmbedCtxt=dstack Dante leg|",
     "v2.33|Action=Block|Active=TRUE|Dir=Out|Protocol=17|LPort2_10=1-318|LPort2_10=321-4320|LPort2_10=4322-4439|LPort2_10=4487-5352|LPort2_10=5354-8699|LPort2_10=8709-8799|LPort2_10=8832-14335|LPort2_10=14592-29799|LPort2_10=31880-65535|RPort2_10=1-318|RPort2_10=321-4320|RPort2_10=4322-4439|RPort2_10=4487-5352|RPort2_10=5354-8699|RPort2_10=8709-8799|RPort2_10=8832-14335|RPort2_10=14592-29799|RPort2_10=31880-65535|IF={00000000-1111-2222-3333-444444444444}|Name=dstack Dante leg: UDP out|EmbedCtxt=dstack Dante leg|",
-    "v2.33|Action=Block|Active=TRUE|Dir=Out|Protocol=17|LPort2_10=319-320|LPort=4321|LPort2_10=4440-4486|LPort=5353|LPort2_10=8700-8708|LPort2_10=8800-8831|LPort2_10=14336-14591|LPort2_10=29800-31879|RPort2_10=1-318|RPort2_10=321-4320|RPort2_10=4322-4439|RPort2_10=4487-5352|RPort2_10=5354-8699|RPort2_10=8709-8799|RPort2_10=8832-14335|RPort2_10=14592-29799|RPort2_10=31880-32767|IF={00000000-1111-2222-3333-444444444444}|Name=dstack Dante leg: UDP out, from Dante's ports|EmbedCtxt=dstack Dante leg|",
+    "v2.33|Action=Block|Active=TRUE|Dir=Out|Protocol=17|LPort2_10=319-320|LPort=4321|LPort2_10=4440-4486|LPort=5353|LPort2_10=8700-8708|LPort2_10=8800-8831|RPort2_10=1-318|RPort2_10=321-4320|RPort2_10=4322-4439|RPort2_10=4487-5352|RPort2_10=5354-8699|RPort2_10=8709-8799|RPort2_10=8832-14335|RPort2_10=14592-29799|RPort2_10=31880-32767|IF={00000000-1111-2222-3333-444444444444}|Name=dstack Dante leg: UDP out, from Dante's ports|EmbedCtxt=dstack Dante leg|",
     "v2.33|Action=Block|Active=TRUE|Dir=In|Protocol=17|IF={00000000-1111-2222-3333-444444444444}|App=%SystemRoot%\\System32\\svchost.exe|Name=dstack Dante leg: svchost.exe UDP inbound|EmbedCtxt=dstack Dante leg|",
     "v2.33|Action=Block|Active=TRUE|Dir=Out|Protocol=17|IF={00000000-1111-2222-3333-444444444444}|App=%SystemRoot%\\System32\\svchost.exe|Name=dstack Dante leg: svchost.exe UDP outbound|EmbedCtxt=dstack Dante leg|",
     "v2.33|Action=Block|Active=TRUE|Dir=In|Protocol=17|IF={00000000-1111-2222-3333-444444444444}|App=%ProgramFiles%\\Bonjour\\mDNSResponder.exe|Name=dstack Dante leg: mDNSResponder.exe UDP inbound|EmbedCtxt=dstack Dante leg|",
@@ -25,6 +27,10 @@ pub(crate) const STORE: [&str; 12] = [
     "v2.33|Action=Block|Active=TRUE|Dir=In|Protocol=17|IF={00000000-1111-2222-3333-444444444444}|App=%ProgramFiles(x86)%\\Bonjour\\mDNSResponder.exe|Name=dstack Dante leg: mDNSResponder.exe (x86) UDP inbound|EmbedCtxt=dstack Dante leg|",
     "v2.33|Action=Block|Active=TRUE|Dir=Out|Protocol=17|IF={00000000-1111-2222-3333-444444444444}|App=%ProgramFiles(x86)%\\Bonjour\\mDNSResponder.exe|Name=dstack Dante leg: mDNSResponder.exe (x86) UDP outbound|EmbedCtxt=dstack Dante leg|",
 ];
+
+/// That rule as every dante-leg.ps1 before dstack #744 installed it: audio to
+/// a receiver's port past 14591 was dropped.
+const AUDIO_HELD: &str = "v2.33|Action=Block|Active=TRUE|Dir=Out|Protocol=17|LPort2_10=319-320|LPort=4321|LPort2_10=4440-4486|LPort=5353|LPort2_10=8700-8708|LPort2_10=8800-8831|LPort2_10=14336-14591|LPort2_10=29800-31879|RPort2_10=1-318|RPort2_10=321-4320|RPort2_10=4322-4439|RPort2_10=4487-5352|RPort2_10=5354-8699|RPort2_10=8709-8799|RPort2_10=8832-14335|RPort2_10=14592-29799|RPort2_10=31880-32767|IF={00000000-1111-2222-3333-444444444444}|Name=dstack Dante leg: UDP out, from Dante's ports|EmbedCtxt=dstack Dante leg|";
 
 /// The group as read on a PC with dante-leg.ps1 v0.6.306 installed
 /// (18.12.2026, `Get-ItemProperty` of the rules' key; its adapter's GUID
@@ -107,7 +113,17 @@ fn a_stored_rule_reads_its_fields() {
     assert!(!shape.inbound);
     assert_eq!(shape.protocol, 17);
     // A single port (`LPort=4321`) and the ranges (`LPort2_10=`) together.
-    assert_eq!(shape.local_ports, ports(DANTE_UDP_PORTS));
+    assert_eq!(
+        shape.local_ports,
+        [
+            319..=320,
+            4321..=4321,
+            4440..=4486,
+            5353..=5353,
+            8700..=8708,
+            8800..=8831
+        ]
+    );
     assert_eq!(shape.remote_ports.last(), Some(&(31880..=32767)));
     assert!(shape.local_addresses.is_empty());
     assert_eq!(shape.program, None);
@@ -171,6 +187,17 @@ fn the_rules_dante_leg_ps1_installs_read_back_as_expected() {
         assert_eq!(s.name, w.name);
         assert_eq!(s.shape.as_ref().unwrap(), &w.shape, "{}", w.name);
     }
+}
+
+/// A PC that still holds the rule from before dstack #744 loses the sound to
+/// a receiver whose port lies past 14591, so it reads `open` until it
+/// re-installs, and says which rule.
+#[test]
+fn a_group_that_holds_audio_to_known_ports_is_open() {
+    let old = store_with(5, |_| AUDIO_HELD.to_string());
+    let got = look(&old, ADAPTER);
+    assert_eq!(got.verdict, Verdict::Open);
+    assert!(got.why.contains("UDP out, from Dante's ports"), "{got:?}");
 }
 
 /// The owner's ruling of 18.12.2026 (#627): the Dante leg carries only
