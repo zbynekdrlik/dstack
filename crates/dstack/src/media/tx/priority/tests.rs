@@ -596,16 +596,30 @@ fn the_main_audio_s_refused_second_ask_is_told() {
     assert_eq!(got.read, Some(0));
 }
 
-/// The owner's ruling on #461 (dsend and dlisten on FOH): an app that does
-/// not say it is the main audio asks once, and stays where the join left
-/// it.
+/// dstack #737: with MMCSS off a thread of any app may read back under the
+/// level it asked (#675: 0 in three of four starts on one PC), and its
+/// sound then waits behind other programs. It asks that level once more,
+/// never a higher one: only the main audio goes above HIGHEST. (#461 had
+/// every other app stay where it was left; the owner left it to dstack on
+/// 24.12.2026, #675.)
 #[test]
-fn any_other_app_takes_no_priority_back_where_mmcss_is_off() {
+fn any_other_app_asks_its_level_again_where_mmcss_is_off() {
     let (got, asks) = raised(Asked::Highest, false, true, Ok(NO_MMCSS_TASK), 0);
-    assert_eq!(asks, 1);
+    assert_eq!(asks, 2);
     assert!(!got.asked_above);
-    assert_eq!(got.outcome, Priority::Refused);
-    assert_eq!(got.read, Some(0));
+    assert_eq!(got.outcome, Priority::Highest);
+    assert_eq!(got.read, Some(WINDOWS_HIGHEST));
+    // Left at its level, or in MMCSS: one ask.
+    let (got, asks) = raised(
+        Asked::Highest,
+        false,
+        true,
+        Ok(NO_MMCSS_TASK),
+        WINDOWS_HIGHEST,
+    );
+    assert_eq!((asks, got.outcome), (1, Priority::Highest));
+    let (got, asks) = raised(Asked::Highest, false, true, Ok(135), 19);
+    assert_eq!((asks, got.outcome), (1, Priority::Mmcss));
 }
 
 /// The main audio asks once where nothing was taken back: in MMCSS (a
