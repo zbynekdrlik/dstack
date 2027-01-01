@@ -263,6 +263,12 @@ class Clock(Step):
     """dsync is the computer's one time owner. It is never installed here."""
 
     name = "clock"
+    TWICE = f"dsync is here twice ({', '.join(DSYNC_NAMES)}): its own set-up removes the old one"
+
+    @staticmethod
+    def twice(system):
+        old = system.unit(DSYNC_NAMES[1])
+        return dsync(system) == DSYNC_NAMES[0] and (old.enabled or old.running)
 
     def problems(self, system, _):
         out = []
@@ -272,6 +278,8 @@ class Clock(Step):
             state = system.unit(unit)
             if state.enabled or state.running:
                 out.append(f"{unit} sets the time beside dsync")
+        if self.twice(system):
+            out.append(self.TWICE)
         name = dsync(system)
         if name is None or not enabled_and_active(system, name):
             out.append(f"dsync ({name or DSYNC_NAMES[0]}) is not enabled and running")
@@ -467,9 +475,8 @@ def refuse(system, settings):
             raise Failed(f"{nic} is no network card of this computer")
     if dsync(system) is None:
         raise Failed(f"dsync is not installed ({DSYNC_NAMES[0]}): it is the computer's one clock and comes from its own project")
-    old = system.unit(DSYNC_NAMES[1])
-    if dsync(system) == DSYNC_NAMES[0] and (old.enabled or old.running):
-        raise Failed(f"dsync is here twice ({', '.join(DSYNC_NAMES)}): its own set-up removes the old one")
+    if Clock.twice(system):
+        raise Failed(Clock.TWICE)
     for unit in PTP_UNITS:
         state = system.unit(unit)
         if state.enabled or state.running:

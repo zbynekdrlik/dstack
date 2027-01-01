@@ -470,6 +470,11 @@ class BoxTest(unittest.TestCase):
         rc, out = self.cli("boot")
         self.assertEqual((rc, self.pc.read("/proc/irq/125/smp_affinity_list").strip()), (1, "0"))
         self.assertIn("tc is not installed", out)
+        self.pc.tc_ = lambda a: (127, "tc is not installed")
+        self.pc.nic_tool = lambda a: (1, "FAIL  enp1s0  link:speed  expected=1000 actual=100")
+        _, out = self.cli("check")
+        self.assertIn("tc is not installed", out)
+        self.assertIn("link:speed", out)
 
     def test_it_refuses_before_any_change(self):
         pc = self.pc
@@ -478,6 +483,7 @@ class BoxTest(unittest.TestCase):
         pc.units["iem-engine.service"][2] = "inactive"
         pc.units["dantesync.service"] = ["loaded", "enabled", "active"]
         self.refused("dsync is here twice")
+        self.assertRegex(self.cli("check")[1], r"FAIL  clock\n(      .*\n)*      dsync is here twice")
         del pc.units["dantesync.service"]
         pc.units["ptp4l.service"] = ["loaded", "enabled", "inactive"]
         self.refused("second PTP program")

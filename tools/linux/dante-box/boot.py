@@ -179,7 +179,15 @@ def standard(system):
 
 
 def problems(system, settings):
-    return problems_kernel(system, settings) + problems_card(system, settings) + standard(system)[0]
+    """Every value that is not as it should be; one that cannot be read is
+    one of them and hides no other."""
+    out = []
+    for part in (lambda: problems_kernel(system, settings), lambda: problems_card(system, settings), lambda: standard(system)[0]):
+        try:
+            out += part()
+        except Failed as e:
+            out.append(str(e))
+    return out
 
 
 def wait(system, tenths, ready):
@@ -264,7 +272,4 @@ def boot(system, settings):
     if lost:
         lost = attempt(*card)
     left += lost
-    try:
-        return left + [p for p in problems(system, settings) if p not in left]
-    except Failed as e:
-        return left + [str(e)]
+    return left + [p for p in problems(system, settings) if p not in left]
