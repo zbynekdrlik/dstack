@@ -21,6 +21,7 @@ the checker judges and a tool can set:
   asked for while scatter-gather is off (`off [requested on]`) and brings it
   back with scatter-gather, so setting that alone turns GSO on,
   `ring:rx|tx` (`ethtool -G`), `coalesce:rx-usecs|tx-usecs` (`ethtool -C`),
+  `tunable:rx-copybreak` (`ethtool --set-tunable`, no link reset),
   `usb:power/control` and `pci:power/control` (the NIC's own sysfs node) and
   `usbcore:no_lpm` (usbcore's `quirks` parameter; it acts at the device's
   next enumeration, and a boot keeps it only from the kernel command line,
@@ -96,6 +97,7 @@ ETHTOOL_SETS = {
     "ring:tx": ("-G", "tx"),
     "coalesce:rx-usecs": ("-C", "rx-usecs"),
     "coalesce:tx-usecs": ("-C", "tx-usecs"),
+    "tunable:rx-copybreak": ("--set-tunable", "rx-copybreak"),
     "feature:scatter-gather": ("-K", "sg"),
     "feature:tcp-segmentation-offload": ("-K", "tso"),
     "feature:generic-segmentation-offload": ("-K", "gso"),
@@ -105,9 +107,16 @@ ETHTOOL_SETS = {
     "feature:rx-vlan-offload": ("-K", "rxvlan"),
     "feature:tx-vlan-offload": ("-K", "txvlan"),
 }
-# How each option's values are read back: ethtool's read option and the
-# checker's parser of its output.
-ETHTOOL_READS = {"-G": ("-g", "parse_ring"), "-C": ("-c", "parse_coalesce"), "-K": ("-k", "parse_features")}
+# How each option's values are read back: ethtool's read option, the checker's
+# parser of its output and what the read names after the NIC.
+ETHTOOL_READS = {
+    "-G": ("-g", "parse_ring", ()),
+    "-C": ("-c", "parse_coalesce", ()),
+    "-K": ("-k", "parse_features", ()),
+    "--set-tunable": ("--get-tunable", "parse_tunable", ("rx-copybreak",)),
+}
+# The options that do not reset the link.
+NO_LINK_RESET = ("-K", "--set-tunable")
 POWER_KEYS = ("usb:power/control", "pci:power/control")
 NO_LPM_KEY = "usbcore:no_lpm"
 # Set by the every-NIC passes (eee, pause), not again from an entry: an
@@ -305,11 +314,11 @@ def _ethtool_change(iface, option, items):
     4096 tx 256`): one link reset, not one a value. `items` are (param,
     target, spec, actual)."""
     args = ["ethtool", option, iface] + [x for param, target, _, _ in items for x in (param, target)]
-    read_opt, parser = ETHTOOL_READS[option]
+    read_opt, parser, names = ETHTOOL_READS[option]
     parse = getattr(nsc, parser)
 
     def read_back():
-        facts = parse(nsc.run(["ethtool", read_opt, iface]))
+        facts = parse(nsc.run(["ethtool", read_opt, iface, *names]))
         values = [(param, facts.get(spec["key"]), spec) for param, _, spec, _ in items]
         shown = " ".join(f"{param} {'(absent)' if v is None else v}" for param, v, _ in values)
         return (shown, *held(all(v is not None and nsc.holds(spec, v) for _, v, spec in values)))
@@ -322,7 +331,7 @@ def _ethtool_change(iface, option, items):
         " ".join(args),
         lambda: execute(args),
         read_back,
-        option != "-K",
+        option not in NO_LINK_RESET,
     )
 
 
