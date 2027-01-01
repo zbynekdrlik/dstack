@@ -112,7 +112,7 @@ Check 'an unknown key, a wrong type or the wrong driver names are refused' {
     (Refused { param($s) (& $d $s).allowed[0].PSObject.Properties.Remove('file') }) -and
     (Refused { param($s) (& $d $s).allowed[0] | Add-Member -NotePropertyName version -NotePropertyValue '1' }) -and
     (Refused { param($s) (& $d $s).allowed[0].evidence = '' }) -and
-    (Refused { param($s) (& $d $s).allowed = @((& $d $s).allowed) + @([pscustomobject]@{ file = 'RTUCX22X64.SYS' }) }) -and
+    (Refused { param($s) (& $d $s).allowed = @((& $d $s).allowed) + @([pscustomobject]@{ file = 'RTU56CX22X64.SYS' }) }) -and
     (Refused { param($s) (& $d $s) | Add-Member -NotePropertyName plan -NotePropertyValue 7 }) -and
     (Refused { param($s) (& $d $s) | Add-Member -NotePropertyName modules -NotePropertyValue @('r8152') }) -and
     (Refused { param($s) $s.adapters[1].driver | Add-Member -NotePropertyName allowed -NotePropertyValue @([pscustomobject]@{ file = 'r8152.ko' }) }) -and

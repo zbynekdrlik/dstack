@@ -259,7 +259,7 @@ class TheStandard(unittest.TestCase):
         broken(lambda s: s["adapters"][0]["driver"]["allowed"][0].pop("file"))
         broken(lambda s: s["adapters"][0]["driver"]["allowed"][0].update(version="1"))
         broken(lambda s: s["adapters"][0]["driver"]["allowed"][0].update(evidence=""))
-        broken(lambda s: s["adapters"][0]["driver"]["allowed"].append({"file": "RTUCX22X64.SYS"}))
+        broken(lambda s: s["adapters"][0]["driver"]["allowed"].append({"file": "RTU56CX22X64.SYS"}))
         broken(lambda s: s["adapters"][0]["driver"].update(files=["rtucx22x64.sys"]))
         broken(lambda s: s["adapters"][0]["driver"]["bad"][0].pop("evidence"))
         broken(lambda s: s["adapters"][0].update(os="macos"))

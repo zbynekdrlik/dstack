@@ -1,7 +1,7 @@
 {
   "schema": "dstack-nic-standard/2",
-  "version": 16,
-  "updated": "2026-12-24",
+  "version": 17,
+  "updated": "2027-01-01",
   "issue": "https://github.com/zbynekdrlik/dstack/issues/465",
   "doc": "docs/nic-standard.md",
   "scope": "Every Realtek NIC that is up on a production PC with a Dante leg (docs/two-networks.md, scope). One entry per chip and OS; a Realtek adapter without an entry fails until it is measured and added. On Linux an entry may also match another vendor's NIC by its kernel driver (atlantic, ixgbe: the rig's 10G NICs, version 14); a non-Realtek NIC that no entry matches gets only the eee and every_nic rules. Read-only checkers: tools/windows/nic-standard-check.ps1, tools/linux/nic-standard-check.py.",
@@ -57,15 +57,14 @@
       "match": {"hardware_id": ["USB\\VID_0BDA&PID_8156"]},
       "driver": {
         "allowed": [
-          {"file": "rtucx22x64.sys", "min_version": "11.19.602.2025", "evidence": "Realtek's NetAdapterCx driver 11.19.602.2025 carries the transmit-queue keywords and measured clean against the inbox driver (dstack #425, songplayer#337). Fleet: resolume-snv and resolume-pp."},
-          {"file": "rtu56cx22x64.sys", "min_version": "1156.22.113.2026", "evidence": "Realtek's newer NetAdapterCx package 1156.22.113.2026 (oem69.inf, Realtek Gaming USB 2.5GbE Family Controller) on mbc-snv at PendingTransmits 8 / TransmitBufferLen 64 since 21.11.2026 12:46 CET (dasio peer 25.11.2026). dcontroller's per-second max arrival lateness 21.11 12:50-14:36 CET: stream-obs <- mbc p50 1125, p99 1729, p999 3041, max 3083 us against a 13041 us latency, 0 over it; MBC-SNV-dlisten <- mbc p50 854, p99 927, max 1239 us. The same as before at 3/37 (p99 1708, max 3270 us): no change beyond noise (dasio#24, comments of 21.11). The owner's rule is the newest Realtek driver, not an old pin."}
+          {"file": "rtu56cx22x64.sys", "min_version": "1156.22.113.2026", "evidence": "1156.22.113.2026 (oem69.inf, Realtek Gaming USB 2.5GbE Family Controller) is Realtek's newest NetAdapterCx package, the owner's rule. Against 11.19.602.2025 on songs-snv 1.1.2027 (the same PC and switch port, songs playing; dstack #743, dasio#396): 11.19 lost Dante packets at 5 moments in 18 minutes at 290 to 430 Mbit/s and at 2 moments in 32 minutes at 165 to 250 Mbit/s, 1156.22 at 2 moments in 37 minutes at 210 to 355 Mbit/s, single packets; the switch port dropped none of 82 million audio packets in the two runs on 11.19. Few moments, and Windows' VPN service was switched off before the last run too: better, not cured. On mbc-snv at PendingTransmits 8 / TransmitBufferLen 64 since 21.11.2026 12:46 CET (dasio peer 25.11.2026). dcontroller's per-second max arrival lateness 21.11 12:50-14:36 CET: stream-obs <- mbc p50 1125, p99 1729, p999 3041, max 3083 us against a 13041 us latency, 0 over it; MBC-SNV-dlisten <- mbc p50 854, p99 927, max 1239 us. The same as before at 3/37 (p99 1708, max 3270 us): no change beyond noise (dasio#24, comments of 21.11)."}
         ],
         "bad": [
           {"file": "rtucx21x64.sys", "evidence": "Microsoft's inbox NetAdapterCx driver 11.4.211.2022: a 3-URB / 18-buffer send queue, no PendingTransmits keyword; 6400-9700 late Dante packets a busy minute at dsg against 198 an hour on 11.19.602.2025 at 8 / 64 (dstack #425, songplayer#337)"},
           {"file": "rtump64x64.sys", "evidence": "Realtek's NDIS driver 10.68.20: USB/WDF DPCs up to 19.3 ms against 0.28 ms on the Cx driver, A/B on mbc 18.11.2026 (dstack #290)"}
         ],
         "status": "settled",
-        "evidence": "Realtek's NetAdapterCx drivers, each at its own minimum: 11.19.602.2025 carries the transmit-queue keywords and measured clean against the inbox driver (dstack #425, songplayer#337); the newer package 1156.22.113.2026 ran the #290 A/B on mbc (DPCs under 0.3 ms against NDIS) and, at the standard's 8 / 64 queue, read the same Dante lateness as at 3 / 37 on the same driver (dasio#24, dasio peer 25.11.2026; no driver-to-driver lateness comparison); the Cx family against NDIS (dstack #290). The owner's rule is the newest Realtek driver. Fleet: resolume-snv and resolume-pp on 11.19, mbc-snv on 1156.22."
+        "evidence": "one driver, Realtek's newest NetAdapterCx package (version 17, dstack #743): 11.19.602.2025 (rtucx22x64.sys), allowed until then, loses Dante packets under video load, so a PC on it gets 1156.22.113.2026 (numbers in the allowed file's evidence). 1156.22 ran the #290 A/B on mbc (DPCs under 0.3 ms against NDIS) and held the same Dante lateness at 8 / 64 as at 3 / 37 (dasio#24). Fleet: mbc-snv and songs-snv on 1156.22; resolume-pp still on 11.19."
       },
       "values": [
         {"key": "PendingTransmits", "name": "Transmit URBs", "expected": "8", "evidence": "3 -> 8 (with buffers 18 -> 64): receivers' reorders ~9/h -> ~3/h, the FOH card's peak 9.6 -> 4.7 ms (dstack receiver A/B 10.11.2026, songplayer#255/#285); inbox 3 -> 8 cut dsg's late packets ~100x (dstack #425). 8 against 32 decided (version 6): A-B-A on resolume-pp 28.11.2026 at 2.5 Gbps full duplex, two NDI receivers connected throughout, pktmon Dante TCPIP -> miniport p99 / max 0.120 / 1.35 ms at 8, 0.114 / 0.79 ms at 32, 0.121 / 3.06 ms at 8 again: 32 no better than 8 within the run-to-run spread, so 8 stays (dstack #465 issuecomment-7239847314). 20.11's p99 9.4 / max 18.4 ms at 8 did not reproduce at either value; it came with other conditions (a link problem on that NIC, #425, and the PP switch side re-patched since)."},
@@ -74,12 +73,12 @@
         {"key": "ReceiveBufferLen", "name": "Receive Buffers", "expected": "16", "evidence": "none yet: fleet value"},
         {"key": "*FlowControl", "name": "Flow Control", "expected": "0", "evidence": "a PAUSE stops the NIC's whole send queue, Dante included (dstack #425); docs/two-networks.md"},
         {"key": "*EEE", "name": "Energy-Efficient Ethernet", "expected": "0", "evidence": "power saving off on every wired NIC (owner 7.11.2026, songplayer#285); docs/two-networks.md"},
-        {"key": "EEE", "name": "EEE (Realtek)", "expected": "0", "evidence": "songplayer#285"},
+        {"key": "EEE", "name": "EEE (Realtek)", "expected": "0", "absent": "pass", "evidence": "songplayer#285; the INF of 1156.22 has no such keyword (dstack #743); a written value is judged"},
         {"key": "AdvancedEEE", "name": "Advanced EEE", "expected": "0", "evidence": "songplayer#285"},
         {"key": "EnableGreenEthernet", "name": "Green Ethernet", "expected": "0", "evidence": "songplayer#285; docs/two-networks.md"},
         {"key": "EnableExtraPowerSaving", "name": "Idle Power Saving", "expected": "0", "evidence": "songplayer#285"},
         {"key": "GigaLite", "name": "Gigabit Lite", "expected": "0", "evidence": "songplayer#285"},
-        {"key": "*SelectiveSuspend", "name": "Selective suspend", "expected": "0", "evidence": "songplayer#285; docs/two-networks.md"},
+        {"key": "*SelectiveSuspend", "name": "Selective suspend", "expected": "0", "absent": "pass", "evidence": "songplayer#285; docs/two-networks.md; commented out in the INF of 1156.22 (dstack #743); a written value is judged"},
         {"key": "PnPCapabilities", "name": "Allow the computer to turn off this device: off", "expected": "8", "compare": "bits", "evidence": "NDIS_DEVICE_DISABLE_PM (0x08) set (songplayer#285)"},
         {"key": "*InterruptModeration", "name": "Interrupt Moderation", "expected": "0", "absent": "pass", "evidence": "songplayer#285 (where the driver has it; 11.19 does not)"},
         {"key": "*LsoV2IPv4", "name": "Large Send Offload v2 (IPv4)", "expected": "0", "absent": "pass", "evidence": "LSO off on a Dante NIC: 184 -> 117 gaps per 30 s (dstack #1, docs/windows-box.md); 11.19 has no LSO"},
