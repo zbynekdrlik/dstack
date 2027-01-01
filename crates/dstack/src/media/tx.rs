@@ -1023,7 +1023,8 @@ use priority::pin_to_cpu;
 pub use priority::{
     LIFTED, MediaThread, MmcssError, NO_MMCSS, NO_MMCSS_TASK, Priority, SHORT_SLICE_NS, Scheduled,
     Scheduling, Slice, SliceRequest, WINDOWS_HIGHEST, WINDOWS_TIME_CRITICAL, join_mmcss,
-    joined_task, lift_above_lent, thread_priority, windows_priority_for, windows_thread_priority,
+    joined_task, lift_above_lent, take_priority_for_callback, thread_priority,
+    windows_priority_for, windows_thread_priority,
 };
 pub(crate) use priority::{place, take_priority, warn_not_lifted};
 mod schedule;

@@ -277,6 +277,28 @@ fn off_windows_no_priority_is_read_back() {
     assert_eq!(thread_priority(), None);
 }
 
+/// dstack #737: a callback thread that cpal made ends at HIGHEST at least,
+/// with MMCSS or without it (Windows CI).
+#[cfg(windows)]
+#[test]
+fn a_callback_thread_reads_back_highest_at_least() {
+    std::thread::spawn(|| {
+        let (_, read) = take_priority_for_callback();
+        assert!(read.is_some_and(|r| r >= WINDOWS_HIGHEST), "{read:?}");
+    })
+    .join()
+    .unwrap();
+}
+
+/// Off Windows the raise does nothing and says why.
+#[cfg(not(windows))]
+#[test]
+fn off_windows_a_callback_thread_is_not_raised() {
+    let (joined, read) = take_priority_for_callback();
+    assert!(matches!(joined, Err(MmcssError::Join(e)) if e.to_string() == NO_MMCSS));
+    assert_eq!(read, None);
+}
+
 /// A thread's set level reads back as it was set (Windows CI).
 #[cfg(windows)]
 #[test]

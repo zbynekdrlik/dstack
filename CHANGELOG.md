@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.3
+
+- **dlisten's output no longer plays short silences on a busy Windows PC (#737).** The thread that writes to the sound card kept its process's ordinary level, while the device's own threads are raised. Where many programs share two processors it came too late for Windows' buffer, and the card played 8 ms of silence, once to five times a minute. The thread now asks for what the media threads ask for (`THREAD_PRIORITY_HIGHEST`, and MMCSS where that is on), on its first callback. dsend's capture thread takes the same steps. No latency change; nothing to port.
+- API, only added to: `dstack::media::tx::take_priority_for_callback`, `dstack_endpoint::callback`. Moved out of the `dsend` crate: `capture::{ThreadJoin, mmcss_line}` (now `dstack_endpoint::callback::{RaiseOnce, line}`).
+
 ## 1.7.2
 
 - **`--iface <name>` finds a free port set too (#735).** dsend and dlisten started with the interface's name instead of its address took Dante's default ports always, so beside another Dante device on the PC they ended at the start (`ARC on UDP 4440: Only one usage of each socket address`). `dlink::slots::pick` now looks the name up and probes its address, as with `--ip`, and keeps the set for the next start. A name with no address, or with several, keeps the defaults as before and the start names the reason. No API or latency change; nothing to port.

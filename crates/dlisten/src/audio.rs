@@ -13,6 +13,8 @@ use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use dlink::bridge::SharedPull;
 use dlisten::player::Player;
+#[cfg(windows)]
+use dstack_endpoint::callback::RaiseOnce;
 
 pub use dstack_endpoint::endpoints::{config_of, outputs};
 
@@ -71,10 +73,25 @@ fn build<T: SizedSample + FromSample<f32>>(
     failed: Arc<AtomicBool>,
 ) -> Result<cpal::Stream, String> {
     let outputs = usize::from(config.channels);
+    #[cfg(windows)]
+    let mut raise = RaiseOnce::of("output thread");
     device
         .build_output_stream::<T, _, _>(
             *config,
             move |data: &mut [T], _| {
+                // cpal leaves its thread at the process's level: on a PC
+                // whose programs share two processors it waited past
+                // WASAPI's buffer and the card played silence (dstack #737).
+                #[cfg(windows)]
+                if let Some((in_mmcss, line)) =
+                    raise.on_call(dstack_endpoint::callback::take_priority)
+                {
+                    if in_mmcss {
+                        tracing::info!("dlisten: {line}");
+                    } else {
+                        tracing::warn!("dlisten: {line}");
+                    }
+                }
                 // Never waits: only an old stream's last callback during an
                 // output switch, or the main thread's idle drain, can hold
                 // it (dstack #307). On Windows the frames it wrote tell the

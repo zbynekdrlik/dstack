@@ -482,6 +482,30 @@ pub(crate) fn take_priority_asked(
     }
 }
 
+/// The calling thread, a sound card driver's callback thread that cpal made
+/// (dstack #737), at what the media threads of the normal profile get: out
+/// of power throttling, THREAD_PRIORITY_HIGHEST, in MMCSS "Pro Audio" where
+/// that is on. MMCSS's answer and the level read back. Call it once, on the
+/// stream's first callback. Elsewhere than on Windows it does nothing and
+/// answers [`NO_MMCSS`].
+pub fn take_priority_for_callback() -> (Result<u32, MmcssError>, Option<i32>) {
+    let raised = raise(
+        ThreadPriority::Highest,
+        0,
+        false,
+        ask_priority,
+        join_mmcss,
+        thread_priority,
+        lift_above_lent,
+    );
+    let joined = raised.joined.unwrap_or_else(|| {
+        Err(MmcssError::Join(std::io::Error::other(
+            "the join was not asked",
+        )))
+    });
+    (joined, raised.read)
+}
+
 /// The main audio's `thread` stays at 15 (dstack #696).
 pub(crate) fn warn_not_lifted(thread: &str, error: &std::io::Error) {
     warn!(

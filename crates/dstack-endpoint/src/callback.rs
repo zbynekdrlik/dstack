@@ -6,10 +6,12 @@
 //! played 8 ms of silence, up to five times a minute. Each program's data
 //! callback therefore raises its own thread on its first call
 //! ([`RaiseOnce`]), by the steps of the dlink device's media threads
-//! (`dstack::media::tx::take_priority_for_callback`): dlisten's output and
+//! ([`dstack::media::tx::take_priority_for_callback`]): dlisten's output and
 //! dsend's loopback capture (dstack #198) alike.
 
-use dstack::media::tx::MmcssError;
+/// The raise itself, for [`RaiseOnce::on_call`].
+pub use dstack::media::tx::take_priority_for_callback as take_priority;
+use dstack::media::tx::{MmcssError, joined_task};
 
 /// What the raise got: MMCSS's answer, and the thread's level read back last.
 pub type Got = (Result<u32, MmcssError>, Option<i32>);
@@ -33,19 +35,53 @@ impl RaiseOnce {
     }
 
     /// On every callback: runs `raise` on the first call only, and returns
-    /// its log line then ([`line`]); `None` on the calls after.
+    /// its log line then ([`line()`]); `None` on the calls after.
     pub fn on_call(&mut self, raise: impl FnOnce() -> Got) -> Option<(bool, String)> {
-        let _ = (self.what, &mut self.raised, raise);
-        None
+        if std::mem::replace(&mut self.raised, true) {
+            return None;
+        }
+        let (joined, read) = raise();
+        Some(line(self.what, &joined, read))
     }
 }
 
 /// The log line of a raise: whether it is the info line (in MMCSS) rather
 /// than a warning, and the text, with MMCSS's task index and the level read
-/// back (`-` where not read).
+/// back (`-` where not read). Out of MMCSS (it refused, or is off on the PC:
+/// dstack #461, task index 4294967295) the thread runs at the level read
+/// within its process's class; in it with AVRT_PRIORITY_HIGH refused
+/// (dstack #281), at the task's default priority.
 pub fn line(what: &str, joined: &Result<u32, MmcssError>, read: Option<i32>) -> (bool, String) {
-    let _ = (what, joined, read);
-    (false, String::new())
+    let level = read.map_or_else(|| "-".to_string(), |r| r.to_string());
+    let in_mmcss = joined_task(joined, read).is_some();
+    match joined {
+        Err(MmcssError::Join(e)) => (
+            false,
+            format!(
+                "MMCSS refused the {what} ({e}): \
+                 it runs at priority {level} of its process's class"
+            ),
+        ),
+        Ok(index) | Err(MmcssError::Priority { index, .. }) if !in_mmcss => (
+            false,
+            format!(
+                "MMCSS raised nothing for the {what} (task index {index}): \
+                 it runs at priority {level} of its process's class"
+            ),
+        ),
+        Ok(index) => (
+            true,
+            format!("the {what} runs in MMCSS Pro Audio (task index {index}, priority {level})"),
+        ),
+        Err(MmcssError::Priority { index, error }) => (
+            false,
+            format!(
+                "the {what} runs in MMCSS Pro Audio (task index {index}, priority {level}), \
+                 but AVRT_PRIORITY_HIGH was refused ({error}): \
+                 it runs at the task's default priority"
+            ),
+        ),
+    }
 }
 
 #[cfg(test)]
