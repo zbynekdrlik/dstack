@@ -286,8 +286,9 @@ pub struct DeviceConfig {
     pub tx_port_base: Option<u16>,
     /// RX subscriptions the app declares (`[[subscribe]]`, intercom#5):
     /// at start, an RX channel the state file holds no subscription for
-    /// takes its declared one ([`DeviceState::declare`]). One Dante
-    /// Controller set is saved in the state file and wins. Each `rx` a
+    /// takes its declared one ([`DeviceState::declare`]). What Dante
+    /// Controller does to the channel is saved in the state file and wins:
+    /// another source, and a source taken off (dstack #739). Each `rx` a
     /// channel number (from 1) at most once, the names Dante's.
     #[serde(default)]
     pub subscribe: Vec<Declared>,
@@ -969,6 +970,12 @@ pub struct DeviceState {
     /// them (intercom's report on v0.5.11).
     #[serde(skip)]
     pub declared: BTreeSet<usize>,
+    /// The declared RX channels (from 0) whose source a controller took
+    /// off ([`DeviceState::set_subscription`]): [`DeviceState::declare`]
+    /// leaves them empty until a controller gives them one (dstack #739).
+    /// In the file they stand in the comment lines of `config_channels`.
+    #[serde(skip)]
+    pub taken_off: BTreeSet<usize>,
     /// The config's channel names this state was made with or last
     /// followed ([`ConfigNames`]); `None` from a file written before the
     /// state recorded them. In the file they stand in comment lines.
@@ -1019,6 +1026,7 @@ impl DeviceState {
             multicast: Vec::new(),
             resend_off: Vec::new(),
             declared: BTreeSet::new(),
+            taken_off: BTreeSet::new(),
             config_channels: Some(ConfigNames::of(cfg)),
         }
     }
@@ -1041,17 +1049,21 @@ impl DeviceState {
 
     /// Gives each RX channel `cfg` declares a subscription for
     /// ([`DeviceConfig::subscribe`]) that one, unless it holds one already
-    /// (Dante Controller's, from the state file). Not saved: the config
-    /// keeps declaring it. Returns the RX channels (from 0) it set.
+    /// (Dante Controller's, from the state file) or a controller took its
+    /// source off (`taken_off`). Not saved: the config keeps declaring it.
+    /// Returns the RX channels (from 0) it set.
     pub fn declare(&mut self, cfg: &DeviceConfig) -> Vec<usize> {
         let mut set = Vec::new();
+        let mut left = Vec::new();
         for d in &cfg.subscribe {
             let Some(rx) = d.rx.checked_sub(1).filter(|&rx| rx < self.rx.len()) else {
                 continue;
             };
             let len = self.rx.len().max(self.subscriptions.len());
             self.subscriptions.resize(len, None);
-            if self.subscriptions[rx].is_none() {
+            if self.taken_off.contains(&rx) {
+                left.push(d.rx);
+            } else if self.subscriptions[rx].is_none() {
                 self.subscriptions[rx] = Some(Subscription {
                     tx_channel: d.tx_channel.clone(),
                     tx_device: d.tx_device.clone(),
@@ -1064,6 +1076,13 @@ impl DeviceState {
             info!(
                 channels = set.len(),
                 "RX subscriptions taken from the config"
+            );
+        }
+        if !left.is_empty() {
+            info!(
+                channels = ?left,
+                "RX channels whose source was taken off by a controller stay \
+                 without the config's until a controller gives them one"
             );
         }
         set
@@ -1162,7 +1181,8 @@ impl DeviceState {
     /// Sets (or with `None` removes) RX channel `rx`'s subscription (from
     /// 0); `false`, nothing changed, for a channel `cfg` does not have or
     /// a name Dante's rules refuse. The list grows to one entry per RX
-    /// channel at the first change.
+    /// channel at the first change. A declared channel whose source is
+    /// removed is remembered as `taken_off`.
     pub fn set_subscription(
         &mut self,
         cfg: &DeviceConfig,
@@ -1173,6 +1193,11 @@ impl DeviceState {
             return false;
         }
         self.subscriptions.resize(cfg.rx.len(), None);
+        if sub.is_none() && declares(cfg, rx) {
+            self.taken_off.insert(rx);
+        } else {
+            self.taken_off.remove(&rx);
+        }
         self.subscriptions[rx] = sub;
         self.declared.remove(&rx);
         true
@@ -1212,6 +1237,7 @@ impl DeviceState {
             state.subscriptions.resize(len, None);
         }
         state.config_channels = ConfigNames::read(&text);
+        state.taken_off = config_names::read_taken_off(&text);
         let before = (state.rx.len(), state.tx.len());
         state.follow_channel_names(cfg);
         state
@@ -1228,7 +1254,15 @@ impl DeviceState {
         if !problems.is_empty() {
             return Err(invalid(problems.join("; ")));
         }
-        if renamed || recorded || refitted {
+        // Ended: a channel the config no longer declares (declared again
+        // later, its source is wanted anew), and one the file holds a source
+        // for (written by hand).
+        let taken_off = state.taken_off.len();
+        let subscriptions = &state.subscriptions;
+        (state.taken_off)
+            .retain(|&rx| declares(cfg, rx) && !matches!(subscriptions.get(rx), Some(Some(_))));
+        let forgotten = state.taken_off.len() != taken_off;
+        if renamed || recorded || refitted || forgotten {
             state.save(path)?;
         }
         state.declare(cfg);
@@ -1389,7 +1423,7 @@ impl DeviceState {
         }
         .map_err(io::Error::other)?;
         let record = match &self.config_channels {
-            Some(names) => names.lines().map_err(named)?,
+            Some(names) => names.lines(&self.taken_off).map_err(named)?,
             None => String::new(),
         };
         let text = record + &text;
@@ -1402,6 +1436,11 @@ impl DeviceState {
         }
         written.map_err(named)
     }
+}
+
+/// Whether `cfg` declares a source for RX channel `rx` (from 0).
+fn declares(cfg: &DeviceConfig, rx: usize) -> bool {
+    cfg.subscribe.iter().any(|d| d.rx == rx + 1)
 }
 
 /// The subscriptions as the state file holds them: one `[[subscriptions]]`

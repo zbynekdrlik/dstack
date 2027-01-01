@@ -1,5 +1,7 @@
 use super::*;
 
+mod taken_off;
+
 const TEST_DEVICE: &str = include_str!("../../../../config/test-device.toml");
 
 fn config() -> DeviceConfig {

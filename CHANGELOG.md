@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.4
+
+- **A source that a controller takes off stays off after the application's next start (#739, reported by smixer).** An application can declare the source of a receiving channel (`dlink::Config::subscribe`, `[[subscribe]]`, dlisten's `--subscribe`). Taken off in Dante Controller, it came back at the next start, because the state file could not tell "taken off" from "never set". The state now remembers it, until a controller gives the channel a source. Another source in the config does not bring the channel back, as it does not replace a source a controller set. The memory goes with its channel when the config's list changes, also when the channel is renamed at its number, and it ends when the config no longer declares the channel. The start says which channels stay empty, by number.
+- **For an application that counted on a restart to bring its declared source back:** after a removal by a controller it no longer does; set the source in the controller. What was taken off before this version is not known and comes back once more.
+- The state file gets one comment line, which older versions pass over: a rollback starts, with the old behaviour. API, only added to: `DeviceState::taken_off`; only code that writes out a whole `DeviceState` has to name it. No latency change; nothing to port.
+
 ## 1.7.3
 
 - **dlisten's output no longer plays short silences on a busy Windows PC (#737).** The thread that writes to the sound card kept its process's ordinary level, while the device's own threads are raised. Where many programs share two processors it came too late for Windows' buffer, and the card played 8 ms of silence, once to five times a minute. The thread now asks for what the media threads ask for (`THREAD_PRIORITY_HIGHEST`, and MMCSS where that is on), on its first callback. dsend's capture thread takes the same steps.

@@ -63,7 +63,7 @@ systemctl daemon-reload && systemctl enable --now dlisten
 ```
 
 - `Restart=always` brings dlisten back after a failed start, for example when the Dante leg has no address yet at boot (a late DHCP lease), or after an exit.
-- A subscription set later in Dante Controller wins over `--subscribe`, and it is kept in the state file.
+- What Dante Controller does to a channel later wins over `--subscribe` and is kept in the state file: another source, and since v1.7.4 a source taken off (the channel stays empty until a controller gives it one).
 - dlisten asks for no real-time priority and no CPU pinning, and the unit sets none.
 
 ## Check it
