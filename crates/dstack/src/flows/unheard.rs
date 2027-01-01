@@ -5,13 +5,18 @@
 //! from it (dstack #744). Its patch reads "connected" everywhere, and it
 //! hears nothing: our audio does not reach it (a firewall on the way, a port
 //! a filter does not know), so it asks anew, and we give each flow up after
-//! [`KEEPALIVE_TIMEOUT_NS`](crate::media::tx::KEEPALIVE_TIMEOUT_NS).
+//! [`KEEPALIVE_TIMEOUT_NS`].
 //!
 //! One give-up is ordinary: a receiver switched off, a source taken off. So
-//! a receiver is told from its second give-up in a row, where the later flow
-//! was asked for after the earlier one was given up (several flows of one
-//! receiver that end together are one), and until [`QUIET_NS`] have passed
-//! without another: its flow holds, or it asks no more.
+//! a receiver is told from its second give-up in a row: the later flow was
+//! asked for after the earlier one was given up, and neither was heard
+//! longer than [`HARDLY_NS`] after it was asked for (several flows that end
+//! together are one, and a flow that had held is none). It is told until a
+//! flow asked for later has held for [`HELD_NS`], or [`QUIET_NS`] have
+//! passed without another give-up: it asks no more.
+//!
+//! A receiver that asks for the same port again before its flow is given up
+//! keeps that flow alive by asking and is not told.
 //!
 //! [`Unheard`] decides on the caller's clock; the flow server feeds it at
 //! its tick, logs, and [`Shown`] carries the first one to the ARC record's
@@ -20,46 +25,69 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// How long without a give-up ends it. A receiver that hears nothing asks
-/// again within a second or two (5 to 6 s from give-up to give-up, measured
-/// with a Yamaha AIC128-D on 1.1.2027).
-pub const QUIET_NS: u64 = 30_000_000_000;
+use crate::media::tx::KEEPALIVE_TIMEOUT_NS;
+
+/// How long after it was asked for a flow may still be heard and count as
+/// one that hears nothing: the Yamaha AIC128-D of 1.1.2027 sent one
+/// keepalive, 1.9 s after it asked.
+pub const HARDLY_NS: u64 = KEEPALIVE_TIMEOUT_NS;
+
+/// How long a flow must hold for its receiver to be heard again.
+pub const HELD_NS: u64 = 30_000_000_000;
+
+/// How long without a give-up ends it. That card asked every 5.5 s; a dstack
+/// receiver waits longer each time, up to
+/// [`RETRY_MAX_NS`](crate::subscribe::RETRY_MAX_NS), and its flow then lives
+/// for the keepalive timeout.
+pub const QUIET_NS: u64 = 90_000_000_000;
+const _: () = assert!(QUIET_NS > crate::subscribe::RETRY_MAX_NS + 2 * KEEPALIVE_TIMEOUT_NS);
+
+/// A flow's receiver and its two times, control-side ns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlowTimes {
+    pub slot: usize,
+    pub dest: SocketAddrV4,
+    /// When the receiver asked for it (again, after it was given up).
+    pub asked: u64,
+    /// When something last came from the receiver; `asked` if nothing did.
+    pub heard: u64,
+}
 
 /// What a look changed, to be told once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
     /// This receiver keeps asking and nothing comes from it: its address
-    /// and the port it named last.
+    /// and the port it named then.
     Unheard(SocketAddrV4),
-    /// One told had no give-up for [`QUIET_NS`].
+    /// One told holds a flow again, or had no give-up for [`QUIET_NS`].
     Ended(Ipv4Addr),
 }
 
 /// A receiver whose flow was given up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct GaveUp {
+    /// Once told it stays the same, so the announced record does too.
     dest: SocketAddrV4,
     at: u64,
     told: bool,
 }
 
-/// Every receiver given up within [`QUIET_NS`], by address: it may name
-/// another port each time it asks.
+/// Every receiver given up lately, by address: it may name another port each
+/// time it asks.
 #[derive(Debug, Default)]
 pub struct Unheard {
     receivers: Vec<GaveUp>,
 }
 
 impl Unheard {
-    /// The flow to `dest`, last heard of at `heard` (when it was asked for,
-    /// if nothing came), was given up at `now`.
-    pub fn gave_up(&mut self, dest: SocketAddrV4, heard: u64, now: u64) -> Option<Change> {
-        let Some(known) = self
-            .receivers
-            .iter_mut()
-            .find(|r| r.dest.ip() == dest.ip() && now.saturating_sub(r.at) < QUIET_NS)
-        else {
-            self.receivers.retain(|r| r.dest.ip() != dest.ip());
+    /// `flow` was given up at `now`.
+    pub fn gave_up(&mut self, flow: &FlowTimes, now: u64) -> Option<Change> {
+        if flow.heard.saturating_sub(flow.asked) > HARDLY_NS {
+            // It held: its receiver was there, and is gone now.
+            return None;
+        }
+        let dest = flow.dest;
+        let Some(known) = self.receivers.iter_mut().find(|r| r.dest.ip() == dest.ip()) else {
             self.receivers.push(GaveUp {
                 dest,
                 at: now,
@@ -67,25 +95,37 @@ impl Unheard {
             });
             return None;
         };
-        if heard <= known.at {
+        if flow.asked <= known.at {
             // Alive beside the one given up before, not asked for after it.
             return None;
         }
-        let first = !known.told;
-        *known = GaveUp {
-            dest,
-            at: now,
-            told: true,
-        };
-        first.then_some(Change::Unheard(dest))
+        known.at = now;
+        if known.told {
+            return None;
+        }
+        known.told = true;
+        known.dest = dest;
+        Some(Change::Unheard(dest))
     }
 
-    /// Forgets every receiver without a give-up for [`QUIET_NS`] at `now`;
-    /// the ones that were told, in the order they came.
-    pub fn look(&mut self, now: u64) -> Vec<Change> {
+    /// Whether a receiver stands here, told or not: only then does
+    /// [`look`](Self::look) need the live flows.
+    pub fn is_empty(&self) -> bool {
+        self.receivers.is_empty()
+    }
+
+    /// Forgets at `now` every receiver that holds one of the `live` flows,
+    /// asked for after its last give-up, for [`HELD_NS`], and every one
+    /// without a give-up for [`QUIET_NS`]; returns the ones that were told.
+    pub fn look(&mut self, live: &[FlowTimes], now: u64) -> Vec<Change> {
         let mut ended = Vec::new();
         self.receivers.retain(|r| {
-            let stands = now.saturating_sub(r.at) < QUIET_NS;
+            let holds = live.iter().any(|f| {
+                f.dest.ip() == r.dest.ip()
+                    && f.asked > r.at
+                    && f.heard.saturating_sub(f.asked) >= HELD_NS
+            });
+            let stands = !holds && now.saturating_sub(r.at) < QUIET_NS;
             if !stands && r.told {
                 ended.push(Change::Ended(*r.dest.ip()));
             }

@@ -14,6 +14,17 @@ use super::*;
 /// keepalive timeouts), as the server runs it.
 #[tokio::test]
 async fn a_receiver_that_asks_again_and_sends_nothing_is_shown() {
+    // A flow asked for again while it lives keeps its time, one asked for
+    // after it was given up takes a new one.
+    let mut dev = Dev::new();
+    let asked = |dev: &Dev| dev.table.flows().next().unwrap().1.asked_ns;
+    dev.send(&build_request(1, &req()), 7);
+    dev.send(&build_request(2, &req()), 9);
+    assert_eq!(asked(&dev), 7);
+    dev.table.expire(9 + KEEPALIVE_TIMEOUT_NS);
+    dev.send(&build_request(3, &req()), 10 + KEEPALIVE_TIMEOUT_NS);
+    assert_eq!(asked(&dev), 10 + KEEPALIVE_TIMEOUT_NS);
+
     let log = crate::test_log::Captured::start(tracing::Level::WARN);
     let rings: Arc<[Ring]> = Arc::from(Vec::new());
     let shared = Arc::new(TxShared::new(cfg(), Ipv4Addr::LOCALHOST, rings, 7, &[]).unwrap());

@@ -65,7 +65,7 @@ pub const RESEND_KEY: &str = "dstack_resend";
 /// (`dstack_unheard=192.0.2.10:14593`, dstack #744): it asks for its flow
 /// again and again and nothing comes from it, so each flow is given up
 /// ([`crate::flows::unheard`]), while its subscription reads connected. Its
-/// address and the port it named last; of several, the lowest address.
+/// address and the port it named when it was first told; of several, the lowest address.
 /// Absent while there is none. A controller reads it through
 /// [`crate::discover::Device::unheard`].
 pub const UNHEARD_KEY: &str = "dstack_unheard";

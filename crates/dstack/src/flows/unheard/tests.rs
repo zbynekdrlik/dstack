@@ -4,95 +4,136 @@
 use super::*;
 
 const S: u64 = 1_000_000_000;
+const CARD: [u8; 4] = [192, 0, 2, 10];
 
-fn at(ip: [u8; 4], port: u16) -> SocketAddrV4 {
-    SocketAddrV4::new(Ipv4Addr::from(ip), port)
+/// A flow to `ip`:`port`, asked for and last heard at these seconds.
+fn flow(ip: [u8; 4], port: u16, asked: u64, heard: u64) -> FlowTimes {
+    FlowTimes {
+        slot: 0,
+        dest: SocketAddrV4::new(Ipv4Addr::from(ip), port),
+        asked: asked * S,
+        heard: heard * S,
+    }
 }
 
 /// songs-snv on 1.1.2027: the card asked anew 1.5 s after each give-up, sent
-/// one keepalive 1.9 s later at most, and was given up every 5.5 s; after a
-/// new subscription it named another port.
+/// one keepalive 1.9 s later, and was given up every 5.5 s; after a new
+/// subscription it named another port.
 #[test]
 fn a_receiver_that_keeps_asking_is_told_from_its_second_give_up() {
     let mut u = Unheard::default();
-    let card = at([192, 0, 2, 10], 14593);
-    assert_eq!(u.gave_up(card, S, 5 * S), None, "one alone is ordinary");
+    assert!(u.is_empty());
+    let first = flow(CARD, 14593, 1, 3);
+    assert_eq!(u.gave_up(&first, 7 * S), None, "one alone is ordinary");
+    assert!(!u.is_empty());
     assert_eq!(u.first(), None);
-    assert_eq!(
-        u.gave_up(card, 6 * S, 10 * S),
-        Some(Change::Unheard(card)),
-        "asked for again and given up again"
-    );
-    assert_eq!(u.first(), Some(card));
-    assert_eq!(u.gave_up(card, 12 * S, 16 * S), None, "told once");
-    let moved = at([192, 0, 2, 10], 14595);
-    assert_eq!(u.gave_up(moved, 18 * S, 22 * S), None, "the same receiver");
-    assert_eq!(u.first(), Some(moved), "the port it named last");
-    assert_eq!(u.look(52 * S - 1), []);
-    assert_eq!(u.look(52 * S), [Change::Ended(*card.ip())]);
+    let again = flow(CARD, 14593, 8, 10);
+    let told = Some(Change::Unheard(again.dest));
+    assert_eq!(u.gave_up(&again, 14 * S), told);
+    assert_eq!(u.first(), Some(again.dest));
+    // Told once, and the address shown stays as it is whatever port it
+    // names next: a changed record would be announced again each time.
+    assert_eq!(u.gave_up(&flow(CARD, 14595, 16, 18), 22 * S), None);
+    assert_eq!(u.first(), Some(again.dest));
+    assert_eq!(u.look(&[], 22 * S + QUIET_NS - 1), []);
+    assert_eq!(u.look(&[], 22 * S + QUIET_NS), [Change::Ended(CARD.into())]);
     assert_eq!(u.first(), None);
-    assert_eq!(u.look(53 * S), [], "ended once");
+    assert!(u.is_empty(), "ended once");
 }
 
-/// A receiver switched off takes all its flows along within moments: none
-/// was asked for after another was given up.
+/// A dstack receiver cut off waits longer each time: it asks at about 0, 9,
+/// 27, 63 and 135 s and every 72 s from then on. It stays told.
 #[test]
-fn several_flows_that_end_together_are_one_give_up() {
+fn a_receiver_that_waits_longer_each_time_stays_told() {
     let mut u = Unheard::default();
-    let ip = [192, 0, 2, 10];
-    assert_eq!(u.gave_up(at(ip, 1), 9 * S, 13 * S), None);
-    assert_eq!(u.gave_up(at(ip, 2), 9 * S, 13 * S), None);
-    assert_eq!(
-        u.gave_up(at(ip, 3), 13 * S, 17 * S),
-        None,
-        "heard as the first went"
-    );
+    let mut changes = Vec::new();
+    for asked in [0, 9, 27, 63, 135, 207, 279] {
+        changes.extend(u.look(&[], asked * S));
+        changes.extend(u.gave_up(&flow(CARD, 29800, asked, asked), (asked + 4) * S));
+    }
+    let dest = flow(CARD, 29800, 0, 0).dest;
+    assert_eq!(changes, [Change::Unheard(dest)]);
+    assert_eq!(u.first(), Some(dest));
+}
+
+/// Flows that were alive beside each other are one end, however far apart,
+/// and a flow that had held is no sign of a cut path: two sources taken off
+/// ten seconds apart, two apps on one PC closed one after the other, an app
+/// started twice.
+#[test]
+fn ordinary_ends_are_never_told() {
+    let mut u = Unheard::default();
+    // Asked for together, neither heard: one end.
+    assert_eq!(u.gave_up(&flow(CARD, 1, 9, 9), 13 * S), None);
+    assert_eq!(u.gave_up(&flow(CARD, 2, 9, 9), 13 * S), None);
+    // Asked for as the first was given up, and not after it.
+    assert_eq!(u.gave_up(&flow(CARD, 3, 13, 13), 17 * S), None);
+    // Long held, ended ten and more seconds later.
+    assert_eq!(u.gave_up(&flow(CARD, 4, 2, 23), 27 * S), None);
+    // Asked for after all of them, held for a minute, ended.
+    assert_eq!(u.gave_up(&flow(CARD, 5, 30, 90), 94 * S), None);
     assert_eq!(u.first(), None);
-    assert_eq!(u.look(43 * S), [], "never told, so nothing ends");
-    // Forgotten: the next one is a first again.
-    assert_eq!(u.gave_up(at(ip, 1), 44 * S, 48 * S), None);
+    assert_eq!(u.look(&[], 13 * S + QUIET_NS), [], "never told");
+    // The flows that held left nothing behind.
+    assert!(u.is_empty());
 }
 
 #[test]
-fn a_give_up_long_after_the_last_is_a_first_one_even_before_a_look() {
+fn a_flow_heard_for_up_to_the_keepalive_timeout_counts_and_a_longer_one_does_not() {
+    for (heard, told) in [(HARDLY_NS, true), (HARDLY_NS + 1, false)] {
+        let mut u = Unheard::default();
+        u.gave_up(&flow(CARD, 1, 0, 0), 4 * S);
+        let again = FlowTimes {
+            heard: 5 * S + heard,
+            ..flow(CARD, 1, 5, 5)
+        };
+        assert_eq!(u.gave_up(&again, 14 * S).is_some(), told, "{heard}");
+    }
+}
+
+/// A flow asked for after the last give-up that holds ends it; one that held
+/// all along beside the cut one, one of another receiver, and one that holds
+/// for less do not.
+#[test]
+fn a_flow_that_holds_ends_it() {
     let mut u = Unheard::default();
-    let card = at([192, 0, 2, 10], 14593);
-    assert_eq!(u.gave_up(card, 0, 4 * S), None);
-    assert_eq!(u.gave_up(card, 30 * S, 34 * S), None);
-    assert_eq!(u.first(), None);
+    u.gave_up(&flow(CARD, 1, 0, 0), 4 * S);
+    assert!(u.gave_up(&flow(CARD, 1, 6, 6), 10 * S).is_some());
+    let beside = flow(CARD, 2, 1, 41);
+    let other = flow([192, 0, 2, 11], 1, 12, 42);
+    let short = FlowTimes {
+        heard: 42 * S - 1,
+        ..flow(CARD, 1, 12, 12)
+    };
+    assert_eq!(u.look(&[beside, other, short], 42 * S), []);
+    let holds = flow(CARD, 1, 12, 42);
     assert_eq!(
-        u.gave_up(card, 60 * S, 64 * S - 1),
-        Some(Change::Unheard(card))
+        u.look(&[beside, holds], 42 * S),
+        [Change::Ended(CARD.into())]
     );
+    assert_eq!(u.first(), None);
 }
 
 #[test]
 fn receivers_are_apart_and_the_lowest_address_is_shown() {
+    let low = [192, 0, 2, 9];
     let mut u = Unheard::default();
-    let (low, high) = (at([192, 0, 2, 9], 9), at([192, 0, 2, 10], 1));
-    u.gave_up(high, 0, 4 * S);
-    assert_eq!(
-        u.gave_up(low, 5 * S, 9 * S),
-        None,
-        "another receiver's first"
-    );
-    assert_eq!(u.gave_up(high, 5 * S, 9 * S), Some(Change::Unheard(high)));
-    assert_eq!(u.first(), Some(high));
-    assert_eq!(u.gave_up(low, 11 * S, 15 * S), Some(Change::Unheard(low)));
-    assert_eq!(u.first(), Some(low));
-    assert_eq!(u.look(39 * S), [Change::Ended(*high.ip())]);
-    assert_eq!(u.first(), Some(low));
+    u.gave_up(&flow(CARD, 1, 0, 0), 4 * S);
+    assert_eq!(u.gave_up(&flow(low, 9, 5, 5), 9 * S), None, "its first");
+    assert!(u.gave_up(&flow(CARD, 1, 5, 5), 9 * S).is_some());
+    assert_eq!(u.first(), Some(flow(CARD, 1, 0, 0).dest));
+    assert!(u.gave_up(&flow(low, 9, 11, 11), 15 * S).is_some());
+    assert_eq!(u.first(), Some(flow(low, 9, 0, 0).dest));
+    assert_eq!(u.look(&[], 9 * S + QUIET_NS), [Change::Ended(CARD.into())]);
+    assert_eq!(u.first(), Some(flow(low, 9, 0, 0).dest));
 }
 
 #[test]
 fn what_is_shown_reads_back() {
     let shown = Shown::default();
     assert_eq!(shown.now(), None);
-    for d in [
-        at([255, 255, 255, 255], 65535),
-        at([0, 0, 0, 0], 0),
-        at([192, 0, 2, 10], 14593),
-    ] {
+    for (ip, port) in [([255; 4], 65535), ([0; 4], 0), (CARD, 14593)] {
+        let d = flow(ip, port, 0, 0).dest;
         shown.set(Some(d));
         assert_eq!(shown.now(), Some(d));
     }

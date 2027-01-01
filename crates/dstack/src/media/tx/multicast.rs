@@ -118,6 +118,7 @@ impl TxTable {
             fpp,
             bps,
             cookie,
+            asked_ns: 0,
             heard_ns: 0,
             expired: false,
             multicast: true,
