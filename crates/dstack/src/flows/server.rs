@@ -533,21 +533,7 @@ pub async fn serve(
                 replay(&sock, &shared, &mut held, shared.clock_ready()).await;
                 let now = shared.now_ns();
                 let expired = shared.sync(now);
-                let mut changes = Vec::new();
-                if !unheard.is_empty() {
-                    changes = unheard.look(&shared.live_flows(), now);
-                }
-                for flow in shared.given_up(expired) {
-                    info!(slot = flow.slot, dest = %flow.dest, "TX flow expired: nothing from its receiver for 4 s");
-                    changes.extend(unheard.gave_up(&flow, now));
-                }
-                let moved = !changes.is_empty();
-                for change in changes {
-                    tell(change);
-                }
-                if moved {
-                    shared.unheard.set(unheard.first());
-                }
+                watch(&mut unheard, &shared, expired, now);
                 None
             }
             _ = check.tick() => gaps.flush(Instant::now()),
@@ -560,6 +546,26 @@ pub async fn serve(
             );
         }
     }
+}
+
+/// One tick's look at the receivers that are not heard, `expired` the flows
+/// given up at it ([`TxShared::sync`]): what moved is logged and shown.
+fn watch(unheard: &mut Unheard, shared: &TxShared, expired: u32, now: u64) {
+    let mut changes = Vec::new();
+    if !unheard.is_empty() {
+        changes = unheard.look(&shared.live_flows(), now);
+    }
+    for flow in shared.given_up(expired) {
+        info!(slot = flow.slot, dest = %flow.dest, "TX flow expired: nothing from its receiver for 4 s");
+        changes.extend(unheard.gave_up(&flow, now));
+    }
+    if changes.is_empty() {
+        return;
+    }
+    for change in changes {
+        tell(change);
+    }
+    shared.unheard.set(unheard.first());
 }
 
 /// Logs what [`Unheard`] tells.

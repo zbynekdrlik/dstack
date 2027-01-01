@@ -4,7 +4,7 @@
 
 - **A device says when a receiver does not get its sound although the patch reads "connected" (#744, for dcontroller).** On 1.1.2027 a card at SNV asked SongPlayer's device for its flow again every 5.5 s and got nothing, while every screen said connected. Now the sending device logs a WARN with the receiver's address and port, and its ARC record carries `dstack_unheard=<address>:<port>`. It stands from the second give-up in a row (one alone is a receiver switched off or a source taken off; a flow that had held does not count) until a flow to that receiver has held for 30 s, or 90 s after the last give-up, when nobody asks any more. Of several receivers the lowest address is shown, the log names each.
 - The line `TX flow expired` names the receiver (`dest`).
-- A controller reads it with `dstack::discover::Device::unheard()`. API, only added to: that, `announce::{UNHEARD_KEY, States::with_unheard}`, `flows::unheard`, `TxShared::{unheard, given_up, live_flows}`, `TxFlow::asked_ns` (only code that writes out a whole `TxFlow` has to name it). Nothing to port, no latency change.
+- A controller reads it with `dstack::discover::Device::unheard()`. API, only added to: that, `announce::{UNHEARD_KEY, States::with_unheard}`, `flows::unheard`, `TxShared::{unheard, given_up, live_flows}`, `TxFlow::{asked_ns, came_ns}` (only code that writes out a whole `TxFlow` has to name it). Nothing to port, no latency change.
 
 ## 1.8.1
 

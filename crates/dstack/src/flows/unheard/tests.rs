@@ -13,6 +13,7 @@ fn flow(ip: [u8; 4], port: u16, asked: u64, heard: u64) -> FlowTimes {
         dest: SocketAddrV4::new(Ipv4Addr::from(ip), port),
         asked: asked * S,
         heard: heard * S,
+        device: "card".to_string(),
     }
 }
 
@@ -99,13 +100,21 @@ fn a_flow_that_holds_ends_it() {
     let mut u = Unheard::default();
     u.gave_up(&flow(CARD, 1, 0, 0), 4 * S);
     assert!(u.gave_up(&flow(CARD, 1, 6, 6), 10 * S).is_some());
+    // Another device on the same address.
+    let neighbour = FlowTimes {
+        device: "app".to_string(),
+        ..flow(CARD, 3, 12, 42)
+    };
     let beside = flow(CARD, 2, 1, 41);
     let other = flow([192, 0, 2, 11], 1, 12, 42);
     let short = FlowTimes {
         heard: 42 * S - 1,
         ..flow(CARD, 1, 12, 12)
     };
-    assert_eq!(u.look(&[beside, other, short], 42 * S), []);
+    assert_eq!(
+        u.look(&[beside.clone(), neighbour, other, short], 42 * S),
+        []
+    );
     let holds = flow(CARD, 1, 12, 42);
     assert_eq!(
         u.look(&[beside, holds], 42 * S),

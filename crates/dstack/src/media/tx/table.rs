@@ -29,6 +29,10 @@ pub struct TxFlow {
     /// When the receiver asked for the flow, or asked again after it had
     /// expired (the control side's ns).
     pub asked_ns: u64,
+    /// When a datagram last came from the receiver (the control side's ns);
+    /// `asked_ns` while none did. Asking again does not count, as it does
+    /// for `heard_ns`.
+    pub came_ns: u64,
     /// When a datagram from the receiver last kept the flow alive (the
     /// control side's ns).
     pub heard_ns: u64,
@@ -94,6 +98,7 @@ impl TxTable {
             flow.bps = bps;
             if flow.expired {
                 flow.asked_ns = now;
+                flow.came_ns = now;
             }
             flow.heard_ns = now;
             flow.expired = false;
@@ -114,6 +119,7 @@ impl TxTable {
                     bps,
                     cookie,
                     asked_ns: now,
+                    came_ns: now,
                     heard_ns: now,
                     expired: false,
                     multicast: false,
@@ -158,6 +164,7 @@ impl TxTable {
             flow.channels = channels.to_vec();
             if flow.expired {
                 flow.asked_ns = now;
+                flow.came_ns = now;
             }
             flow.heard_ns = now;
             flow.expired = false;
@@ -176,6 +183,7 @@ impl TxTable {
             .filter(|f| !f.expired)
         {
             flow.heard_ns = now;
+            flow.came_ns = now;
         }
     }
 

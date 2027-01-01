@@ -119,6 +119,7 @@ impl TxTable {
             bps,
             cookie,
             asked_ns: 0,
+            came_ns: 0,
             heard_ns: 0,
             expired: false,
             multicast: true,

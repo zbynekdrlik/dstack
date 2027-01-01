@@ -16,7 +16,8 @@
 //! passed without another give-up: it asks no more.
 //!
 //! A receiver that asks for the same port again before its flow is given up
-//! keeps that flow alive by asking and is not told.
+//! keeps that flow alive by asking and is not told; its asking is no sign
+//! that it is heard, so one told already stays told.
 //!
 //! [`Unheard`] decides on the caller's clock; the flow server feeds it at
 //! its tick, logs, and [`Shown`] carries the first one to the ARC record's
@@ -43,7 +44,7 @@ pub const QUIET_NS: u64 = 90_000_000_000;
 const _: () = assert!(QUIET_NS > crate::subscribe::RETRY_MAX_NS + 2 * KEEPALIVE_TIMEOUT_NS);
 
 /// A flow's receiver and its two times, control-side ns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlowTimes {
     pub slot: usize,
     pub dest: SocketAddrV4,
@@ -51,6 +52,9 @@ pub struct FlowTimes {
     pub asked: u64,
     /// When something last came from the receiver; `asked` if nothing did.
     pub heard: u64,
+    /// The receiving device's name as it asked: several devices stand on
+    /// one address.
+    pub device: String,
 }
 
 /// What a look changed, to be told once.
@@ -64,15 +68,23 @@ pub enum Change {
 }
 
 /// A receiver whose flow was given up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct GaveUp {
+    device: String,
     /// Once told it stays the same, so the announced record does too.
     dest: SocketAddrV4,
     at: u64,
     told: bool,
 }
 
-/// Every receiver given up lately, by address: it may name another port each
+impl GaveUp {
+    /// Whether `flow` goes to this receiver.
+    fn is(&self, flow: &FlowTimes) -> bool {
+        self.dest.ip() == flow.dest.ip() && self.device == flow.device
+    }
+}
+
+/// Every receiver given up lately, by address and name: it may name another port each
 /// time it asks.
 #[derive(Debug, Default)]
 pub struct Unheard {
@@ -87,8 +99,9 @@ impl Unheard {
             return None;
         }
         let dest = flow.dest;
-        let Some(known) = self.receivers.iter_mut().find(|r| r.dest.ip() == dest.ip()) else {
+        let Some(known) = self.receivers.iter_mut().find(|r| r.is(flow)) else {
             self.receivers.push(GaveUp {
+                device: flow.device.clone(),
                 dest,
                 at: now,
                 told: false,
@@ -120,11 +133,9 @@ impl Unheard {
     pub fn look(&mut self, live: &[FlowTimes], now: u64) -> Vec<Change> {
         let mut ended = Vec::new();
         self.receivers.retain(|r| {
-            let holds = live.iter().any(|f| {
-                f.dest.ip() == r.dest.ip()
-                    && f.asked > r.at
-                    && f.heard.saturating_sub(f.asked) >= HELD_NS
-            });
+            let holds = live
+                .iter()
+                .any(|f| r.is(f) && f.asked > r.at && f.heard.saturating_sub(f.asked) >= HELD_NS);
             let stands = !holds && now.saturating_sub(r.at) < QUIET_NS;
             if !stands && r.told {
                 ended.push(Change::Ended(*r.dest.ip()));
@@ -140,7 +151,7 @@ impl Unheard {
             .iter()
             .filter(|r| r.told)
             .map(|r| r.dest)
-            .min_by_key(|d| *d.ip())
+            .min_by_key(|d| (*d.ip(), d.port()))
     }
 }
 

@@ -72,3 +72,47 @@ async fn a_receiver_that_asks_again_and_sends_nothing_is_shown() {
         "{said}"
     );
 }
+
+/// The tick's decision on a clock of the test's: shown from the second
+/// give-up, kept while the receiver only asks (a flow asked for again and
+/// again is not heard by that, a multicast flow or one given up is no live
+/// one), gone once something has come from it for 30 s.
+#[test]
+fn a_receiver_heard_for_half_a_minute_is_shown_no_more() {
+    let rings: Arc<[Ring]> = Arc::from(Vec::new());
+    let shared = TxShared::new(cfg(), Ipv4Addr::LOCALHOST, rings, 7, &[]).unwrap();
+    let mut unheard = Unheard::default();
+    const S: u64 = 1_000_000_000;
+    let ask = |now: u64| {
+        shared.lock().table.add(&req(), now).unwrap();
+    };
+    let tick = |unheard: &mut Unheard, now: u64| {
+        let expired = shared.sync(now);
+        watch(unheard, &shared, expired, now);
+        shared.unheard.now()
+    };
+    ask(0);
+    assert_eq!(tick(&mut unheard, 4 * S), None);
+    assert!(shared.live_flows().is_empty(), "given up");
+    ask(5 * S);
+    assert_eq!(shared.live_flows().len(), 1);
+    assert_eq!(tick(&mut unheard, 9 * S), Some(RX));
+    // It asks every 3 s for 40 s, and nothing comes from it.
+    for now in (10..50).step_by(3) {
+        ask(now * S);
+        assert_eq!(tick(&mut unheard, now * S), Some(RX), "at {now} s");
+    }
+    // Now it is heard: 30 s after it asked last for a flow given up.
+    let (slot, asked) = {
+        let c = shared.lock();
+        let (slot, f) = c.table.flows().next().unwrap();
+        (slot, f.asked_ns)
+    };
+    assert_eq!(asked, 10 * S);
+    let heard = |now: u64| shared.lock().table.keepalive(slot, now);
+    heard(40 * S - 1);
+    ask(49 * S);
+    assert_eq!(tick(&mut unheard, 50 * S), Some(RX));
+    heard(51 * S);
+    assert_eq!(tick(&mut unheard, 51 * S), None);
+}

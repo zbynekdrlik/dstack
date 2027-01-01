@@ -157,6 +157,7 @@ fn a_request_is_answered_with_its_handle_and_the_flow_is_in_the_table() {
                 bps: 3,
                 cookie,
                 asked_ns: 0,
+                came_ns: 0,
                 heard_ns: 0,
                 expired: false,
                 multicast: false,

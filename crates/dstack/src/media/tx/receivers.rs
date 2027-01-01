@@ -88,7 +88,8 @@ impl TxShared {
                 slot,
                 dest: f.dest,
                 asked: f.asked_ns,
-                heard: f.heard_ns,
+                heard: f.came_ns,
+                device: f.rx_host.clone(),
             })
             .collect()
     }
