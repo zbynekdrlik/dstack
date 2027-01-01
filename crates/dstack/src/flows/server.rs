@@ -53,10 +53,11 @@ use tokio::time::MissedTickBehavior;
 use tracing::{debug, info, warn};
 
 use super::control::{self, FlowRequest, Unread, op, status};
+use super::unheard::{Change, Unheard};
 use crate::arc::gaps::{self, Gap, Gaps};
 use crate::ctl::{Requests, header_op};
 use crate::device::DeviceConfig;
-use crate::media::tx::{FPP_MAX, MAX_FLOWS, TxShared, TxTable, sendable};
+use crate::media::tx::{FPP_MAX, TxShared, TxTable, sendable};
 use crate::wire::{Header, WireError, read_u16, reply};
 
 /// The most requests of one peer read in any [`SPAN`].
@@ -485,6 +486,7 @@ pub async fn serve(
     let mut check = tokio::time::interval(GAP_CHECK);
     check.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut held = Held::default();
+    let mut unheard = Unheard::default();
     loop {
         let report = tokio::select! {
             got = sock.recv_from(&mut buf) => {
@@ -529,9 +531,20 @@ pub async fn serve(
             }
             _ = expiry.tick() => {
                 replay(&sock, &shared, &mut held, shared.clock_ready()).await;
-                let expired = shared.sync(shared.now_ns());
-                for slot in (0..MAX_FLOWS).filter(|s| expired >> s & 1 == 1) {
-                    info!(slot, "TX flow expired: nothing from its receiver for 4 s");
+                let now = shared.now_ns();
+                let expired = shared.sync(now);
+                let mut changes = unheard.look(now);
+                let given_up = shared.given_up(expired);
+                let moved = !changes.is_empty() || !given_up.is_empty();
+                for (slot, dest, heard) in given_up {
+                    info!(slot, %dest, "TX flow expired: nothing from its receiver for 4 s");
+                    changes.extend(unheard.gave_up(dest, heard, now));
+                }
+                for change in changes {
+                    tell(change);
+                }
+                if moved {
+                    shared.unheard.set(unheard.first());
                 }
                 None
             }
@@ -544,6 +557,17 @@ pub async fn serve(
                 "flow-control requests refused, not answered or over the bound in a minute (peer id, opcode)"
             );
         }
+    }
+}
+
+/// Logs what [`Unheard`] tells.
+fn tell(change: Change) {
+    match change {
+        Change::Unheard(dest) => warn!(
+            %dest,
+            "a receiver keeps asking for our flow and nothing comes from it: our audio does not reach it (a firewall on the way?), while its subscription reads connected"
+        ),
+        Change::Ended(ip) => info!(%ip, "the receiver that was not heard is given up no more"),
     }
 }
 

@@ -493,6 +493,9 @@ pub struct TxShared {
     /// late check (dstack #1). A word for another destination than the
     /// slot's plan is not this flow's: unknown.
     receivers: [Cell<2>; MAX_FLOWS],
+    /// The receiver that keeps asking and is never heard (dstack #744), set
+    /// by the flow server, for the ARC record's states.
+    pub unheard: crate::flows::unheard::Shown,
     /// Each TX channel's largest magnitude sent since the last take (the
     /// heartbeat's peaks).
     peaks: Box<[AtomicU32]>,
@@ -642,6 +645,7 @@ impl TxShared {
             lanes: std::array::from_fn(|_| LaneStats::default()),
             age_window: age_window::AgeWindow::default(),
             receivers: std::array::from_fn(|_| Cell::new()),
+            unheard: Default::default(),
             tx_thread: split::TxThreadStats::default(),
             fill: Mutex::new(None),
             fill_stats: OnceLock::new(),

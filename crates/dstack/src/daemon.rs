@@ -660,8 +660,9 @@ pub fn announce_states<R: Registry>(
 /// ([`crate::announce::States`]): its lowest local client below the network
 /// floor ([`Media::old_client`]), its last leg filter verdict
 /// ([`crate::host::leg_filter::Shown::last`]), where its mDNS runs
-/// ([`crate::announce::link::Shown::now`]) and its resend links without a
-/// lease ([`crate::resend::standing::Shown::now`]).
+/// ([`crate::announce::link::Shown::now`]), its resend links without a
+/// lease ([`crate::resend::standing::Shown::now`]) and the receiver its audio
+/// does not reach ([`crate::flows::unheard::Shown::now`]).
 pub fn states_of(media: &Media) -> crate::announce::States {
     crate::announce::States::new(
         media.old_client(),
@@ -669,6 +670,7 @@ pub fn states_of(media: &Media) -> crate::announce::States {
         media.mdns_via.now(),
     )
     .with_resend(media.resend_missing.now())
+    .with_unheard(media.tx.unheard.now())
 }
 
 /// The device's sockets, each bound to the served address: ARC

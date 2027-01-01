@@ -60,7 +60,8 @@ use crate::cmc::device_id;
 use crate::device::{DeviceConfig, DeviceState};
 pub use crate::subscribe::directory::DBC_SERVICE;
 pub use states::{
-    LEG_FILTER_KEY, MDNS_KEY, OLD_CLIENT_KEY, RESEND_KEY, States, with_old_client, with_states,
+    LEG_FILTER_KEY, MDNS_KEY, OLD_CLIENT_KEY, RESEND_KEY, States, UNHEARD_KEY, with_old_client,
+    with_states,
 };
 
 pub const ARC_SERVICE: &str = "_netaudio-arc._udp.local.";

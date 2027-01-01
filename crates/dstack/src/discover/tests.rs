@@ -802,6 +802,29 @@ fn a_resend_link_without_a_lease_reads_from_the_arc_txt() {
     assert_eq!(read(&[("dstack_vers", "0.6.313")]), None);
 }
 
+/// dstack #744: the receiver a device's audio does not reach, read from its
+/// ARC TXT; no key, or a text that is no address and port, is none.
+#[test]
+fn a_receiver_that_is_not_heard_reads_from_the_arc_txt() {
+    let read = |txt: &[(&str, &str)]| {
+        let mut d = Devices::default();
+        let Some(Change::Added(dev)) =
+            d.set(Service::Arc, "x", Some(&srv([10, 0, 0, 5], 4440, txt)))
+        else {
+            panic!("listed");
+        };
+        dev.unheard()
+    };
+    assert_eq!(
+        read(&[("dstack_unheard", "192.0.2.10:14593")]),
+        Some("192.0.2.10:14593".parse().unwrap())
+    );
+    for other in ["192.0.2.10", "x", ""] {
+        assert_eq!(read(&[("dstack_unheard", other)]), None, "{other}");
+    }
+    assert_eq!(read(&[("dstack_vers", "1.9.0")]), None);
+}
+
 /// dstack #321: a listed device of ours below the network floor is named
 /// by `below_floor`; a current one and a device that is not ours are not.
 #[test]

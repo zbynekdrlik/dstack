@@ -9,7 +9,7 @@ use super::*;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::announce::{ARC_SERVICE, LEG_FILTER_KEY, MDNS_KEY, RESEND_KEY};
+use crate::announce::{ARC_SERVICE, LEG_FILTER_KEY, MDNS_KEY, RESEND_KEY, UNHEARD_KEY};
 use crate::host::leg_filter::Verdict;
 
 /// The announced ARC record's entry for `key`, if any.
@@ -172,6 +172,16 @@ async fn a_resend_link_without_a_lease_is_announced_once_per_change() {
             let want = missing.map(|m| format!("dstack_resend={}", m.word()));
             until("the state announced", || {
                 announced(&published, RESEND_KEY) == want
+            })
+            .await;
+            tokio::time::sleep(TICK * 4).await;
+            assert_eq!(arc_registrations(&watch), n, "once per change");
+        }
+        // A receiver that is not heard (dstack #744) the same way.
+        for (dest, n) in [(Some("192.0.2.10:14593"), 5), (None, 6)] {
+            states.tx.unheard.set(dest.map(|d| d.parse().unwrap()));
+            until("the state announced", || {
+                announced(&published, UNHEARD_KEY) == dest.map(|d| format!("dstack_unheard={d}"))
             })
             .await;
             tokio::time::sleep(TICK * 4).await;

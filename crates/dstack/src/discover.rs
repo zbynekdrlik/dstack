@@ -203,6 +203,17 @@ impl Device {
     pub fn resend_missing(&self) -> Option<crate::resend::standing::Missing> {
         crate::resend::standing::Missing::from_word(self.txt.get(crate::announce::RESEND_KEY)?)
     }
+
+    /// The receiver its audio does not reach, as its ARC TXT names it
+    /// ([`crate::announce::UNHEARD_KEY`], `dstack_unheard=<ip>:<port>`,
+    /// dstack #744): it keeps asking for a flow of this device and nothing
+    /// comes from it, while its subscription reads connected; a controller
+    /// alarms on `Some`. Its address and the port it named last; of several
+    /// receivers, the lowest address. `None` without the key (none, or no
+    /// dstack device of v1.9.0 or later), or with any other text.
+    pub fn unheard(&self) -> Option<SocketAddrV4> {
+        self.txt.get(crate::announce::UNHEARD_KEY)?.parse().ok()
+    }
 }
 
 /// What changed for the list.

@@ -76,6 +76,21 @@ impl TxShared {
             .collect()
     }
 
+    /// The flows in `slots` (one bit each, as [`TxShared::sync`] returns
+    /// them): each one's slot, receiver and when something last came from
+    /// it, in control-side ns (when it was asked for, if nothing came).
+    pub fn given_up(&self, slots: u32) -> Vec<(usize, SocketAddrV4, u64)> {
+        if slots == 0 {
+            return Vec::new();
+        }
+        self.lock()
+            .table
+            .flows()
+            .filter(|(slot, _)| slots >> slot & 1 == 1)
+            .map(|(slot, f)| (slot, f.dest, f.heard_ns))
+            .collect()
+    }
+
     /// What an app's status loop reads of the TX side (dstack #325, the
     /// ASIO bridge's receiver figure): the oldest packet of any slot since
     /// its last call, taken (the app's own peak, never the late watch's),

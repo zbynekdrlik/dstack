@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::flows::control::{FlowRequest, Handle, build_request, build_stop, build_update, split};
 use crate::media::ring::Ring;
-use crate::media::tx::{KEEPALIVE_TIMEOUT_NS, Transmitter, TxFlow};
+use crate::media::tx::{KEEPALIVE_TIMEOUT_NS, MAX_FLOWS, Transmitter, TxFlow};
 use crate::wire::tests::Rng;
 use crate::wire::{HEADER_LEN, request as datagram};
 
@@ -1085,3 +1085,4 @@ async fn a_request_before_the_clock_is_held_and_granted_once_ready() {
 
 mod held_replay;
 mod ready_race;
+mod unheard;
