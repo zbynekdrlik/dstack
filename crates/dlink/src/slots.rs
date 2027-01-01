@@ -26,6 +26,8 @@ use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use dstack::daemon::{IfAddr, pick_interface};
+
 use crate::{Place, Ports};
 
 /// How many slots are tried: ARC 4440-4454 never meets flows 4455 up.
@@ -145,10 +147,11 @@ fn keep(file: &Path, k: u16) -> std::io::Result<()> {
 }
 
 /// The ports and process id a device on `place` starts with: the ones
-/// given (`--ports`, `--process-id`) when either is, else on an address the
-/// slot it had last time ([`kept_file`] of its state file `state`), or the
-/// first free one ([`first_free`], [`binds`]); `None`s keep the defaults
-/// (an interface by name, or no free slot: the start then names the port).
+/// given (`--ports`, `--process-id`) when either is, else the slot it had
+/// last time ([`kept_file`] of its state file `state`), or the first free
+/// one ([`first_free`], [`binds`]) on the place's address; `None`s keep the
+/// defaults (an interface that gives no one address, or no free slot: the
+/// start then names the reason or the port).
 pub fn pick(
     place: &Place,
     state: &Path,
@@ -158,10 +161,27 @@ pub fn pick(
     if ports.is_some() || id.is_some() {
         return (ports, id);
     }
-    let Place::Ip(ip) = place else {
+    let Some(ip) = address(place, dstack::host::interfaces) else {
         return (None, None);
     };
-    pick_free(state, |p| binds(*ip, p), || std::thread::sleep(LOOK)).unzip()
+    pick_free(state, |p| binds(ip, p), || std::thread::sleep(LOOK)).unzip()
+}
+
+/// The address the slots are probed on for a device on `place`: a named
+/// interface's one address, as the device's start picks it a moment later
+/// (dstack #735: with the defaults instead, a device beside another one on
+/// the interface had no ports). `None` for a name with no address, or with
+/// several, and an interface list that cannot be read.
+fn address(
+    place: &Place,
+    interfaces: impl FnOnce() -> std::io::Result<Vec<IfAddr>>,
+) -> Option<Ipv4Addr> {
+    match place {
+        Place::Ip(ip) => Some(*ip),
+        Place::Iface(_) => pick_interface(place, &interfaces().ok()?)
+            .ok()
+            .map(|at| at.ip),
+    }
 }
 
 /// [`pick`] once `place` is there: `wait` (`dlink::wait_for_place` in the

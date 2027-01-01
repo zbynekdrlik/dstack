@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.2
+
+- **`--iface <name>` finds a free port set too (#735).** dsend and dlisten started with the interface's name instead of its address took Dante's default ports always, so beside another Dante device on the PC they ended at the start (`ARC on UDP 4440: Only one usage of each socket address`). `dlink::slots::pick` now looks the name up and probes its address, as with `--ip`, and keeps the set for the next start. A name with no address, or with several, keeps the defaults as before and the start names the reason. No API or latency change; nothing to port.
+
 ## 1.7.1
 
 - **Windows: a device no longer drops out of discovery for a second (#730, reported by dasio).** The link to the PC's mDNS hub (`dmdns`) was read with a socket timeout; a read that ended on it could give os error 997, and the link was given up: the device's Dante records were withdrawn until it was back, about a second later (its running flows went on). Both ends now read only when something is there (`recv::stream_within`), as the UDP readers have since #454. No API or latency change; nothing to port.

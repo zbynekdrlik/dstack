@@ -154,7 +154,7 @@ fn a_port_held_on_the_wildcard_address_does_not_bind() {
 }
 
 #[test]
-fn given_ports_win_and_a_named_interface_keeps_the_defaults() {
+fn given_ports_win_and_an_interface_not_there_keeps_the_defaults() {
     let (_dir, state) = state();
     let given = slot(5);
     assert_eq!(
@@ -171,7 +171,7 @@ fn given_ports_win_and_a_named_interface_keeps_the_defaults() {
         (None, Some(3))
     );
     assert_eq!(
-        pick(&Place::Iface("eth1".into()), &state, None, None),
+        pick(&Place::Iface("no-such-net".into()), &state, None, None),
         (None, None)
     );
     assert!(!kept_file(&state).exists(), "nothing picked, nothing kept");
@@ -190,6 +190,32 @@ fn on_an_address_the_first_free_slot_is_picked() {
     }
 }
 
+/// dstack #735, songs-snv 1.1.2027: dsend on its leg's name beside three
+/// Dante devices took Dante's defaults and had no device.
+#[test]
+fn a_named_interface_is_probed_on_its_address() {
+    let at = |name: &str, last: u8| IfAddr {
+        name: name.into(),
+        ip: Ipv4Addr::new(192, 0, 2, last),
+        netmask: Ipv4Addr::new(255, 255, 255, 0),
+    };
+    let leg = Place::Iface("leg".into());
+    let given = |list: Vec<IfAddr>| address(&leg, || Ok(list));
+    assert_eq!(
+        given(vec![at("lan", 7), at("leg", 10)]),
+        Some(Ipv4Addr::new(192, 0, 2, 10))
+    );
+    // Not there, or not clear which: the defaults, and the start says why.
+    assert_eq!(given(vec![at("lan", 7)]), None);
+    assert_eq!(given(vec![at("leg", 10), at("leg", 11)]), None);
+    assert_eq!(address(&leg, || Err(std::io::Error::other("unread"))), None);
+    // An address needs no lookup.
+    assert_eq!(
+        address(&Place::Ip(OURS), || panic!("not looked up")),
+        Some(OURS)
+    );
+}
+
 #[test]
 fn the_place_is_waited_for_before_its_ports_are_probed() {
     let (_dir, state) = state();
@@ -206,7 +232,7 @@ fn the_place_is_waited_for_before_its_ports_are_probed() {
     });
     assert_eq!(got, Ok((Some(given.0), Some(5))));
     assert_eq!(waited.get(), 1);
-    let iface = Place::Iface("eth1".into());
+    let iface = Place::Iface("no-such-net".into());
     let got = pick_when_there(&iface, &state, None, None, |p| {
         assert_eq!(p, &iface);
         waited.set(waited.get() + 1);
