@@ -30,8 +30,9 @@ use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{BufferSize, FromSample, SampleFormat, SizedSample, StreamConfig};
-use dsend::capture::{CAPTURE_BUFFER_MS, GapWatch, ThreadJoin, capture_buffer_frames, mmcss_line};
+use dsend::capture::{CAPTURE_BUFFER_MS, GapWatch, capture_buffer_frames};
 use dsend::volume::{Gain, Ramp, push_scaled};
+use dstack_endpoint::callback::{RaiseOnce, take_priority};
 use dstack_endpoint::fifo::Fifo;
 use dstack_endpoint::stream::{is_discontinuity, needs_reopen};
 
@@ -136,20 +137,14 @@ where
     // cpal's capture thread, the flag before the packet it concerns.
     let flagged = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&flagged);
-    let mut join = ThreadJoin::default();
+    let mut raise = RaiseOnce::of("loopback capture thread");
     let mut gaps = GapWatch::new(rate);
     let start = Instant::now();
     let stream = device
         .build_input_stream::<T, _, _>(
             stream_config,
             move |data: &[T], info: &cpal::InputCallbackInfo| {
-                if let Some(joined) = join.first(dstack::media::tx::join_mmcss) {
-                    let read = dstack::media::tx::thread_priority();
-                    match mmcss_line(&joined, read) {
-                        (true, line) => tracing::info!("dsend: {line}"),
-                        (false, line) => tracing::warn!("dsend: {line}"),
-                    }
-                }
+                let told = raise.on_call(take_priority);
                 push_scaled(
                     &fifo,
                     data,
@@ -158,6 +153,14 @@ where
                     gain.get(),
                     &mut ramp,
                 );
+                // After the sound: the log may wait for the disk.
+                if let Some((in_mmcss, line)) = told {
+                    if in_mmcss {
+                        tracing::info!("dsend: {line}");
+                    } else {
+                        tracing::warn!("dsend: {line}");
+                    }
+                }
                 let packet = data.len().checked_div(channels).unwrap_or(0);
                 if let Some(gap) = gaps.packet(
                     info.timestamp().capture.as_nanos() as u64,

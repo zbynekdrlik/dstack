@@ -277,6 +277,29 @@ fn off_windows_no_priority_is_read_back() {
     assert_eq!(thread_priority(), None);
 }
 
+/// dstack #737: a callback thread that cpal made ends at HIGHEST at least
+/// (Windows CI, whatever MMCSS is there; MMCSS off is
+/// `any_other_app_asks_its_level_again_where_mmcss_is_off`).
+#[cfg(windows)]
+#[test]
+fn a_callback_thread_reads_back_highest_at_least() {
+    std::thread::spawn(|| {
+        let (_, read) = take_priority_for_callback();
+        assert!(read.is_some_and(|r| r >= WINDOWS_HIGHEST), "{read:?}");
+    })
+    .join()
+    .unwrap();
+}
+
+/// Off Windows the raise does nothing and says why.
+#[cfg(not(windows))]
+#[test]
+fn off_windows_a_callback_thread_is_not_raised() {
+    let (joined, read) = take_priority_for_callback();
+    assert!(matches!(joined, Err(MmcssError::Join(e)) if e.to_string() == NO_MMCSS));
+    assert_eq!(read, None);
+}
+
 /// A thread's set level reads back as it was set (Windows CI).
 #[cfg(windows)]
 #[test]
@@ -526,7 +549,7 @@ fn a_lift_never_takes_a_thread_down_and_believes_only_the_level_read() {
     assert_eq!(refused.unwrap_err().to_string(), "no right");
 }
 
-/// Nobody else is lifted: another app (the ruling on #461), a thread in
+/// Nobody else is lifted: another app (#737: HIGHEST at most), a thread in
 /// MMCSS, and one Windows refused TIME_CRITICAL.
 #[test]
 fn only_the_main_audio_out_of_mmcss_is_lifted() {
@@ -574,16 +597,30 @@ fn the_main_audio_s_refused_second_ask_is_told() {
     assert_eq!(got.read, Some(0));
 }
 
-/// The owner's ruling on #461 (dsend and dlisten on FOH): an app that does
-/// not say it is the main audio asks once, and stays where the join left
-/// it.
+/// dstack #737: with MMCSS off a thread of any app may read back under the
+/// level it asked (#675: 0 in three of four starts on one PC), and its
+/// sound then waits behind other programs. It asks that level once more,
+/// never a higher one: only the main audio goes above HIGHEST. (#461 had
+/// every other app stay where it was left; the owner left it to dstack on
+/// 24.12.2026, #675.)
 #[test]
-fn any_other_app_takes_no_priority_back_where_mmcss_is_off() {
+fn any_other_app_asks_its_level_again_where_mmcss_is_off() {
     let (got, asks) = raised(Asked::Highest, false, true, Ok(NO_MMCSS_TASK), 0);
-    assert_eq!(asks, 1);
+    assert_eq!(asks, 2);
     assert!(!got.asked_above);
-    assert_eq!(got.outcome, Priority::Refused);
-    assert_eq!(got.read, Some(0));
+    assert_eq!(got.outcome, Priority::Highest);
+    assert_eq!(got.read, Some(WINDOWS_HIGHEST));
+    // Left at its level, or in MMCSS: one ask.
+    let (got, asks) = raised(
+        Asked::Highest,
+        false,
+        true,
+        Ok(NO_MMCSS_TASK),
+        WINDOWS_HIGHEST,
+    );
+    assert_eq!((asks, got.outcome), (1, Priority::Highest));
+    let (got, asks) = raised(Asked::Highest, false, true, Ok(135), 19);
+    assert_eq!((asks, got.outcome), (1, Priority::Mmcss));
 }
 
 /// The main audio asks once where nothing was taken back: in MMCSS (a

@@ -376,11 +376,11 @@ impl Scheduling {
 /// MMCSS's was refused (the thread runs on). The thread's priority is read
 /// back after the join ([`thread_priority`], dstack #461): a join MMCSS
 /// raised nothing for is no join ([`mmcss_of`]), and the outcome follows
-/// the read-back ([`held`]). A priority found under the one asked is
-/// reported and not set again (owner ROZHODNUTÉ 20.11.2026, #461: a
-/// fallback app such as dsend takes no CPU priority from the PC's main
-/// audio work where MMCSS is off), except for the app that says it is that
-/// main audio ([`Scheduling::of`], dstack #692: higher, [`raise`]). On
+/// the read-back ([`held`]). A priority found under the one asked is asked
+/// once more where MMCSS is off (dstack #737; #675 has the owner's word of
+/// 24.12.2026 that replaced #461's "not set again"), at the same level; the
+/// app that says it is the PC's main audio ([`Scheduling::of`], dstack #692)
+/// then asks a higher one ([`raise`]). On
 /// Linux the pump and the TX thread then ask a short EEVDF slice when they run `SCHED_OTHER` ([`slice`], dstack
 /// #302), recorded and logged with it.
 pub(crate) fn take_priority(thread: MediaThread, priority: i32, scheduling: &Scheduling) {
@@ -482,6 +482,30 @@ pub(crate) fn take_priority_asked(
     }
 }
 
+/// The calling thread, a sound card driver's callback thread that cpal made
+/// (dstack #737), at what the media threads of the normal profile get: out
+/// of power throttling, THREAD_PRIORITY_HIGHEST, in MMCSS "Pro Audio" where
+/// that is on. MMCSS's answer and the level read back. Call it once, on the
+/// stream's first callback. Elsewhere than on Windows it does nothing and
+/// answers [`NO_MMCSS`].
+pub fn take_priority_for_callback() -> (Result<u32, MmcssError>, Option<i32>) {
+    let raised = raise(
+        ThreadPriority::Highest,
+        0,
+        false,
+        ask_priority,
+        join_mmcss,
+        thread_priority,
+        lift_above_lent,
+    );
+    let joined = raised.joined.unwrap_or_else(|| {
+        Err(MmcssError::Join(std::io::Error::other(
+            "the join was not asked",
+        )))
+    });
+    (joined, raised.read)
+}
+
 /// The main audio's `thread` stays at 15 (dstack #696).
 pub(crate) fn warn_not_lifted(thread: &str, error: &std::io::Error) {
     warn!(
@@ -511,8 +535,8 @@ struct Raised {
 /// system's calls: `ask` it, `join` MMCSS ([`wants_mmcss`]), `read`
 /// the priority back. A join that raised nothing also takes the asked
 /// level back (dstack #461). The computer's main audio (`main_audio`,
-/// dstack #692) then asks [`WINDOWS_TIME_CRITICAL`], any other app stays
-/// there. HIGHEST is not enough for it (dstack #694): in the class "high",
+/// dstack #692) then asks [`WINDOWS_TIME_CRITICAL`], any other app the
+/// level it asked before (dstack #737). HIGHEST is not enough for it (dstack #694): in the class "high",
 /// where such an app's sound comes before the rest of the computer, it is
 /// 15 beside the app's other threads at 13 to 15 with Windows' boost, and
 /// smixer's waited up to 24.5 ms for them. TIME_CRITICAL is 15 in every
@@ -544,6 +568,9 @@ fn raise(
         asked = ThreadPriority::Realtime;
         wanted = windows_priority_for(asked, TX_PRIORITY);
         granted = ask(asked, TX_PRIORITY);
+        level = read();
+    } else if taken_back {
+        granted = ask(asked, priority);
         level = read();
     }
     let held = held(granted, wanted, level);

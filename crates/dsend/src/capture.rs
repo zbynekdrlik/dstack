@@ -10,17 +10,16 @@
 //! capture thread missed its loopback reads, WASAPI flagged a data
 //! discontinuity and the FIFO ran dry, 0.5 s dropouts). So:
 //!
-//! - The capture thread (cpal's) joins MMCSS "Pro Audio" from its first
-//!   callback ([`ThreadJoin`]), as the dlink device's own media threads
-//!   (the pump among them) do at their start, whatever the process's
-//!   class. Its log line is [`mmcss_line`].
+//! - The capture thread (cpal's) is raised on its first callback
+//!   ([`dstack_endpoint::callback`]), as the dlink device's own media
+//!   threads (the pump among them) are at their start, whatever the
+//!   process's class.
 //! - The loopback buffer holds [`CAPTURE_BUFFER_MS`]
 //!   ([`capture_buffer_frames`]): a stall of [`STALL_MS`] loses nothing
 //!   at WASAPI, the backlog comes in the next callbacks.
 //! - A discontinuity WASAPI still flags is measured on the packets'
 //!   capture times ([`GapWatch`]) and logged in ms ([`Gap::line`]).
 
-use dstack::media::tx::MmcssError;
 use dstack_endpoint::fifo::Fifo;
 
 /// The capture thread's stall that loses nothing at WASAPI, ms (dstack
@@ -38,72 +37,6 @@ pub const CAPTURE_BUFFER_MS: u32 = STALL_MS + 50;
 /// the engine's).
 pub fn capture_buffer_frames(rate: u32) -> u32 {
     (u64::from(rate) * u64::from(CAPTURE_BUFFER_MS)).div_ceil(1000) as u32
-}
-
-/// The capture thread's one-time setup (dstack #198): cpal makes the
-/// thread, so dsend's data callback joins MMCSS on its first call, never
-/// on the ones after. Each stream (a reopen too) has its own thread and
-/// its own `ThreadJoin`.
-#[derive(Debug, Default)]
-pub struct ThreadJoin {
-    joined: bool,
-}
-
-impl ThreadJoin {
-    /// On every callback: runs `join` on the first call only and returns
-    /// its result then (for the log); `None` on the calls after.
-    pub fn first<T>(&mut self, join: impl FnOnce() -> T) -> Option<T> {
-        if std::mem::replace(&mut self.joined, true) {
-            return None;
-        }
-        Some(join())
-    }
-}
-
-/// The log line of the capture thread's MMCSS join, and whether it is the
-/// info line (in MMCSS) rather than a warning: MMCSS's task index and the
-/// thread's priority read back after the join (`read`,
-/// [`dstack::media::tx::thread_priority`], `-` where not read); the OS
-/// error of a refused join (the thread then runs at its process's
-/// priority); the task index and the OS error when it joined but its
-/// AVRT_PRIORITY_HIGH was refused (dstack #281: in MMCSS at the task's
-/// default priority); or, when MMCSS raised nothing (dstack #461: FOH with
-/// MMCSS off, task index 4294967295), that it runs at its process's
-/// priority ([`dstack::media::tx::joined_task`]).
-pub fn mmcss_line(joined: &Result<u32, MmcssError>, read: Option<i32>) -> (bool, String) {
-    let level = read.map_or_else(|| "-".to_string(), |r| r.to_string());
-    let in_mmcss = dstack::media::tx::joined_task(joined, read).is_some();
-    match joined {
-        Err(MmcssError::Join(e)) => (
-            false,
-            format!(
-                "MMCSS refused the loopback capture thread ({e}): \
-                 it runs at its process's priority (priority {level})"
-            ),
-        ),
-        Ok(index) | Err(MmcssError::Priority { index, .. }) if !in_mmcss => (
-            false,
-            format!(
-                "MMCSS raised nothing for the loopback capture thread \
-                 (task index {index}, priority {level}): it runs at its process's priority"
-            ),
-        ),
-        Ok(index) => (
-            true,
-            format!(
-                "the loopback capture thread runs in MMCSS Pro Audio \
-                 (task index {index}, priority {level})"
-            ),
-        ),
-        Err(MmcssError::Priority { index, error }) => (
-            false,
-            format!(
-                "the loopback capture thread runs in MMCSS Pro Audio (task index {index}, \
-                 priority {level}), but AVRT_PRIORITY_HIGH was refused ({error}): \
-                 it runs at the task's default priority"
-            ),
-        ),
-    }
 }
 
 /// A loopback discontinuity measured (dstack #198): between the last good
@@ -290,93 +223,6 @@ mod tests {
             let frames = u64::from(capture_buffer_frames(rate));
             assert!(frames * 1000 >= u64::from(STALL_MS) * u64::from(rate));
         }
-    }
-
-    /// dstack #198: the capture thread joins MMCSS on the first callback
-    /// and never again (three calls, one join).
-    #[test]
-    fn the_capture_thread_joins_once_on_its_first_callback() {
-        let mut join = ThreadJoin::default();
-        let mut calls = 0;
-        let mut joins = Vec::new();
-        for _ in 0..3 {
-            joins.push(join.first(|| {
-                calls += 1;
-                7u32
-            }));
-        }
-        assert_eq!(calls, 1);
-        assert_eq!(joins, [Some(7), None, None]);
-        // Another stream's thread joins again.
-        let mut other = ThreadJoin::default();
-        assert_eq!(other.first(|| 3u32), Some(3));
-    }
-
-    #[test]
-    fn the_mmcss_line_names_the_task_index_or_the_error() {
-        assert_eq!(
-            mmcss_line(&Ok(2), Some(19)),
-            (
-                true,
-                "the loopback capture thread runs in MMCSS Pro Audio \
-                 (task index 2, priority 19)"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            mmcss_line(&Ok(2), None),
-            (
-                true,
-                "the loopback capture thread runs in MMCSS Pro Audio \
-                 (task index 2, priority -)"
-                    .to_string()
-            )
-        );
-        let refused = std::io::Error::other("the service is stopped");
-        assert_eq!(
-            mmcss_line(&Err(MmcssError::Join(refused)), Some(0)),
-            (
-                false,
-                "MMCSS refused the loopback capture thread (the service is stopped): \
-                 it runs at its process's priority (priority 0)"
-                    .to_string()
-            )
-        );
-        let priority = |index| MmcssError::Priority {
-            index,
-            error: std::io::Error::other("access denied"),
-        };
-        assert_eq!(
-            mmcss_line(&Err(priority(5)), Some(18)),
-            (
-                false,
-                "the loopback capture thread runs in MMCSS Pro Audio (task index 5, \
-                 priority 18), but AVRT_PRIORITY_HIGH was refused (access denied): \
-                 it runs at the task's default priority"
-                    .to_string()
-            )
-        );
-        // dstack #461: FOH with MMCSS off joins with task index u32::MAX
-        // and raises nothing; a read-back not above HIGHEST is no join.
-        let raised_nothing = |index: u32, level: &str| {
-            (
-                false,
-                format!(
-                    "MMCSS raised nothing for the loopback capture thread \
-                     (task index {index}, priority {level}): \
-                     it runs at its process's priority"
-                ),
-            )
-        };
-        assert_eq!(
-            mmcss_line(&Ok(u32::MAX), None),
-            raised_nothing(u32::MAX, "-")
-        );
-        assert_eq!(mmcss_line(&Ok(2), Some(0)), raised_nothing(2, "0"));
-        assert_eq!(
-            mmcss_line(&Err(priority(u32::MAX)), Some(18)),
-            raised_nothing(u32::MAX, "18")
-        );
     }
 
     /// One ms in ns (the tests' capture and callback times).
