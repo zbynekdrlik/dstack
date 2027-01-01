@@ -1,6 +1,6 @@
 {
   "schema": "dstack-nic-standard/2",
-  "version": 17,
+  "version": 18,
   "updated": "2027-01-01",
   "issue": "https://github.com/zbynekdrlik/dstack/issues/465",
   "doc": "docs/nic-standard.md",
@@ -112,6 +112,7 @@
       },
       "values": [
         {"key": "ring:rx", "name": "RX ring", "expected": "4096", "evidence": "the default 100 missed bursts (dstack #408, docs/two-networks.md #290)"},
+        {"key": "tunable:rx-copybreak", "name": "Packets copied out of the receive memory", "expected": "1600", "evidence": "dstack #408 (found by smixer, 1.1.2027, stream-snv): a packet of the driver's 256 bytes or more is not copied and keeps its whole 16 KB transfer until its program reads it; rtl_get_free_rx walks past every kept one for each new transfer. With 5 to 7 MB of a download unread, the NIC's CPU went from 25 to 80 % and rx_missed rose by 264 in 8 minutes, all of it while 2 MB or more were unread. 1600 copies every packet of a 1500 byte MTU. ethtool --set-tunable does not restart the link; a start of the PC or a replug brings 256 back"},
         {"key": "coalesce:rx-usecs", "name": "RX interrupt coalescing", "expected": ["15", "15000"], "evidence": "the driver's default, 15 us (the in-tree driver reads it in ns: 15000; v2.21.4 in us: 15). Any ethtool -C on a running r8152 link restarts the MAC (~2 s without Dante, docs/two-networks.md #290)"},
         {"key": "pause:rx", "name": "Pause frames RX", "expected": "off", "evidence": "a PAUSE stops the whole send queue (dstack #425)"},
         {"key": "pause:tx", "name": "Pause frames TX", "expected": "off", "evidence": "dstack #425"},

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.9.2
+
+- **The NIC standard is at version 18: an RTL8156B under Linux needs `rx-copybreak` 1600 (#408, found by smixer on stream-snv).** With the driver's 256 a packet is not copied out of the receive memory, so a program that reads a download slowly keeps megabytes of it, the card's CPU searches through them for every transfer, and the card loses packets, Dante's with them. `nic-standard-check.py` reads the value, `nic-standard-apply.py` sets it (`ethtool --set-tunable`, no link restart), and `dante-box` with it. The driver forgets it at a start of the computer and when the card is plugged in again: set it at every start.
+- What a consumer ports: whoever sets up a Linux computer with that card sets the value at every start. Nothing changes in the crates but the standard's copy.
+
 ## 1.9.1
 
 - **The NIC standard is at version 17: an RTL8156B on Windows needs Realtek's `rtu56cx22x64.sys` 1156.22.113.2026 or newer (#743, for dasio and songplayer).** `rtucx22x64.sys` 11.19.602.2025 is no longer allowed: on songs-snv, 1.1.2027, it lost Dante packets at 7 moments in 50 minutes of songs, 1156.22 at 2 in 37. Few moments, and Windows' VPN service was switched off in between too: better, not cured. A PC still on 11.19 (resolume-pp) fails the check, and a dstack app on it says at its start which package to install.

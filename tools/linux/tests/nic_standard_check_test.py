@@ -150,6 +150,7 @@ def stream_facts():
     facts.update(nsc.parse_features(STREAM_K))
     facts.update(nsc.parse_ring(STREAM_G))
     facts.update(nsc.parse_coalesce(STREAM_C))
+    facts.update(nsc.parse_tunable(STREAM_COPYBREAK))
     facts.update(nsc.parse_pause(STREAM_A))
     facts.update(nsc.parse_eee(STREAM_EEE))
     facts.update(nsc.parse_link(STREAM_LINK))

@@ -394,6 +394,11 @@ def parse_coalesce(text):
     return out
 
 
+def parse_tunable(text):
+    """`ethtool --get-tunable`: its one `name: value` line."""
+    return {"tunable:" + k: v for k, v in _colon_pairs(text).items()}
+
+
 def parse_pause(text):
     """`ethtool -a`: autonegotiate, rx and tx pause."""
     p = _colon_pairs(text)
@@ -912,6 +917,9 @@ def read_facts(iface, ids, sysfs=SYSFS_NET, quirks_path=USBCORE_QUIRKS):
     facts.update(parse_features(run(["ethtool", "-k", iface])))
     facts.update(parse_ring(run(["ethtool", "-g", iface])))
     facts.update(parse_coalesce(run(["ethtool", "-c", iface])))
+    # Only asked of the driver whose entry has it: most others refuse.
+    if facts.get("driver") == "r8152":
+        facts.update(parse_tunable(run(["ethtool", "--get-tunable", iface, "rx-copybreak"])))
     facts.update(parse_pause(run(["ethtool", "-a", iface])))
     facts.update(parse_eee(run(["ethtool", "--show-eee", iface])))
     facts.update(parse_link(run(["ethtool", iface])))
