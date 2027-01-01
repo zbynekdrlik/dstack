@@ -1134,7 +1134,12 @@ fn id_of(packet: &[u8]) -> [u8; 8] {
 async fn a_member_s_packets_leave_through_the_manager_and_it_takes_over_when_the_manager_ends() {
     // Two devices on one address (dstack #1, the per-PC manager): A holds
     // the info port, B is a member.
-    let (at, info_rx, beat_rx, to, sock) = loopback(NEVER).await;
+    let (_, info_rx, beat_rx, to, _) = loopback(NEVER).await;
+    // On an address of this test alone: the port is freed below, and on
+    // 127.0.0.1 a test beside it asking for any port could be given it and
+    // hold it past the takeover (CI, 1.1.2027).
+    let sock = UdpSocket::bind("127.0.44.1:0").await.unwrap();
+    let at = sock.local_addr().unwrap();
     let share = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let manager_at = share.local_addr().unwrap();
     let a = identity();
