@@ -211,21 +211,28 @@ Check 'versions compare number by number' {
     (Compare-NicVersion '10.79.50.1003' '10.79.50.1003') -eq 0 -and
     (Compare-NicVersion '10.79.20' '10.79.20.0') -eq 0
 }
-Check 'the RTL8156B driver: 11.19 and mbc''s 1156.22 pass at their own minimum, older or another file fails, NDIS names its evidence' {
+Check 'the RTL8156B driver: 1156.22 passes from its minimum, 11.19 and another file fail, NDIS names its evidence' {
     $d = (Entry 'rtl8156b-windows').driver
     $v = { param($f, $ver) (@(Test-NicDriver $d $f $ver) | ForEach-Object { $_.Verdict }) -join ',' }
-    (& $v 'rtucx22x64.sys' '11.19.602.2025') -eq 'PASS,PASS' -and
-    (& $v 'rtucx22x64.sys' '11.18.1.2025') -eq 'PASS,FAIL' -and
-    (& $v 'rtucx21x64.sys' '11.4.211.2022') -eq 'FAIL' -and
     (& $v 'rtu56cx22x64.sys' '1156.22.113.2026') -eq 'PASS,PASS' -and
     (& $v 'RTU56CX22X64.SYS' '1156.22.113.2026') -eq 'PASS,PASS' -and
     (& $v 'rtu56cx22x64.sys' '1156.22.112.2026') -eq 'PASS,FAIL' -and
     (& $v 'rtu56cx22x64.sys' '11.19.602.2025') -eq 'PASS,FAIL' -and
+    (& $v 'rtucx22x64.sys' '11.19.602.2025') -eq 'FAIL' -and
+    (& $v 'rtucx21x64.sys' '11.4.211.2022') -eq 'FAIL' -and
     (& $v 'rtucx21x64.sys' '1156.22.113.2026') -eq 'FAIL' -and
     (& $v 'rtu5cx22x64.sys' '1156.22.113.2026') -eq 'FAIL' -and
-    (@(Test-NicDriver $d 'rtu56cx22x64.sys' '1156.22.112.2026')[0].Expected -eq 'rtucx22x64.sys|rtu56cx22x64.sys') -and
+    (@(Test-NicDriver $d 'rtucx22x64.sys' '11.19.602.2025')[0].Expected -eq 'rtu56cx22x64.sys') -and
+    (@(Test-NicDriver $d 'rtucx22x64.sys' '11.19.602.2025')[0].Note -like '*#743*') -and
     (@(Test-NicDriver $d 'rtu56cx22x64.sys' '1156.22.112.2026')[1].Expected -eq '>=1156.22.113.2026') -and
     (@(Test-NicDriver $d 'rtump64x64.sys' '10.68.20.605')[0].Note -like '*#290*')
+}
+Check 'two allowed files: each passes at its own minimum' {
+    $d = [pscustomobject]@{ status = 'settled'; evidence = 'e'; allowed = @(
+            [pscustomobject]@{ file = 'a.sys'; min_version = '11.1' }, [pscustomobject]@{ file = 'b.sys'; min_version = '1156.1' }) }
+    $v = { param($f, $ver) (@(Test-NicDriver $d $f $ver) | ForEach-Object { $_.Verdict }) -join ',' }
+    (& $v 'a.sys' '11.1') -eq 'PASS,PASS' -and (& $v 'b.sys' '11.1') -eq 'PASS,FAIL' -and
+    (& $v 'B.SYS' '1156.1') -eq 'PASS,PASS' -and (@(Test-NicDriver $d 'c.sys' '1')[0].Expected -eq 'a.sys|b.sys')
 }
 Check 'the rt640x64 driver: a bad version fails, 10.79.50 passes with the open plan' {
     $d = (Entry 'rtl8125-rtl8168-windows').driver
@@ -317,9 +324,9 @@ function Run-Fake {
 }
 $usb = 'USB\VID_0BDA&PID_8156&REV_31F4'
 
-Check 'resolume-pp as read: every value passes, exit 0' {
+Check 'resolume-pp''s values on the standard''s driver: every value passes, exit 0' {
     Set-FakePc @(
-        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtucx22x64.sys'; Version = '11.19.602.2025'; Hw = $usb; Props = $resolumePp },
+        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtu56cx22x64.sys'; Version = '1156.22.113.2026'; Hw = $usb; Props = $resolumePp },
         @{ Name = 'Dante70'; Desc = 'Realtek Virtual Adapter'; Status = 'Up'; File = 'RtVlan640.sys'; Version = '10.4.1117.2020'; Hw = 'RTK_VLANMP'; Props = @{ VlanID = '70' } },
         @{ Name = 'Wi-Fi'; Desc = 'Intel(R) Wi-Fi 6E AX211 160MHz'; Status = 'Disabled'; File = 'Netwtw14.sys'; Version = '23.150.0.4'; Hw = 'PCI\VEN_8086&DEV_51F0'; Props = @{} }
     )
@@ -328,17 +335,34 @@ Check 'resolume-pp as read: every value passes, exit 0' {
     $r.Exit -eq 0 -and $fails.Count -eq 0 -and ($r.Lines -contains 'PASS  Ethernet 4  PendingTransmits  expected=8  actual=8') -and
     ($r.Lines -contains '2 Realtek NIC(s) checked, 0 FAIL') -and -not ($r.Lines -match 'Wi-Fi')
 }
+# dstack #743: the INF of 1156.22 has no EEE and no *SelectiveSuspend.
+Check 'an RTL8156B without EEE and *SelectiveSuspend passes; a written value of either is judged' {
+    $with = { param($more)
+        $props = [ordered]@{}
+        foreach ($k in $resolumePp.Keys) { if (@('EEE', '*SelectiveSuspend') -cnotcontains $k) { $props[$k] = $resolumePp[$k] } }
+        foreach ($k in $more.Keys) { $props[$k] = $more[$k] }
+        Set-FakePc @(
+            @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtu56cx22x64.sys'; Version = '1156.22.113.2026'; Hw = $usb; Props = $props }
+        )
+        Run-Fake
+    }
+    $none = & $with @{}
+    $on = & $with @{ 'EEE' = '1'; '*SelectiveSuspend' = '1' }
+    $none.Exit -eq 0 -and ($none.Lines -contains 'PASS  Ethernet 4  *SelectiveSuspend  expected=0  actual=(absent)') -and
+    ($none.Lines -contains 'PASS  Ethernet 4  EEE  expected=0  actual=(absent)') -and
+    $on.Exit -eq 1 -and @($on.Lines | Where-Object { $_ -like 'FAIL  Ethernet 4  `*SelectiveSuspend  expected=0  actual=1  (*' }).Count -eq 1
+}
 Check 'mbc as read before 21.11: its driver passes, the power values fail with both values, exit 1' {
     Set-FakePc @(
         @{ Name = 'Ethernet 3'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtu56cx22x64.sys'; Version = '1156.22.113.2026'; Hw = $usb; Props = $mbc }
     )
     $r = Run-Fake
     $r.Exit -eq 1 -and
-    ($r.Lines -contains 'PASS  Ethernet 3  driver  expected=rtucx22x64.sys|rtu56cx22x64.sys  actual=rtu56cx22x64.sys') -and
+    ($r.Lines -contains 'PASS  Ethernet 3  driver  expected=rtu56cx22x64.sys  actual=rtu56cx22x64.sys') -and
     ($r.Lines -contains 'PASS  Ethernet 3  driver:version  expected=>=1156.22.113.2026  actual=1156.22.113.2026') -and
     @($r.Lines | Where-Object { $_ -like 'FAIL  Ethernet 3  PendingTransmits  expected=8  actual=3  (*issuecomment-7239847314*' }).Count -eq 1 -and
     @($r.Lines | Where-Object { $_ -like 'FAIL  Ethernet 3  `*EEE  expected=0  actual=1  (*' }).Count -eq 1 -and
-    @($r.Lines | Where-Object { $_ -like 'FAIL  Ethernet 3  `*SelectiveSuspend  expected=0  actual=(absent)*' }).Count -eq 1 -and
+    ($r.Lines -contains 'PASS  Ethernet 3  *SelectiveSuspend  expected=0  actual=(absent)') -and
     @($r.Lines | Where-Object { $_ -like 'INFO  Ethernet 3  `*RscIPv4  expected=(no standard yet)  actual=1*' }).Count -eq 1
 }
 Check 'an unknown Realtek fails as having no standard; a down one is skipped unless asked' {
@@ -362,8 +386,8 @@ Check 'a disabled Realtek is named as skipped, even with -IncludeDown' {
 }
 Check 'an unreadable hardware id or value list fails with its cause, and the run goes on' {
     Set-FakePc @(
-        @{ Name = 'Ethernet 6'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtucx22x64.sys'; Version = '11.19.602.2025'; Hw = 'THROW'; Props = @{} },
-        @{ Name = 'Ethernet 7'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtucx22x64.sys'; Version = '11.19.602.2025'; Hw = $usb; Props = $null }
+        @{ Name = 'Ethernet 6'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtu56cx22x64.sys'; Version = '1156.22.113.2026'; Hw = 'THROW'; Props = @{} },
+        @{ Name = 'Ethernet 7'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtu56cx22x64.sys'; Version = '1156.22.113.2026'; Hw = $usb; Props = $null }
     )
     $r = Run-Fake
     $r.Exit -eq 1 -and
@@ -373,7 +397,7 @@ Check 'an unreadable hardware id or value list fails with its cause, and the run
 }
 Check 'named adapters: only those are checked, a down one too; a missing or non-Realtek one fails' {
     Set-FakePc @(
-        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtucx22x64.sys'; Version = '11.19.602.2025'; Hw = $usb; Props = $resolumePp },
+        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtu56cx22x64.sys'; Version = '1156.22.113.2026'; Hw = $usb; Props = $resolumePp },
         @{ Name = 'soundgrid'; Desc = 'Realtek PCIe GbE Family Controller #2'; Status = 'Disconnected'; File = 'rt640x64.sys'; Version = '10.79.50.1003'; Hw = 'PCI\VEN_10EC&DEV_8168&REV_15'; Props = @{} },
         @{ Name = 'Wi-Fi'; Desc = 'Intel(R) Wi-Fi 6E AX211 160MHz'; Status = 'Up'; File = 'Netwtw14.sys'; Version = '23.150.0.4'; Hw = 'PCI\VEN_8086&DEV_51F0'; Props = @{} }
     )
@@ -407,7 +431,7 @@ Check 'an adapter without a link: one INFO no link line, the driver and values s
 Check 'a disconnected status alone reads as no link; an adapter with a link gets no link line' {
     Set-FakePc @(
         @{ Name = 'Ethernet 2'; Desc = 'Realtek PCIe GbE Family Controller'; Status = 'Disconnected'; File = 'rt640x64.sys'; Version = '10.79.50.1003'; Hw = 'PCI\VEN_10EC&DEV_8168&REV_15'; Props = @{} },
-        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; Link = 'Connected'; File = 'rtucx22x64.sys'; Version = '11.19.602.2025'; Hw = $usb; Props = $resolumePp }
+        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; Link = 'Connected'; File = 'rtu56cx22x64.sys'; Version = '1156.22.113.2026'; Hw = $usb; Props = $resolumePp }
     )
     $r = Run-Fake -IncludeDown
     @($r.Lines | Where-Object { $_ -like 'INFO  Ethernet 2  link  *actual=no link*' }).Count -eq 1 -and
@@ -426,7 +450,7 @@ Check 'a MediaConnectionState of Disconnected alone reads as no link' {
 # link must not.
 Check 'a 100 Mbps half-duplex link fails link:speed and link:duplex, exit 1' {
     Set-FakePc @(
-        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; Link = 'Connected'; Speed = '100 Mbps'; Duplex = $false; File = 'rtucx22x64.sys'; Version = '11.19.602.2025'; Hw = $usb; Props = $resolumePp }
+        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; Link = 'Connected'; Speed = '100 Mbps'; Duplex = $false; File = 'rtu56cx22x64.sys'; Version = '1156.22.113.2026'; Hw = $usb; Props = $resolumePp }
     )
     $r = Run-Fake
     $r.Exit -eq 1 -and
@@ -437,7 +461,7 @@ Check 'a 100 Mbps half-duplex link fails link:speed and link:duplex, exit 1' {
 }
 Check 'a 2.5 Gbps full-duplex link passes both rows' {
     Set-FakePc @(
-        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; Link = 'Connected'; Speed = '2.5 Gbps'; Duplex = $true; File = 'rtucx22x64.sys'; Version = '11.19.602.2025'; Hw = $usb; Props = $resolumePp }
+        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; Link = 'Connected'; Speed = '2.5 Gbps'; Duplex = $true; File = 'rtu56cx22x64.sys'; Version = '1156.22.113.2026'; Hw = $usb; Props = $resolumePp }
     )
     $r = Run-Fake
     $r.Exit -eq 0 -and ($r.Lines -contains 'PASS  Ethernet 4  link:speed  expected=2.5 Gbps  actual=2.5 Gbps') -and
@@ -457,14 +481,14 @@ Check 'the PCIe entry: an RTL8168 at 1 Gbps passes, at 100 Mbps fails' {
 }
 Check 'a null FullDuplex reads absent and fails, never Half' {
     Set-FakePc @(
-        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; Link = 'Connected'; Speed = '2.5 Gbps'; Duplex = $null; File = 'rtucx22x64.sys'; Version = '11.19.602.2025'; Hw = $usb; Props = $resolumePp }
+        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; Link = 'Connected'; Speed = '2.5 Gbps'; Duplex = $null; File = 'rtu56cx22x64.sys'; Version = '1156.22.113.2026'; Hw = $usb; Props = $resolumePp }
     )
     $r = Run-Fake
     $r.Exit -eq 1 -and @($r.Lines | Where-Object { $_ -like 'FAIL  Ethernet 4  link:duplex  expected=Full  actual=(absent)  (*' }).Count -eq 1
 }
 Check 'an unreadable link is one FAIL line, the run goes on' {
     Set-FakePc @(
-        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; Link = 'Connected'; File = 'rtucx22x64.sys'; Version = '11.19.602.2025'; Hw = $usb; Props = $resolumePp }
+        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; Link = 'Connected'; File = 'rtu56cx22x64.sys'; Version = '1156.22.113.2026'; Hw = $usb; Props = $resolumePp }
     )
     function Get-NicLinkFacts { param($Adapter) throw 'Format-LinkSpeed failed' }
     $r = Run-Fake
@@ -491,7 +515,7 @@ Check 'a medium of 9 alone (no media type) is wireless' {
 # PhysicalMediaType 802.11.
 Check 'a Realtek Wi-Fi is out of the wired scan, by its medium or its media type' {
     Set-FakePc @(
-        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtucx22x64.sys'; Version = '11.19.602.2025'; Hw = $usb; Props = $resolumePp; Wired = $true },
+        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtu56cx22x64.sys'; Version = '1156.22.113.2026'; Hw = $usb; Props = $resolumePp; Wired = $true },
         @{ Name = 'Wi-Fi'; Desc = 'Realtek 8852BE Wireless LAN WiFi 6 PCI-E NIC'; Status = 'Disconnected'; File = 'rtwlane6.sys'; Version = '6001.15.157.0'; Hw = 'PCI\VEN_10EC&DEV_B852&SUBSYS_B85217AA&REV_00'; Props = @{ '*EEE' = '1' }; Medium = 9; MediaType = 'Native 802.11' },
         @{ Name = 'Wi-Fi 2'; Desc = 'Realtek 8852BE Wireless LAN WiFi 6 PCI-E NIC #2'; Status = 'Up'; File = 'rtwlane6.sys'; Version = '6001.15.157.0'; Hw = 'PCI\VEN_10EC&DEV_B852&REV_00'; Props = @{}; MediaType = 'Native 802.11' },
         @{ Name = 'Wi-Fi 3'; Desc = 'Realtek 8852BE Wireless LAN WiFi 6 PCI-E NIC #3'; Status = 'Up'; File = 'rtwlane6.sys'; Version = '6001.15.157.0'; Hw = 'PCI\VEN_10EC&DEV_B852&REV_00'; Props = @{}; Medium = 9 }
@@ -585,7 +609,7 @@ Check 'EEE, no EEE keyword at all is one INFO row' {
 }
 Check 'EEE on the fake PC: every wired NIC, any vendor, up or disabled, whatever -Name; no Wi-Fi, no virtual, no absent one' {
     Set-FakePc @(
-        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtucx22x64.sys'; Version = '11.19.602.2025'; Hw = $usb; Props = $resolumePp; Wired = $true },
+        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtu56cx22x64.sys'; Version = '1156.22.113.2026'; Hw = $usb; Props = $resolumePp; Wired = $true },
         @{ Name = 'Dante70'; Desc = 'Realtek Virtual Adapter'; Status = 'Up'; File = 'RtVlan640.sys'; Version = '10.4.1117.2020'; Hw = 'RTK_VLANMP'; Props = @{ '*EEE' = '1' }; Wired = $true; Virtual = $true },
         @{ Name = 'Ethernet'; Desc = 'Intel(R) Ethernet Controller (2) I225-V'; Status = 'Disabled'; File = 'e2fn.sys'; Version = '2.1.5.7'; Hw = 'PCI\VEN_8086&DEV_15F3'; Props = [ordered]@{ EEELinkAdvertisement = '1' }; Display = @{ EEELinkAdvertisement = @('Energy Efficient Ethernet', 'On') }; Wired = $true },
         @{ Name = 'Ethernet 9'; Desc = 'Intel(R) Ethernet Controller I226-V'; Status = 'Not Present'; File = 'e2fn.sys'; Version = '2.1.5.7'; Hw = 'PCI\VEN_8086&DEV_125C'; Props = @{ '*EEE' = '1' }; Wired = $true },
@@ -601,7 +625,7 @@ Check 'EEE on the fake PC: every wired NIC, any vendor, up or disabled, whatever
 }
 Check 'EEE on the fake PC: off everywhere exits 0' {
     Set-FakePc @(
-        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtucx22x64.sys'; Version = '11.19.602.2025'; Hw = $usb; Props = $resolumePp; Wired = $true },
+        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtu56cx22x64.sys'; Version = '1156.22.113.2026'; Hw = $usb; Props = $resolumePp; Wired = $true },
         @{ Name = 'Ethernet'; Desc = 'Intel(R) Ethernet Controller (2) I225-V'; Status = 'Up'; File = 'e2fn.sys'; Version = '2.1.5.7'; Hw = 'PCI\VEN_8086&DEV_15F3'; Props = [ordered]@{ EEELinkAdvertisement = '0' }; Wired = $true }
     )
     $r = Run-Fake
@@ -711,18 +735,18 @@ Check 'every NIC on the fake PC: a report value in the entry leaves the keyword 
         $props = [ordered]@{}; foreach ($k in $resolumePp.Keys) { $props[$k] = $resolumePp[$k] }
         $props['GigaLite'] = '1'
         Set-FakePc @(
-            @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtucx22x64.sys'; Version = '11.19.602.2025'; Hw = $usb; Props = $props; Wired = $true }
+            @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtu56cx22x64.sys'; Version = '1156.22.113.2026'; Hw = $usb; Props = $props; Wired = $true }
         )
         $lines = @(Invoke-NicStandardCheck -Source $tmp)
         $script:NicExit -eq 1 -and
-        @($lines | Where-Object { $_ -like 'FAIL  Ethernet 4  GigaLite  expected=0  actual=1  (driver rtucx22x64.sys 11.19.602.2025; *' }).Count -eq 1 -and
+        @($lines | Where-Object { $_ -like 'FAIL  Ethernet 4  GigaLite  expected=0  actual=1  (driver rtu56cx22x64.sys 1156.22.113.2026; *' }).Count -eq 1 -and
         @($lines | Where-Object { $_ -like 'INFO  Ethernet 4  GigaLite  expected=(no standard yet)*' }).Count -eq 1 -and
         @($lines | Where-Object { $_ -like '*  Ethernet 4  `*FlowControl  *' }).Count -eq 1
     } finally { Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue }
 }
 Check 'every NIC on the fake PC: any vendor, up or disabled, once per keyword; the entry''s NIC keeps its own rows' {
     Set-FakePc @(
-        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtucx22x64.sys'; Version = '11.19.602.2025'; Hw = $usb; Props = $resolumePp; Wired = $true },
+        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Up'; File = 'rtu56cx22x64.sys'; Version = '1156.22.113.2026'; Hw = $usb; Props = $resolumePp; Wired = $true },
         @{ Name = 'Dante70'; Desc = 'Realtek Virtual Adapter'; Status = 'Up'; File = 'RtVlan640.sys'; Version = '10.4.1117.2020'; Hw = 'RTK_VLANMP'; Props = @{ '*FlowControl' = '3' }; Wired = $true; Virtual = $true },
         @{ Name = 'Ethernet'; Desc = 'Intel(R) Ethernet Controller (2) I225-V'; Status = 'Disabled'; File = 'e2fn.sys'; Version = '2.1.5.7'; Hw = 'PCI\VEN_8086&DEV_15F3'; Props = [ordered]@{ '*FlowControl' = '3'; EEELinkAdvertisement = '0' }; Display = @{ '*FlowControl' = @('Flow Control', 'Rx & Tx Enabled') }; Wired = $true },
         @{ Name = 'Wi-Fi'; Desc = 'Intel(R) Wi-Fi 6E AX211 160MHz'; Status = 'Up'; File = 'Netwtw14.sys'; Version = '23.150.0.4'; Hw = 'PCI\VEN_8086&DEV_51F0'; Props = @{ '*FlowControl' = '3' }; Medium = 9 }
@@ -740,7 +764,7 @@ Check 'every NIC on the fake PC: any vendor, up or disabled, once per keyword; t
 }
 Check 'every NIC on the fake PC: a Realtek the entry pass skips (down) is judged by the rule' {
     Set-FakePc @(
-        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Disconnected'; File = 'rtucx22x64.sys'; Version = '11.19.602.2025'; Hw = $usb; Props = $resolumePp; Wired = $true }
+        @{ Name = 'Ethernet 4'; Desc = 'Realtek Gaming USB 2.5GbE Family Controller'; Status = 'Disconnected'; File = 'rtu56cx22x64.sys'; Version = '1156.22.113.2026'; Hw = $usb; Props = $resolumePp; Wired = $true }
     )
     $r = Run-Fake
     $r.Exit -eq 0 -and ($r.Lines -contains 'PASS  Ethernet 4  *FlowControl  expected=0  actual=0') -and

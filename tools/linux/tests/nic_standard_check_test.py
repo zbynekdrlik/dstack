@@ -425,12 +425,12 @@ class Judging(unittest.TestCase):
         std = load()
         win = entry(std, "rtl8156b-windows")["driver"]
         verdict = lambda name, version: [r[0] for r in nsc.judge_driver(win, {"driver": name, "driver:version": version})]  # noqa: E731
-        self.assertEqual(verdict("rtucx22x64.sys", "11.19.602.2025"), ["PASS", "PASS"])
-        self.assertEqual(verdict("RTUCX22X64.SYS", "11.19.602.2025"), ["PASS", "PASS"])
-        self.assertEqual(verdict("rtucx22x64.sys", "11.18.1.2025"), ["PASS", "FAIL"])
-        self.assertEqual(verdict("rtucx22x64.sys", ""), ["PASS", "FAIL"])
+        # 11.19 loses Dante packets under video load (#743): out, and its line names the newer package.
+        old = nsc.judge_driver(win, {"driver": "rtucx22x64.sys", "driver:version": "11.19.602.2025"})
+        self.assertEqual([r[:4] for r in old], [("FAIL", "driver", "rtu56cx22x64.sys", "rtucx22x64.sys")])
+        self.assertIn("#743", old[0][4])
         self.assertEqual(verdict("rtucx21x64.sys", "11.4.211.2022"), ["FAIL"])
-        # mbc's driver (dasio peer 25.11.2026): the second allowed file, at its own minimum.
+        # The one allowed file, from its minimum on.
         self.assertEqual(verdict("rtu56cx22x64.sys", "1156.22.113.2026"), ["PASS", "PASS"])
         self.assertEqual(verdict("RTU56CX22X64.SYS", "1156.22.113.2026"), ["PASS", "PASS"])
         self.assertEqual(verdict("rtu56cx22x64.sys", "1156.22.112.2026"), ["PASS", "FAIL"])
@@ -438,7 +438,7 @@ class Judging(unittest.TestCase):
         self.assertEqual(verdict("rtucx21x64.sys", "1156.22.113.2026"), ["FAIL"])
         self.assertEqual(verdict("rtu5cx22x64.sys", "1156.22.113.2026"), ["FAIL"])
         rows = nsc.judge_driver(win, {"driver": "rtu56cx22x64.sys", "driver:version": "1156.22.112.2026"})
-        self.assertEqual(rows[0][2], "rtucx22x64.sys|rtu56cx22x64.sys")
+        self.assertEqual(rows[0][2], "rtu56cx22x64.sys")
         self.assertEqual(rows[1][2], ">=1156.22.113.2026")
         bad = nsc.judge_driver(win, {"driver": "rtump64x64.sys", "driver:version": "10.68.20.605"})
         self.assertIn("#290", bad[0][4])
@@ -532,6 +532,26 @@ class Judging(unittest.TestCase):
         self.assertIn("#408", line)
         passed = nsc.format_row("rig0", ("PASS", "ring:rx", "4096", "4096", "evidence"))
         self.assertEqual(passed, "PASS  rig0  ring:rx  expected=4096  actual=4096")
+
+    def test_two_allowed_files_each_pass_at_their_own_minimum(self):
+        spec = {"allowed": [{"file": "a.sys", "min_version": "11.1"}, {"file": "b.sys", "min_version": "1156.1"}],
+                "status": "settled", "evidence": "e"}
+        verdict = lambda name, version: [r[0] for r in nsc.judge_driver(spec, {"driver": name, "driver:version": version})]  # noqa: E731
+        self.assertEqual(verdict("a.sys", "11.1"), ["PASS", "PASS"])
+        self.assertEqual(verdict("b.sys", "11.1"), ["PASS", "FAIL"])
+        self.assertEqual(verdict("B.SYS", "1156.1"), ["PASS", "PASS"])
+        self.assertEqual(nsc.judge_driver(spec, {"driver": "c.sys"})[0][2], "a.sys|b.sys")
+
+    def test_the_rtl8156b_passes_without_the_two_keywords_its_driver_lacks(self):
+        # dstack#743: the INF of 1156.22 has no EEE and no *SelectiveSuspend;
+        # a value that is written is judged all the same.
+        e = entry(load(), "rtl8156b-windows")
+        for key in ("EEE", "*SelectiveSuspend"):
+            for read, verdict in (({}, "PASS"), ({key: "0"}, "PASS"), ({key: "1"}, "FAIL")):
+                self.assertEqual(rows_by_key(nsc.check(e, read, "normal"))[key][0], verdict, (key, read))
+        # The keywords it does offer must be written.
+        for key in ("*EEE", "AdvancedEEE", "EnableGreenEthernet", "EnableExtraPowerSaving", "GigaLite", "*FlowControl"):
+            self.assertEqual(rows_by_key(nsc.check(e, {}, "normal"))[key][0], "FAIL", key)
 
     def test_the_rtl8153_hands_each_received_frame_over_at_once(self):
         # dstack#498: with its receive aggregation on, the chip held a PTP

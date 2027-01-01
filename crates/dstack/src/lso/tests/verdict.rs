@@ -91,19 +91,20 @@ fn the_inbox_driver_fails_at_mbc_s_version() {
     );
 }
 
-/// resolume-pp's RTL8156B on the standard's `rtucx22x64.sys`
-/// 11.19.602.2025: quiet; the file name in any case.
+/// resolume-pp's RTL8156B on `rtucx22x64.sys` 11.19.602.2025 (dstack #743:
+/// it loses Dante packets under video load): the line names the package to
+/// install.
 #[test]
-fn resolume_s_rtucx22x64_follows_the_standard() {
-    let std = standard::embedded().unwrap();
-    for file in ["rtucx22x64.sys", "RTUCX22X64.SYS"] {
-        let f = facts("Realtek", USB, file, "11.19.602.2025");
-        assert_eq!(
-            entry_id(driver_verdict(std, &f)),
-            ("standard", "rtl8156b-windows"),
-            "{file}"
-        );
-    }
+fn the_older_rtl8156b_driver_is_told_to_move_to_1156() {
+    let old = line_of(&facts("Realtek", USB, "rtucx22x64.sys", "11.19.602.2025")).unwrap();
+    assert!(
+        old.warn
+            && old
+                .text
+                .contains("install rtu56cx22x64.sys 1156.22.113.2026 or newer")
+            && old.text.contains("#743"),
+        "{old:?}"
+    );
 }
 
 /// The version the standard names bad (10.72.524.2024: the 20-30 ms
@@ -298,13 +299,19 @@ fn a_wrong_file_or_an_old_version_warns_with_the_note() {
     .unwrap();
     assert!(ndis.warn, "{ndis:?}");
     assert!(
-        ndis.text.contains(
-            "install rtucx22x64.sys 11.19.602.2025 or newer or rtu56cx22x64.sys 1156.22.113.2026 or newer"
-        ) && ndis.text.contains("rtl8156b-windows")
+        ndis.text
+            .contains("install rtu56cx22x64.sys 1156.22.113.2026 or newer")
+            && ndis.text.contains("rtl8156b-windows")
             && !ndis.text.contains("open: "),
         "{ndis:?}"
     );
-    let old = line_of(&facts("Realtek", USB, "rtucx22x64.sys", "11.18.1.2024")).unwrap();
+    let old = line_of(&facts(
+        "Realtek",
+        USB,
+        "rtu56cx22x64.sys",
+        "1156.22.112.2026",
+    ))
+    .unwrap();
     assert!(old.warn && old.text.contains("minimum"), "{old:?}");
     let open = line_of(&facts("Realtek", DSG, "rt640x64.sys", "10.39.212.2020")).unwrap();
     assert!(
