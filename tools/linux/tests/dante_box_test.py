@@ -563,6 +563,35 @@ class BoxTest(unittest.TestCase):
         for name in ("C10", "C2_ACPI", "C3", "C6", "C6S", "C1_DEEP"):
             self.assertFalse(boot.SHALLOW.fullmatch(name), name)
 
+    def test_a_grub_file_that_takes_our_arguments_away_is_told_before_any_step(self):
+        """dasio, 1.1.2027: Ubuntu's cloud image has one, and the set-up found
+        it only after four minutes of installing the kernel."""
+        pc = self.pc
+        cloud = "/etc/default/grub.d/50-cloudimg-settings.cfg"
+        for text in ('GRUB_CMDLINE_LINUX_DEFAULT="console=tty1 console=ttyS0"\n', " export GRUB_DEFAULT=0\n"):
+            pc.plant(cloud, "# GRUB_DEFAULT\n" + text)
+            rc, out = self.cli("setup", "--dry-run")
+            self.assertEqual(rc, 1, out)
+            self.assertRegex(out, rf"REFUSED now: {cloud}: ")
+            self.assertRegex(out, r"apt would change", "the rest is listed")
+            pc.ran.clear()
+            self.assertEqual(self.cli("setup")[0], 1)
+            self.assertFalse([c for c in pc.ran if "install" in c], pc.ran)
+        # One that adds to the line, sets another key or is no .cfg stays.
+        pc.plant(cloud, 'GRUB_CMDLINE_LINUX_DEFAULT="${GRUB_CMDLINE_LINUX_DEFAULT} console=ttyS0"\nGRUB_TIMEOUT=0\n')
+        pc.plant("/etc/default/grub.d/old.cfg.dpkg-old", "GRUB_DEFAULT=0\n")
+        rc, out = self.cli("setup")
+        self.assertEqual(rc, 0, out)
+
+    def test_the_standards_evidence_does_not_fill_the_set_ups_output(self):
+        tool = self.pc.nic_tool
+        long = "PASS  enp1s0  ring:rx  expected=4096  actual=4096  (" + "evidence " * 300 + ")"
+        self.pc.nic_tool = lambda a: (0, f"{long}\n{tool(a)[1]}") if a[3].endswith("nic-standard-apply.py") else tool(a)
+        rc, out = self.cli("setup")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("PASS  enp1s0  ring:rx  expected=4096  actual=4096", out)
+        self.assertLess(max(map(len, out.splitlines())), 200)
+
     def test_grub_lines_twice_become_one_with_the_last_ones_arguments(self):
         self.pc.plant("/etc/default/grub", GRUB + 'GRUB_CMDLINE_LINUX_DEFAULT="late"\n')
         text = steps.Realtime().grub_text(self.pc, self.pc.read("/etc/default/grub"))
