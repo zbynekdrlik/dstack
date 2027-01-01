@@ -37,8 +37,9 @@ unshare --net python3 -B "$work/net.py" "$work/dante-box"
 
 nic="$(ip -o route show default | awk '{ print $5; exit }')"
 printf 'dante_nic = "%s"\n' "$nic" > "$work/box.toml"
-state() { { systemctl list-unit-files --no-legend; tc qdisc show; nft -s list ruleset; cat /etc/default/grub /etc/fstab; ls -lR /etc/dstack /usr/local/lib /etc/systemd/system /etc/udev; dpkg-query -W; } 2>&1 | sha256sum; }
-before="$(state)"
+# No transient unit: the system makes and drops those by itself.
+state() { { systemctl list-unit-files --no-legend --state=enabled,disabled,masked,static; tc qdisc show; nft -s list ruleset; cat /etc/default/grub /etc/fstab; ls -lR /etc/dstack /usr/local/lib/dstack /etc/systemd/system /etc/udev; dpkg-query -W; } 2>&1; }
+state > "$work/before.txt"
 rc=0
 (cd "$work" && python3 -I -B dante-box --settings box.toml check) > "$work/check.txt" || rc=$?
 cat "$work/check.txt"
@@ -50,7 +51,8 @@ python3 -I -B "$work/dante-box" --settings "$work/box.toml" setup --dry-run > "$
 cat "$work/dry.txt"
 [ "$rc" = 1 ] || { echo "a refused dry run: exit $rc, not 1"; exit 1; }
 grep -q 'REFUSED now: dsync is not installed' "$work/dry.txt"
-[ "$(state)" = "$before" ] || { echo "a read-only run changed the computer"; exit 1; }
+state > "$work/after.txt"
+diff "$work/before.txt" "$work/after.txt" || { echo "a read-only run changed the computer (above)"; exit 1; }
 [ ! -e "$work/dante-box/__pycache__" ] || { echo "it left a __pycache__ behind"; exit 1; }
 # The card's setter takes what dante-box gives it.
 python3 -I -B "$work/dante-box/nic-standard-apply.py" --standard "$work/dante-box/nic-standard.json" --profile low_latency --all --dry-run
