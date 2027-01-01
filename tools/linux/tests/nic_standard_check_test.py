@@ -81,9 +81,10 @@ IEM_EEE = """EEE settings for enp2s0:
 COMPANION_EEE = """EEE settings for enp2s0:
 \tEEE status: not supported
 """
+STREAM_COPYBREAK = "rx-copybreak: 1600\n"
 STREAM_OUTPUTS = {
     "-i": STREAM_I, "-k": STREAM_K, "-c": STREAM_C, "-g": STREAM_G,
-    "-a": STREAM_A, "--show-eee": STREAM_EEE, "": STREAM_LINK,
+    "-a": STREAM_A, "--get-tunable": STREAM_COPYBREAK, "--show-eee": STREAM_EEE, "": STREAM_LINK,
 }
 # A cable-less NIC (the PP editing PC's unused onboard enp6s0 and enp7s0,
 # 20.11.2026): ethtool reads no speed or duplex.

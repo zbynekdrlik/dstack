@@ -40,6 +40,7 @@ class FakeEthtool:
         self.eee = {}
         self.pause = {}
         self.ring = {}
+        self.copybreak = {}
         self.coalesce = {}
         self.features = {}
         # `ethtool -i` per NIC (stream-snv's r8152 unless set).
@@ -73,6 +74,8 @@ class FakeEthtool:
         if opt == "-g":
             rx, tx = self.ring.get(iface, ("4096", "n/a"))
             return f"Ring parameters for {iface}:\nCurrent hardware settings:\nRX:\t\t\t{rx}\nTX:\t\t\t{tx}\n"
+        if opt == "--get-tunable":
+            return f"{args[3]}: {self.copybreak.get(iface, '1600')}\n"
         if opt == "-c":
             c = {"rx-usecs": "15", "tx-usecs": "0", **self.coalesce.get(iface, {})}
             return f"Coalesce parameters for {iface}:\nrx-usecs:\t{c['rx-usecs']}\ntx-usecs:\t{c['tx-usecs']}\n"
@@ -103,6 +106,8 @@ class FakeEthtool:
             ring = dict(zip(("rx", "tx"), self.ring.get(iface, ("4096", "n/a"))))
             ring.update(zip(args[3::2], args[4::2]))
             self.ring[iface] = (ring["rx"], ring["tx"])
+        elif args[1] == "--set-tunable":
+            self.copybreak[iface] = args[4]
         elif args[1] == "-C":
             self.coalesce[iface] = {**self.coalesce.get(iface, {}), **dict(zip(args[3::2], args[4::2]))}
         elif args[1] == "-K":
@@ -264,6 +269,17 @@ class Apply(unittest.TestCase):
         self.fake.calls.clear()
         rc, lines = self.main()
         self.assertEqual((rc, self.fake.calls), (0, []), lines)
+
+    def test_an_r8152_copies_every_packet_out_of_its_receive_memory(self):
+        # dstack #408: a packet over the driver's 256 keeps its whole 16 KB
+        # transfer until its program reads it.
+        self.fake.copybreak["rig0"] = "256"
+        rc, lines = self.main()
+        self.assertEqual((rc, self.fake.calls), (0, [("ethtool", "--set-tunable", "rig0", "rx-copybreak", "1600")]), lines)
+        self.assertIn(
+            "DONE  rig0  tunable:rx-copybreak  before=rx-copybreak 256  after=rx-copybreak 1600  expected=rx-copybreak 1600", lines
+        )
+        self.assertFalse([x for x in lines if x.startswith("WARN")], lines)
 
     def test_a_down_nic_is_set_with_all(self):
         # enp2s0's RTL8168 at its entry but for its runtime PM.
