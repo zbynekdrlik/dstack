@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.0
+
+**New: `dante-box`, the set-up of a Linux computer that carries Dante sound (dstack #741).** One command brings a fresh Ubuntu to the state the first box of this kind works in (an Intel N100 that keeps 0.83 ms at 96 kHz): the real-time kernel with three CPUs kept free for the program, the Dante card's packets first, everything that is not Dante limited, the NIC standard, no deep idle states, dsync as the one clock, the cap on the computer's own mDNS. `--dry-run` lists what it would change, `check` what is missing; both change nothing. It is the archive `dante-box-<tag>.tar.gz` of the release; the settings and the steps are in [docs/linux-box.md](docs/linux-box.md).
+
+**`nic-standard-apply.py` sets the offload features too (#741):** scatter-gather, checksums, receive and VLAN offload in both profiles, TSO and GSO off with `--profile low_latency`. It printed them as "not set by this tool" until now, so a card that started with other values never passed the checker. `ethtool -K` does not reset the link.
+
+Nothing changes in the crates.
+
 ## 1.7.4
 
 - **A source that a controller takes off stays off after the application's next start (#739, reported by smixer).** An application can declare the source of a receiving channel (`dlink::Config::subscribe`, `[[subscribe]]`, dlisten's `--subscribe`). Taken off in Dante Controller, it came back at the next start, because the state file could not tell "taken off" from "never set". The state now remembers it, until a controller gives the channel a source. Another source in the config does not bring the channel back, as it does not replace a source a controller set. The memory goes with its channel when the config's list changes, also when the channel is renamed at its number, and it ends when the config no longer declares the channel. The start says which channels stay empty, by number.

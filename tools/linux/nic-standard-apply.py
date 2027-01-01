@@ -15,6 +15,11 @@ the checker judges and a tool can set:
 - each matching Linux entry's settable values in this profile (a Realtek
   chip's, or a NIC an entry matches by its driver, atlantic and ixgbe:
   their RX ring, version 14):
+  the offload features (`feature:*`, `ethtool -K`; it does not reset the
+  link; one the driver holds `[fixed]` is a FAIL, not made). When one
+  differs, the one command names them all: the kernel keeps a GSO that was
+  asked for while scatter-gather is off (`off [requested on]`) and brings it
+  back with scatter-gather, so setting that alone turns GSO on,
   `ring:rx|tx` (`ethtool -G`), `coalesce:rx-usecs|tx-usecs` (`ethtool -C`),
   `usb:power/control` and `pci:power/control` (the NIC's own sysfs node) and
   `usbcore:no_lpm` (usbcore's `quirks` parameter; it acts at the device's
@@ -26,7 +31,7 @@ the checker judges and a tool can set:
 A value is changed only when it differs from the standard. Settled and open
 values are set (an open one is the standard's value until its measurement
 decides); a value with status `report`, or of another profile, is never
-set; the entry's driver and its other values (offload features, link) are
+set; the entry's driver and its other values (its link) are
 printed as INFO when they differ and left alone: run the checker for the
 whole verdict. A `--no-dante` name that is no wired NIC of the PC (a typo, a
 renamed USB NIC) fails the run before anything is set.
@@ -91,7 +96,18 @@ ETHTOOL_SETS = {
     "ring:tx": ("-G", "tx"),
     "coalesce:rx-usecs": ("-C", "rx-usecs"),
     "coalesce:tx-usecs": ("-C", "tx-usecs"),
+    "feature:scatter-gather": ("-K", "sg"),
+    "feature:tcp-segmentation-offload": ("-K", "tso"),
+    "feature:generic-segmentation-offload": ("-K", "gso"),
+    "feature:rx-checksumming": ("-K", "rx"),
+    "feature:tx-checksumming": ("-K", "tx"),
+    "feature:generic-receive-offload": ("-K", "gro"),
+    "feature:rx-vlan-offload": ("-K", "rxvlan"),
+    "feature:tx-vlan-offload": ("-K", "txvlan"),
 }
+# How each option's values are read back: ethtool's read option and the
+# checker's parser of its output.
+ETHTOOL_READS = {"-G": ("-g", "parse_ring"), "-C": ("-c", "parse_coalesce"), "-K": ("-k", "parse_features")}
 POWER_KEYS = ("usb:power/control", "pci:power/control")
 NO_LPM_KEY = "usbcore:no_lpm"
 # Set by the every-NIC passes (eee, pause), not again from an entry: an
@@ -289,7 +305,8 @@ def _ethtool_change(iface, option, items):
     4096 tx 256`): one link reset, not one a value. `items` are (param,
     target, spec, actual)."""
     args = ["ethtool", option, iface] + [x for param, target, _, _ in items for x in (param, target)]
-    parse, read_opt = (nsc.parse_ring, "-g") if option == "-G" else (nsc.parse_coalesce, "-c")
+    read_opt, parser = ETHTOOL_READS[option]
+    parse = getattr(nsc, parser)
 
     def read_back():
         facts = parse(nsc.run(["ethtool", read_opt, iface]))
@@ -305,8 +322,14 @@ def _ethtool_change(iface, option, items):
         " ".join(args),
         lambda: execute(args),
         read_back,
-        True,
+        option != "-K",
     )
+
+
+def fixed_features(iface):
+    """The features the driver does not let anybody change (`[fixed]`)."""
+    lines = nsc.run(["ethtool", "-k", iface]).splitlines()
+    return {"feature:" + line.split(":", 1)[0].strip() for line in lines if line.rstrip().endswith("[fixed]")}
 
 
 def plan_entry(plan, entry, iface, ids, facts, profile, sysfs, quirks_path):
@@ -318,6 +341,7 @@ def plan_entry(plan, entry, iface, ids, facts, profile, sysfs, quirks_path):
         if row[0] == "FAIL":
             plan.notes.append(f"INFO  {iface}  {row[1]}  expected={row[2]}  actual={row[3]}  (not set by this tool)")
     by_option = {}
+    features = []
     for spec in entry["values"]:
         key = spec["key"]
         if spec.get("status", "settled") == "report" or spec.get("profile", "normal") not in ("normal", profile):
@@ -325,6 +349,8 @@ def plan_entry(plan, entry, iface, ids, facts, profile, sysfs, quirks_path):
         if key in RULE_KEYS or (key in nsc.LINK_STATE_KEYS and nsc.no_link(facts)):
             continue
         actual = facts.get(key)
+        if key in ETHTOOL_SETS and ETHTOOL_SETS[key][0] == "-K" and actual is not None:
+            features.append((ETHTOOL_SETS[key][1], nsc.as_list(spec["expected"])[0], spec, actual))
         if actual is None and spec.get("absent", "fail") == "pass":
             continue
         if actual is not None and nsc.holds(spec, actual):
@@ -343,6 +369,9 @@ def plan_entry(plan, entry, iface, ids, facts, profile, sysfs, quirks_path):
             continue
         if key in ETHTOOL_SETS:
             option, param = ETHTOOL_SETS[key]
+            if option == "-K" and key in fixed_features(iface):
+                plan.problems.append(f"FAIL  {iface}  {key}  expected={expected[0]}  actual={actual}  (fixed by the driver: not set)")
+                continue
             if option == "-C" and facts.get("driver") == "r8152" and not nsc.no_link(facts):
                 plan.problems.append(f"FAIL  {iface}  {key}  expected={expected[0]}  actual={actual}  ({R8152_COALESCE_NOTE})")
                 continue
@@ -355,6 +384,9 @@ def plan_entry(plan, entry, iface, ids, facts, profile, sysfs, quirks_path):
             return ("(absent)" if value is None else value, *held(value is not None and nsc.holds(spec, value)))
 
         plan.changes.append(Change(iface, key, actual, expected[0], action, apply, read_back, False))
+    if "-K" in by_option:
+        fixed = fixed_features(iface)
+        by_option["-K"] = [item for item in features if item[2]["key"] not in fixed]
     for option, items in by_option.items():
         plan.changes.append(_ethtool_change(iface, option, items))
 

@@ -124,6 +124,19 @@ jobs:
           sha256sum "$name" > "$name.sha256"
           cat "$name.sha256"
           gh release upload "$TAG" "$name" "$name.sha256" -R "$GITHUB_REPOSITORY" --clobber
+      - name: Pack, hash and upload dante-box, a Linux computer's set-up (dstack #741)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          scripts/pack-dante-box.sh "$TAG" .
+          name="dante-box-${TAG}.tar.gz"
+          sha256sum "$name" > "$name.sha256"
+          cat "$name.sha256"
+          gh release upload "$TAG" "$name" "$name.sha256" -R "$GITHUB_REPOSITORY" --clobber
 
   far-setup:
     # The one-step far-notebook setup (tools/windows/dsend-far-setup.ps1,
