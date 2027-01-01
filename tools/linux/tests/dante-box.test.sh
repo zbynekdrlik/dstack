@@ -32,22 +32,54 @@ for now, other in ((one, two), (two, one), (one, two)):
     assert cap.loaded(pc, now) and not cap.loaded(pc, other), pc.run("nft", "list", "ruleset")
 print("PASS  the traffic limit and the mDNS cap, loaded and read back by the real kernel")
 PY
-unshare --net python3 "$work/net.py" "$work/dante-box"
+unshare --net python3 -B "$work/net.py" "$work/dante-box"
 
 nic="$(ip -o route show default | awk '{ print $5; exit }')"
 printf 'dante_nic = "%s"\n' "$nic" > "$work/box.toml"
-state() { { systemctl list-unit-files --no-legend; tc qdisc show; nft list ruleset; cat /etc/default/grub /etc/fstab; ls -lR /etc/dstack /usr/local/lib /etc/systemd/system /etc/udev; dpkg-query -W; } 2>&1 | sha256sum; }
+state() { { systemctl list-unit-files --no-legend; tc qdisc show; nft -s list ruleset; cat /etc/default/grub /etc/fstab; ls -lR /etc/dstack /usr/local/lib /etc/systemd/system /etc/udev; dpkg-query -W; } 2>&1 | sha256sum; }
 before="$(state)"
 rc=0
-(cd "$work" && python3 -I dante-box --settings box.toml check) > "$work/check.txt" || rc=$?
+(cd "$work" && python3 -I -B dante-box --settings box.toml check) > "$work/check.txt" || rc=$?
 cat "$work/check.txt"
 [ "$rc" = 1 ] || { echo "check of a computer that is not set up: exit $rc, not 1"; exit 1; }
 [ "$(grep -cE '^(ok|FAIL) +[a-z-]+$' "$work/check.txt")" = 9 ] || { echo "not every step answered"; exit 1; }
 # Without dsync the set-up is refused, with nothing changed.
 rc=0
-python3 -I "$work/dante-box" --settings "$work/box.toml" setup > "$work/setup.txt" 2>&1 || rc=$?
-cat "$work/setup.txt"
-[ "$rc" = 1 ] && grep -q 'dsync is not installed' "$work/setup.txt"
+python3 -I -B "$work/dante-box" --settings "$work/box.toml" setup --dry-run > "$work/dry.txt" 2>&1 || rc=$?
+cat "$work/dry.txt"
+[ "$rc" = 1 ] && grep -q 'REFUSED now: dsync is not installed' "$work/dry.txt"
 [ "$(state)" = "$before" ] || { echo "a read-only run changed the computer"; exit 1; }
 [ ! -e "$work/dante-box/__pycache__" ] || { echo "it left a __pycache__ behind"; exit 1; }
-echo "PASS  check and a refused set-up read this computer and change nothing"
+# The card's setter takes what dante-box gives it.
+python3 -I -B "$work/dante-box/nic-standard-apply.py" --standard "$work/dante-box/nic-standard.json" --profile low_latency --all --dry-run
+echo "PASS  check and the dry run read this computer and change nothing"
+
+# Every step that needs no Dante card, for real, and each settles. Only on
+# GitHub's own computer, which is thrown away after the run.
+[ "${GITHUB_ACTIONS:-}" = true ] || { echo "the steps themselves run in CI only"; exit 0; }
+# The cloud image's grub file sets the kernel arguments over /etc/default/grub's.
+rm -f /etc/default/grub.d/50-cloudimg-settings.cfg
+printf '[Service]\nExecStart=/usr/bin/sleep infinity\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/dsync.service
+systemctl daemon-reload
+swapoff -a
+cat > "$work/steps.py" << 'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import steps
+from box import Settings, System
+
+pc, settings = System(), Settings(sys.argv[2])
+for step in steps.STEPS:
+    if step.name == "boot":
+        continue
+    print(step.name, step.problems(pc, settings), flush=True)
+    step.act(pc, settings)
+    left = step.problems(pc, settings)
+    assert not left, f"{step.name}: after its change still {left}"
+    step.act(pc, settings)
+    assert not step.problems(pc, settings), f"{step.name}: a second run undid it"
+assert steps.Realtime().restart_due(pc)
+PY
+python3 -B "$work/steps.py" "$work/dante-box" "$nic"
+grep -E '^GRUB_(DEFAULT|CMDLINE)' /etc/default/grub
+echo "PASS  every step but the card's own, set for real and settled"

@@ -77,7 +77,11 @@ class FakeEthtool:
             c = {"rx-usecs": "15", "tx-usecs": "0", **self.coalesce.get(iface, {})}
             return f"Coalesce parameters for {iface}:\nrx-usecs:\t{c['rx-usecs']}\ntx-usecs:\t{c['tx-usecs']}\n"
         if opt == "-k":
-            return texts.STREAM_K.replace("generic-receive-offload: on", f"generic-receive-offload: {self.features.get(iface, 'on')}")
+            lines = []
+            for line in texts.STREAM_K.splitlines():
+                name, _, value = line.partition(": ")
+                lines.append(f"{name}: {self.features.get(iface, {}).get(name, value)}")
+            return "\n".join(lines) + "\n"
         if opt == "-i":
             return self.info.get(iface, texts.STREAM_I)
         return self.link.get(iface, texts.STREAM_LINK)
@@ -101,6 +105,9 @@ class FakeEthtool:
             self.ring[iface] = (ring["rx"], ring["tx"])
         elif args[1] == "-C":
             self.coalesce[iface] = {**self.coalesce.get(iface, {}), **dict(zip(args[3::2], args[4::2]))}
+        elif args[1] == "-K":
+            names = {param: key.partition(":")[2] for key, (option, param) in nsa.ETHTOOL_SETS.items() if option == "-K"}
+            self.features.setdefault(iface, {}).update((names[k], v) for k, v in zip(args[3::2], args[4::2]))
 
 
 class Apply(unittest.TestCase):
@@ -583,7 +590,8 @@ class Apply(unittest.TestCase):
         self.assertEqual(self._readf(self.usb_power), "auto")
         # The profile that holds the value sets it.
         rc, lines = self.main("--profile", "low_latency", standard=path)
-        self.assertEqual((rc, self.fake.calls), (0, [("ethtool", "-G", "rig0", "rx", "4096")]), lines)
+        segmentation = ("ethtool", "-K", "rig0", "tso", "off", "gso", "off")
+        self.assertEqual((rc, self.fake.calls), (0, [("ethtool", "-G", "rig0", "rx", "4096"), segmentation]), lines)
 
     def test_several_expected_values_are_not_guessed(self):
         # r8152's coalescing: 15 (us, Realtek's driver) or 15000 (ns, the
@@ -594,13 +602,33 @@ class Apply(unittest.TestCase):
         self.assertEqual(self.fake.calls, [])
         self.assertIn("FAIL  rig0  coalesce:rx-usecs  expected=15|15000  actual=20  (several values: not set)", lines)
 
-    def test_a_value_no_tool_here_sets_is_info(self):
-        self.fake.features["rig0"] = "off"
+    def test_offload_features_are_set_in_one_command(self):
+        self.fake.features["rig0"] = {"generic-receive-offload": "off", "scatter-gather": "off"}
+        rc, lines = self.main("--profile", "low_latency")
+        (call,) = self.fake.calls
+        self.assertEqual((rc, call[:3]), (0, ("ethtool", "-K", "rig0")), lines)
+        self.assertEqual(dict(zip(call[3::2], call[4::2])), {"sg": "on", "gro": "on", "tso": "off", "gso": "off"})
+        self.assertFalse([line for line in lines if line.startswith("WARN")], lines)
+        self.fake.calls.clear()
+        self.assertEqual((self.main("--profile", "low_latency")[0], self.fake.calls), (0, []))
+
+    def test_the_normal_profile_leaves_segmentation_alone(self):
+        self.fake.features["rig0"] = {"tcp-segmentation-offload": "off"}
         rc, lines = self.main()
         self.assertEqual((rc, self.fake.calls), (0, []), lines)
-        self.assertIn(
-            "INFO  rig0  feature:generic-receive-offload  expected=on  actual=off  (not set by this tool)", lines
-        )
+
+    def test_a_feature_that_does_not_take_or_is_fixed_fails(self):
+        self.fake.features["rig0"] = {"generic-receive-offload": "off"}
+        self.fake.stuck.add("rig0")
+        rc, lines = self.main()
+        self.assertEqual(rc, 1)
+        self.assertTrue([line for line in lines if line.startswith("FAIL  rig0  feature:generic-receive-offload")], lines)
+        self.fake.stuck.clear()
+        self.fake.calls.clear()
+        self.fake.features["rig0"] = {"scatter-gather": "off [fixed]"}
+        rc, lines = self.main()
+        self.assertEqual((rc, self.fake.calls), (1, []), lines)
+        self.assertIn("FAIL  rig0  feature:scatter-gather  expected=on  actual=off  (fixed by the driver: not set)", lines)
 
     def test_an_unreadable_settable_value_fails(self):
         self.fake.eee["enp7s0"] = None

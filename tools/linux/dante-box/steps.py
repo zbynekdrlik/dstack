@@ -9,16 +9,20 @@ import os
 import re
 
 import boot
-from box import Cpus, Failed, resource
+from box import DSYNC_NAMES, Cpus, Failed, dsync, resource
 
 APT_UNITS = ("unattended-upgrades.service", "apt-daily.timer", "apt-daily-upgrade.timer")
 SLEEP_UNITS = ("sleep.target", "suspend.target", "hibernate.target", "hybrid-sleep.target")
 TIME_UNITS = ("systemd-timesyncd.service", "chrony.service", "ntp.service", "time-sync-coordinator.service")
-DSYNC = "dantesync.service"
+GRUB_ARGS = ("isolcpus=", "nohz_full=", "rcu_nocbs=", "irqaffinity=")
 
 
 class Step:
     """`name`, `problems(system, settings)`, `act(system, settings)`."""
+
+    def notes(self, system, settings):
+        """What differs and no set-up can change: said, never a failure."""
+        return []
 
 
 def unmasked(system, units):
@@ -61,12 +65,14 @@ MaxRetentionSec=30day
 
 class Realtime(Step):
     """Ubuntu's PREEMPT_RT kernel as the saved default, the last three CPUs
-    kept free for the program. The generic kernel stays in grub's menu."""
+    kept free for the program. The generic kernel stays in grub's menu, and
+    every other kernel argument of the computer stays."""
 
     name = "realtime"
     PACKAGE = "linux-image-realtime"
     GRUB = "/etc/default/grub"
     MENU = "/boot/grub/grub.cfg"
+    ENV = "/boot/grub/grubenv"
 
     def newest(self, system):
         found = [m[1] for name in system.listdir("/boot") if (m := re.fullmatch(r"vmlinuz-(.+-realtime)", name))]
@@ -76,8 +82,16 @@ class Realtime(Step):
 
     def grub_text(self, system, now):
         """/etc/default/grub with our two keys; its other lines byte for byte."""
-        want = {"GRUB_DEFAULT": "GRUB_DEFAULT=saved",
-                "GRUB_CMDLINE_LINUX_DEFAULT": f'GRUB_CMDLINE_LINUX_DEFAULT="{Cpus.of(system).kernel_args}"'}
+        line = re.compile(r"\s*GRUB_CMDLINE_LINUX_DEFAULT=(['\"]?)([^'\"`$\\]*)\1\s*(#.*)?")
+        theirs = ""
+        for text in now.splitlines():
+            if text.strip().startswith("GRUB_CMDLINE_LINUX_DEFAULT"):
+                found = line.fullmatch(text)
+                if not found:
+                    raise Failed(f"{self.GRUB}: a GRUB_CMDLINE_LINUX_DEFAULT this set-up cannot read safely: {text.strip()}")
+                theirs = found[2]
+        args = " ".join([a for a in theirs.split() if not a.startswith(GRUB_ARGS)] + [Cpus.of(system).kernel_args])
+        want = {"GRUB_DEFAULT": "GRUB_DEFAULT=saved", "GRUB_CMDLINE_LINUX_DEFAULT": f'GRUB_CMDLINE_LINUX_DEFAULT="{args}"'}
         out, placed = [], set()
         for line in now.splitlines():
             key = line.strip().partition("=")[0]
@@ -98,9 +112,12 @@ class Realtime(Step):
 
     def menu_holds(self, system, version):
         menu = system.read(self.MENU) or ""
-        return Cpus.of(system).kernel_args in menu and f"menuentry 'Ubuntu, with Linux {version}'" in menu
+        return (Cpus.of(system).kernel_args in menu and f"menuentry 'Ubuntu, with Linux {version}'" in menu
+                and 'set default="${saved_entry}"' in menu)
 
     def saved(self, system):
+        if not system.exists(self.ENV):
+            return ""  # Asking grub-editenv would make the file.
         # Under an overlay grub-editenv cannot find the root's device: the file itself then.
         where = [system.path("/media/root-ro/boot/grub/grubenv")] if system.overlay_root() else []
         entries = [line.partition("=")[2] for line in system.run("grub-editenv", *where, "list").splitlines()
@@ -120,7 +137,7 @@ class Realtime(Step):
         if system.package(self.PACKAGE) != "installed" or version is None:
             return out + [f"the real-time kernel is not installed ({self.PACKAGE})"]
         if not self.menu_holds(system, version):
-            out.append("grub's menu lacks the real-time kernel or the free CPUs (update-grub)")
+            out.append("grub's menu lacks the real-time kernel or the free CPUs, or does not start the saved entry (update-grub)")
         if self.saved(system) != self.entry(version):
             out.append(f"grub does not start {version}")
         return out
@@ -203,7 +220,18 @@ class Swap(Step):
     FILE = "/swapfile"
 
     def problems(self, system, _):
-        return [] if len((system.read("/proc/swaps") or "").splitlines()) > 1 else ["no swap is active"]
+        if not self.active(system):
+            return ["no swap is active"]
+        ours = system.exists(self.FILE) and not self.in_fstab(system)
+        return [f"{self.FILE} is not in /etc/fstab: no swap after a restart"] if ours else []
+
+    @staticmethod
+    def active(system):
+        return len((system.read("/proc/swaps") or "").splitlines()) > 1
+
+    def in_fstab(self, system):
+        lines = (system.read("/etc/fstab") or "").splitlines()
+        return any(line.split()[:3:2] == [self.FILE, "swap"] for line in lines)
 
     def act(self, system, _):
         full = system.path(self.FILE)
@@ -222,11 +250,12 @@ class Swap(Step):
             os.replace(part, full)
         if os.path.islink(full) or os.stat(full).st_mode & 0o777 != 0o600:
             raise Failed(f"{self.FILE} is there and is no file of mode 600: look at it")
+        if not self.active(system):
+            system.run("swapon", full)
         fstab = system.read("/etc/fstab") or ""
-        if not any(line.split()[:3:2] == [self.FILE, "swap"] for line in fstab.splitlines()):
+        if not self.in_fstab(system):
             system.put_file("/etc/fstab", fstab + ("" if not fstab or fstab.endswith("\n") else "\n")
                             + f"{self.FILE} none swap sw 0 0\n")
-        system.run("swapon", full)
 
 
 class Clock(Step):
@@ -242,9 +271,9 @@ class Clock(Step):
             state = system.unit(unit)
             if state.enabled or state.running:
                 out.append(f"{unit} sets the time beside dsync")
-        state = system.unit(DSYNC)
-        if not (state.enabled and state.active == "active"):
-            out.append(f"dsync ({DSYNC}) is not enabled and running")
+        name = dsync(system)
+        if name is None or not enabled_and_active(system, name):
+            out.append(f"dsync ({name or DSYNC_NAMES[0]}) is not enabled and running")
         return out
 
     def act(self, system, _):
@@ -254,7 +283,10 @@ class Clock(Step):
             state = system.unit(unit)
             if state.enabled or state.running:
                 system.run("systemctl", "disable", "--now", unit)
-        system.run("systemctl", "enable", "--now", DSYNC)
+        name = dsync(system)
+        if name is None:
+            raise Failed("dsync is not installed")
+        system.run("systemctl", "enable", "--now", name)
 
 
 class Display(Step):
@@ -372,7 +404,7 @@ class Boot(Step):
         return {f"{boot.LIB}/{name}": resource(name) for name in self.OWN + self.WITH}
 
     def unit_text(self, settings):
-        before = " ".join((DSYNC, *settings.programs))
+        before = " ".join((*DSYNC_NAMES, *settings.programs))
         return f"""# Installed by dstack's dante-box: what does not survive a restart (the Dante
 # card's packet priority, its traffic limit, the NIC standard, idle states),
 # set and read back before the clock and the programs. They do not need it
@@ -387,7 +419,7 @@ Before={before}
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/bin/python3 -I {boot.LIB} boot
+ExecStart=/usr/bin/python3 -I -B {boot.LIB} boot
 # It waits up to 30 s for the card, 20 s for its interrupts, 5 s for its threads.
 TimeoutStartSec=120
 
@@ -407,7 +439,12 @@ WantedBy=multi-user.target
             out.append("irqbalance may move the card's interrupts")
         return out + boot.problems(system, settings)
 
+    def notes(self, system, settings):
+        return boot.standard(system)[1]
+
     def act(self, system, settings):
+        if not system.exists("/usr/sbin/ethtool"):
+            system.install("ethtool")
         for path, text in self.files().items():
             if not system.file_is(path, text):
                 system.put_file(path, text)
@@ -427,8 +464,8 @@ def refuse(system, settings):
     for nic in filter(None, (settings.dante_nic, settings.second_nic)):
         if not system.exists(f"/sys/class/net/{nic}"):
             raise Failed(f"{nic} is no network card of this computer")
-    if system.unit(DSYNC).load != "loaded":
-        raise Failed(f"dsync is not installed ({DSYNC}): it is the computer's one clock and comes from its own project")
+    if dsync(system) is None:
+        raise Failed(f"dsync is not installed ({DSYNC_NAMES[0]}): it is the computer's one clock and comes from its own project")
     for unit in PTP_UNITS:
         state = system.unit(unit)
         if state.enabled or state.running:
@@ -439,3 +476,5 @@ def refuse(system, settings):
     if settings.program_group:
         boot.group_id(settings.program_group)
     Cpus.of(system)
+    realtime = Realtime()
+    realtime.grub_text(system, realtime.grub_now(system))

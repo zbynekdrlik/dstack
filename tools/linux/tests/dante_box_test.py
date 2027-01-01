@@ -18,6 +18,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 BOX = os.path.join(HERE, "..", "dante-box")
 sys.path.insert(0, BOX)
+sys.dont_write_bytecode = True
 
 import boot  # noqa: E402
 import steps  # noqa: E402
@@ -39,9 +40,10 @@ class Fake(System):
 
     def __init__(self, root):
         super().__init__(root)
+        self.slept, self.after = 0, {}
         self.ran, self.root_user, self.cpus = [], True, 4
         self.units = {
-            "dantesync.service": ["loaded", "disabled", "inactive"],
+            "dsync.service": ["loaded", "disabled", "inactive"],
             "systemd-timesyncd.service": ["loaded", "enabled", "active"],
             "irqbalance.service": ["loaded", "enabled", "active"],
             "iem-engine.service": ["loaded", "enabled", "inactive"],
@@ -86,7 +88,9 @@ class Fake(System):
         return self.root_user
 
     def sleep(self, seconds):
-        pass
+        self.slept += 1
+        for path, text in self.after.pop(self.slept, {}).items():
+            self.plant(path, text)
 
     def write_node(self, path, value):
         super().write_node(path, value + "\n")
@@ -111,8 +115,8 @@ class Fake(System):
         return getattr(self, name.replace("-", "_") + "_")(a[1:])
 
     def nic_tool(self, a):
-        if a[2].endswith("nic-standard-apply.py"):
-            self.nic_fails = []
+        if a[3].endswith("nic-standard-apply.py"):
+            self.nic_fails = [f for f in self.nic_fails if "firmware" in f]
             return 0, "1 change(s) made"
         return (1, "\n".join(self.nic_fails)) if self.nic_fails else (0, "OK")
 
@@ -155,6 +159,8 @@ class Fake(System):
             if package == "linux-image-realtime":
                 for version in ("7.0.0-9-realtime", KERNEL):
                     self.plant(f"/boot/vmlinuz-{version}", "")
+            if package == "ethtool":
+                self.plant("/usr/sbin/ethtool", "")
             if package == "nftables":
                 self.plant("/usr/sbin/nft", "")
         if a[0] == "purge":
@@ -167,19 +173,22 @@ class Fake(System):
         return 0, ""
 
     def install_(self, a):
+        self.made = a
         os.makedirs(a[-1], exist_ok=True)
         return 0, ""
 
     def update_grub_(self, _):
         line = re.search(r'GRUB_CMDLINE_LINUX_DEFAULT="(.*)"', self.read("/etc/default/grub"))[1]
         self.plant("/boot/grub/grub.cfg", "".join(
-            f"menuentry 'Ubuntu, with Linux {k[8:]}' {{ linux {line} }}\n" for k in self.listdir("/boot") if k != "grub"))
+            f"menuentry 'Ubuntu, with Linux {k[8:]}' {{ linux {line} }}\n" for k in self.listdir("/boot") if k != "grub")
+            + ('set default="${saved_entry}"\n' if "GRUB_DEFAULT=saved" in self.read("/etc/default/grub") else ""))
         return 0, ""
 
     def grub_editenv_(self, _):
         return 0, f"saved_entry={self.saved}\n"
 
     def grub_set_default_(self, a):
+        self.plant("/boot/grub/grubenv", "")
         self.saved = a[0]
         return 0, ""
 
@@ -234,7 +243,7 @@ class Fake(System):
         else:
             parent, handle = a[a.index("parent") + 1], a[a.index("handle") + 1]
             kind = a[a.index(handle) + 1]
-            self.qdisc += f"qdisc {kind} {handle} parent {parent} " + ("rate 100Mbit burst 3028b\n" if kind == "tbf" else "limit 1000p\n")
+            self.qdisc += f"qdisc {kind} {handle} parent {parent} " + (f"rate 100Mbit burst {a[a.index('burst') + 1]}b\n" if kind == "tbf" else f"limit {a[-1]}p\n")
         return 0, ""
 
 
@@ -306,20 +315,20 @@ class BoxTest(unittest.TestCase):
     def test_the_values(self):
         self.cli("setup")
         pc = self.pc
-        self.assertEqual(pc.read("/etc/default/grub"), GRUB.replace("DEFAULT=0", "DEFAULT=saved").replace("quiet splash", ARGS))
+        self.assertEqual(pc.read("/etc/default/grub"), GRUB.replace("DEFAULT=0", "DEFAULT=saved").replace("quiet splash", "quiet splash " + ARGS))
         self.assertEqual(pc.saved, f"Advanced options for Ubuntu>Ubuntu, with Linux {KERNEL}")
         self.assertEqual(pc.swap_size, "8G")
         self.assertEqual(pc.read("/etc/fstab"), "UUID=1 / ext4 defaults 0 1\n/swapfile none swap sw 0 0\n")
         self.assertEqual(pc.packages, {"linux-generic": "hold ok installed", "linux-image-realtime": "hold ok installed",
-                                       "nftables": "install ok installed"})
+                                       "nftables": "install ok installed", "ethtool": "install ok installed"})
         idle = [pc.read(f"/sys/devices/system/cpu/cpu3/cpuidle/state{n}/disable").strip() for n in range(5)]
         self.assertEqual(idle, ["0", "0", "1", "1", "1"])
         self.assertEqual(pc.read("/sys/devices/virtual/workqueue/cpumask").strip(), "1")
         self.assertEqual(os.stat(pc.path("/dev/cpu_dma_latency")).st_mode & 0o777, 0o660)
         self.assertIn(" 60 1 ", pc.read("/proc/77/stat"))
         self.assertEqual(pc.read("/proc/irq/125/smp_affinity_list").strip(), "0")
-        self.assertEqual(pc.units["dantesync.service"][1:], ["enabled", "active"])
-        self.assertIn("Before=dantesync.service iem-engine.service\n", pc.read("/etc/systemd/system/dstack-box.service"))
+        self.assertEqual(pc.units["dsync.service"][1:], ["enabled", "active"])
+        self.assertIn("Before=dsync.service dantesync.service iem-engine.service\n", pc.read("/etc/systemd/system/dstack-box.service"))
         self.assertEqual(pc.table, steps.resource("dante-mdns-cap.nft"))
 
     def test_the_second_card_gets_the_nic_standard_and_nothing_else(self):
@@ -347,6 +356,107 @@ class BoxTest(unittest.TestCase):
         self.assertEqual(self.tree(), before)
         self.assertEqual([c for c in self.pc.ran if not re.match("systemctl show|nproc", c)], [])
 
+    def test_the_lists_and_the_units_order(self):
+        self.cli("setup")
+        pc = self.pc
+        masked = {u for u, state in pc.units.items() if state[1] == "masked"}
+        self.assertEqual(masked, {
+            "unattended-upgrades.service", "apt-daily.timer", "apt-daily-upgrade.timer", "sleep.target", "suspend.target",
+            "hibernate.target", "hybrid-sleep.target", "irqbalance.service"})
+        self.assertEqual(pc.units["irqbalance.service"][2], "inactive")
+        self.assertEqual(set(steps.TIME_UNITS), {"systemd-timesyncd.service", "chrony.service", "ntp.service",
+                                                 "time-sync-coordinator.service"})
+        self.assertRegex(pc.read("/etc/systemd/journald.conf.d/50-dstack-box.conf"),
+                         r"Storage=persistent\nSystemMaxUse=1G\nMaxRetentionSec=30day\n")
+        unit = pc.read("/etc/systemd/system/dstack-box.service")
+        self.assertEqual(re.findall(r"^(?:After|Before|Requires|Wants|ExecStart)=.*", unit, re.M), [
+            "After=systemd-udev-trigger.service", "Before=dsync.service dantesync.service iem-engine.service",
+            "ExecStart=/usr/bin/python3 -I -B /usr/local/lib/dstack/dante-box boot"])
+        cap = pc.read("/etc/systemd/system/dstack-mdns-cap.service")
+        for line in ("DefaultDependencies=no", "After=nftables.service", "PartOf=nftables.service",
+                     "Before=network-pre.target shutdown.target"):
+            self.assertIn(line + "\n", cap)
+        tools = [c for c in pc.ran if "nic-standard-" in c]
+        self.assertTrue(tools and all(" --profile low_latency --all" in c and " -I -B " in c for c in tools), tools)
+        self.assertEqual(len([c for c in pc.ran if "tbf rate 100mbit burst 3028 limit 100000" in c]), 2)
+
+    def test_dsync_by_its_old_name(self):
+        self.pc.units["dantesync.service"] = self.pc.units.pop("dsync.service")
+        rc, out = self.cli("setup")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.pc.units["dantesync.service"][1:], ["enabled", "active"])
+
+    def test_the_computers_own_kernel_arguments_stay(self):
+        pc = self.pc
+        pc.plant("/etc/default/grub", 'GRUB_CMDLINE_LINUX_DEFAULT="pcie_aspm=off isolcpus=2 usbcore.quirks=0bda:8156:k"\n')
+        self.assertEqual(self.cli("setup")[0], 0)
+        self.assertIn(f'GRUB_CMDLINE_LINUX_DEFAULT="pcie_aspm=off usbcore.quirks=0bda:8156:k {ARGS}"\n', pc.read("/etc/default/grub"))
+        pc.plant("/etc/default/grub", 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT more"\n')
+        self.refused("cannot read safely")
+
+    def test_a_menu_that_does_not_start_the_saved_entry_is_made_again(self):
+        self.cli("setup")
+        menu = self.pc.read("/boot/grub/grub.cfg")
+        self.pc.plant("/boot/grub/grub.cfg", menu.replace("${saved_entry}", "0"))
+        _, out = self.cli("setup")
+        self.assertIn("realtime changed\n", out)
+        self.assertEqual(self.pc.read("/boot/grub/grub.cfg"), menu)
+
+    def test_another_settings_file_is_for_reading_only(self):
+        self.pc.plant("/other.toml", self.pc.read("/etc/dstack/box.toml"))
+        before = self.tree()
+        self.assertEqual(self.cli("--settings", "/other.toml", "setup")[0], 2)
+        self.assertEqual(self.cli("--settings", "/other.toml", "boot")[0], 2)
+        self.assertEqual(self.cli("--settings", "/other.toml", "setup", "--dry-run")[0], 0)
+        self.assertEqual(self.tree(), before)
+
+    def test_a_dry_run_beside_a_running_program_still_lists_everything(self):
+        self.pc.units["iem-engine.service"][2] = "active"
+        rc, out = self.cli("setup", "--dry-run")
+        self.assertEqual((rc, out.count(" would change\n")), (1, len(steps.STEPS)), out)
+        self.assertIn("REFUSED now: iem-engine.service runs", out)
+
+    def test_another_firmware_is_a_note(self):
+        self.pc.nic_fails.append("FAIL  enp1s0  firmware  expected=b-2  actual=a-3")
+        rc, out = self.cli("setup")
+        self.assertEqual(rc, 0, out)
+        _, out = self.cli("check")
+        self.assertIn("ok    boot\n      note: NIC standard: FAIL enp1s0 firmware expected=b-2 actual=a-3\n", out)
+
+    def test_the_boot_run_waits_for_the_card_and_its_interrupts(self):
+        self.cli("setup")
+        pc = self.pc
+        names, nic = pc.read("/proc/interrupts"), pc.path(f"/sys/class/net/{NIC}")
+        pc.plant("/proc/interrupts", names.replace(NIC, "none"))
+        pc.plant("/proc/irq/125/smp_affinity_list", "0-3\n")
+        os.rename(nic, nic + ".away")
+        pc.slept = 0
+        pc.after = {200: {f"/sys/class/net/{NIC}/threaded": "0\n"}, 380: {"/proc/interrupts": names}}
+        rc, out = self.cli("boot")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(pc.read("/proc/irq/125/smp_affinity_list").strip(), "0")
+
+    def test_the_standards_link_restart_does_not_cost_the_priority(self):
+        self.cli("setup")
+        pc = self.pc
+        tool = pc.nic_tool
+
+        def restarts(a):
+            if a[3].endswith("apply.py"):
+                pc.thread("0 0", "0-3")
+            return tool(a)
+
+        pc.nic_tool = restarts
+        rc, out = self.cli("boot")
+        self.assertEqual(rc, 0, out)
+
+    def test_swap_that_lost_its_line_in_fstab(self):
+        self.cli("setup")
+        self.pc.plant("/etc/fstab", "UUID=1 / ext4 defaults 0 1\n")
+        _, out = self.cli("setup")
+        self.assertIn("swap changed\n", out)
+        self.assertEqual(self.pc.read("/proc/swaps").count("swapfile"), 1)
+
     def test_it_refuses_before_any_change(self):
         pc = self.pc
         pc.units["iem-engine.service"][2] = "active"
@@ -361,7 +471,7 @@ class BoxTest(unittest.TestCase):
         pc.plant("/proc/self/mountinfo", "22 1 0:2 / / rw - overlay overlayroot rw\n")
         self.refused("overlay")
         pc.plant("/proc/self/mountinfo", "22 1 8:2 / / rw - ext4 /dev/sda2 rw\n")
-        pc.units["dantesync.service"] = ["not-found", "", "inactive"]
+        pc.units["dsync.service"] = ["not-found", "", "inactive"]
         self.refused("dsync is not installed")
         pc.root_user = False
         self.refused("not root")
@@ -430,11 +540,12 @@ class BoxTest(unittest.TestCase):
         for name in ("C10", "C2_ACPI", "C3", "C6", "C6S", "C1_DEEP"):
             self.assertFalse(boot.SHALLOW.fullmatch(name), name)
 
-    def test_grub_lines_twice_become_one(self):
+    def test_grub_lines_twice_become_one_with_the_last_ones_arguments(self):
         self.pc.plant("/etc/default/grub", GRUB + 'GRUB_CMDLINE_LINUX_DEFAULT="late"\n')
         text = steps.Realtime().grub_text(self.pc, self.pc.read("/etc/default/grub"))
         self.assertEqual(text.count("GRUB_CMDLINE_LINUX_DEFAULT="), 1)
-        self.assertNotIn("late", text)
+        self.assertIn(f'"late {ARGS}"', text)
+        self.assertNotIn("splash", text)
 
 
 if __name__ == "__main__":

@@ -79,7 +79,7 @@ def group_id(name):
 
 def nic_tool(system, tool, *args):
     """One of the NIC standard's two tools, of this version of dante-box."""
-    return system.status(sys.executable, "-I", resource_path(tool), "--standard", resource_path("nic-standard.json"),
+    return system.status(sys.executable, "-I", "-B", resource_path(tool), "--standard", resource_path("nic-standard.json"),
                          "--profile", "low_latency", *args)
 
 
@@ -137,9 +137,9 @@ def shaped(system, nic):
     """Whether the limit `shape` sets is there: PTP free, all else 100 Mbit/s."""
     qdiscs = system.run("tc", "qdisc", "show", "dev", nic)
     filters = system.run("tc", "filter", "show", "dev", nic, "parent", "1:") if "prio 1:" in qdiscs else ""
-    return all(re.search(p, qdiscs) for p in (r"qdisc prio 1: root\b", r"qdisc pfifo 10: parent 1:1\b",
-                                              r"qdisc tbf 20: parent 1:2 rate 100Mbit\b",
-                                              r"qdisc tbf 30: parent 1:3 rate 100Mbit\b")) and all(
+    return all(re.search(p, qdiscs) for p in (r"qdisc prio 1: root\b", r"qdisc pfifo 10: parent 1:1 limit 1000p",
+                                              r"qdisc tbf 20: parent 1:2 rate 100Mbit burst 3028b",
+                                              r"qdisc tbf 30: parent 1:3 rate 100Mbit burst 3028b")) and all(
         len(re.findall(rf"match {port:08x}/0000ffff", filters)) == 1 for port in (319, 320))
 
 
@@ -164,17 +164,22 @@ def shape(system, nic):
            "17", "0xff", "match", "ip", "dport", port, "0xffff", "flowid", "1:1")
 
 
-def problems_standard(system):
-    """Each FAIL line of the NIC standard's checker, on every wired card."""
+def standard(system):
+    """The NIC standard's checker on every wired card: (what fails, notes).
+
+    A card's firmware comes with the kernel and its chip's revision: no
+    set-up can change it, so another one than the standard's is a note.
+    """
     rc, out = nic_tool(system, "nic-standard-check.py", "--all")
-    if rc == 0:
-        return []
-    fails = [" ".join(line.split()) for line in out.splitlines() if line.startswith("FAIL")]
-    return [f"NIC standard: {line}" for line in fails] or [f"the NIC standard's checker failed (exit {rc}): {out.strip()[-300:]}"]
+    lines = [line.split() for line in out.splitlines() if line.startswith("FAIL")]
+    if rc != 0 and not lines:
+        return [f"the NIC standard's checker failed (exit {rc}): {out.strip()[-300:]}"], []
+    said = [(words[2:3] == ["firmware"], f"NIC standard: {' '.join(words)}") for words in lines]
+    return [text for firmware, text in said if not firmware], [text for firmware, text in said if firmware]
 
 
 def problems(system, settings):
-    return problems_kernel(system, settings) + problems_card(system, settings) + problems_standard(system)
+    return problems_kernel(system, settings) + problems_card(system, settings) + standard(system)[0]
 
 
 def wait(system, tenths, ready):
@@ -185,11 +190,17 @@ def wait(system, tenths, ready):
     return bool(ready())
 
 
-def set_kernel(system, settings):
+def set_idle(system):
     for path, _ in deep_states(system):
         system.write_node(path, "1")
+
+
+def set_workqueue(system):
     if system.exists(WORKQUEUE):
         system.write_node(WORKQUEUE, f"{Cpus.of(system).others_mask:x}")
+
+
+def set_wake(system, settings):
     if settings.program_group and system.exists(WAKE):
         os.chown(system.path(WAKE), -1, group_id(settings.program_group))
         os.chmod(system.path(WAKE), 0o660)
@@ -222,24 +233,31 @@ def boot(system, settings):
     One that cannot be set does not stop the others: a card the standard has
     no entry for must not cost the computer its packet priority.
     """
-    left = []
-
-    def attempt(act, *args):
-        try:
-            act(*args)
-        except Failed as e:
-            left.append(str(e))
-
     nic = settings.dante_nic
-    attempt(set_kernel, system, settings)
+
+    def attempt(*acts):
+        said = []
+        for act, *args in acts:
+            try:
+                act(system, *args)
+            except Failed as e:
+                said.append(str(e))
+            except OSError as e:
+                said.append(f"{e.filename}: {e.strerror}")
+        return said
+
+    left = attempt((set_idle,), (set_workqueue,), (set_wake, settings))
     if not wait(system, WAIT_CARD, lambda: system.exists(f"/sys/class/net/{nic}")):
         return left + [f"{nic} did not appear within {WAIT_CARD // 10} s"]
     # The network opens the card some seconds later, and an open may reset
-    # what was set before it. The standard goes first: a ring or coalescing
-    # change restarts the link.
+    # what was set before it.
     wait(system, WAIT_IRQS, lambda: irqs(system, nic))
-    attempt(set_standard, system)
-    attempt(set_threads, system, nic)
-    attempt(set_irqs, system, nic)
-    attempt(shape, system, nic)
+    # The priority first: a command of the standard may take long. Its ring
+    # or coalescing change restarts the card: then the priority once more.
+    card = ((set_threads, nic), (set_irqs, nic), (shape, nic))
+    lost = attempt(*card)
+    left += attempt((set_standard,))
+    if lost or problems_card(system, settings):
+        lost = attempt(*card)
+    left += lost
     return left + [p for p in problems(system, settings) if p not in left]

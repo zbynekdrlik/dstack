@@ -35,11 +35,13 @@ here) and the program stopped:
 ```sh
 tar -xzf dante-box-<tag>.tar.gz
 sudo install -d /etc/dstack && sudoedit /etc/dstack/box.toml
-sudo python3 -I dante-box setup --dry-run   # lists what it would change
-sudo python3 -I dante-box setup             # a second run changes nothing
+sudo python3 -I -B dante-box setup --dry-run   # lists what it would change
+sudo python3 -I -B dante-box setup             # a second run changes nothing
 sudo reboot                                 # when it says RESTART
-sudo python3 -I /usr/local/lib/dstack/dante-box check
+sudo python3 -I -B /usr/local/lib/dstack/dante-box check
 ```
+
+Always with `-B`: without it Python leaves root's compiled files in the folder.
 
 `/etc/dstack/box.toml`:
 
@@ -53,7 +55,7 @@ programs = ["myprogram.service"]      # optional: refused while one runs, starte
 | Step | What it sets |
 |---|---|
 | `journal` | the journal on the disk, 1 GiB, 30 days; rsyslog away |
-| `realtime` | `linux-image-realtime` as grub's saved default; the last three CPUs free for the program (its pump, Dante's RX and TX) |
+| `realtime` | `linux-image-realtime` as grub's saved default; the last three CPUs free for the program (its pump, Dante's RX and TX); the computer's other kernel arguments stay |
 | `apt` | no unattended upgrades, the kernel's packages held |
 | `sleep`, `swap` | never sleeps; a swap file as large as the memory, 2 to 8 GiB |
 | `clock` | dsync the one time owner |
@@ -65,6 +67,8 @@ programs = ["myprogram.service"]      # optional: refused while one runs, starte
   into the 100 Mbit/s queue; `LimitRTPRIO`; `tx_priority = 61`, above the
   card's threads; its threads on the three free CPUs.
 - **The second card** gets the NIC standard and nothing else.
+- **A card's firmware** other than the standard's is a note, not a failure:
+  it comes with the kernel and the chip's revision.
 - It never restarts the computer, never stops a program, and refuses with
   nothing changed when a program runs, dsync is missing, a second PTP program
   is enabled or the root is a read-only overlay.

@@ -178,6 +178,15 @@ class System:
         self.run("apt-get", "install", "-y", "--no-install-recommends", name)
 
 
+# dsync's service: today's name, and the one of its versions before 1.25.
+DSYNC_NAMES = ("dsync.service", "dantesync.service")
+
+
+def dsync(system):
+    """The dsync service this computer has, None without one."""
+    return next((name for name in DSYNC_NAMES if system.unit(name).load == "loaded"), None)
+
+
 @dataclass(frozen=True)
 class Unit:
     load: str

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """dante-box: the set-up of a Linux computer that carries Dante sound (dstack #741).
 
-    sudo python3 -I dante-box setup --dry-run   what it would change; changes nothing
-    sudo python3 -I dante-box setup             brings a fresh Ubuntu there; a second run changes nothing
-    sudo python3 -I dante-box check             what is not as it should be; changes nothing
+    sudo python3 -I -B dante-box setup --dry-run   what it would change; changes nothing
+    sudo python3 -I -B dante-box setup             brings a fresh Ubuntu there; a second run changes nothing
+    sudo python3 -I -B dante-box check             what is not as it should be; changes nothing
 
 `boot` is for its own unit, dstack-box.service. The settings are in
 /etc/dstack/box.toml (docs/linux-box.md). It never restarts the computer and
@@ -17,7 +17,8 @@ import argparse
 import os
 import sys
 
-# Run as root from any folder: it leaves no __pycache__ there.
+# Run as root from any folder: it leaves no __pycache__ there. This line is
+# too late for this file itself, hence `-B` above.
 sys.dont_write_bytecode = True
 
 import boot  # noqa: E402
@@ -34,22 +35,47 @@ def restart_line(system):
     return False
 
 
+def ask(step, system, settings):
+    """A step's problems; one that cannot be read is a problem too."""
+    try:
+        return step.problems(system, settings)
+    except Failed as e:
+        return [str(e)]
+
+
 def check(system, settings):
     bad = 0
     for step in STEPS:
-        try:
-            found = step.problems(system, settings)
-        except Failed as e:
-            found = [str(e)]
+        found = ask(step, system, settings)
         print(f"{'ok' if not found else 'FAIL':<5} {step.name}")
         for line in found:
             print(f"      {line}")
+        for line in step.notes(system, settings):
+            print(f"      note: {line}")
         bad += bool(found)
     return 1 if restart_line(system) or bad else 0
 
 
-def setup(system, settings, dry_run):
+def dry_run(system, settings):
+    refused = None
+    try:
+        refuse(system, settings)
+    except Failed as e:
+        refused = str(e)
+        print(f"REFUSED now: {refused}")
+    for step in STEPS:
+        found = ask(step, system, settings)
+        for line in found:
+            print(f"{step.name}: {line}")
+        print(f"{step.name} {'would change' if found else 'unchanged'}")
+    return 1 if refused else 0
+
+
+def setup(system, settings):
     refuse(system, settings)
+    for unit in settings.programs:
+        if system.unit(unit).load == "not-found":
+            print(f"note: {unit} is not on this computer yet: nothing could tell whether it runs")
     for step in STEPS:
         found = step.problems(system, settings)
         if not found:
@@ -57,22 +83,18 @@ def setup(system, settings, dry_run):
             continue
         for line in found:
             print(f"{step.name}: {line}")
-        if dry_run:
-            print(f"{step.name} would change")
-            continue
         step.act(system, settings)
         left = step.problems(system, settings)
         if left:
             raise Failed(f"{step.name}: after its change still: {'; '.join(left)}")
         print(f"{step.name} changed")
-    if not dry_run:
-        restart_line(system)
+    restart_line(system)
     return 0
 
 
 def main(argv=None, system=None):
     ap = argparse.ArgumentParser(prog="dante-box", description="Set up this Linux computer for Dante sound.")
-    ap.add_argument("--settings", default=SETTINGS, help=f"default {SETTINGS}")
+    ap.add_argument("--settings", default=SETTINGS, help=f"another file than {SETTINGS}, for check and a dry run")
     commands = ap.add_subparsers(dest="command", required=True)
     commands.add_parser("setup", help="set everything").add_argument(
         "--dry-run", action="store_true", help="print what would change, change nothing")
@@ -81,6 +103,9 @@ def main(argv=None, system=None):
     a = ap.parse_args(argv)
     system = system or System()
     try:
+        reading = a.command == "check" or (a.command == "setup" and a.dry_run)
+        if a.settings != SETTINGS and not reading:
+            raise SettingsError(f"the boot unit reads {SETTINGS}: put the settings there")
         text = system.read(os.path.abspath(a.settings))
         if text is None:
             raise SettingsError(f"{a.settings} is not there")
@@ -90,7 +115,7 @@ def main(argv=None, system=None):
         if a.command == "check":
             return check(system, settings)
         if a.command == "setup":
-            return setup(system, settings, a.dry_run)
+            return dry_run(system, settings) if a.dry_run else setup(system, settings)
         left = boot.boot(system, settings)
         for line in left:
             print(f"FAIL  {line}")
@@ -99,7 +124,7 @@ def main(argv=None, system=None):
     except SettingsError as e:
         print(f"dante-box: {e}", file=sys.stderr)
         return 2
-    except Failed as e:
+    except (Failed, OSError) as e:
         print(f"dante-box: {e}", file=sys.stderr)
         return 1
 
