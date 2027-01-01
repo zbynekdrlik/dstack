@@ -192,6 +192,49 @@ fn both_rulesets_carry_the_same_sets() {
     assert_eq!(ps1_list("EphemeralPorts"), ["49152-65535"]);
 }
 
+/// A unicast audio flow goes to the port its RECEIVER names, and no upper
+/// end of that is known: a Yamaha card names one two higher at each new
+/// subscription and passed 14591 on 1.1.2027 (dstack #744), where both
+/// filters dropped our sound without a word. So what leaves from an audio
+/// port passes to any port: the ranges audio is sent from, none of
+/// the control ports (a program on 5353 still sends nowhere else, #610).
+#[test]
+fn both_rulesets_let_audio_out_to_whatever_port_its_receiver_names() {
+    let linux = nft_set("audio_udp");
+    assert_eq!(linux, ps1_list("AudioUdpPorts"), "the audio ports");
+    let audio = ports(&linux);
+    for k in 0..PORT_SLOTS {
+        let (_, tx) = slot_bases(k);
+        for n in 0..MAX_FLOWS as u16 {
+            assert!(accepts(&audio, &(tx + n)), "slot {k} TX flow {n}");
+        }
+        for control in [
+            dstack::arc::PORT + k,
+            dstack::flows::control::PORT + k,
+            dstack::cmc::PORT + k,
+        ] {
+            assert!(!accepts(&audio, &control), "{control} sends no audio");
+        }
+    }
+    for control in [319, 320, 4321, 5353, 8700, 8702, 8708] {
+        assert!(!accepts(&audio, &control), "{control} sends no audio flow");
+    }
+    for range in &linux {
+        assert!(
+            nft_set("dante_udp").contains(range),
+            "{range} is one of Dante's ranges"
+        );
+    }
+    // The rule stands in chain `out` and nowhere else.
+    let rule = |part: &str| {
+        part.lines()
+            .filter(|l| l.trim() == "udp sport @audio_udp ip daddr != 224.0.0.0/4 accept")
+            .count()
+    };
+    let (before, out) = NFT.split_at(NFT.find("chain out {").expect("chain out"));
+    assert_eq!((rule(before), rule(out)), (0, 1));
+}
+
 /// dsync's status port (dsync#179: the node watch on dev1 reads `/status` on
 /// TCP 8898 of every node, #264) is open INBOUND only: its own set in both
 /// files, accepted in the Linux chain `in` and never in chain `out`, and

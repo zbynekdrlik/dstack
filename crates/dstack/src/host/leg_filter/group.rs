@@ -52,6 +52,12 @@ pub const DANTE_UDP_PORTS: &[&str] = &[
     "29800-31879",
 ];
 
+/// The ranges of [`DANTE_UDP_PORTS`] unicast audio is sent from, each
+/// written as it is there, our RX and resend ports with them
+/// (`$script:AudioUdpPorts`): what leaves from them goes to whatever port
+/// its receiver named (dstack #744).
+pub const AUDIO_UDP_PORTS: &[&str] = &["14336-14591", "29800-31879"];
+
 /// Dante's multicast groups (`$script:DanteGroups`).
 pub const DANTE_GROUPS: &[&str] = &[
     "224.0.0.0-224.0.0.255",
@@ -232,6 +238,11 @@ pub fn expected() -> Vec<Rule> {
 /// under `$script:Group`: the Windows end-to-end test's own group).
 pub fn expected_in(group: &str) -> Vec<Rule> {
     let dante = ports(DANTE_UDP_PORTS);
+    let control: Vec<&str> = DANTE_UDP_PORTS
+        .iter()
+        .copied()
+        .filter(|range| !AUDIO_UDP_PORTS.contains(range))
+        .collect();
     let groups_off = address_complement(DANTE_GROUPS);
     let with = |a: &[&str], b: &[&str]| ports(&[a, b].concat());
     let rule = |what: &str, inbound, protocol, lp: Ports, rp: Ports, la: Addresses| Rule {
@@ -290,7 +301,7 @@ pub fn expected_in(group: &str) -> Vec<Rule> {
             "UDP out, from Dante's ports",
             false,
             17,
-            dante,
+            ports(&control),
             port_complement(&with(DANTE_UDP_PORTS, ASKER_PORTS)),
             Vec::new(),
         ),

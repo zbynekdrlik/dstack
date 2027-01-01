@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.1
+
+- **The Dante-leg filter no longer drops the sound to a receiver whose port lies past 14591 (#744, found at SNV on 1.1.2027).** A receiver names the port its flow goes to, and a Yamaha card names one two higher at each new subscription. Once past 14591, both filters (`dante-leg.ps1`, `dante-leg.nft`) dropped our sound on the sending computer: the card got nothing, asked again every 5 to 6 seconds, and everything still said "connected". What leaves from an audio port now passes to any port (on Linux to a device only, never to a group); the other Dante ports keep their rules, and which programs may use the leg is unchanged.
+- **Install the filter again on every computer that has it:** Windows `dante-leg.ps1 -InterfaceAlias <Dante adapter>`, Linux the new `dante-leg.nft`, loaded as before. The Windows group keeps its twelve rules and their names; only the local ports of `UDP out, from Dante's ports` are fewer.
+- **The leg check of a device built with an older version reads a Windows computer with the new rule as `open`** though the filter works; the word is right again once the application has this version. The other way round `open` is a real fault: a device of this version that finds the old rule names it, sound past 14591 can still be lost there, and only installing the filter again ends it. Linux is not touched by this.
+- API, only added to: `dstack::host::leg_filter::group::AUDIO_UDP_PORTS`. Nothing to port, no latency change.
+
 ## 1.8.0
 
 **New: `dante-box`, the set-up of a Linux computer that carries Dante sound (dstack #741).** One command brings a fresh Ubuntu to the state the first box of this kind works in (an Intel N100 that keeps 0.83 ms at 96 kHz): the real-time kernel with three CPUs kept free for the program, the Dante card's packets first, everything that is not Dante limited, the NIC standard, no deep idle states, dsync as the one clock, the cap on the computer's own mDNS. `--dry-run` lists what it would change, `check` what is missing; both change nothing. It is the archive `dante-box-<tag>.tar.gz` of the release; the settings and the steps are in [docs/linux-box.md](docs/linux-box.md).

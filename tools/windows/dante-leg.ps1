@@ -21,7 +21,8 @@
 #     ephemeral ports (49152-65535) only from remote port 5353 (the unicast
 #     mDNS answers to a query sent to the group).
 #   - UDP out, except to Dante's ports; from a Dante port also to an
-#     asker's ephemeral port 32768-65535 (our devices' answers). Two rules
+#     asker's ephemeral port 32768-65535 (our devices' answers), and from
+#     an audio port to any port (its receiver names it, #744). Two rules
 #     (dstack #609: only Dante traffic on the Dante VLAN, both directions).
 #   - UDP in and out of Windows' own services' host and Bonjour's mDNS host
 #     (svchost.exe: mDNS, LLMNR, SSDP, WS-Discovery, the DHCP client;
@@ -150,6 +151,13 @@ $script:MdnsCapBitsPerSecond = 200000
 # (Dante Virtual Soundcard), and the dstack flow range (slot k: RX
 # 29800+64k..+31, TX the next 32, and its resend port 31848+k, dstack #524).
 $script:DanteUdpPorts = @('319-320', '4321', '4440-4486', '5353', '8700-8708', '8800-8831', '14336-14591', '29800-31879')
+# The ranges of these that unicast audio is sent from: Dante Virtual
+# Soundcard's and our devices' flow range (whole, with the RX ports our
+# keepalives leave from, and the resend ports). Each is written exactly as in
+# DanteUdpPorts: the rule below leaves them out by their text. The receiver names the port an
+# audio flow goes to, and no upper end of that is known: a Yamaha card names
+# one two higher at each new subscription (dstack #744).
+$script:AudioUdpPorts = @('14336-14591', '29800-31879')
 # Dante's multicast groups: link-local, PTP's 224.0.1.129-132, multicast audio.
 $script:DanteGroups = @('224.0.0.0-224.0.0.255', '224.0.1.129-224.0.1.132', '239.0.0.0-239.255.255.255')
 # Remote access on the Dante address (owner, 13.11.2026, #239).
@@ -287,7 +295,12 @@ function Get-DanteLegRules {
     # Two rules, as Linux's `dport @dante_udp` or `sport @dante_udp dport
     # 32768-65535`: from a non-Dante local port, every remote port but
     # Dante's; from a Dante port, also an asker's ephemeral port
-    # (32768-65535, both OSes' ranges: our devices' answers) passes.
+    # (32768-65535, both OSes' ranges: our devices' answers) passes. The
+    # audio ports are in neither rule: what leaves from them goes to the port
+    # its receiver named, whatever it is (#744; Windows would drop it without
+    # a word). Linux keeps the groups out of this; here a program bound to an
+    # audio port could reach one, which would take a thirteenth rule (the
+    # group's rules are counted by others); `dleg` decides who may send.
     [void]$rules.Add([ordered]@{
             DisplayName = "$($script:Group): UDP out"
             Direction   = 'Outbound'; Protocol = 'UDP'
@@ -297,7 +310,7 @@ function Get-DanteLegRules {
     [void]$rules.Add([ordered]@{
             DisplayName = "$($script:Group): UDP out, from Dante's ports"
             Direction   = 'Outbound'; Protocol = 'UDP'
-            LocalPort   = $script:DanteUdpPorts
+            LocalPort   = @($script:DanteUdpPorts | Where-Object { $_ -notin $script:AudioUdpPorts })
             RemotePort  = Get-PortComplement -Ports (@($script:DanteUdpPorts) + @($script:AskerPorts))
         })
     foreach ($program in $script:MdnsPrograms) {

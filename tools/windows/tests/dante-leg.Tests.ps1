@@ -63,12 +63,24 @@ Check 'UDP out: every port but Dante''s (no DHCP: the leg is static, svchost blo
             '8832-14335', '14592-29799', '31880-65535')) -and
     (Same $r.LocalPort (Get-PortComplement -Ports $script:DanteUdpPorts)) -and -not $r.Contains('RemoteAddress')
 }
-Check 'UDP out from a Dante port: only to an asker''s ephemeral port 32768-65535 or a Dante port (#610 review)' {
+Check 'UDP out from a Dante control port: only to an asker''s ephemeral port 32768-65535 or a Dante port (#610 review)' {
     $r = @(Get-DanteLegRules | Where-Object { $_.DisplayName -eq "$($script:Group): UDP out, from Dante's ports" })[0]
     $r.Direction -eq 'Outbound' -and $r.Protocol -eq 'UDP' -and
-    (Same $r.LocalPort $script:DanteUdpPorts) -and
+    (Same $r.LocalPort @('319-320', '4321', '4440-4486', '5353', '8700-8708', '8800-8831')) -and
     (Same $r.RemotePort @('1-318', '321-4320', '4322-4439', '4487-5352', '5354-8699', '8709-8799',
             '8832-14335', '14592-29799', '31880-32767')) -and -not $r.Contains('RemoteAddress')
+}
+Check 'UDP out from an audio port: no rule blocks it, whatever port the receiver named (#744)' {
+    $out = @(Get-DanteLegRules | Where-Object { $_.Direction -eq 'Outbound' -and $_.Protocol -eq 'UDP' -and -not $_.Contains('Program') })
+    $hit = @(foreach ($r in $out) {
+            foreach ($span in $r.LocalPort) {
+                $ends = @($span -split '-' | ForEach-Object { [int]$_ })
+                foreach ($port in 14336, 14591, 29800, 29832, 29960, 31879) {
+                    if ($port -ge $ends[0] -and $port -le $ends[-1]) { $port }
+                }
+            }
+        })
+    $out.Count -eq 2 -and $hit.Count -eq 0
 }
 Check 'the Dante UDP ports complement covers every other port' {
     Same (Get-PortComplement -Ports $script:DanteUdpPorts) @(

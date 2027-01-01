@@ -8,7 +8,7 @@
 //!   datagram from its Dante address, out of its Dante interface, to a port
 //!   that is no Dante port on a link-local group nobody uses
 //!   ([`PROBE_TO`]). With the generic filter loaded (docs/two-networks.md:
-//!   UDP out only to Dante's ports) the output hook's drop fails the send
+//!   UDP out only to Dante's ports, or from an audio port) the output hook's drop fails the send
 //!   with EPERM ([`std::io::ErrorKind::PermissionDenied`]); a send that goes
 //!   out means the leg has no working filter. It needs no privilege (an app
 //!   such as OBS runs as a user), costs one socket a minute and tests the
