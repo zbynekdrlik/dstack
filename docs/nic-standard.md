@@ -32,7 +32,7 @@ The owner, 20.11.2026: EEE enabled on any of our rig devices is a serious failur
 - **Windows:** the keywords `*EEE`, `EEE`, `AdvancedEEE`, `EnableGreenEthernet`, `*EnableGreenEthernet`, `GreenEthernet` and Intel's `EEELinkAdvertisement`, in any case and hidden ones included (`-AllProperties` returns the registry-only keywords the 11.19 RTL8156B driver hides), must be `0`. Any other keyword whose display name says Energy Efficient, Energy-Efficient, EEE or Green Ethernet (an Aquantia or other driver's own keyword: no Windows Aquantia NIC is in the fleet to read its name) is judged by its display value: Disabled/Off passes, Enabled/On fails, anything else is INFO (Realtek's `EEEMaxSupportSpeed`, "1.0 Gbps Full Duplex", is a speed, not a switch). A NIC with no EEE keyword at all is one INFO line: its driver's default holds and Windows shows no state for it.
 - **Linux:** `ethtool --show-eee`: only `disabled` and `not supported` pass; `enabled - active` and `enabled - inactive` (on, waiting for the link partner) FAIL. A driver without EEE support (ethtool's "Operation not supported", ixgbe) is `not supported`; no answer at all FAILs.
 - **Display strings are English.** The display-name and display-value patterns match the drivers' English strings; a driver showing localised strings on a non-English Windows gives an unlisted keyword no row or an INFO row. Every rig PC read on 20.11.2026 shows English strings.
-- **The Realtek entries keep their own EEE values** (`*EEE`, `EEE`, `AdvancedEEE`, `EnableGreenEthernet`, `eee:status`): there they say more than the rule can, the keyword must be written for that chip (`absent` fails, the 11.19 driver's hidden keywords, conflict 10). So a Realtek NIC with EEE on shows it twice: once under the rule, once under its entry.
+- **The Realtek entries keep their own EEE values** (`*EEE`, `EEE`, `AdvancedEEE`, `EnableGreenEthernet`, `eee:status`): there they say more than the rule can, the keyword must be written for that chip (`absent` fails, conflict 10), unless its driver has no such keyword (`"absent": "pass"`, the RTL8156B's `EEE`, version 17). So a Realtek NIC with EEE on shows it twice: once under the rule, once under its entry.
 - **The line:** a FAIL names the NIC, its driver and the keyword, `FAIL  enp1s0  eee:status  expected=disabled|not supported  actual=enabled - inactive  (driver r8169; ...)` or `FAIL  Ethernet 3  *EEE  expected=0  actual=1 (Enabled)  (driver rtu56cx22x64.sys 1156.22.113.2026; ...)`, then `N wired NIC(s) checked for EEE, F FAIL`. Any FAIL exits 1.
 - **Turning it off** is the owning project's setup, persistently (a Windows advanced property; on Linux `ethtool --set-eee <if> eee off` from a boot-time unit or NetworkManager), proved with the checker.
 
@@ -226,7 +226,7 @@ Where PCs or projects disagree today. Each is either decided in the file with it
 
 ## The checkers run on real PCs (20.11.2026, read only, the final version 1 file)
 
-resolume-snv, `nic-standard-check.ps1` at version 1 (exit 0; since version 5 the driver line reads `expected=rtucx22x64.sys|rtu56cx22x64.sys`):
+resolume-snv, `nic-standard-check.ps1` at version 1 (exit 0; in versions 5 to 16 the driver line read `expected=rtucx22x64.sys|rtu56cx22x64.sys`, since 17 this driver fails):
 
 ```
 nic-standard v1 (<tmp>\s.json), profile normal
@@ -345,7 +345,7 @@ Each reads the file at its pinned dstack tag (or calls the checker) instead of i
 | Project | Its PCs here | What it changes |
 |---|---|---|
 | songplayer | songs-snv, resolume-pp | `RTL8156_VALUES`, `ALWAYS`, `WHERE_PRESENT` and the driver gate (`prod_env_audio_wired.rs`, `setup-prod-pc.ps1`) read entry `rtl8156b-windows`. Since version 17 the gate names 1156.22 (songs-snv has it); resolume-pp runs 11.19 and fails until it gets the package. PP's `PendingTransmits` 32 experiment stays cancelled; 8 vs 32 is decided: 8 (version 6). |
-| dasio | FOH, dsg, mbc | the baseline's rt640x64 keys and `[[nic_driver]]` pin read entry `rtl8125-rtl8168-windows`; mbc fails 4 values since version 5 (receive queue 10 / 32, `EEE` and `*SelectiveSuspend` absent; 11 at the 20.11 read; conflict 1); FOH and dsg on one driver version (conflict 2); the RTL8168 buffers' A/B (conflict 4). |
+| dasio | FOH, dsg, mbc | the baseline's rt640x64 keys and `[[nic_driver]]` pin read entry `rtl8125-rtl8168-windows`; mbc's absent `EEE` and `*SelectiveSuspend` pass since version 17, and it runs Receive URBs 64 since 22.12.2026 (conflicts 1 and 11); FOH and dsg on one driver version (conflict 2); the RTL8168 buffers' A/B (conflict 4). |
 | camera-box | stream-snv, the PP stream PC (obs runs there) | its r8152 ring, coalescing and USB quirk settings read entry `rtl8156b-linux`; both pass; the driver choice stays #408. |
 | presenter | companion-snv, the PP presenter PC | its setup reads entry `rtl8168-linux`; the PP presenter PC fails EEE (on). |
 | iemmixer | the iemmixer box | its NIC checks call the checker with `--profile low_latency`; it passes. |

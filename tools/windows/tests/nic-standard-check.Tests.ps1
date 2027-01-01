@@ -350,7 +350,7 @@ Check 'an RTL8156B without EEE and *SelectiveSuspend passes; a written value of 
     $on = & $with @{ 'EEE' = '1'; '*SelectiveSuspend' = '1' }
     $none.Exit -eq 0 -and ($none.Lines -contains 'PASS  Ethernet 4  *SelectiveSuspend  expected=0  actual=(absent)') -and
     ($none.Lines -contains 'PASS  Ethernet 4  EEE  expected=0  actual=(absent)') -and
-    $on.Exit -eq 1 -and @($on.Lines | Where-Object { $_ -like 'FAIL  Ethernet 4  `*SelectiveSuspend  expected=0  actual=1  (*' }).Count -eq 1
+    $on.Exit -eq 1 -and @($on.Lines | Where-Object { $_ -like 'FAIL  Ethernet 4  EEE  expected=0  actual=1  (songplayer#285*' }).Count -eq 1 -and @($on.Lines | Where-Object { $_ -like 'FAIL  Ethernet 4  `*SelectiveSuspend  expected=0  actual=1  (*' }).Count -eq 1
 }
 Check 'mbc as read before 21.11: its driver passes, the power values fail with both values, exit 1' {
     Set-FakePc @(
