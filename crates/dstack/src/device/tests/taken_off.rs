@@ -101,7 +101,7 @@ fn a_version_before_reads_the_record_with_what_was_taken_off() {
     assert_eq!(keys, ["config_name", "name", "rx", "tx"], "{text}");
     // 1.7.3's `ConfigNames::read`, as it stood.
     let record: Vec<&str> = (text.lines().filter_map(|l| l.strip_prefix("#@ "))).collect();
-    assert!(record.iter().any(|l| *l == "taken_off = [2]"), "{text}");
+    assert!(record.contains(&"taken_off = [2]"), "{text}");
     let names: ConfigNames = toml::from_str(&record.join("\n")).unwrap();
     assert_eq!(names, ConfigNames::of(&cfg));
 }
