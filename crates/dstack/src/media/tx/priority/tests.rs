@@ -277,8 +277,9 @@ fn off_windows_no_priority_is_read_back() {
     assert_eq!(thread_priority(), None);
 }
 
-/// dstack #737: a callback thread that cpal made ends at HIGHEST at least,
-/// with MMCSS or without it (Windows CI).
+/// dstack #737: a callback thread that cpal made ends at HIGHEST at least
+/// (Windows CI, whatever MMCSS is there; MMCSS off is
+/// `any_other_app_asks_its_level_again_where_mmcss_is_off`).
 #[cfg(windows)]
 #[test]
 fn a_callback_thread_reads_back_highest_at_least() {
@@ -548,7 +549,7 @@ fn a_lift_never_takes_a_thread_down_and_believes_only_the_level_read() {
     assert_eq!(refused.unwrap_err().to_string(), "no right");
 }
 
-/// Nobody else is lifted: another app (the ruling on #461), a thread in
+/// Nobody else is lifted: another app (#737: HIGHEST at most), a thread in
 /// MMCSS, and one Windows refused TIME_CRITICAL.
 #[test]
 fn only_the_main_audio_out_of_mmcss_is_lifted() {

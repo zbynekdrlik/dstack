@@ -105,8 +105,8 @@ pub struct DeviceConfig {
     /// #694) when the app may not raise priorities, above the app's other
     /// threads in every process class below real time; the MMCSS join takes
     /// their usual THREAD_PRIORITY_HIGHEST back there. False when left out:
-    /// such an app takes no CPU priority from the main audio (the owner's
-    /// ruling on #461). It changes nothing elsewhere: with MMCSS on, on Linux and
+    /// such an app asks HIGHEST again there and nothing above it (dstack
+    /// #737). It changes nothing elsewhere: with MMCSS on, on Linux and
     /// under the `low_latency` profile.
     #[serde(default)]
     pub main_audio: bool,

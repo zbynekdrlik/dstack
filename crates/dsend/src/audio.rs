@@ -144,13 +144,7 @@ where
         .build_input_stream::<T, _, _>(
             stream_config,
             move |data: &[T], info: &cpal::InputCallbackInfo| {
-                if let Some((in_mmcss, line)) = raise.on_call(take_priority) {
-                    if in_mmcss {
-                        tracing::info!("dsend: {line}");
-                    } else {
-                        tracing::warn!("dsend: {line}");
-                    }
-                }
+                let told = raise.on_call(take_priority);
                 push_scaled(
                     &fifo,
                     data,
@@ -159,6 +153,14 @@ where
                     gain.get(),
                     &mut ramp,
                 );
+                // After the sound: the log may wait for the disk.
+                if let Some((in_mmcss, line)) = told {
+                    if in_mmcss {
+                        tracing::info!("dsend: {line}");
+                    } else {
+                        tracing::warn!("dsend: {line}");
+                    }
+                }
                 let packet = data.len().checked_div(channels).unwrap_or(0);
                 if let Some(gap) = gaps.packet(
                     info.timestamp().capture.as_nanos() as u64,

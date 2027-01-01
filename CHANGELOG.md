@@ -2,7 +2,8 @@
 
 ## 1.7.3
 
-- **dlisten's output no longer plays short silences on a busy Windows PC (#737).** The thread that writes to the sound card kept its process's ordinary level, while the device's own threads are raised. Where many programs share two processors it came too late for Windows' buffer, and the card played 8 ms of silence, once to five times a minute. The thread now asks for what the media threads ask for (`THREAD_PRIORITY_HIGHEST`, and MMCSS where that is on), on its first callback. dsend's capture thread takes the same steps. No latency change; nothing to port.
+- **dlisten's output no longer plays short silences on a busy Windows PC (#737).** The thread that writes to the sound card kept its process's ordinary level, while the device's own threads are raised. Where many programs share two processors it came too late for Windows' buffer, and the card played 8 ms of silence, once to five times a minute. The thread now asks for what the media threads ask for (`THREAD_PRIORITY_HIGHEST`, and MMCSS where that is on), on its first callback. dsend's capture thread takes the same steps.
+- **Windows with MMCSS off: a media thread that reads back under `THREAD_PRIORITY_HIGHEST` asks for it once more (#737).** On such a PC a program whose class was changed during its start could run with its media threads at the ordinary level, and lost blocks until its next start. The level is the one it always asked for, nothing higher; with MMCSS on, and on Linux, nothing changes. No latency change; nothing to port.
 - API, only added to: `dstack::media::tx::take_priority_for_callback`, `dstack_endpoint::callback`. Moved out of the `dsend` crate: `capture::{ThreadJoin, mmcss_line}` (now `dstack_endpoint::callback::{RaiseOnce, line}`).
 
 ## 1.7.2

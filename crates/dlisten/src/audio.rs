@@ -83,15 +83,7 @@ fn build<T: SizedSample + FromSample<f32>>(
                 // whose programs share two processors it waited past
                 // WASAPI's buffer and the card played silence (dstack #737).
                 #[cfg(windows)]
-                if let Some((in_mmcss, line)) =
-                    raise.on_call(dstack_endpoint::callback::take_priority)
-                {
-                    if in_mmcss {
-                        tracing::info!("dlisten: {line}");
-                    } else {
-                        tracing::warn!("dlisten: {line}");
-                    }
-                }
+                let told = raise.on_call(dstack_endpoint::callback::take_priority);
                 // Never waits: only an old stream's last callback during an
                 // output switch, or the main thread's idle drain, can hold
                 // it (dstack #307). On Windows the frames it wrote tell the
@@ -104,6 +96,15 @@ fn build<T: SizedSample + FromSample<f32>>(
                 let pulled = pull.pull();
                 #[cfg(windows)]
                 player.fill_pulled(pulled, data, outputs, |x| T::from_sample(x as f32));
+                // After the sound: the log may wait for the disk.
+                #[cfg(windows)]
+                if let Some((in_mmcss, line)) = told {
+                    if in_mmcss {
+                        tracing::info!("dlisten: {line}");
+                    } else {
+                        tracing::warn!("dlisten: {line}");
+                    }
+                }
                 #[cfg(not(windows))]
                 {
                     let _ = pulled;
