@@ -20,3 +20,52 @@ only a real receiver showed the fault.
 The gate: read the receiver's own latency records (the data behind Dante
 Controller's Latency tab) for the flows from the device, for hours: no
 late packet, and every peak under the flow's latency.
+
+## The set-up: `dante-box`
+
+One command sets what the table asks of the computer, and what a computer
+that carries sound needs besides (dstack #741). It is for Ubuntu with grub
+and systemd, 4 to 32 CPUs, and a receiver's latency of 1 ms and less. A
+program on the `normal` profile (about 10 ms) does not need it.
+
+The release carries it as `dante-box-<tag>.tar.gz` with its `.sha256`. On the
+computer, with dsync installed (it comes from its own project, never from
+here) and the program stopped:
+
+```sh
+tar -xzf dante-box-<tag>.tar.gz
+sudo install -d /etc/dstack && sudoedit /etc/dstack/box.toml
+sudo python3 -I dante-box setup --dry-run   # lists what it would change
+sudo python3 -I dante-box setup             # a second run changes nothing
+sudo reboot                                 # when it says RESTART
+sudo python3 -I /usr/local/lib/dstack/dante-box check
+```
+
+`/etc/dstack/box.toml`:
+
+```toml
+dante_nic = "enp1s0"                  # the card that carries Dante
+second_nic = "enp2s0"                 # optional: a card for another network
+program_group = "myprogram"           # optional: may hold /dev/cpu_dma_latency
+programs = ["myprogram.service"]      # optional: refused while one runs, started after the values are set
+```
+
+| Step | What it sets |
+|---|---|
+| `journal` | the journal on the disk, 1 GiB, 30 days; rsyslog away |
+| `realtime` | `linux-image-realtime` as grub's saved default; the last three CPUs free for the program (its pump, Dante's RX and TX) |
+| `apt` | no unattended upgrades, the kernel's packages held |
+| `sleep`, `swap` | never sleeps; a swap file as large as the memory, 2 to 8 GiB |
+| `clock` | dsync the one time owner |
+| `display` | the graphics chip never sleeps: each wake holds CPU 0 for 0.4 to 2 ms |
+| `mdns-cap` | `dante-mdns-cap.nft`; with a second card on the Dante card only |
+| `boot` | `dstack-box.service`, at every boot before dsync and the programs: the Dante card's NAPI threads at FIFO 60 and its interrupts on CPU 0, 100 Mbit/s for everything that is neither PTP nor sent past the queue, the [NIC standard](nic-standard.md) (`low_latency`) on every wired card, every idle state deeper than C1E off, kernel work off the free CPUs, irqbalance off |
+
+- **The program still needs its own part:** `CAP_NET_RAW`, or its sound goes
+  into the 100 Mbit/s queue; `LimitRTPRIO`; `tx_priority = 61`, above the
+  card's threads; its threads on the three free CPUs.
+- **The second card** gets the NIC standard and nothing else.
+- It never restarts the computer, never stops a program, and refuses with
+  nothing changed when a program runs, dsync is missing, a second PTP program
+  is enabled or the root is a read-only overlay.
+- Its own user, folders, secrets and units stay each program's.

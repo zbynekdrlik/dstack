@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# dante-box against the real kernel, tc, nft, systemd and dpkg (dstack #741).
+# As root on a throwaway computer (CI): the traffic limit and the mDNS cap are
+# loaded for real in a network namespace of their own; the computer itself is
+# only read (`check` and `setup --dry-run`, from the packed archive).
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
+"$root/scripts/pack-dante-box.sh" test "$work"
+tar -xzf "$work/dante-box-test.tar.gz" -C "$work"
+
+cat > "$work/net.py" << 'PY'
+import subprocess, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import boot, steps
+from box import Settings, System
+
+pc, nic = System(), "dante0"
+pc.run("ip", "link", "add", nic, "type", "dummy")
+pc.run("ip", "link", "set", nic, "up")
+assert not boot.shaped(pc, nic), "a fresh card reads as limited"
+for turn in (1, 2):
+    boot.shape(pc, nic)
+    assert boot.shaped(pc, nic), pc.run("tc", "filter", "show", "dev", nic, "parent", "1:")
+cap = steps.MdnsCap()
+one, two = Settings(nic), Settings(nic, "other0")
+assert not cap.loaded(pc, one)
+for now, other in ((one, two), (two, one), (one, two)):
+    subprocess.run(["nft", "-f", "-"], input=cap.rules(now), text=True, check=True)
+    assert cap.loaded(pc, now) and not cap.loaded(pc, other), pc.run("nft", "list", "ruleset")
+print("PASS  the traffic limit and the mDNS cap, loaded and read back by the real kernel")
+PY
+unshare --net python3 "$work/net.py" "$work/dante-box"
+
+nic="$(ip -o route show default | awk '{ print $5; exit }')"
+printf 'dante_nic = "%s"\n' "$nic" > "$work/box.toml"
+state() { { systemctl list-unit-files --no-legend; tc qdisc show; nft list ruleset; cat /etc/default/grub /etc/fstab; ls -lR /etc/dstack /usr/local/lib /etc/systemd/system /etc/udev; dpkg-query -W; } 2>&1 | sha256sum; }
+before="$(state)"
+rc=0
+(cd "$work" && python3 -I dante-box --settings box.toml check) > "$work/check.txt" || rc=$?
+cat "$work/check.txt"
+[ "$rc" = 1 ] || { echo "check of a computer that is not set up: exit $rc, not 1"; exit 1; }
+[ "$(grep -cE '^(ok|FAIL) +[a-z-]+$' "$work/check.txt")" = 9 ] || { echo "not every step answered"; exit 1; }
+# Without dsync the set-up is refused, with nothing changed.
+rc=0
+python3 -I "$work/dante-box" --settings "$work/box.toml" setup > "$work/setup.txt" 2>&1 || rc=$?
+cat "$work/setup.txt"
+[ "$rc" = 1 ] && grep -q 'dsync is not installed' "$work/setup.txt"
+[ "$(state)" = "$before" ] || { echo "a read-only run changed the computer"; exit 1; }
+[ ! -e "$work/dante-box/__pycache__" ] || { echo "it left a __pycache__ behind"; exit 1; }
+echo "PASS  check and a refused set-up read this computer and change nothing"

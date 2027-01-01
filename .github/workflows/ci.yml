@@ -147,6 +147,10 @@ jobs:
         run: python3 -m unittest tools/linux/tests/nic_standard_driver_test.py
       - name: The per-ms NIC burst logger keeps bounded memory and writes each step at once (dstack #408)
         run: python3 -m unittest tools/linux/tests/nic_burst_log_test.py
+      - name: dante-box, a Linux computer's set-up for Dante sound, on a fake computer (dstack #741)
+        run: python3 -m unittest tools/linux/tests/dante_box_test.py
+      - name: dante-box against the real kernel, tc, nft and systemd; the runner itself only read (dstack #741)
+        run: sudo bash tools/linux/tests/dante-box.test.sh
       - name: The thread-switch record saves the ring at a loss and ends by itself (dstack #526)
         run: |
           command -v trace-cmd || (sudo apt-get update && sudo apt-get install -y trace-cmd)
