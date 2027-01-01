@@ -18,8 +18,12 @@
 //!   every version refuses a file with a key it does not know, so a key of
 //!   its own would leave a device rolled back to one before without a
 //!   start. Such a version's save drops the record.
+//! - The same lines hold the declared RX channels whose source a
+//!   controller took off ([`DeviceState::taken_off`], dstack #739), by
+//!   number from 1. They go with their channels like a subscription.
 //! - Logs name channels by number, never by name (P6).
 
+use std::collections::BTreeSet;
 use std::io;
 
 use serde::{Deserialize, Serialize};
@@ -48,15 +52,49 @@ impl ConfigNames {
     /// The record in the state file's `text`; `None` without one, or with
     /// one that cannot be read.
     pub(super) fn read(text: &str) -> Option<Self> {
-        let lines: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix(MARK)).collect();
-        toml::from_str(&lines.join("\n")).ok()
+        toml::from_str(&record(text)).ok()
     }
 
-    /// The record's lines, before the state's own.
-    pub(super) fn lines(&self) -> io::Result<String> {
-        let text = toml::to_string(self).map_err(io::Error::other)?;
+    /// The record's lines, before the state's own, with `taken_off`'s (RX
+    /// channels from 0) when there are any.
+    pub(super) fn lines(&self, taken_off: &BTreeSet<usize>) -> io::Result<String> {
+        let mut text = toml::to_string(self).map_err(io::Error::other)?;
+        if !taken_off.is_empty() {
+            let off = TakenOff {
+                taken_off: taken_off.iter().map(|rx| rx + 1).collect(),
+            };
+            text += &toml::to_string(&off).map_err(io::Error::other)?;
+        }
         Ok(text.lines().map(|l| format!("{MARK}{l}\n")).collect())
     }
+}
+
+/// The record's text in the state file's.
+fn record(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix(MARK)).collect();
+    lines.join("\n")
+}
+
+/// The declared RX channels a controller took the source off, by number
+/// from 1: beside [`ConfigNames`]' keys in the record, whose readers pass
+/// over it.
+#[derive(Serialize, Deserialize)]
+struct TakenOff {
+    #[serde(default)]
+    taken_off: BTreeSet<usize>,
+}
+
+/// [`DeviceState::taken_off`] (from 0) in the state file's `text`; none
+/// without a record that says so.
+pub(super) fn read_taken_off(text: &str) -> BTreeSet<usize> {
+    toml::from_str(&record(text)).map_or_else(
+        |_| BTreeSet::new(),
+        |off: TakenOff| {
+            (off.taken_off.iter())
+                .filter_map(|n| n.checked_sub(1))
+                .collect()
+        },
+    )
 }
 
 /// For each channel of the new `config` the channel of the state it was
@@ -243,6 +281,10 @@ impl DeviceState {
             let of = |was: &Option<usize>| self.subscriptions.get((*was)?).cloned().flatten();
             self.subscriptions = rx_from.iter().map(of).collect();
         }
+        self.taken_off = (rx_from.iter().enumerate())
+            .filter(|(_, was)| was.is_some_and(|was| self.taken_off.contains(&was)))
+            .map(|(now, _)| now)
+            .collect();
         for flow in &mut self.multicast {
             let now = |c: &u16| {
                 let was = usize::from(*c).checked_sub(1)?;

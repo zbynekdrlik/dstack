@@ -601,8 +601,10 @@ impl Config {
 
     /// RX channel `rx` (from 1) receives `tx_channel` of `tx_device`, by
     /// their Dante names (intercom#5). It holds from the first start and
-    /// whenever the state file holds no subscription for that channel; one
-    /// Dante Controller sets is saved there and wins.
+    /// whenever the state file says nothing of that channel. What Dante
+    /// Controller does to it is saved there and wins: another source, and a
+    /// source taken off (dstack #739), which stays off over a restart until
+    /// a controller sets one.
     pub fn subscribe(
         mut self,
         rx: usize,
