@@ -75,6 +75,8 @@ class FakeEthtool:
             rx, tx = self.ring.get(iface, ("4096", "n/a"))
             return f"Ring parameters for {iface}:\nCurrent hardware settings:\nRX:\t\t\t{rx}\nTX:\t\t\t{tx}\n"
         if opt == "--get-tunable":
+            # Only r8152 has it; the checker may not ask another driver.
+            assert "driver: r8152" in self.info.get(iface, "driver: r8152"), f"--get-tunable asked of {iface}"
             return f"{args[3]}: {self.copybreak.get(iface, '1600')}\n"
         if opt == "-c":
             c = {"rx-usecs": "15", "tx-usecs": "0", **self.coalesce.get(iface, {})}
