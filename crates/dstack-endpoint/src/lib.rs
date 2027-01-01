@@ -29,6 +29,7 @@
 //! - [`cli`]: the command line's shared parts (ports, the default name, the
 //!   state file's folder).
 //! - [`stream`]: whether a stream's error needs the endpoint opened again.
+//! - [`callback`]: the priority of a sound card's callback thread (#737).
 //! - [`alert`]: where a failure the user must see goes (Windows).
 //! - [`logfile`] (dstack's, through dlink): the run's log file, the run
 //!   before kept as `<name>.log.1` (dstack #470).
@@ -40,6 +41,7 @@
 
 pub mod alert;
 pub mod alsa_quiet;
+pub mod callback;
 pub mod cli;
 pub mod contract;
 pub mod dmdns;
