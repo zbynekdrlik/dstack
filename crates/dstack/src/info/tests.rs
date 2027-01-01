@@ -1232,7 +1232,8 @@ async fn a_send_from_an_unregistered_sender_is_dropped() {
 async fn a_member_without_a_manager_shows_that_nobody_answers_its_info_requests() {
     let (_at, _info_rx, _beat_rx, to, holder) = loopback(NEVER).await;
     let held = v4(holder.local_addr().unwrap());
-    let manager = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    // Freed and bound again below: an address of this test alone.
+    let manager = UdpSocket::bind("127.0.44.3:0").await.unwrap();
     let manager_at = manager.local_addr().unwrap();
     let requests = Arc::new(Requests::default());
     let member = tokio::spawn(serve_member(

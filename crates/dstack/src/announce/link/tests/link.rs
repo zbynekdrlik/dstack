@@ -528,7 +528,7 @@ fn a_search_gives_no_link_while_its_hub_is_gone() {
         assert!(search.found().is_none(), "its hub is gone");
         std::thread::sleep(every);
     }
-    let _again = Hub::start(TcpListener::bind(at).unwrap()).unwrap();
+    let _again = Hub::start(listen_again(at)).unwrap();
     let mut found = None;
     assert!(within(Duration::from_secs(5), || {
         found = search.found();
