@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.1
+
+- **The NIC standard is at version 17: an RTL8156B on Windows needs Realtek's `rtu56cx22x64.sys` 1156.22.113.2026 or newer (#743, for dasio and songplayer).** `rtucx22x64.sys` 11.19.602.2025 is no longer allowed: on songs-snv, 1.1.2027, it lost Dante packets at 7 moments in 50 minutes of songs, 1156.22 at 2 in 37. Few moments, and Windows' VPN service was switched off in between too: better, not cured. A PC still on 11.19 (resolume-pp) fails the check, and a dstack app on it says at its start which package to install.
+- `EEE` and `*SelectiveSuspend` may be absent on that card, because 1156.22 does not have them; a value that is written is judged as before.
+- **`dante-box` after dasio's first trial (#741):** a file in `/etc/default/grub.d` that would take the kernel arguments away again (Ubuntu's cloud image has one) is told by the dry run and refused before any step, not after the kernel is installed. The NIC standard's lines in the output of `setup` are cut to 160 characters; the evidence is in the standard.
+- What a consumer ports: a check of its own that names 11.19 or requires the two keywords reads the file at this tag. No API or latency change.
+
 ## 1.9.0
 
 - **A device says when a receiver does not get its sound although the patch reads "connected" (#744, for dcontroller).** On 1.1.2027 a card at SNV asked SongPlayer's device for its flow again every 5.5 s and got nothing, while every screen said connected. Now the sending device logs a WARN with the receiver's address and port, and its ARC record carries `dstack_unheard=<address>:<port>`. It stands from the second give-up in a row (one alone is a receiver switched off or a source taken off; a flow that had held does not count) until a flow to that receiver has held for 30 s, or 90 s after the last give-up, when nobody asks any more. Of several receivers the lowest address is shown, the log names each.

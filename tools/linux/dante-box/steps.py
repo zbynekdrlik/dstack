@@ -71,6 +71,7 @@ class Realtime(Step):
     name = "realtime"
     PACKAGE = "linux-image-realtime"
     GRUB = "/etc/default/grub"
+    GRUB_D = "/etc/default/grub.d"
     MENU = "/boot/grub/grub.cfg"
     ENV = "/boot/grub/grubenv"
 
@@ -109,6 +110,13 @@ class Realtime(Step):
         if text is None or os.path.islink(system.path(self.GRUB)):
             raise Failed(f"{self.GRUB} is no file: this set-up is for Ubuntu with grub")
         return text
+
+    def overrides(self, system):
+        """The files read after /etc/default/grub that set one of our keys
+        anew (Ubuntu's cloud image has one); one that adds to the line stays."""
+        anew = re.compile(r"^\s*(?:export\s+)?(GRUB_DEFAULT|GRUB_CMDLINE_LINUX_DEFAULT)=(?!.*\$\{?\1\b)", re.M)
+        files = [f"{self.GRUB_D}/{name}" for name in system.listdir(self.GRUB_D) if name.endswith(".cfg")]
+        return [(path, found[1]) for path in files if (found := anew.search(system.read(path) or ""))]
 
     def menu_holds(self, system, version):
         menu = system.read(self.MENU) or ""
@@ -155,8 +163,8 @@ class Realtime(Step):
         if now != want or not self.menu_holds(system, version):
             system.run("update-grub")
             if not self.menu_holds(system, version):
-                raise Failed("update-grub ran, yet grub's menu lacks the real-time kernel or the free CPUs: does a file "
-                             "in /etc/default/grub.d set GRUB_CMDLINE_LINUX_DEFAULT? Look at it before a restart")
+                raise Failed("update-grub ran, yet grub's menu lacks the real-time kernel or the free CPUs: "
+                             "look at it before a restart")
         if self.saved(system) != self.entry(version):
             system.run("grub-set-default", self.entry(version))
 
@@ -489,3 +497,6 @@ def refuse(system, settings):
     Cpus.of(system)
     realtime = Realtime()
     realtime.grub_text(system, realtime.grub_now(system))
+    for path, key in realtime.overrides(system):
+        raise Failed(f"{path}: it sets {key} after {realtime.GRUB} and would take our value away. Move its value "
+                     f"into {realtime.GRUB} and remove that line")

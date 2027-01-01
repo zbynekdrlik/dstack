@@ -28,6 +28,10 @@ SHALLOW = re.compile(r"POLL|C1(E|_ACPI)?")
 WAIT_CARD, WAIT_THREADS, WAIT_IRQS = 300, 50, 200
 
 
+# The longest line of the NIC standard's tool that is printed whole.
+LINE = 160
+
+
 def deep_states(system):
     """(path of `disable`, state's name) of each idle state that is too deep."""
     found = []
@@ -216,7 +220,9 @@ def set_wake(system, settings):
 
 def set_standard(system):
     rc, out = nic_tool(system, "nic-standard-apply.py", "--all")
-    print(out.rstrip())
+    # A line's evidence is in the standard: here it would hide the line.
+    for line in out.rstrip().splitlines():
+        print(line if len(line) <= LINE else f"{line[:LINE - 2].rstrip()} …")
     if rc != 0:
         raise Failed("the NIC standard could not be set whole (above)")
 

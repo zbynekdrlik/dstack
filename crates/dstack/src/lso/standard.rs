@@ -130,9 +130,8 @@ pub struct DriverRule {
     pub plan: Option<String>,
 }
 
-/// One allowed Windows driver file and its own lowest version (#465: the
-/// RTL8156B entry allows `rtucx22x64.sys` from 11.19.602.2025 and
-/// `rtu56cx22x64.sys` from 1156.22.113.2026).
+/// One allowed Windows driver file and its own lowest version (the
+/// RTL8156B entry: `rtu56cx22x64.sys` from 1156.22.113.2026).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Allowed {
     /// The driver file (`rt640x64.sys`), matched in any case.

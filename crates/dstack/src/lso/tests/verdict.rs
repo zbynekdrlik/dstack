@@ -56,9 +56,8 @@ fn dsg_s_rt640x64_10_79_50_1003_follows_the_standard() {
 
 /// mbc's RTL8156B on Realtek's newer NetAdapterCx package
 /// `rtu56cx22x64.sys` 1156.22.113.2026 (dasio peer 25.11.2026, dasio#24):
-/// the standard's second allowed file, at its own minimum: quiet, in any
-/// case. One build under that minimum is old; 1156.22 is no pass for the
-/// other file's minimum alone.
+/// the standard's one file, from its minimum on: quiet, in any case. One
+/// build under that minimum is old.
 #[test]
 fn mbc_s_rtu56cx22x64_follows_the_standard_at_its_own_minimum() {
     let std = standard::embedded().unwrap();
@@ -91,19 +90,20 @@ fn the_inbox_driver_fails_at_mbc_s_version() {
     );
 }
 
-/// resolume-pp's RTL8156B on the standard's `rtucx22x64.sys`
-/// 11.19.602.2025: quiet; the file name in any case.
+/// resolume-pp's RTL8156B on `rtucx22x64.sys` 11.19.602.2025 (dstack #743:
+/// it loses Dante packets under video load): the line names the package to
+/// install.
 #[test]
-fn resolume_s_rtucx22x64_follows_the_standard() {
-    let std = standard::embedded().unwrap();
-    for file in ["rtucx22x64.sys", "RTUCX22X64.SYS"] {
-        let f = facts("Realtek", USB, file, "11.19.602.2025");
-        assert_eq!(
-            entry_id(driver_verdict(std, &f)),
-            ("standard", "rtl8156b-windows"),
-            "{file}"
-        );
-    }
+fn the_older_rtl8156b_driver_is_told_to_move_to_1156() {
+    let old = line_of(&facts("Realtek", USB, "rtucx22x64.sys", "11.19.602.2025")).unwrap();
+    assert!(
+        old.warn
+            && old
+                .text
+                .contains("install rtu56cx22x64.sys 1156.22.113.2026 or newer")
+            && old.text.contains("#743"),
+        "{old:?}"
+    );
 }
 
 /// The version the standard names bad (10.72.524.2024: the 20-30 ms
@@ -298,13 +298,19 @@ fn a_wrong_file_or_an_old_version_warns_with_the_note() {
     .unwrap();
     assert!(ndis.warn, "{ndis:?}");
     assert!(
-        ndis.text.contains(
-            "install rtucx22x64.sys 11.19.602.2025 or newer or rtu56cx22x64.sys 1156.22.113.2026 or newer"
-        ) && ndis.text.contains("rtl8156b-windows")
+        ndis.text
+            .contains("install rtu56cx22x64.sys 1156.22.113.2026 or newer")
+            && ndis.text.contains("rtl8156b-windows")
             && !ndis.text.contains("open: "),
         "{ndis:?}"
     );
-    let old = line_of(&facts("Realtek", USB, "rtucx22x64.sys", "11.18.1.2024")).unwrap();
+    let old = line_of(&facts(
+        "Realtek",
+        USB,
+        "rtu56cx22x64.sys",
+        "1156.22.112.2026",
+    ))
+    .unwrap();
     assert!(old.warn && old.text.contains("minimum"), "{old:?}");
     let open = line_of(&facts("Realtek", DSG, "rt640x64.sys", "10.39.212.2020")).unwrap();
     assert!(
@@ -374,6 +380,44 @@ fn a_realtek_adapter_is_told_as_the_checker_tells_it() {
     assert_eq!(v(None, Some(r"X\PCI\VEN_10EC&DEV_8161")), "other");
     assert_eq!(v(None, Some(r"USB\VID_0BDAX")), "other");
     assert_eq!(v(Some("Intel(R) Ethernet I225-V"), None), "other");
+}
+
+/// Two allowed files (no entry of the real file has two since version 17):
+/// each is judged by its own minimum, and the sentence names both.
+#[test]
+fn two_allowed_files_each_at_their_own_minimum() {
+    let mut file: serde_json::Value = serde_json::from_str(standard::FILE).unwrap();
+    file["adapters"] = serde_json::from_str(
+        r#"[
+            {"id": "t-windows", "chip": "RTL-T", "os": "windows",
+             "match": {"hardware_id": ["PCI\\VEN_10EC&DEV_7777"]},
+             "driver": {"allowed": [{"file": "a.sys", "min_version": "11.1"},
+                                    {"file": "b.sys", "min_version": "1156.1"}],
+                        "status": "settled", "evidence": "the test's evidence"}}
+        ]"#,
+    )
+    .unwrap();
+    let std = standard::Standard::parse(&file.to_string()).unwrap();
+    let hw = r"PCI\VEN_10EC&DEV_7777&REV_01";
+    for (name, version, want) in [
+        ("a.sys", "11.1", "standard"),
+        ("b.sys", "1156.1", "standard"),
+        ("b.sys", "11.1", "old"),
+    ] {
+        let f = facts("Realtek", hw, name, version);
+        assert_eq!(
+            entry_id(driver_verdict(&std, &f)).0,
+            want,
+            "{name} {version}"
+        );
+    }
+    let c = facts("Realtek", hw, "c.sys", "1");
+    let line = driver_line(&driver_verdict(&std, &c), &c).unwrap();
+    assert!(
+        line.text
+            .contains("install a.sys 11.1 or newer or b.sys 1156.1 or newer"),
+        "{line:?}"
+    );
 }
 
 /// The rule's other shapes, which the real file does not have yet: a bad
