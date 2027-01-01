@@ -357,7 +357,7 @@ class BoxTest(unittest.TestCase):
         rc, out = self.cli("check")
         self.assertEqual(rc, 1, out)
         for path in (steps.Journal.CONF, steps.Apt.CONF, steps.Display.RULE, steps.MdnsCap.FILE):
-            self.assertIn(f"{path} is missing or not dante-box's own text\n", out)
+            self.assertIn(f"{path} is missing or not dante-box's own file\n", out)
         for fault in ("not kept on the disk", "upgrade by themselves", "may sleep", "not capped"):
             self.assertNotIn(fault, out)
 
@@ -370,7 +370,7 @@ class BoxTest(unittest.TestCase):
         _, out = self.cli("check")
         self.assertIn("the graphics chip may sleep", out)
         self.assertIn("this computer's own mDNS is not capped", out)
-        self.assertNotIn("dante-box's own text", out)
+        self.assertNotIn("dante-box's own file", out)
 
     def refused(self, why):
         before, self.pc.ran = self.tree(), []

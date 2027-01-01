@@ -25,6 +25,11 @@ class Step:
         return []
 
 
+def other_file(system, path, text):
+    """Only what the check read: another set-up may have set the same there."""
+    return [] if system.file_is(path, text) else [f"{path} is missing or not dante-box's own file"]
+
+
 def unmasked(system, units):
     return [f"{u} is not masked" for u in units if not system.unit(u).masked]
 
@@ -47,8 +52,8 @@ MaxRetentionSec=30day
 """
 
     def problems(self, system, _):
-        out = []
-        if not system.file_is(self.CONF, self.TEXT) or not system.exists("/var/log/journal"):
+        out = other_file(system, self.CONF, self.TEXT)
+        if not system.exists("/var/log/journal"):
             out.append("the journal is not kept on the disk (1 GiB, 30 days)")
         if system.package("rsyslog") not in ("absent", "not-installed"):
             out.append("rsyslog writes every line a second time")
@@ -198,7 +203,7 @@ APT::Periodic::Unattended-Upgrade "0";
         return found
 
     def problems(self, system, _):
-        out = [] if system.file_is(self.CONF, self.TEXT) else ["packages may upgrade by themselves"]
+        out = other_file(system, self.CONF, self.TEXT)
         return out + [f"{p} is not held" for p in self.not_held(system)] + unmasked(system, APT_UNITS)
 
     def act(self, system, _):
@@ -324,8 +329,8 @@ ACTION=="add|bind", SUBSYSTEM=="pci", ATTR{class}=="0x03*", ATTR{power/control}=
                 and (system.read(f"{self.PCI}/{d}/power/control") or "").strip() != "on"]
 
     def problems(self, system, _):
-        ok = system.file_is(self.RULE, self.TEXT) and not self.sleepy(system)
-        return [] if ok else ["the graphics chip may sleep: each wake holds CPU 0"]
+        out = other_file(system, self.RULE, self.TEXT)
+        return out + (["the graphics chip may sleep: each wake holds CPU 0"] if self.sleepy(system) else [])
 
     def act(self, system, _):
         if not system.file_is(self.RULE, self.TEXT):
@@ -396,10 +401,13 @@ WantedBy=multi-user.target
         return len(rules) == 2 and all((named in r) == (settings.second_nic is not None) for r in rules)
 
     def problems(self, system, settings):
-        ok = (system.file_is(self.FILE, self.rules(settings))
-              and system.file_is(f"/etc/systemd/system/{self.UNIT}", self.TEXT)
-              and enabled_and_active(system, self.UNIT) and self.loaded(system, settings))
-        return [] if ok else ["this computer's own mDNS is not capped"]
+        out = other_file(system, self.FILE, self.rules(settings))
+        out += other_file(system, f"/etc/systemd/system/{self.UNIT}", self.TEXT)
+        if not enabled_and_active(system, self.UNIT):
+            out.append(f"{self.UNIT} is not enabled and running")
+        if not self.loaded(system, settings):
+            out.append("this computer's own mDNS is not capped")
+        return out
 
     def act(self, system, settings):
         if not system.exists("/usr/sbin/nft"):
