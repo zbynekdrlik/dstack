@@ -38,7 +38,9 @@ unshare --net python3 -B "$work/net.py" "$work/dante-box"
 nic="$(ip -o route show default | awk '{ print $5; exit }')"
 printf 'dante_nic = "%s"\n' "$nic" > "$work/box.toml"
 # No transient unit: the system makes and drops those by itself.
-state() { { systemctl list-unit-files --no-legend --state=enabled,disabled,masked,static; tc qdisc show; nft -s list ruleset; cat /etc/default/grub /etc/fstab; ls -lR /etc/dstack /usr/local/lib/dstack /etc/systemd/system /etc/udev; dpkg-query -W; } 2>&1; }
+state() { { systemctl list-unit-files --no-legend --state=enabled,disabled,masked,static; tc qdisc show; nft -s list ruleset; cat /etc/default/grub /etc/fstab; dpkg-query -W
+  # Two of these folders are not there: their absence is part of the state.
+  ls -lR /etc/dstack /usr/local/lib/dstack /etc/systemd/system /etc/udev || [ $? = 2 ]; } 2>&1; }
 state > "$work/before.txt"
 rc=0
 (cd "$work" && python3 -I -B dante-box --settings box.toml check) > "$work/check.txt" || rc=$?
