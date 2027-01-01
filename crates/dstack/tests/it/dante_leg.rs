@@ -225,11 +225,14 @@ fn both_rulesets_let_audio_out_to_whatever_port_its_receiver_names() {
             "{range} is one of Dante's ranges"
         );
     }
-    let out = nft_chain(NFT, "out");
-    assert!(
-        out.contains(&"udp sport @audio_udp accept".to_string()),
-        "{out:?}"
-    );
+    // The rule stands in chain `out` and nowhere else.
+    let rule = |part: &str| {
+        part.lines()
+            .filter(|l| l.trim() == "udp sport @audio_udp accept")
+            .count()
+    };
+    let (before, out) = NFT.split_at(NFT.find("chain out {").expect("chain out"));
+    assert_eq!((rule(before), rule(out)), (0, 1));
 }
 
 /// dsync's status port (dsync#179: the node watch on dev1 reads `/status` on

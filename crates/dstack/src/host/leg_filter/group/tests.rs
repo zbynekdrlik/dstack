@@ -203,7 +203,8 @@ fn a_group_that_holds_audio_to_known_ports_is_open() {
 /// The owner's ruling of 18.12.2026 (#627): the Dante leg carries only
 /// Dante, no per-protocol hole. A PC still holding v0.6.306's group (Bome
 /// Network's 37000 left out of TCP in, TCP out, UDP in and UDP out) reads
-/// `open` until it re-installs: those four rules, and no other.
+/// `open` until it re-installs: those four rules, and the one dstack #744
+/// changed since (`UDP out, from Dante's ports`).
 #[test]
 fn a_v0_6_306_group_with_bome_network_s_hole_is_open() {
     let wanted = expected();
@@ -236,11 +237,17 @@ fn a_v0_6_306_group_with_bome_network_s_hole_is_open() {
     assert_eq!(
         moved,
         [
-            true, true, true, false, true, false, false, false, false, false, false, false
+            true, true, true, false, true, true, false, false, false, false, false, false
         ]
     );
-    assert_eq!(problems.len(), 4, "{problems:?}");
-    for name in ["TCP in", "TCP out", "UDP in", "UDP out"] {
+    assert_eq!(problems.len(), 5, "{problems:?}");
+    for name in [
+        "TCP in",
+        "TCP out",
+        "UDP in",
+        "UDP out",
+        "UDP out, from Dante's ports",
+    ] {
         assert!(
             problems
                 .iter()
@@ -323,6 +330,7 @@ fn the_sets_are_dante_leg_ps1_s() {
     assert!(PS1.contains(&format!("$script:Group = '{GROUP}'")));
     for (name, ours) in [
         ("DanteUdpPorts", DANTE_UDP_PORTS),
+        ("AudioUdpPorts", AUDIO_UDP_PORTS),
         ("DanteGroups", DANTE_GROUPS),
         ("RemoteTcpPorts", REMOTE_TCP_PORTS),
         ("InboundTcpPorts", INBOUND_TCP_PORTS),
