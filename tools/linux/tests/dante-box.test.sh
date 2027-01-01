@@ -2,7 +2,8 @@
 # dante-box against the real kernel, tc, nft, systemd and dpkg (dstack #741).
 # As root on a throwaway computer (CI): the traffic limit and the mDNS cap are
 # loaded for real in a network namespace of their own; the computer itself is
-# only read (`check` and `setup --dry-run`, from the packed archive).
+# only read (`check` and `setup --dry-run`, from the packed archive), unless
+# it is given: dante-box.test.sh set-this-computer.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 work="$(mktemp -d)"
@@ -47,16 +48,17 @@ cat "$work/check.txt"
 rc=0
 python3 -I -B "$work/dante-box" --settings "$work/box.toml" setup --dry-run > "$work/dry.txt" 2>&1 || rc=$?
 cat "$work/dry.txt"
-[ "$rc" = 1 ] && grep -q 'REFUSED now: dsync is not installed' "$work/dry.txt"
+[ "$rc" = 1 ] || { echo "a refused dry run: exit $rc, not 1"; exit 1; }
+grep -q 'REFUSED now: dsync is not installed' "$work/dry.txt"
 [ "$(state)" = "$before" ] || { echo "a read-only run changed the computer"; exit 1; }
 [ ! -e "$work/dante-box/__pycache__" ] || { echo "it left a __pycache__ behind"; exit 1; }
 # The card's setter takes what dante-box gives it.
 python3 -I -B "$work/dante-box/nic-standard-apply.py" --standard "$work/dante-box/nic-standard.json" --profile low_latency --all --dry-run
 echo "PASS  check and the dry run read this computer and change nothing"
 
-# Every step that needs no Dante card, for real, and each settles. Only on
-# GitHub's own computer, which is thrown away after the run.
-[ "${GITHUB_ACTIONS:-}" = true ] || { echo "the steps themselves run in CI only"; exit 0; }
+# Every step that needs no Dante card, for real, and each settles. Only when
+# asked for by this name, on a computer that is thrown away after the run.
+[ "${1:-}" = set-this-computer ] || exit 0
 # The cloud image's grub file sets the kernel arguments over /etc/default/grub's.
 rm -f /etc/default/grub.d/50-cloudimg-settings.cfg
 printf '[Service]\nExecStart=/usr/bin/sleep infinity\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/dsync.service

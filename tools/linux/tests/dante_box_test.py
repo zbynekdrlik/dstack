@@ -211,7 +211,8 @@ class Fake(System):
         return 0, ""
 
     def swapon_(self, a):
-        self.plant("/proc/swaps", self.read("/proc/swaps") + f"{a[0]} file 1 0 -2\n")
+        name = a[0].removeprefix(self.root.rstrip("/"))
+        self.plant("/proc/swaps", self.read("/proc/swaps") + f"{name} file 1 0 -2\n")
         return 0, ""
 
     def udevadm_(self, a):
@@ -456,12 +457,28 @@ class BoxTest(unittest.TestCase):
         _, out = self.cli("setup")
         self.assertIn("swap changed\n", out)
         self.assertEqual(self.pc.read("/proc/swaps").count("swapfile"), 1)
+        # A file that is left over while the swap is elsewhere is nobody's business.
+        self.pc.plant("/proc/swaps", "Filename\n/data/swapfile file 1 0 -2\n")
+        self.pc.plant("/etc/fstab", "UUID=1 / ext4 defaults 0 1\n")
+        _, out = self.cli("setup")
+        self.assertIn("swap unchanged\n", out)
+
+    def test_a_boot_run_that_cannot_read_a_value_says_all_the_others(self):
+        self.cli("setup")
+        self.pc.tc_ = lambda a: (127, "tc is not installed")
+        self.pc.plant("/proc/irq/125/smp_affinity_list", "2\n")
+        rc, out = self.cli("boot")
+        self.assertEqual((rc, self.pc.read("/proc/irq/125/smp_affinity_list").strip()), (1, "0"))
+        self.assertIn("tc is not installed", out)
 
     def test_it_refuses_before_any_change(self):
         pc = self.pc
         pc.units["iem-engine.service"][2] = "active"
         self.refused("iem-engine.service runs")
         pc.units["iem-engine.service"][2] = "inactive"
+        pc.units["dantesync.service"] = ["loaded", "enabled", "active"]
+        self.refused("dsync is here twice")
+        del pc.units["dantesync.service"]
         pc.units["ptp4l.service"] = ["loaded", "enabled", "inactive"]
         self.refused("second PTP program")
         del pc.units["ptp4l.service"]

@@ -124,6 +124,23 @@ jobs:
         shell: powershell
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\windows\tests\dsend-far-setup.Task.Tests.ps1
 
+  # dante-box's steps set for real on the runner, which is thrown away after
+  # it (dstack #741): a job of its own, it changes the computer.
+  dante-box-steps:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: nftables
+        run: command -v nft || (sudo apt-get update && sudo apt-get install -y nftables)
+      - name: Every step but the Dante card's own
+        run: |
+          set -euo pipefail
+          sudo bash tools/linux/tests/dante-box.test.sh set-this-computer | tee steps.log
+          grep -q '^PASS  every step' steps.log
+
   linux-tools:
     # The generic Dante-leg nftables ruleset (tools/linux, dstack #264), loaded
     # for real in a private network namespace (the runner's own rules are not

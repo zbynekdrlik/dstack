@@ -50,8 +50,11 @@ def check(system, settings):
         print(f"{'ok' if not found else 'FAIL':<5} {step.name}")
         for line in found:
             print(f"      {line}")
-        for line in step.notes(system, settings):
-            print(f"      note: {line}")
+        try:
+            for line in step.notes(system, settings):
+                print(f"      note: {line}")
+        except Failed:
+            pass  # What cannot be read is a problem already, said above.
         bad += bool(found)
     return 1 if restart_line(system) or bad else 0
 

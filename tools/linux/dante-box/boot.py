@@ -257,7 +257,14 @@ def boot(system, settings):
     card = ((set_threads, nic), (set_irqs, nic), (shape, nic))
     lost = attempt(*card)
     left += attempt((set_standard,))
-    if lost or problems_card(system, settings):
+    try:
+        lost = lost or problems_card(system, settings)
+    except Failed as e:
+        lost = [str(e)]
+    if lost:
         lost = attempt(*card)
     left += lost
-    return left + [p for p in problems(system, settings) if p not in left]
+    try:
+        return left + [p for p in problems(system, settings) if p not in left]
+    except Failed as e:
+        return left + [str(e)]

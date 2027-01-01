@@ -222,7 +222,8 @@ class Swap(Step):
     def problems(self, system, _):
         if not self.active(system):
             return ["no swap is active"]
-        ours = system.exists(self.FILE) and not self.in_fstab(system)
+        lines = (system.read("/proc/swaps") or "").splitlines()
+        ours = any(line.split()[0] == self.FILE for line in lines if line) and not self.in_fstab(system)
         return [f"{self.FILE} is not in /etc/fstab: no swap after a restart"] if ours else []
 
     @staticmethod
@@ -466,6 +467,9 @@ def refuse(system, settings):
             raise Failed(f"{nic} is no network card of this computer")
     if dsync(system) is None:
         raise Failed(f"dsync is not installed ({DSYNC_NAMES[0]}): it is the computer's one clock and comes from its own project")
+    old = system.unit(DSYNC_NAMES[1])
+    if dsync(system) == DSYNC_NAMES[0] and (old.enabled or old.running):
+        raise Failed(f"dsync is here twice ({', '.join(DSYNC_NAMES)}): its own set-up removes the old one")
     for unit in PTP_UNITS:
         state = system.unit(unit)
         if state.enabled or state.running:

@@ -15,8 +15,11 @@ the checker judges and a tool can set:
 - each matching Linux entry's settable values in this profile (a Realtek
   chip's, or a NIC an entry matches by its driver, atlantic and ixgbe:
   their RX ring, version 14):
-  the offload features (`feature:*`, `ethtool -K`, one command; it does not
-  reset the link; one the driver holds `[fixed]` is a FAIL, not made),
+  the offload features (`feature:*`, `ethtool -K`; it does not reset the
+  link; one the driver holds `[fixed]` is a FAIL, not made). When one
+  differs, the one command names them all: the kernel keeps a GSO that was
+  asked for while scatter-gather is off (`off [requested on]`) and brings it
+  back with scatter-gather, so setting that alone turns GSO on,
   `ring:rx|tx` (`ethtool -G`), `coalesce:rx-usecs|tx-usecs` (`ethtool -C`),
   `usb:power/control` and `pci:power/control` (the NIC's own sysfs node) and
   `usbcore:no_lpm` (usbcore's `quirks` parameter; it acts at the device's
@@ -338,6 +341,7 @@ def plan_entry(plan, entry, iface, ids, facts, profile, sysfs, quirks_path):
         if row[0] == "FAIL":
             plan.notes.append(f"INFO  {iface}  {row[1]}  expected={row[2]}  actual={row[3]}  (not set by this tool)")
     by_option = {}
+    features = []
     for spec in entry["values"]:
         key = spec["key"]
         if spec.get("status", "settled") == "report" or spec.get("profile", "normal") not in ("normal", profile):
@@ -345,6 +349,8 @@ def plan_entry(plan, entry, iface, ids, facts, profile, sysfs, quirks_path):
         if key in RULE_KEYS or (key in nsc.LINK_STATE_KEYS and nsc.no_link(facts)):
             continue
         actual = facts.get(key)
+        if key in ETHTOOL_SETS and ETHTOOL_SETS[key][0] == "-K" and actual is not None:
+            features.append((ETHTOOL_SETS[key][1], nsc.as_list(spec["expected"])[0], spec, actual))
         if actual is None and spec.get("absent", "fail") == "pass":
             continue
         if actual is not None and nsc.holds(spec, actual):
@@ -378,6 +384,9 @@ def plan_entry(plan, entry, iface, ids, facts, profile, sysfs, quirks_path):
             return ("(absent)" if value is None else value, *held(value is not None and nsc.holds(spec, value)))
 
         plan.changes.append(Change(iface, key, actual, expected[0], action, apply, read_back, False))
+    if "-K" in by_option:
+        fixed = fixed_features(iface)
+        by_option["-K"] = [item for item in features if item[2]["key"] not in fixed]
     for option, items in by_option.items():
         plan.changes.append(_ethtool_change(iface, option, items))
 

@@ -107,7 +107,11 @@ class FakeEthtool:
             self.coalesce[iface] = {**self.coalesce.get(iface, {}), **dict(zip(args[3::2], args[4::2]))}
         elif args[1] == "-K":
             names = {param: key.partition(":")[2] for key, (option, param) in nsa.ETHTOOL_SETS.items() if option == "-K"}
-            self.features.setdefault(iface, {}).update((names[k], v) for k, v in zip(args[3::2], args[4::2]))
+            now = self.features.setdefault(iface, {})
+            now.update((names[k], v) for k, v in zip(args[3::2], args[4::2]))
+            # The kernel: no GSO without scatter-gather, and the one asked for comes back with it.
+            if now.get("scatter-gather", "on") == "on" and now.get("generic-segmentation-offload") == "off [requested on]":
+                now["generic-segmentation-offload"] = "on"
 
 
 class Apply(unittest.TestCase):
@@ -590,8 +594,8 @@ class Apply(unittest.TestCase):
         self.assertEqual(self._readf(self.usb_power), "auto")
         # The profile that holds the value sets it.
         rc, lines = self.main("--profile", "low_latency", standard=path)
-        segmentation = ("ethtool", "-K", "rig0", "tso", "off", "gso", "off")
-        self.assertEqual((rc, self.fake.calls), (0, [("ethtool", "-G", "rig0", "rx", "4096"), segmentation]), lines)
+        ring, features = self.fake.calls
+        self.assertEqual((rc, ring, features[:3]), (0, ("ethtool", "-G", "rig0", "rx", "4096"), ("ethtool", "-K", "rig0")), lines)
 
     def test_several_expected_values_are_not_guessed(self):
         # r8152's coalescing: 15 (us, Realtek's driver) or 15000 (ns, the
@@ -607,10 +611,20 @@ class Apply(unittest.TestCase):
         rc, lines = self.main("--profile", "low_latency")
         (call,) = self.fake.calls
         self.assertEqual((rc, call[:3]), (0, ("ethtool", "-K", "rig0")), lines)
-        self.assertEqual(dict(zip(call[3::2], call[4::2])), {"sg": "on", "gro": "on", "tso": "off", "gso": "off"})
+        self.assertEqual(dict(zip(call[3::2], call[4::2])), {
+            "sg": "on", "gro": "on", "tso": "off", "gso": "off", "rx": "on", "tx": "on", "rxvlan": "on", "txvlan": "on"})
         self.assertFalse([line for line in lines if line.startswith("WARN")], lines)
         self.fake.calls.clear()
         self.assertEqual((self.main("--profile", "low_latency")[0], self.fake.calls), (0, []))
+
+    def test_scatter_gather_does_not_bring_gso_back(self):
+        # r8169 as it starts: read on an RTL8125, 1.1.2027.
+        self.fake.features["rig0"] = {
+            "scatter-gather": "off", "tcp-segmentation-offload": "off", "generic-segmentation-offload": "off [requested on]"}
+        rc, lines = self.main("--profile", "low_latency")
+        self.assertEqual(rc, 0, lines)
+        self.assertEqual(self.fake.features["rig0"]["generic-segmentation-offload"], "off")
+        self.assertEqual(self.fake.features["rig0"]["scatter-gather"], "on")
 
     def test_the_normal_profile_leaves_segmentation_alone(self):
         self.fake.features["rig0"] = {"tcp-segmentation-offload": "off"}
@@ -622,7 +636,7 @@ class Apply(unittest.TestCase):
         self.fake.stuck.add("rig0")
         rc, lines = self.main()
         self.assertEqual(rc, 1)
-        self.assertTrue([line for line in lines if line.startswith("FAIL  rig0  feature:generic-receive-offload")], lines)
+        self.assertTrue([line for line in lines if line.startswith("FAIL  rig0  feature:") and "gro off" in line], lines)
         self.fake.stuck.clear()
         self.fake.calls.clear()
         self.fake.features["rig0"] = {"scatter-gather": "off [fixed]"}
