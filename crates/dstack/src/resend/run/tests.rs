@@ -218,3 +218,16 @@ fn a_lease_without_hellos_ends_and_the_tx_pass_stops_keeping() {
     assert!(start.elapsed() >= Duration::from_millis(2_500));
     assert_eq!(server.stats().counts().ended, 1);
 }
+
+/// Found by dasio, 2.1.2027 (dstack #753): asks and replies left with DSCP
+/// 0 and waited in a network filter behind another program's traffic. The
+/// endpoint's socket is marked as the TX flow sockets are.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_endpoint_s_socket_marks_its_packets_ef() {
+    use crate::media::tx::{DSCP_EF, SOCKET_PRIORITY};
+    let s = open_socket(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let r = socket2::SockRef::from(&s);
+    assert_eq!(r.tos_v4().unwrap(), u32::from(DSCP_EF) << 2);
+    assert_eq!(r.priority().unwrap(), SOCKET_PRIORITY);
+}

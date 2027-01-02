@@ -82,11 +82,7 @@ impl ResendServer {
         port: u16,
         serve: bool,
     ) -> io::Result<ResendServer> {
-        let socket = UdpSocket::bind(SocketAddrV4::new(ip, port))?;
-        crate::winsock::no_connreset(&socket)?;
-        // The writer's NACKs share it: on Windows they must never wait.
-        #[cfg(windows)]
-        socket.set_nonblocking(true)?;
+        let socket = open_socket(ip, port)?;
         let sock = socket2::SockRef::from(&socket);
         let _refused = sock.set_send_buffer_size(SEND_BUFFER_BYTES);
         let send_buffer = sock.send_buffer_size().unwrap_or(0);
@@ -158,6 +154,16 @@ impl Drop for ResendServer {
     fn drop(&mut self) {
         self.ask_stop();
     }
+}
+
+/// The endpoint's socket on `ip`:`port`.
+fn open_socket(ip: Ipv4Addr, port: u16) -> io::Result<UdpSocket> {
+    let socket = UdpSocket::bind(SocketAddrV4::new(ip, port))?;
+    crate::winsock::no_connreset(&socket)?;
+    // The writer's NACKs share it: on Windows they must never wait.
+    #[cfg(windows)]
+    socket.set_nonblocking(true)?;
+    Ok(socket)
 }
 
 /// The receiver's half on the thread (dstack #524): the leases of the
