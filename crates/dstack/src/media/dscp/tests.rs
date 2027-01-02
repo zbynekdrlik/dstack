@@ -320,6 +320,30 @@ fn windows_marks_one_socket_for_two_addresses() {
     }
 }
 
+/// dstack #753 on Windows (asked for by dasio): the endpoint may mark its
+/// socket for a lease before the RX writer gets its clone. The clone of a
+/// socket with a QoS2 flow is made and sends, and the next address is
+/// marked on the original still.
+#[cfg(windows)]
+#[test]
+fn windows_a_marked_socket_is_lent_and_marked_on() {
+    let to = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    to.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    let mut marks = Marks::resend();
+    let [a, b] = [1, 2].map(|k| SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, k), 31848));
+    marks.follow_one(&socket, [a].into_iter());
+    assert_eq!(marks.marker.last, Some(Verdict::Set));
+    let lent = crate::resend::asking::lend(&socket).unwrap();
+    marks.marker.last = None;
+    marks.follow_one(&socket, [a, b].into_iter());
+    assert_eq!(marks.marker.last, Some(Verdict::Set));
+    lent.send_to(b"ask", to.local_addr().unwrap()).unwrap();
+    let mut buf = [0; 8];
+    assert_eq!(to.recv(&mut buf).unwrap(), 3);
+}
+
 /// dstack #643 on Windows: with no handle at the start, the one the retry
 /// opens marks the flow that ran before it.
 #[cfg(windows)]
