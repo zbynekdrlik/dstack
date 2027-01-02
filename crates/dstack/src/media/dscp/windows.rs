@@ -54,6 +54,8 @@ impl Drop for Handle {
 /// The QoS2 handle and each slot's flow.
 #[derive(Debug)]
 pub struct Qos {
+    /// What the marked sockets send, for the log.
+    what: &'static str,
     /// The QoS2 handle; none until it opens.
     handle: Option<Handle>,
     /// The tries to open it after the first one failed (dstack #643).
@@ -69,23 +71,25 @@ pub struct Qos {
 
 impl Default for Qos {
     fn default() -> Self {
-        Self::new()
+        Self::new("TX audio")
     }
 }
 
 impl Qos {
     /// Opens the QoS2 handle; without one (the qWave service missing, or
-    /// not started yet at boot) it warns and goes on asking.
-    pub fn new() -> Self {
+    /// not started yet at boot) it warns and goes on asking. `what` names
+    /// what the sockets send.
+    pub fn new(what: &'static str) -> Self {
         let (handle, retry) = match Handle::open() {
             Ok(handle) => (Some(handle), None),
             Err(code) => {
-                if let Some(note) = policy_note() {
+                if let Some(note) = policy_note(what) {
                     info!(code, "{note}");
                 } else {
                     warn!(
                         code,
-                        "TX audio leaves unmarked (DSCP 0) until a QoS2 handle opens, asked again (is the qWave service there?); a QoS policy for this program with DSCP 46 marks it instead (docs/windows-box.md)"
+                        what,
+                        "it leaves unmarked (DSCP 0) until a QoS2 handle opens, asked again (is the qWave service there?); a QoS policy for this program with DSCP 46 marks it instead (docs/windows-box.md)"
                     );
                 }
                 let retry = Retry::start(FIRST_WAIT, Handle::open)
@@ -96,11 +100,12 @@ impl Qos {
                 (None, retry)
             }
         };
-        Self::holding(handle, retry)
+        Self::holding(what, handle, retry)
     }
 
-    fn holding(handle: Option<Handle>, retry: Option<Retry<Handle>>) -> Self {
+    fn holding(what: &'static str, handle: Option<Handle>, retry: Option<Retry<Handle>>) -> Self {
         Qos {
+            what,
             handle,
             retry,
             flows: [0; MAX_FLOWS],
@@ -114,7 +119,11 @@ impl Qos {
     #[cfg(test)]
     pub(super) fn without_a_handle() -> Self {
         let wait = std::time::Duration::from_millis(10);
-        Self::holding(None, Some(Retry::start(wait, Handle::open).unwrap()))
+        Self::holding(
+            "TX audio",
+            None,
+            Some(Retry::start(wait, Handle::open).unwrap()),
+        )
     }
 }
 
@@ -126,7 +135,8 @@ impl Marker for Qos {
         };
         info!(
             tries,
-            "the QoS2 handle opened after the device started: the running TX flows are marked now"
+            what = self.what,
+            "the QoS2 handle opened after the device started: the running flows are marked now"
         );
         self.handle = Some(handle);
         self.retry = None;
@@ -139,6 +149,7 @@ impl Marker for Qos {
         if slot >= MAX_FLOWS {
             return;
         }
+        let what = self.what;
         let Some(&Handle(handle)) = self.handle.as_ref() else {
             return;
         };
@@ -174,9 +185,9 @@ impl Marker for Qos {
             // SAFETY: no precondition.
             let code = unsafe { GetLastError() };
             if super::local_destination(code) {
-                info!(slot, %dest, "TX flow to a destination on this PC: not marked (it never leaves the NIC)");
+                info!(slot, %dest, what, "a destination on this PC: not marked (it never leaves the NIC)");
             } else {
-                warn!(slot, %dest, code, "TX flow left unmarked: QOSAddSocketToFlow failed");
+                warn!(slot, %dest, code, what, "left unmarked: QOSAddSocketToFlow failed");
             }
             self.last = Some(Verdict::Failed(code));
             return;
@@ -201,29 +212,30 @@ impl Marker for Qos {
         match v {
             Verdict::Set if !self.told_set => {
                 self.told_set = true;
-                info!(slot, %dest, dscp, "TX audio marked DSCP 46 (EF) through QoS2");
+                info!(slot, %dest, dscp, "{what} marked DSCP 46 (EF) through QoS2");
             }
             Verdict::NotAdmin if !self.told_refused => {
                 self.told_refused = true;
-                if let Some(note) = policy_note() {
+                if let Some(note) = policy_note(what) {
                     info!("{note}");
                 } else {
                     warn!(
-                        "TX audio leaves unmarked (DSCP 0): Windows sets a DSCP only for an administrator process; run as a service or admin, or add a QoS policy for this program with DSCP 46 (docs/windows-box.md)"
+                        what,
+                        "it leaves unmarked (DSCP 0): Windows sets a DSCP only for an administrator process; run as a service or admin, or add a QoS policy for this program with DSCP 46 (docs/windows-box.md)"
                     );
                 }
             }
             Verdict::Failed(code) => {
-                warn!(slot, %dest, code, "TX flow left unmarked: QOSSetFlow failed");
+                warn!(slot, %dest, code, what, "left unmarked: QOSSetFlow failed");
             }
             _ => {}
         }
     }
 }
 
-/// The info line when a QoS policy marks this program's audio DSCP 46
-/// (dstack #256); none: the caller warns.
-fn policy_note() -> Option<String> {
+/// The info line when a QoS policy marks this program's packets, `what`,
+/// DSCP 46 (dstack #256); none: the caller warns.
+fn policy_note(what: &str) -> Option<String> {
     let exe = match std::env::current_exe() {
         Ok(path) => path.to_string_lossy().into_owned(),
         Err(e) => {
@@ -236,7 +248,7 @@ fn policy_note() -> Option<String> {
         count = policies.len(),
         exe, "QoS policies read from HKLM\\{POLICY_KEY}"
     );
-    unmarked_note(marking_policy(&policies, &exe))
+    unmarked_note(what, marking_policy(&policies, &exe))
 }
 
 /// The QoS policies under `root`\\`path` (HKLM\\[`POLICY_KEY`]), each with

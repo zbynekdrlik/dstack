@@ -195,10 +195,10 @@ fn a_condition_that_narrows_the_policy_still_warns() {
 #[test]
 fn a_marking_policy_turns_the_warning_into_an_info_line() {
     assert_eq!(
-        unmarked_note(Some("audio-tx")).as_deref(),
+        unmarked_note("TX audio", Some("audio-tx")).as_deref(),
         Some("TX audio marked DSCP 46 by QoS policy 'audio-tx'")
     );
-    assert_eq!(unmarked_note(None), None);
+    assert_eq!(unmarked_note("TX audio", None), None);
 }
 
 #[test]
@@ -264,7 +264,7 @@ fn the_flows_running_when_the_handle_opens_are_marked() {
 #[test]
 fn windows_marks_a_flow_socket_ef() {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
-    let mut qos = windows::Qos::new();
+    let mut qos = windows::Qos::new("TX audio");
     let dest = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 4321);
     qos.mark(0, &socket, Some(dest));
     assert_eq!(qos.last, Some(Verdict::Set));
@@ -275,6 +275,49 @@ fn windows_marks_a_flow_socket_ef() {
     );
     assert_eq!(qos.last, Some(Verdict::Set));
     qos.mark(0, &socket, None);
+}
+
+/// dstack #753: one socket, several addresses: each is marked once and
+/// keeps its place while others come and go.
+#[test]
+fn one_socket_s_addresses_are_marked_once_and_keep_their_places() {
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let mut marks = Marks::with(Late {
+        ready: true,
+        told: true,
+        ..Late::default()
+    });
+    let [a, b, c] = [1, 2, 3].map(|n| at(n, 31848).unwrap());
+    marks.follow_one(&socket, [a, b, a].into_iter());
+    assert_eq!(marks.marker.marks, vec![(0, Some(a)), (1, Some(b))]);
+    marks.follow_one(&socket, [b, a].into_iter());
+    assert_eq!(marks.marker.marks.len(), 2, "nothing moved");
+    marks.follow_one(&socket, [c, b].into_iter());
+    assert_eq!(marks.marker.marks[2..], [(0, Some(c))]);
+    marks.follow_one(&socket, std::iter::empty());
+    assert_eq!(marks.marker.marks[3..], [(0, None), (1, None)]);
+}
+
+#[test]
+fn more_addresses_than_places_stay_out() {
+    let all: Vec<SocketAddrV4> = (0..40).map(|n| at(n, 31848).unwrap()).collect();
+    let places = kept_places(&[None; MAX_FLOWS], all.iter().copied());
+    assert!(places.iter().zip(&all).all(|(p, a)| *p == Some(*a)));
+}
+
+/// dstack #753 on Windows: one socket holds a marked QoS2 flow for each of
+/// two addresses, as the resend endpoint's does.
+#[cfg(windows)]
+#[test]
+fn windows_marks_one_socket_for_two_addresses() {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    let mut marks = Marks::resend();
+    for n in 1..=2 {
+        marks.marker.last = None;
+        let to = (1..=n).map(|k| SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, k), 31848));
+        marks.follow_one(&socket, to);
+        assert_eq!(marks.marker.last, Some(Verdict::Set), "address {n}");
+    }
 }
 
 /// dstack #643 on Windows: with no handle at the start, the one the retry
