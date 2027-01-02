@@ -13,9 +13,10 @@
 //!   uninitialises it in its own `Drop`, BEFORE its interface field is
 //!   released, so without an outer apartment the driver's `Release` would
 //!   run after COM went down.
-//! - It reads the driver's rate, preferred buffer, channels and their sample
-//!   types, and never sets the rate, the clock source or the buffer, nor
-//!   opens the control panel.
+//! - It reads the driver's rate, block sizes, channels and their sample
+//!   types, creates the buffers at the block the app named or the driver
+//!   prefers, and never sets the rate or the clock source, nor opens the
+//!   control panel.
 //! - One holder per driver in the process ([`crate::hold`]): `open` holds
 //!   the driver's name before it loads the driver and `close` gives it back
 //!   after the release.
@@ -42,7 +43,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering}
 use std::time::{Duration, Instant};
 
 use azo::driver::{Driver, Metadata, SafeHandle};
-use azo::dto::ChannelId;
+use azo::dto::{ChannelId, Granularity};
 use azo::sys::{Bool, Callbacks, MessageSelector, SampleRate, Time};
 use tracing::{error, warn};
 use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
@@ -51,7 +52,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::device::{
-    Channels, Device, Opened, Started, admit_buffer, admit_outputs, check_channels, resolve_inputs,
+    BlockSizes, Channels, Device, Opened, Started, Steps, admit_outputs, check_channels,
+    resolve_inputs,
 };
 use crate::engine::{Counters, Engine};
 use crate::hold::{DriverHold, DriverHolds};
@@ -377,7 +379,7 @@ impl WinDevice {
             .collect()
     }
 
-    /// The driver's rate, preferred buffer, channels and sample types (read,
+    /// The driver's rate, block sizes, channels and sample types (read,
     /// never set).
     fn read(driver: &SafeHandle, channels: &Channels) -> Result<Opened, Reason> {
         let rate = driver.get_sample_rate().map_err(|e| {
@@ -387,6 +389,16 @@ impl WinDevice {
         let size = driver
             .buffer_size()
             .map_err(|e| failed(driver, "getBufferSize", e))?;
+        let offers = BlockSizes {
+            min: size.min,
+            max: size.max,
+            preferred: size.preferred,
+            steps: match size.granularity {
+                None => Steps::Fixed,
+                Some(Granularity::Linear { step }) => Steps::Linear(step.get()),
+                Some(Granularity::Exponential) => Steps::PowersOfTwo,
+            },
+        };
         let counts = driver
             .channel_counts()
             .map_err(|e| failed(driver, "getChannels", e))?;
@@ -399,7 +411,8 @@ impl WinDevice {
         })?;
         Ok(Opened {
             rate,
-            buffer_frames: admit_buffer(size.preferred)?,
+            buffer_frames: offers.admit(channels.block_frames)?,
+            offers,
             driver_inputs,
             driver_outputs,
             inputs,
@@ -655,6 +668,7 @@ mod tests {
         let channels = Channels {
             inputs: Inputs::Exact(vec![]),
             outputs: vec![0],
+            block_frames: None,
         };
         let mut device = WinDevice::new();
         for _ in 0..2 {

@@ -4,8 +4,9 @@
 //!
 //! - `asio-probe` lists the registered ASIO drivers.
 //! - `asio-probe --driver <name> [--seconds <s>] [--outputs 1,2]
-//!   [--inputs 1,2]` opens the driver as a host (1-based channels; default
-//!   outputs 1,2 and no input), plays silence on the outputs, reads the
+//!   [--inputs 1,2] [--block <frames>]` opens the driver as a host (1-based
+//!   channels; default outputs 1,2, no input and the block the driver
+//!   prefers), prints the blocks it offers, plays silence on the outputs, reads the
 //!   inputs' peak, prints the runner's status once a second and releases
 //!   the driver after `<s>` seconds (default 10). Exit 0 when it ran with
 //!   no fault, 1 otherwise.
@@ -65,6 +66,7 @@ mod probe {
             channels: Channels {
                 inputs: Inputs::Exact(vec![]),
                 outputs: vec![0, 1],
+                block_frames: None,
             },
         };
         let mut it = std::env::args().skip(1);
@@ -77,6 +79,10 @@ mod probe {
                 }
                 "--outputs" => a.channels.outputs = channels(&value()?)?,
                 "--inputs" => a.channels.inputs = Inputs::Exact(channels(&value()?)?),
+                "--block" => {
+                    let frames = value()?.parse().map_err(|_| "--block: a whole number")?;
+                    a.channels.block_frames = Some(frames);
+                }
                 "--version" => {
                     println!("asio-probe {}", env!("CARGO_PKG_VERSION"));
                     std::process::exit(0);
@@ -149,7 +155,11 @@ mod probe {
         let (st, sp) = (Arc::clone(&status), Arc::clone(&stop));
         let worker = std::thread::spawn(move || {
             // The device lives on this thread (its COM STA).
-            let make: dstack_asio::MakeProcess = Box::new(move |_| {
+            let make: dstack_asio::MakeProcess = Box::new(move |opened| {
+                println!(
+                    "block {} (the driver offers {})",
+                    opened.buffer_frames, opened.offers
+                );
                 Ok(Box::new(Listen {
                     peak: Arc::clone(&p),
                 }) as Box<dyn Process>)

@@ -10,6 +10,9 @@
 //!   makes a fresh `Process` for every open (`make`, from what the open
 //!   read: the driver's rate and buffer), so a reopen at another rate gets
 //!   one built for it.
+//! - **The block** the app named ([`Channels::block_frames`]) is asked for at
+//!   every open, so a driver that resets for another preferred size comes
+//!   back with the app's.
 //! - **Close:** a reset, a rate change, a stall or a panicking `Process`
 //!   closes the run and waits the backoff (a run of 60 s resets it); a
 //!   parked driver is never opened again.
@@ -359,11 +362,12 @@ impl<D: Device> Runner<D> {
                         driver = %self.driver,
                         rate = opened.rate,
                         buffer_frames = opened.buffer_frames,
+                        offers = %opened.offers,
                         inputs = opened.inputs.len(),
                         outputs = opened.outputs.len(),
                         input_latency_frames = l.input_latency_frames,
                         output_latency_frames = l.output_latency_frames,
-                        "asio: the driver runs (its rate, buffer and sample types are the driver's own)"
+                        "asio: the driver runs (its rate and sample types are the driver's own)"
                     );
                 }
                 let reason = if proving {

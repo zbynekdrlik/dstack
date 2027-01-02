@@ -134,6 +134,7 @@ fn a_stalled_pump_leaves_the_to_asio_bridge_whole() {
     let opened = Opened {
         rate: f64::from(RATE),
         buffer_frames: BUFFER as u32,
+        offers: dstack_asio::BlockSizes::only(BUFFER as i32),
         driver_inputs: 0,
         driver_outputs: 1,
         inputs: vec![],

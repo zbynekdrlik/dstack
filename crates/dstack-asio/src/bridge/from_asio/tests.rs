@@ -28,6 +28,7 @@ fn opened(outputs: usize, inputs: usize) -> Opened {
     Opened {
         rate: f64::from(RATE),
         buffer_frames: 256,
+        offers: crate::BlockSizes::only(256),
         driver_inputs: 2,
         driver_outputs: 2,
         inputs: (0..inputs as u32).collect(),

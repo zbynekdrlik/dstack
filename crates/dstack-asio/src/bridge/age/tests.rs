@@ -89,6 +89,7 @@ fn opened(rate: f64, buffer_frames: u32, to_asio: usize, from_asio: usize) -> Op
     Opened {
         rate,
         buffer_frames,
+        offers: crate::BlockSizes::only(buffer_frames as i32),
         driver_inputs: 2,
         driver_outputs: 2,
         inputs: (0..from_asio as u32).collect(),

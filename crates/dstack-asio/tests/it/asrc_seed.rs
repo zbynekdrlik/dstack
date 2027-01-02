@@ -25,6 +25,7 @@ fn opened() -> Opened {
     Opened {
         rate: f64::from(RATE),
         buffer_frames: FRAMES as u32,
+        offers: dstack_asio::BlockSizes::only(FRAMES as i32),
         driver_inputs: 1,
         driver_outputs: 1,
         inputs: vec![0],

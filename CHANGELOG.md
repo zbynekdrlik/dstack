@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.10.0
+
+- **Who opens a card through `dstack-asio` may name the block (#751, for master-mixer).** ASIO leaves the block's size to the host, within what the driver offers; until now an open always took the size the driver prefers (256 frames on the hall's card, where the mixer is made for 128). `Channels::block_frames: Some(128)` asks for it at every open, also the one after a reset. A size the driver does not offer is refused, never rounded, and the reason says what it does offer. `None` is as before.
+- `Opened::offers` and the log line "the driver runs" say what the driver offers (smallest, largest, steps, preferred). `asio-probe` prints it, and `--block <frames>` tries one by hand.
+- API: `BlockSizes` and `Steps` are new; `device::admit_buffer` is gone, `BlockSizes::admit` takes its place.
+- What a consumer ports: code that writes out a whole `Channels` adds `block_frames: None` (dasio, master-mixer), and a test that writes out a whole `Opened` adds `offers: BlockSizes::only(<frames>)`. No latency change unless a block is named.
+
 ## 1.9.3
 
 - **`dante-box check` says only what it read (#741, found by iemmixer on its computer).** Where just a file of another set-up stands in the place of ours, it named a fault that was not there ("packages may upgrade by themselves", "the graphics chip may sleep"). Now it names the file ("is missing or not dante-box's own file"), and a fault only when the computer has it. What `setup` does is unchanged.

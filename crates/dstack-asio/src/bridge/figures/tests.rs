@@ -57,6 +57,7 @@ fn a_bridge_publishes_its_targets_delays_and_the_runner_s_lateness() {
     let opened = Opened {
         rate: 96_000.0,
         buffer_frames: 256,
+        offers: crate::BlockSizes::only(256),
         driver_inputs: 1,
         driver_outputs: 1,
         inputs: vec![0],

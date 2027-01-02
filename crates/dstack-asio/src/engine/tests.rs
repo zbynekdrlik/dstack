@@ -36,6 +36,7 @@ fn opened(frames: u32, outputs: u32, inputs: &[u32], used: &[u32]) -> Opened {
     Opened {
         rate: 48_000.0,
         buffer_frames: frames,
+        offers: crate::BlockSizes::only(frames as i32),
         driver_inputs: 4,
         driver_outputs: outputs,
         inputs: inputs.to_vec(),

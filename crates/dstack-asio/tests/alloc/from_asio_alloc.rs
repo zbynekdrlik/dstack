@@ -30,6 +30,7 @@ fn opened() -> Opened {
     Opened {
         rate: f64::from(RATE),
         buffer_frames: BUFFER as u32,
+        offers: dstack_asio::BlockSizes::only(BUFFER as i32),
         driver_inputs: 2,
         driver_outputs: 0,
         inputs: vec![0, 1],
