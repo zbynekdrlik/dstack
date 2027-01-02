@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.9.3
+
+- **`dante-box check` says only what it read (#741, found by iemmixer on its computer).** Where just a file of another set-up stands in the place of ours, it named a fault that was not there ("packages may upgrade by themselves", "the graphics chip may sleep"). Now it names the file ("is missing or not dante-box's own file"), and a fault only when the computer has it. What `setup` does is unchanged.
+- What a consumer ports: nothing. No change in the crates.
+
 ## 1.9.2
 
 - **The NIC standard is at version 18: an RTL8156B under Linux needs `rx-copybreak` 1600 (#408, found by smixer on stream-snv).** With the driver's 256 a packet is not copied out of the receive memory, so a program that reads a download slowly keeps megabytes of it, the card's CPU searches through them for every transfer, and the card loses packets, Dante's with them. `nic-standard-check.py` reads the value, `nic-standard-apply.py` sets it (`ethtool --set-tunable`, no link restart), and `dante-box` with it. The driver forgets it at a start of the computer and when the card is plugged in again: set it at every start.

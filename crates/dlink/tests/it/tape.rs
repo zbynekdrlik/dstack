@@ -208,8 +208,13 @@ fn sound_from_a_tape_leaves_at_its_place() {
         Taped::start_on(hears(dir.path()), here(), Arc::clone(&tape), Clock::System).unwrap();
     until("the sound comes", 20, || hears.comes() && sends.taken());
     let latency = f64::from(RATE) * 0.015;
+    // Both devices round to whole samples, here in steps of half a place:
+    // the two together lie 0 to 2 places early. The converters' delays are
+    // rounded too, 0.006 of a place beside it: 2.006 was seen (CI,
+    // 2.1.2027). Another half place is a fault.
+    let near = |late: f64| (late - latency).abs() <= 2.25;
     let first = late(&tape);
-    assert!((first - latency).abs() <= 2.0, "{first}");
+    assert!(near(first), "{first}");
     sends.kept().end_device();
     until("the device starts again", 20, || {
         sends.kept().state().starts == 2 && sends.taken()
@@ -219,7 +224,7 @@ fn sound_from_a_tape_leaves_at_its_place() {
         hears.counts().packets > gone + 3_000 && hears.comes()
     });
     let again = late(&tape);
-    assert!((again - latency).abs() <= 2.0, "again: {again}");
+    assert!(near(again), "again: {again}");
     // An app that writes no more is heard as silence, and counted.
     stop.store(true, Ordering::Relaxed);
     writes.join().unwrap();

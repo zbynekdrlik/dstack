@@ -349,6 +349,29 @@ class BoxTest(unittest.TestCase):
         self.assertIn("mdns-cap changed\n", out)
         self.assertIn("boot unchanged\n", out)
 
+    def test_another_text_in_a_file_is_told_as_that_and_not_as_a_fault(self):
+        """iemmixer's computer, set up by its own steps: the values were right (#741)."""
+        self.cli("setup")
+        for path in (steps.Journal.CONF, steps.Apt.CONF, steps.Display.RULE, steps.MdnsCap.FILE):
+            self.pc.plant(path, "# by another hand\n" + self.pc.read(path))
+        rc, out = self.cli("check")
+        self.assertEqual(rc, 1, out)
+        for path in (steps.Journal.CONF, steps.Apt.CONF, steps.Display.RULE, steps.MdnsCap.FILE):
+            self.assertIn(f"{path} is missing or not dante-box's own file\n", out)
+        for fault in ("not kept on the disk", "upgrade by themselves", "may sleep", "not capped"):
+            self.assertNotIn(fault, out)
+
+    def test_a_chip_that_sleeps_and_a_cap_that_is_not_loaded_are_faults(self):
+        self.cli("setup")
+        self.pc.table = ""
+        for device in self.pc.listdir(steps.Display.PCI):
+            if (self.pc.read(f"{steps.Display.PCI}/{device}/class") or "").startswith("0x03"):
+                self.pc.plant(f"{steps.Display.PCI}/{device}/power/control", "auto\n")
+        _, out = self.cli("check")
+        self.assertIn("the graphics chip may sleep", out)
+        self.assertIn("this computer's own mDNS is not capped", out)
+        self.assertNotIn("dante-box's own file", out)
+
     def refused(self, why):
         before, self.pc.ran = self.tree(), []
         rc, out = self.cli("setup")
