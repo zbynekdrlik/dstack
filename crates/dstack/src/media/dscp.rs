@@ -15,6 +15,8 @@
 //! its DSCP to EF (`QOSSetFlow`, `QOSSetOutgoingDSCPValue`). Windows lets
 //! only an administrator process set the DSCP (a service is one); another
 //! process gets one warning naming the QoS policy that does it instead.
+//! The resend endpoint's one socket is marked the same way for each address
+//! it talks to ([`Marks::resend`], [`kept_places`], dstack #753).
 //! [`Marks`] follows the table's destinations; [`changes`] and [`verdict`]
 //! hold the decisions, the platform glue only makes the calls.
 
@@ -39,6 +41,26 @@ pub fn changes(
         .filter(|(_, (m, d))| m != d)
         .map(|(slot, (_, d))| (slot, *d))
         .collect()
+}
+
+/// The places of one socket's destinations: each of `wanted` once, one
+/// `marked` already where it stands (so it is not marked again), a new one
+/// in a free place; more than there are places stay out (dstack #753).
+pub fn kept_places(
+    marked: &[Option<SocketAddrV4>; MAX_FLOWS],
+    wanted: impl Iterator<Item = SocketAddrV4> + Clone,
+) -> [Option<SocketAddrV4>; MAX_FLOWS] {
+    let mut places = marked.map(|m| m.filter(|m| wanted.clone().any(|w| w == *m)));
+    for w in wanted {
+        if places.contains(&Some(w)) {
+            continue;
+        }
+        let Some(free) = places.iter_mut().find(|p| p.is_none()) else {
+            break;
+        };
+        *free = Some(w);
+    }
+    places
 }
 
 /// How setting the DSCP went.
@@ -213,9 +235,9 @@ fn covers_udp(protocol: Option<&PolicyValue>) -> bool {
 }
 
 /// The info line that replaces the "unmarked" warning when `policy` (its
-/// name) marks the audio; none: warn.
-pub fn unmarked_note(policy: Option<&str>) -> Option<String> {
-    policy.map(|name| format!("TX audio marked DSCP 46 by QoS policy '{name}'"))
+/// name) marks `what`; none: warn.
+pub fn unmarked_note(what: &str, policy: Option<&str>) -> Option<String> {
+    policy.map(|name| format!("{what} marked DSCP 46 by QoS policy '{name}'"))
 }
 
 /// The platform's half of [`Marks`]: the calls that mark a flow socket.
@@ -248,8 +270,8 @@ pub type Platform = windows::Qos;
 #[cfg(not(windows))]
 pub type Platform = AtOpen;
 
-/// The marks of the TX flow sockets: each slot's destination as last
-/// marked, and the platform's QoS state.
+/// The marks of the TX flow sockets, or of the resend endpoint's one: each
+/// slot's destination as last marked, and the platform's QoS state.
 #[derive(Debug)]
 pub struct Marks<M = Platform> {
     marked: [Option<SocketAddrV4>; MAX_FLOWS],
@@ -266,6 +288,16 @@ impl Marks {
     /// No slot marked yet.
     pub fn new() -> Self {
         Self::with(Platform::default())
+    }
+
+    /// The marks of the resend endpoint's socket (dstack #753): no address
+    /// marked yet.
+    pub fn resend() -> Self {
+        #[cfg(windows)]
+        let marker = windows::Qos::new("the resends and their asks");
+        #[cfg(not(windows))]
+        let marker = AtOpen;
+        Self::with(marker)
     }
 }
 
@@ -287,11 +319,30 @@ impl<M: Marker> Marks<M> {
     /// changed is marked for its new one, and every running flow is when
     /// marking became possible only now (dstack #643).
     pub fn follow(&mut self, sockets: &[UdpSocket], dests: &[Option<SocketAddrV4>]) {
+        self.follow_with(|slot| sockets.get(slot), dests);
+    }
+
+    /// Follows the addresses `wanted` that the one `socket` sends to
+    /// ([`kept_places`]).
+    pub fn follow_one(
+        &mut self,
+        socket: &UdpSocket,
+        wanted: impl Iterator<Item = SocketAddrV4> + Clone,
+    ) {
+        let places = kept_places(&self.marked, wanted);
+        self.follow_with(|_| Some(socket), &places);
+    }
+
+    fn follow_with<'a>(
+        &mut self,
+        socket: impl Fn(usize) -> Option<&'a UdpSocket>,
+        dests: &[Option<SocketAddrV4>],
+    ) {
         if self.marker.reopened() {
             self.marked = [None; MAX_FLOWS];
         }
         for (slot, dest) in changes(&self.marked, dests) {
-            if let Some(socket) = sockets.get(slot) {
+            if let Some(socket) = socket(slot) {
                 self.marker.mark(slot, socket, dest);
             }
             self.marked[slot] = dest;

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.11.1
+
+- **Questions for lost packets and their replies are marked DSCP 46 (EF), as the audio is (#753, found by dasio).** They left with DSCP 0, so a network filter or a switch that goes by DSCP let them wait behind other traffic of the computer, and a reply could come too late. Linux marks the resend port's socket when it opens; Windows marks it for each address it talks to, which as with the audio takes an administrator process or a QoS policy.
+- What a consumer ports: nothing. On Windows the log has one more line of the kind "... marked DSCP 46 (EF) through QoS2", or its warning.
+
 ## 1.11.0
 
 - **A `low_latency` device asks for lost packets again from 3 ms of latency on (#753, for dasio).** Until now only a `normal` device asked. What decides is the time for a reply, so it is the latency: at 4 ms the first ask goes out 0.4 ms after the hole is seen and the next one 1 ms later (a tenth and a quarter of the flow's latency, never longer than a `normal` device's 1 and 2.5 ms). A device under 3 ms does not ask, as before.

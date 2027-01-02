@@ -154,6 +154,11 @@ fn stalled_run() -> (LaneCounts, Vec<u64>, LaneCounts, Vec<u64>, Vec<Step>) {
 /// whose pass had less CPU than that is RUNNER. Each step with a new miss
 /// is judged at the flow's largest lateness so far (an upper bound of its
 /// own, leaning to OURS too).
+///
+/// The first step is not judged: its pass is the thread's first, on cold
+/// code and memory, and no socket send is stalled before the tenth (CI run
+/// 53289913804, 2.1.2027: 258 us of CPU there on a Windows runner, told as
+/// a wait behind a slow socket send).
 fn verdict(run: &[Step]) -> Result<(), String> {
     let mut ours = Vec::new();
     let mut runner = Vec::new();
@@ -163,6 +168,9 @@ fn verdict(run: &[Step]) -> Result<(), String> {
             continue;
         }
         misses = s.misses;
+        if s.k == 1 {
+            continue;
+        }
         let l = s.look;
         let on_cpu = l
             .pass_cpu_ns
@@ -224,7 +232,11 @@ fn a_slow_socket_send_never_holds_the_nic_flows_of_its_pass() {
     if let Err(why) = verdict(&run) {
         panic!("{why}: {lane:?}");
     }
-    assert!(lane.late_max_ns < NIC_RECEIVER_NS, "{lane:?}");
+    // The thread's cold first pass aside, as the verdict.
+    if run[0].misses == 0 {
+        assert!(lane.late_max_ns < NIC_RECEIVER_NS, "{lane:?}");
+    }
+    assert!(lane.late_max_ns < STALL_NS, "{lane:?}");
     assert_eq!(lane.over_latency, 0, "{lane:?}");
     assert_eq!(lane.rebootstraps, 0, "{lane:?}");
 }
@@ -252,6 +264,18 @@ fn step(k: u64, late_us: u64, misses: u64, pass_us: u64, cpu_us: Option<u64>) ->
 fn the_socket_stall_verdict_names_whose_miss_it_was() {
     let on_time = [step(1, 40, 0, 50, Some(45)), step(2, 60, 0, 70, Some(60))];
     assert_eq!(verdict(&on_time), Ok(()));
+    // The cold first pass is not behind any stall; a miss after it is judged.
+    let cold = [
+        step(1, 258, 1, 261, Some(261)),
+        step(2, 258, 1, 70, Some(60)),
+    ];
+    assert_eq!(verdict(&cold), Ok(()));
+    let cold_then_behind = [
+        step(1, 258, 1, 261, Some(261)),
+        step(10, 1_478, 2, 1_490, Some(1_470)),
+    ];
+    let v = verdict(&cold_then_behind).unwrap_err();
+    assert!(v.starts_with("VERDICT OURS: 1 of 1 steps"), "{v}");
     // The pre-fix shape: 1.4 ms spun in the pass, on the CPU.
     let behind = [
         step(1, 40, 0, 50, Some(45)),

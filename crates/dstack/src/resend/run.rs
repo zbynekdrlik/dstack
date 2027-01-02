@@ -40,6 +40,7 @@ use super::history::History;
 use super::server::{Event, ResendCounts, ResendStats, Server, flows_of};
 use super::wire::{self, Datagram, Welcome};
 use crate::clock::ThreadPriority;
+use crate::media::dscp::Marks;
 use crate::media::rx::{MAX_FLOWS, RxShared};
 use crate::media::tx::{SEND_BUFFER_BYTES, TX_PRIORITY, TxShared};
 
@@ -82,11 +83,7 @@ impl ResendServer {
         port: u16,
         serve: bool,
     ) -> io::Result<ResendServer> {
-        let socket = UdpSocket::bind(SocketAddrV4::new(ip, port))?;
-        crate::winsock::no_connreset(&socket)?;
-        // The writer's NACKs share it: on Windows they must never wait.
-        #[cfg(windows)]
-        socket.set_nonblocking(true)?;
+        let socket = open_socket(ip, port)?;
         let sock = socket2::SockRef::from(&socket);
         let _refused = sock.set_send_buffer_size(SEND_BUFFER_BYTES);
         let send_buffer = sock.send_buffer_size().unwrap_or(0);
@@ -158,6 +155,18 @@ impl Drop for ResendServer {
     fn drop(&mut self) {
         self.ask_stop();
     }
+}
+
+/// The endpoint's socket on `ip`:`port`, its packets marked as the TX
+/// flows' are (on Windows [`endpoint`]'s `marks` do it, dstack #753).
+fn open_socket(ip: Ipv4Addr, port: u16) -> io::Result<UdpSocket> {
+    let socket = UdpSocket::bind(SocketAddrV4::new(ip, port))?;
+    crate::winsock::no_connreset(&socket)?;
+    // The writer's NACKs share it: on Windows they must never wait.
+    #[cfg(windows)]
+    socket.set_nonblocking(true)?;
+    crate::media::tx::mark(&socket)?;
+    Ok(socket)
 }
 
 /// The receiver's half on the thread (dstack #524): the leases of the
@@ -390,6 +399,7 @@ fn endpoint(
             "resend server: lease ended, the flow's packets are no longer kept"
         );
     };
+    let mut marks = Marks::resend();
     let mut above = false;
     while !stop.load(Ordering::Acquire) {
         // The main audio with MMCSS off (dstack #694): the media threads
@@ -412,6 +422,17 @@ fn endpoint(
         if let Some(a) = asker.as_mut() {
             a.step(socket);
         }
+        let asked_by = server.leases().iter().flatten().map(|l| l.asker);
+        let asking = (0..MAX_FLOWS).filter_map(|s| asker.as_ref()?.client.target(s));
+        marks.follow_one(
+            socket,
+            asked_by
+                .filter_map(|a| match a {
+                    SocketAddr::V4(a) => Some(a),
+                    SocketAddr::V6(_) => None,
+                })
+                .chain(asking),
+        );
         match crate::recv::recv_from_within(socket, &mut buf, READ_WAIT) {
             Ok(Some((n, from))) => {
                 read_failed = false;

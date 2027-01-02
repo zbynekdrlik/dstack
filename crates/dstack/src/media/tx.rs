@@ -141,12 +141,12 @@ pub const SOCKET_PRIORITY: u32 = 6;
 /// if it is still within its latency, instead of failing here.
 pub const SEND_BUFFER_BYTES: usize = 1 << 20;
 
-/// Marks a TX flow socket: DSCP EF and `SO_PRIORITY` [`SOCKET_PRIORITY`]
+/// Marks a TX flow socket, or the resend endpoint's: DSCP EF and `SO_PRIORITY` [`SOCKET_PRIORITY`]
 /// on Linux. Windows sets a packet's DSCP only through a QoS policy
 /// (`IP_TOS` from a program is ignored by default), so there it is the
 /// box's policy, not ours.
 #[cfg(target_os = "linux")]
-fn mark(s: &UdpSocket) -> io::Result<()> {
+pub(crate) fn mark(s: &UdpSocket) -> io::Result<()> {
     let r = socket2::SockRef::from(s);
     r.set_tos_v4(u32::from(DSCP_EF) << 2)?;
     r.set_priority(SOCKET_PRIORITY)
@@ -154,7 +154,7 @@ fn mark(s: &UdpSocket) -> io::Result<()> {
 
 /// Windows: nothing (see the Linux one).
 #[cfg(not(target_os = "linux"))]
-fn mark(_: &UdpSocket) -> io::Result<()> {
+pub(crate) fn mark(_: &UdpSocket) -> io::Result<()> {
     Ok(())
 }
 
