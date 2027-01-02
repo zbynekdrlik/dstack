@@ -9,10 +9,11 @@ use tracing::{info, warn};
 
 use crate::media::rx::RxShared;
 use crate::media::tx::TxShared;
+use crate::resend::asks::may_ask;
 
 /// The resend endpoint of `tx`'s device (dstack #524) as its config says,
-/// asking for `rx`'s links on the `normal` profile, whether or not a
-/// source is linked yet ([`asks`]): `None` when it neither serves (logged
+/// asking for `rx`'s links where a reply has the time to come, whether or
+/// not a source is linked yet ([`may_ask`]): `None` when it neither serves (logged
 /// with why) nor asks, has no port to ask from (a WARN), or its port cannot
 /// be bound (a WARN: the device runs on, its flows unchanged, and a
 /// receiver that asks reads it as silent).
@@ -26,7 +27,7 @@ pub(super) fn start_resend(
     let cfg = &tx.cfg;
     let serving =
         crate::device::ports::resend_serving(cfg.resend_serve, cfg.resend_port, cfg.arc_port);
-    let asking = asks(cfg.timing);
+    let asking = may_ask(cfg.timing, cfg.latency_ns);
     if let Err(why) = serving {
         info!(why, "resend server: off (dstack #524)");
     }
@@ -69,11 +70,4 @@ pub(super) fn start_resend(
             None
         }
     }
-}
-
-/// Whether a device on `timing` asks its dstack sources for lost packets
-/// (dstack #524): on `normal`; never on `low_latency` (no time for a round
-/// trip, rule 5 of the design).
-pub(super) fn asks(timing: crate::device::TimingProfile) -> bool {
-    timing == crate::device::TimingProfile::Normal
 }

@@ -946,10 +946,11 @@ pub struct DeviceState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub multicast: Vec<SavedMulticast>,
     /// The source devices whose resend link is switched off (dstack #524,
-    /// resend on request), by name in lower case: a `normal` receiver asks
+    /// resend on request), by name in lower case: a receiver that asks
+    /// ([`crate::resend::asks::may_ask`]) asks
     /// every dstack source for its lost packets unless the source is named
     /// here ([`crate::resend::links::switch`] adds and removes). None are
-    /// written as no key. A `low_latency` device never asks.
+    /// written as no key.
     ///
     /// In the file they stand as `!<source>` under `resend_from`, the key
     /// of v0.6.264 to v0.6.312: those refuse a file with a key they do not

@@ -269,3 +269,27 @@ fn a_hole_left_only_behind_its_first_ask_gives_up_nothing() {
     a.follow(&[(1000, 1064)], 5100, GRACE, 1000, FPP);
     assert_eq!(a.follow(&[], 5300, GRACE, 1128, FPP), 0);
 }
+
+/// dstack #753: every `normal` device asks, a `low_latency` one from the
+/// floor on.
+#[test]
+fn the_latency_decides_who_asks() {
+    use TimingProfile::{LowLatency, Normal};
+    assert!(may_ask(Normal, 0) && may_ask(Normal, 4_000_000));
+    assert!(may_ask(LowLatency, 4_000_000) && may_ask(LowLatency, LOW_LATENCY_ASK_NS));
+    assert!(!may_ask(LowLatency, LOW_LATENCY_ASK_NS - 1) && !may_ask(LowLatency, 250_000));
+}
+
+#[test]
+fn a_tight_flow_s_waits_are_shares_of_its_latency_and_never_longer() {
+    // 48 kHz: 4 ms is 192 samples, 10 ms 480.
+    assert_eq!(
+        waits(false, 192, 48_000),
+        (48, 120),
+        "normal: the constants"
+    );
+    assert_eq!(waits(true, 192, 48_000), (19, 48), "4 ms: 0.4 and 1 ms");
+    assert_eq!(waits(true, 480, 48_000), (48, 120), "10 ms: the constants");
+    assert_eq!(waits(true, 4_800, 48_000), (48, 120), "never longer");
+    assert_eq!(waits(true, 0, 48_000), (1, 1), "never each pass");
+}

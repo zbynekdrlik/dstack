@@ -169,14 +169,14 @@ fn a_slot_s_state_follows_the_table() {
 }
 
 #[test]
-fn the_ability_follows_the_profile_and_the_endpoint() {
-    let low = Links::new(TimingProfile::LowLatency, 5);
+fn the_ability_follows_the_time_and_the_endpoint() {
+    let low = Links::new(false, 5);
     low.set_endpoint(31849, true, true);
     assert_eq!(
         (low.ability(), low.serves(), low.port()),
         (Ability::LowLatency, true, 31849)
     );
-    let normal = Links::new(TimingProfile::Normal, 6);
+    let normal = Links::new(true, 6);
     assert_eq!(
         (normal.ability(), normal.serves(), normal.port()),
         (Ability::NoEndpoint, false, 0)
@@ -201,7 +201,7 @@ fn rig(dir: &std::path::Path) -> (Mutex<Device>, Mutex<Manager>, Links) {
         [0; MAX_FLOWS],
     );
     manager.set_resend_asks(true);
-    let links = Links::new(TimingProfile::Normal, 1);
+    let links = Links::new(true, 1);
     links.set_endpoint(31849, true, true);
     (Mutex::new(device), Mutex::new(manager), links)
 }
@@ -395,7 +395,7 @@ fn a_refused_switch_changes_nothing_and_says_why() {
     let dir = tempfile::tempdir().unwrap();
     let (device, manager, _) = rig(dir.path());
     manager.lock().unwrap().set_resend_asks(false);
-    let low = Links::new(TimingProfile::LowLatency, 1);
+    let low = Links::new(false, 1);
     let log = crate::test_log::capture_warnings(|| {
         let s = switch(
             &low,
@@ -466,7 +466,7 @@ fn the_state_lists_each_dstack_source_s_slot_and_each_slot_with_counts() {
     use crate::daemon::media::tests::{Unready, media_on};
     let dir = tempfile::tempdir().unwrap();
     let media = media_on(&device_at(dir.path()), Arc::new(Unready));
-    let links = Links::new(TimingProfile::Normal, 77);
+    let links = Links::new(true, 77);
     links.set_endpoint(31850, true, true);
     let sub = crate::device::Subscription {
         tx_channel: "TX 1".to_string(),
@@ -474,6 +474,8 @@ fn the_state_lists_each_dstack_source_s_slot_and_each_slot_with_counts() {
     };
     {
         let mut m = media.manager.lock().unwrap();
+        m.set_resend_asks(true);
+        m.set_resend_floor(0);
         // Before any flow, nothing is listed.
         let none = state_of(&links, &m, &media.rx);
         assert_eq!(
@@ -484,7 +486,6 @@ fn the_state_lists_each_dstack_source_s_slot_and_each_slot_with_counts() {
             (none.ability, none.serves, none.resend_port),
             (Ability::Asks, true, 31850)
         );
-        m.set_resend_asks(true);
         m.set(0, Some(sub));
         // Dante hardware: no link, not listed.
         m.tick(0, &[0; MAX_FLOWS], &Peer(None));
@@ -544,7 +545,7 @@ fn a_lease_of_another_target_or_ended_reads_no_time_left() {
     use crate::daemon::media::tests::{Unready, media_on};
     let dir = tempfile::tempdir().unwrap();
     let media = media_on(&device_at(dir.path()), Arc::new(Unready));
-    let links = Links::new(TimingProfile::Normal, 1);
+    let links = Links::new(true, 1);
     let to = SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 11), 31849);
     media.rx.publish_resend(|slot| (slot == 2).then_some(to));
     let asking = media.rx.asking().unwrap();
@@ -571,7 +572,7 @@ fn a_switch_reads_back_the_links_in_effect() {
     let dir = tempfile::tempdir().unwrap();
     let (device, manager, _) = rig(dir.path());
     manager.lock().unwrap().set_resend_asks(false);
-    let low = Links::new(TimingProfile::LowLatency, 1);
+    let low = Links::new(false, 1);
     let on = ask(1, Some("stream-snd"));
     let s = switch(&low, &device, &manager, &on, asker()).unwrap();
     assert_eq!(
@@ -589,4 +590,30 @@ fn a_switch_reads_back_the_links_in_effect() {
     let s = switch(&links, &device, &manager, &on, asker()).unwrap();
     assert_eq!((s.outcome, s.linked), (Outcome::Done, true));
     assert!(device.lock().unwrap().state.resend_off.is_empty());
+}
+
+/// dstack #753: a device that asks and whose latency a controller lowers
+/// under the floor while it runs reads and answers as one with no time for
+/// a reply, and asks again once the latency is back.
+#[test]
+fn a_latency_lowered_under_the_floor_ends_the_asking_and_back_up_returns_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (device, manager, links) = rig(dir.path());
+    links.set_endpoint(31849, true, true);
+    let set = |ns| {
+        let mut m = manager.lock().unwrap();
+        m.set_resend_floor(3_000_000);
+        m.set_latency(ns);
+    };
+    let off = |tag| SwitchAsk {
+        tag,
+        ..ask(0, Some("another-snd"))
+    };
+    set(2_999_999);
+    let s = switch(&links, &device, &manager, &off(20), asker()).unwrap();
+    assert_eq!((s.outcome, s.links_total), (Outcome::LowLatency, 0));
+    assert!(device.lock().unwrap().state.resend_off.is_empty());
+    set(3_000_000);
+    let s = switch(&links, &device, &manager, &off(21), asker()).unwrap();
+    assert_eq!(s.outcome, Outcome::Done);
 }

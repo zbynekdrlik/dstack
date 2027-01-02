@@ -101,7 +101,7 @@ async fn the_threads_serve_resends_on_the_device_s_port_and_end_the_server() {
 
 /// dstack #524: a source serves on every profile unless told not to
 /// (dasio, a `low_latency` device, has served since 8.12.2026 at no cost
-/// seen); the profile still never asks.
+/// seen); at its 1 ms it does not ask itself.
 #[tokio::test]
 async fn a_low_latency_device_serves_resends_by_default() {
     let dir = tempfile::tempdir().unwrap();
@@ -126,8 +126,8 @@ async fn a_low_latency_device_serves_resends_by_default() {
     assert!(threads.stop(&media, THREADS_WAIT).await);
 }
 
-/// dstack #524: `resend_serve = false` on a `low_latency` device (which
-/// never asks) opens no port.
+/// dstack #524: `resend_serve = false` on a `low_latency` device that
+/// does not ask opens no port.
 #[tokio::test]
 async fn a_device_with_resend_serve_off_opens_no_port() {
     let dir = tempfile::tempdir().unwrap();
@@ -328,12 +328,32 @@ async fn a_device_whose_endpoint_does_not_ask_refuses_a_switch() {
     }
 }
 
-/// dstack #524: only the `normal` profile asks.
-#[test]
-fn only_the_normal_profile_asks() {
-    use crate::device::TimingProfile;
-    assert!(asks(TimingProfile::Normal));
-    assert!(!asks(TimingProfile::LowLatency));
+/// dstack #753: the latency decides whether a `low_latency` device asks:
+/// at the floor its endpoint asks as a `normal` device's does, below it
+/// nothing is looked up, asked or made.
+#[tokio::test]
+async fn a_low_latency_device_with_the_time_asks() {
+    use crate::resend::asks::LOW_LATENCY_ASK_NS;
+    use crate::resend::links::Ability;
+    for (latency_ns, ability) in [
+        (LOW_LATENCY_ASK_NS, Ability::Asks),
+        (LOW_LATENCY_ASK_NS - 1, Ability::LowLatency),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut device = device_with(dir.path(), true, free_port());
+        assert_eq!(device.cfg.timing, crate::device::TimingProfile::LowLatency);
+        device.cfg.latency_ns = latency_ns;
+        let media = media_on(&device, Arc::new(Unready));
+        let threads = media.spawn_threads().unwrap();
+        assert_eq!(media.resend_links.ability(), ability, "{latency_ns}");
+        assert_eq!(
+            media.manager.lock().unwrap().resend_on("x"),
+            ability == Ability::Asks
+        );
+        media.publish(&media.manager.lock().unwrap());
+        assert!(media.rx.asking().is_none(), "no flow, nothing made");
+        assert!(threads.stop(&media, THREADS_WAIT).await);
+    }
 }
 
 /// A dstack source at 127.0.0.2, its resend port unanswered.

@@ -33,7 +33,7 @@
 //! | 0x08 | u32 | `tag` | the request's |
 //! | 0x0c | u32 | `after` | the request's |
 //! | 0x10 | u64 | `started_unix_ms` | the device's start: the counters count from it |
-//! | 0x18 | u8 | `ability` | [`Ability`]: 0 asks, 1 low_latency, 2 no_endpoint |
+//! | 0x18 | u8 | `ability` | [`Ability`]: 0 asks, 1 low_latency (no time for a reply at its latency), 2 no_endpoint |
 //! | 0x19 | u8 | `serves` | 1 when the device serves resends |
 //! | 0x1a | u16 | `resend_port` | the device's resend port, 0 = none |
 //! | 0x1c | u8 | `more` | 1 when listed slots past this page's last remain: ask again with `after` = its last slot |

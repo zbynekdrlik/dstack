@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.11.0
+
+- **A `low_latency` device asks for lost packets again from 3 ms of latency on (#753, for dasio).** Until now only a `normal` device asked. What decides is the time for a reply, so it is the latency: at 4 ms the first ask goes out 0.4 ms after the hole is seen and the next one 1 ms later (a tenth and a quarter of the flow's latency, never longer than a `normal` device's 1 and 2.5 ms). A device under 3 ms does not ask, as before.
+- A latency lowered under 3 ms while the device runs (Dante Controller) ends the asking at once; one raised over it asks from the next start. On the info port such a device reads `low_latency`, one with the time `asks`, and its links can be switched as on a `normal` device.
+- API: `resend::links::Links::new` takes whether the device may ask, no longer its profile; `resend::asks::{may_ask, waits, least_latency_ns}` are new.
+- What a consumer ports: nothing in code. A `low_latency` device at 3 ms or more opens its resend port for asking too (the same port it serves from). No latency change.
+
 ## 1.10.0
 
 - **Who opens a card through `dstack-asio` may name the block (#751, for master-mixer).** ASIO leaves the block's size to the host, within what the driver offers; until now an open always took the size the driver prefers (256 frames on the hall's card, where the mixer is made for 128). `Channels::block_frames: Some(128)` asks for it at every open, also the one after a reset. A size the driver does not offer is refused, never rounded, and the reason says what it does offer. `None` is as before.
