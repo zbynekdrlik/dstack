@@ -12,8 +12,8 @@
 //! - **The driver:** opened with azo 0.4.0 (a pure-Rust COM ASIO host, MIT,
 //!   no Steinberg SDK), on one worker thread per driver that holds a COM
 //!   STA, pumps the thread's window messages and makes every driver call.
-//!   Its rate, preferred buffer and sample types are read, never set
-//!   ([`device`]); one holder per driver per process ([`hold`]).
+//!   Its rate and sample types are read, never set; the block is the one
+//!   the app names, else the driver's preferred one ([`device`]); one holder per driver per process ([`hold`]).
 //! - **The buffer switch** ([`Engine`]) runs on the driver's own thread:
 //!   decode the used inputs into channel-major `f64`, run the app's
 //!   `Process`, encode its outputs into the chosen driver outputs and zero
@@ -56,7 +56,7 @@ pub mod state;
 #[cfg(windows)]
 pub mod win;
 
-pub use device::{Channels, Device, Inputs, Opened, Started, Unsupported};
+pub use device::{BlockSizes, Channels, Device, Inputs, Opened, Started, Steps, Unsupported};
 pub use dstack_audio_io::{Block, Process};
 pub use engine::{Counters, Engine};
 pub use format::Sample;

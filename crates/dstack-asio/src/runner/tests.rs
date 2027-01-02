@@ -23,6 +23,8 @@ struct Fake {
     consumed: u64,
     latencies: Started,
     opened: u32,
+    /// The block each open asked for.
+    asked: Vec<Option<u32>>,
     started: u32,
     closes: u32,
 }
@@ -33,6 +35,7 @@ fn opened() -> Opened {
     Opened {
         rate: 96_000.0,
         buffer_frames: 256,
+        offers: crate::BlockSizes::only(256),
         driver_inputs: 2,
         driver_outputs: 2,
         inputs: vec![0],
@@ -48,6 +51,7 @@ impl Device for FakeDevice {
         assert_eq!(channels.outputs, vec![1]);
         let mut f = self.0.borrow_mut();
         f.opened += 1;
+        f.asked.push(channels.block_frames);
         f.opens.pop_front().unwrap_or(Ok(opened()))
     }
 
@@ -119,6 +123,7 @@ fn rig_with(make_fails: bool) -> Rig {
     let channels = Channels {
         inputs: crate::device::Inputs::Exact(vec![0]),
         outputs: vec![1],
+        block_frames: Some(256),
     };
     let runner = Runner::new(FakeDevice(Rc::clone(&fake)), "Card", channels, make);
     let status = runner.status();
@@ -282,6 +287,20 @@ fn a_reset_closes_the_run_and_a_60_s_run_resets_the_backoff() {
     assert_eq!(r.status().reason, Some(Reason::Reset));
     assert_eq!(r.status().retry_in_s, Some(2.0));
     assert_eq!(r.status().resets, 3);
+}
+
+#[test]
+fn an_open_after_a_reset_asks_for_the_apps_block_again() {
+    let mut r = rig();
+    r.runner.step(0);
+    r.tick(1, 256);
+    // The driver's panel: another preferred size.
+    r.fake.borrow_mut().events.buffer_size_change = true;
+    r.runner.step(S);
+    assert_eq!(r.status().reason, Some(Reason::Reset));
+    r.runner.step(3 * S);
+    assert_eq!(r.status().state, RunState::Running);
+    assert_eq!(r.fake.borrow().asked, [Some(256), Some(256)]);
 }
 
 #[test]

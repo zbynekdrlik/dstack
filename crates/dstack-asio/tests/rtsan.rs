@@ -88,6 +88,7 @@ fn the_driver_s_switch_with_its_pull_is_realtime_safe() {
     let opened = Opened {
         rate: f64::from(RATE),
         buffer_frames: BUFFER as u32,
+        offers: dstack_asio::BlockSizes::only(BUFFER as i32),
         driver_inputs: 1,
         driver_outputs: 1,
         inputs: vec![0],
@@ -148,6 +149,7 @@ fn the_tx_thread_s_from_asio_fill_is_realtime_safe() {
     let opened = Opened {
         rate: f64::from(RATE),
         buffer_frames: BUFFER as u32,
+        offers: dstack_asio::BlockSizes::only(BUFFER as i32),
         driver_inputs: 1,
         driver_outputs: 0,
         inputs: vec![0],

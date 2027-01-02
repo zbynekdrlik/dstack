@@ -98,6 +98,7 @@ fn driver() -> Opened {
     Opened {
         rate: 48_000.0,
         buffer_frames: 256,
+        offers: crate::BlockSizes::only(256),
         driver_inputs: 0,
         driver_outputs: 1,
         inputs: vec![],

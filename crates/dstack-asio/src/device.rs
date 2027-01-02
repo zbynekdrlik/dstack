@@ -4,23 +4,33 @@
 //! `win::WinDevice`, a test's fake, [`Unsupported`] off Windows), and the
 //! checks of what an open read.
 //!
-//! There is no setter: a host follows the driver. Its rate, preferred
-//! buffer and sample types are read, never set (Dante Controller or
-//! SoundGrid owns them; a live resize made iemmixer's driver reset and
-//! fault). The device lives and dies on one worker thread (a COM STA on
-//! Windows), so it is not `Send`.
+//! A host follows the driver: its rate and sample types are read, never set
+//! (Dante Controller or SoundGrid owns them). The block is the host's to
+//! choose at the open, within what the driver offers ([`BlockSizes`]): the
+//! one named in [`Channels::block_frames`], else the driver's preferred one.
+//! It is never resized live (that made iemmixer's driver reset and fault).
+//! The device lives and dies on one worker thread (a COM STA on Windows), so
+//! it is not `Send`.
+
+use std::fmt;
 
 use crate::engine::Engine;
 use crate::format::{Sample, unsupported_sample_text};
 use crate::state::{DeviceEvents, Reason};
 
-/// The driver channels a host uses, 0-based: the inputs become the app's
-/// `Process` inputs in their order, `outputs` its outputs in this order.
-/// Every other driver output plays silence; other inputs are not opened.
+/// What a host asks a driver for. The channels are 0-based: the inputs become
+/// the app's `Process` inputs in their order, `outputs` its outputs in this
+/// order. Every other driver output plays silence; other inputs are not
+/// opened.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Channels {
     pub inputs: Inputs,
     pub outputs: Vec<u32>,
+    /// The frames of a block (a buffer switch), for an app made for one size:
+    /// every open asks for it, also the one after a reset, and is refused
+    /// when the driver does not offer it ([`BlockSizes::admit`]). `None`: the
+    /// size the driver prefers.
+    pub block_frames: Option<u32>,
 }
 
 /// Which driver inputs a host reads.
@@ -46,8 +56,11 @@ impl Default for Inputs {
 pub struct Opened {
     /// The driver's rate, Hz (admitted: 8–384 kHz).
     pub rate: f64,
-    /// Its preferred buffer, frames (the buffer a start creates).
+    /// The frames of a block (the buffer a start creates): the one asked for
+    /// in [`Channels::block_frames`], else the driver's preferred one.
     pub buffer_frames: u32,
+    /// The block sizes the driver offers.
+    pub offers: BlockSizes,
     /// Its channel counts.
     pub driver_inputs: u32,
     pub driver_outputs: u32,
@@ -72,7 +85,8 @@ pub struct Started {
 /// One ASIO driver, on its worker thread.
 pub trait Device {
     /// Load the driver and read what it runs at (nothing is set); the
-    /// `channels` are checked against it ([`check_channels`]).
+    /// `channels` and the block they name are checked against it
+    /// ([`check_channels`], [`BlockSizes::admit`]).
     fn open(&mut self, driver: &str, channels: &Channels) -> Result<Opened, Reason>;
     /// Create the buffers and start; every buffer switch runs `engine`.
     fn start(&mut self, engine: Engine) -> Result<Started, Reason>;
@@ -194,15 +208,93 @@ pub fn check_channels(channels: &Channels, inputs: u32, outputs: u32) -> Result<
     Ok(())
 }
 
-/// The preferred buffer a driver reported, as frames: refused unless it is
-/// positive.
-pub fn admit_buffer(preferred: i32) -> Result<u32, Reason> {
-    u32::try_from(preferred)
-        .ok()
-        .filter(|f| *f > 0)
-        .ok_or_else(|| {
-            Reason::Refused(format!("the driver prefers a buffer of {preferred} frames"))
-        })
+/// The block sizes a driver offers, as its `getBufferSize` reported them
+/// (frames).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockSizes {
+    pub min: i32,
+    pub max: i32,
+    pub preferred: i32,
+    pub steps: Steps,
+}
+
+/// The sizes between a driver's smallest and largest block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Steps {
+    /// None (a granularity of 0).
+    Fixed,
+    /// Every so many frames from the smallest on.
+    Linear(i32),
+    /// The smallest, doubled again and again (a granularity of -1).
+    PowersOfTwo,
+}
+
+impl BlockSizes {
+    /// A driver with this one size (a test's fake).
+    pub fn only(frames: i32) -> Self {
+        BlockSizes {
+            min: frames,
+            max: frames,
+            preferred: frames,
+            steps: Steps::Fixed,
+        }
+    }
+
+    /// Whether the driver takes a block of `frames`: its preferred, smallest
+    /// or largest one, or one between those on its steps.
+    pub fn offers(&self, frames: u32) -> bool {
+        let Ok(frames) = i32::try_from(frames) else {
+            return false;
+        };
+        if frames <= 0 {
+            return false;
+        }
+        if [self.preferred, self.min, self.max].contains(&frames) {
+            return true;
+        }
+        if self.min <= 0 || frames < self.min || frames > self.max {
+            return false;
+        }
+        match self.steps {
+            Steps::Fixed => false,
+            Steps::Linear(step) => step > 0 && (frames - self.min) % step == 0,
+            Steps::PowersOfTwo => frames % self.min == 0 && (frames / self.min).count_ones() == 1,
+        }
+    }
+
+    /// The block an open creates: the `named` one, refused (never rounded)
+    /// when the driver does not offer it; with none named the preferred one,
+    /// refused unless it is positive.
+    pub fn admit(&self, named: Option<u32>) -> Result<u32, Reason> {
+        match named {
+            Some(frames) if self.offers(frames) => Ok(frames),
+            Some(frames) => Err(Reason::Refused(format!(
+                "the driver has no block of {frames} frames (it offers {self})"
+            ))),
+            None => u32::try_from(self.preferred)
+                .ok()
+                .filter(|f| *f > 0)
+                .ok_or_else(|| {
+                    Reason::Refused(format!(
+                        "the driver prefers a buffer of {} frames",
+                        self.preferred
+                    ))
+                }),
+        }
+    }
+}
+
+impl fmt::Display for BlockSizes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (min, max) = (self.min, self.max);
+        match self.steps {
+            _ if min == max => write!(f, "{min}")?,
+            Steps::Fixed => write!(f, "{min} or {max}")?,
+            Steps::Linear(step) => write!(f, "{min} to {max} in steps of {step}")?,
+            Steps::PowersOfTwo => write!(f, "{min} to {max}, each double the last")?,
+        }
+        write!(f, ", preferred {}", self.preferred)
+    }
 }
 
 #[cfg(test)]
