@@ -426,6 +426,9 @@ pub struct Manager {
     /// The device asks its sources for lost packets (dstack #524,
     /// [`Manager::set_resend_asks`]): off until the daemon turns it on.
     resend_asks: bool,
+    /// The least device latency at which it does, ns (dstack #753,
+    /// [`Manager::set_resend_floor`]).
+    resend_floor_ns: u64,
     /// The source devices (lower case) whose resend link is switched off
     /// (dstack #524, [`Manager::set_resend_off`]).
     resend_off: BTreeSet<String>,
@@ -518,6 +521,7 @@ impl Manager {
             abandoned: Vec::new(),
             multicast_kept: BTreeSet::new(),
             resend_asks: false,
+            resend_floor_ns: 0,
             resend_off: BTreeSet::new(),
             lossy: BTreeMap::new(),
             own_unicast: cfg.arc_rx_fpp.is_some(),
@@ -618,10 +622,22 @@ impl Manager {
     }
 
     /// Whether this receiver asks its dstack sources for lost packets
-    /// (dstack #524): the daemon turns it on for the `normal` timing
-    /// profile; a new manager asks nothing.
+    /// (dstack #524): the daemon turns it on where a reply has the time to
+    /// come ([`crate::resend::asks::may_ask`]); a new manager asks nothing.
     pub fn set_resend_asks(&mut self, asks: bool) {
         self.resend_asks = asks;
+    }
+
+    /// A receiver that asks stops while the device latency is under `ns`
+    /// (dstack #753: a controller may lower it while the device runs).
+    pub fn set_resend_floor(&mut self, ns: u64) {
+        self.resend_floor_ns = ns;
+    }
+
+    /// Whether this receiver asks now: it may, and its latency leaves the
+    /// time.
+    pub fn resend_asking(&self) -> bool {
+        self.resend_asks && self.latency_ns >= self.resend_floor_ns
     }
 
     /// The source devices whose resend link is switched off (dstack #524,
@@ -634,13 +650,16 @@ impl Manager {
     /// Whether the link to source device `device` (any case) is on: this
     /// receiver asks, and the link is not switched off.
     pub fn resend_on(&self, device: &str) -> bool {
-        self.resend_asks && !self.resend_off.contains(&device.to_ascii_lowercase())
+        self.resend_asking() && !self.resend_off.contains(&device.to_ascii_lowercase())
     }
 
-    /// Flow slot `slot`'s resend link; `None` for an empty slot and for a
-    /// flow whose transmitter is not known as a dstack device (it can never
-    /// be linked).
+    /// Flow slot `slot`'s resend link; `None` for an empty slot, for a flow
+    /// whose transmitter is not known as a dstack device (it can never be
+    /// linked), and while this receiver does not ask.
     pub fn resend_link(&self, slot: usize) -> Option<ResendLink> {
+        if !self.resend_asking() {
+            return None;
+        }
         let f = self.flows.get(slot)?.as_ref()?;
         f.resend_known.then(|| ResendLink {
             flow: f.generation,
@@ -657,7 +676,9 @@ impl Manager {
             .flows
             .iter()
             .flatten()
-            .filter(|f| f.resend_known && !self.resend_off.contains(&f.device))
+            .filter(|f| {
+                self.resend_asking() && f.resend_known && !self.resend_off.contains(&f.device)
+            })
             .map(|f| f.device.as_str())
             .collect();
         linked.into_iter().map(str::to_string).collect()
@@ -668,10 +689,22 @@ impl Manager {
     /// carrying `dstack_vers` with the flow's source address
     /// ([`Resolver::resend_port`]); a unicast flow whose link is on is then
     /// asked at its resend address. Nothing is looked up on a device that
-    /// does not ask, nor for our own flow looped back (it crosses no wire).
-    /// A change is logged.
+    /// does not ask, nor for our own flow looped back (it crosses no wire);
+    /// one that no longer asks drops its targets. A change is logged.
     fn check_resend(&mut self, resolver: &dyn Resolver) {
-        if !self.resend_asks {
+        if !self.resend_asking() {
+            for (slot, f) in self.flows.iter_mut().enumerate() {
+                let Some(f) = f.as_mut().filter(|f| f.resend.is_some()) else {
+                    continue;
+                };
+                f.resend = None;
+                tracing::info!(
+                    slot = slot + 1,
+                    device = %f.name,
+                    latency_ns = self.latency_ns,
+                    "resend: the device latency leaves no time for a reply any more; no lost packet is asked again (dstack #753)"
+                );
+            }
             return;
         }
         for (slot, f) in self.flows.iter_mut().enumerate() {

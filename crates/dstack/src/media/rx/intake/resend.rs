@@ -10,6 +10,8 @@
 //! with every link off they read one empty `OnceLock` and return. No
 //! allocation, no lock, no log.
 
+use std::sync::atomic::Ordering;
+
 use super::super::counts::RxStats;
 use super::super::holes;
 use super::super::lane::{Lane, count_lost};
@@ -19,7 +21,7 @@ use crate::media::packet;
 use crate::media::ring::Ring;
 use crate::media::tx::MAX_CHANNELS;
 use crate::resend::asking::{AskStats, send_now};
-use crate::resend::asks::{GRACE_NS, RETRY_NS, packets};
+use crate::resend::asks::{packets, waits};
 use crate::resend::wire;
 
 impl Intake {
@@ -102,8 +104,7 @@ impl Intake {
         };
         let rate = shared.rate;
         let now = clock::to_samples(ns, rate);
-        let grace = samples_of(GRACE_NS, rate);
-        let retry = samples_of(RETRY_NS, rate);
+        let tight = shared.resend.tight.load(Ordering::Relaxed);
         for (slot, lane) in lanes.iter_mut().enumerate() {
             // Under the split (dstack #464) the other writer's slot.
             if !owns(*split, slot) {
@@ -119,6 +120,7 @@ impl Intake {
                 continue;
             };
             let limit = u64::from(lane.plan.latency) + reads_apart(lane.plan.block, *gap);
+            let (grace, retry) = waits(tight, u64::from(lane.plan.latency), rate);
             let fpp = u64::from(lane.fpp);
             let given_up = lane.asks.follow(
                 lane.holes.open_holes(),
@@ -157,11 +159,6 @@ impl Intake {
             AskStats::add(&s.lost, d.first);
         }
     }
-}
-
-/// `ns` in samples at `rate`, rounded down.
-fn samples_of(ns: u64, rate: u32) -> u64 {
-    ns.saturating_mul(u64::from(rate)) / 1_000_000_000
 }
 
 /// What a resent packet did ([`place_resent`]).

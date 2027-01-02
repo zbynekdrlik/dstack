@@ -481,3 +481,29 @@ fn a_hole_given_up_counts_its_packets_once_and_a_recovered_one_none() {
     let c = r.counts();
     assert_eq!((c.lost, c.recovered, c.given_up), (1, 1, 0), "{c:?}");
 }
+
+/// dstack #753: on a `low_latency` device at 4 ms a hole is asked after
+/// 0.4 ms and again after 1 ms, and the resend that comes 0.3 ms after the
+/// first ask plays.
+#[test]
+fn a_tight_receiver_asks_sooner_and_plays_the_resend() {
+    let mut r = rig();
+    r.s.set_resend_tight(true);
+    let at = |us: u64| us * u64::from(RATE) / 1_000_000;
+    let mut p = plan(LOOPBACK, 1, true, 1);
+    p.latency = u32::try_from(at(4_000)).unwrap();
+    publish(&r.s, &[(0, p)], &[(0, RxRoute { flow: 0, slot: 0 })]);
+    let seen = P0 + 32 * 4 + 10;
+    r.send(&[0, 1, 3], seen);
+    r.pass(seen + at(400) - 1);
+    assert!(r.quiet(), "within the grace");
+    r.pass(seen + at(400));
+    assert!(r.nack().is_some(), "asked after 0.4 ms");
+    r.pass(seen + at(1_400));
+    assert!(r.nack().is_some(), "again 1 ms later");
+    r.resend(2);
+    r.pass(seen + at(1_700));
+    assert_eq!(r.ring(2), (want(2), 0), "in time, whole");
+    let c = r.counts();
+    assert_eq!((c.recovered, c.too_late), (1, 0), "{c:?}");
+}

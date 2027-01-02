@@ -30,8 +30,9 @@
 //! `resend_serve = false` ([`crate::device::ports::resend_serving`]), which
 //! keeps nothing.
 //!
-//! A `normal` receiver asks every dstack source by itself ([`links`]; the
-//! state's `resend_off` names the exceptions), a `low_latency` one never;
+//! A receiver asks every dstack source by itself ([`links`]; the state's
+//! `resend_off` names the exceptions) where a reply has the time to come:
+//! every `normal` one, a `low_latency` one from 3 ms on ([`asks::may_ask`]);
 //! a link without a lease for a minute is told ([`standing`]).
 
 pub mod asking;

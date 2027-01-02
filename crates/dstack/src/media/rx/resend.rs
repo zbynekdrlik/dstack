@@ -7,7 +7,7 @@
 
 use std::net::SocketAddrV4;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::{MAX_FLOWS, RxShared};
 use crate::resend::asking::Asking;
@@ -19,6 +19,9 @@ pub(super) struct Side {
     /// ([`crate::resend::asking`]): made at the first link with a target
     /// ([`RxShared::publish_resend`]), never with every link off.
     pub(super) asking: OnceLock<Asking>,
+    /// A `low_latency` device: its asks' waits follow the flows' latency
+    /// ([`crate::resend::asks::waits`]).
+    pub(super) tight: AtomicBool,
     /// TEST ONLY ([`RxShared::drop_flow_packets`]): every this many'th
     /// packet of a flow is read and dropped as if the wire lost it (0:
     /// none), and the packets counted for it.
@@ -64,6 +67,13 @@ impl RxShared {
         for slot in 0..MAX_FLOWS {
             asking.set_target(slot, target(slot));
         }
+    }
+
+    /// Whether this is a `low_latency` device's RX side (dstack #753): its
+    /// holes are then asked after shares of the flow's own latency
+    /// ([`crate::resend::asks::waits`]). Set at the device's start.
+    pub fn set_resend_tight(&self, tight: bool) {
+        self.resend.tight.store(tight, Ordering::Relaxed);
     }
 
     /// What the resend endpoint and the ring writer share, once a link had

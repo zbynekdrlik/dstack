@@ -70,8 +70,9 @@ pub mod app;
 pub mod pc;
 mod resend;
 
+use crate::resend::asks::{least_latency_ns, may_ask};
 use crate::resend::links::Links;
-use resend::{asks, start_resend};
+use resend::start_resend;
 
 pub use app::AppStatus;
 
@@ -229,9 +230,12 @@ impl Media {
         let mut manager = Manager::new(cfg, &device.state.name, ip, rx.ports()?);
         manager.load(&device.state.subscriptions);
         manager.changed();
-        manager.set_resend_asks(asks(cfg.timing));
+        let asking = may_ask(cfg.timing, cfg.latency_ns);
+        manager.set_resend_asks(asking);
+        manager.set_resend_floor(least_latency_ns(cfg.timing));
+        rx.set_resend_tight(cfg.timing == crate::device::TimingProfile::LowLatency);
         manager.set_resend_off(&device.state.resend_off);
-        if asks(cfg.timing) && !device.state.resend_off.is_empty() {
+        if asking && !device.state.resend_off.is_empty() {
             info!(
                 switched_off = ?device.state.resend_off,
                 "resend: links switched off, every other dstack source is asked for lost packets (dstack #524)"
@@ -261,7 +265,7 @@ impl Media {
             leg_load: crate::host::leg_load::Shown::default(),
             leg_filter: crate::host::leg_filter::Shown::default(),
             mdns_via: crate::announce::link::Shown::default(),
-            resend_links: Arc::new(Links::new(cfg.timing, crate::stream::wake::unix_ms_now())),
+            resend_links: Arc::new(Links::new(asking, crate::stream::wake::unix_ms_now())),
             resend_missing: crate::resend::standing::Shown::default(),
         })
     }

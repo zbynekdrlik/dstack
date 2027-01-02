@@ -190,3 +190,25 @@ fn a_multicast_flow_gets_no_target_and_is_logged_once() {
     assert_eq!(lines.matches("the flow is multicast").count(), 1, "{lines}");
     assert_eq!(lines.matches("dstack #524").count(), 1, "{lines}");
 }
+
+/// dstack #753: a latency lowered under the floor while the device runs
+/// drops the targets at the next tick and looks nothing up; raised again,
+/// the flow is asked as before.
+#[test]
+fn a_latency_under_the_floor_drops_the_target_until_it_is_back() {
+    let net = Linked::new(Some(31849));
+    let mut m = asking();
+    m.set_latency(4_000_000);
+    m.set_resend_floor(3_000_000);
+    m.tick(0, &NONE, &net);
+    assert_eq!(m.resend_target(0), TARGET);
+    m.set_latency(1_000_000);
+    let asked = net.asked.get();
+    m.tick(S, &NONE, &net);
+    assert_eq!((m.resend_target(0), net.asked.get()), (None, asked));
+    assert!(!m.resend_on("peer-device") && m.resend_links().is_empty());
+    assert!(m.resend_link(0).is_none());
+    m.set_latency(3_000_000);
+    m.tick(2 * S, &NONE, &net);
+    assert_eq!(m.resend_target(0), TARGET);
+}

@@ -9,7 +9,11 @@
 //!   every [`RETRY_NS`] while it is open: the far trial's timing at the
 //!   approved 10 ms reserve (D / 10 and D / 4, `dstack_far::trial::settings`;
 //!   stream-snv, 7.12.2026: 3597 of 3597 recovered at D 10 ms). A hole a
-//!   reordered packet fills within the grace is never asked.
+//!   reordered packet fills within the grace is never asked. A
+//!   `low_latency` device's waits are those shares of the flow's own
+//!   latency where it is shorter ([`waits`], dstack #753).
+//! - **Who asks** ([`may_ask`]): a `normal` device, and a `low_latency` one
+//!   from [`LOW_LATENCY_ASK_NS`] of latency on.
 //! - **The asks follow the holes** ([`Asks::follow`]): a hole kept, trimmed
 //!   or split keeps its ask state; a hole that is gone (filled, or given
 //!   up behind the playout point) drops its ask. An asked hole gone behind
@@ -24,11 +28,54 @@
 //!
 //! Fixed arrays: no allocation, no lock, no log (the writer's hot path).
 
+use crate::device::TimingProfile;
+
 /// The first ask of a hole comes this long after it was seen, ns.
 pub const GRACE_NS: u64 = 1_000_000;
 
 /// The asks of a hole repeat this often, ns.
 pub const RETRY_NS: u64 = 2_500_000;
+
+/// The least device latency at which a `low_latency` device asks, ns (dstack
+/// #753). An ordinary reply must come in time: a packet is up to 1.1 ms old
+/// at arrival (dasio, 2.1.2027), its hole is seen one packet later (up to
+/// 0.33 ms), is asked after the grace (0.3 ms here) and answered 0.2 to
+/// 0.4 ms after that (the trials of 7. and 8.12.2026), about 2.1 ms in all.
+/// Below it a reply would mostly come too late, for work on the tightest
+/// path.
+pub const LOW_LATENCY_ASK_NS: u64 = 3_000_000;
+
+/// The least device latency, ns, at which a device on `timing` asks its
+/// dstack sources for lost packets: any on `normal`.
+pub fn least_latency_ns(timing: TimingProfile) -> u64 {
+    match timing {
+        TimingProfile::Normal => 0,
+        TimingProfile::LowLatency => LOW_LATENCY_ASK_NS,
+    }
+}
+
+/// Whether a device on `timing` at `latency_ns` asks its dstack sources for
+/// lost packets: whether a reply has the time to come.
+pub fn may_ask(timing: TimingProfile, latency_ns: u64) -> bool {
+    latency_ns >= least_latency_ns(timing)
+}
+
+/// The grace and the retry of a flow's asks, samples at `rate`: the
+/// constants, or for a `tight` (`low_latency`) device a tenth and a quarter
+/// of the flow's `latency` (samples) where those are shorter, at least one
+/// sample.
+pub fn waits(tight: bool, latency: u64, rate: u32) -> (u64, u64) {
+    let of = |ns: u64| ns.saturating_mul(u64::from(rate)) / 1_000_000_000;
+    let (grace, retry) = (of(GRACE_NS), of(RETRY_NS));
+    if tight {
+        (
+            grace.min(latency / 10).max(1),
+            retry.min(latency / 4).max(1),
+        )
+    } else {
+        (grace, retry)
+    }
+}
 
 /// The most asks a flow keeps: one per open hole
 /// (`media::rx::holes::HOLES`).

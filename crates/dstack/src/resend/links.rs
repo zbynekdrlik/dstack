@@ -8,11 +8,13 @@
 //! formats are [`crate::info::resend_links`]'s.
 //!
 //! A link is one receiver and one source device (`receiver <- source`). A
-//! `normal` receiver links to every dstack source by itself; the receiver's
-//! state file keeps only the links switched off ([`crate::device::DeviceState::resend_off`]).
+//! receiver that asks ([`super::asks::may_ask`]) links to every dstack
+//! source by itself; the receiver's state file keeps only the links switched off
+//! ([`crate::device::DeviceState::resend_off`]).
 //! The switch never changes a latency: it only turns asking on
 //! or off for that source's unicast flows, from the next manager tick. It
-//! is refused on a `low_latency` device (its paths never ask) and on a
+//! is refused on a `low_latency` device whose latency leaves no time for a
+//! reply ([`Ability::LowLatency`]) and on a
 //! device whose resend endpoint does not ask ([`Ability::NoEndpoint`]).
 
 use std::net::SocketAddrV4;
@@ -25,7 +27,7 @@ use tracing::{debug, error, info, warn};
 use super::asking::{AskCounts, Asking};
 use super::client::State;
 use super::wire::Status;
-use crate::device::{Device, TimingProfile};
+use crate::device::Device;
 use crate::info::resend_links::{ResendState, SlotEntry, SwitchAsk, Switched};
 use crate::info::sub_changes::Name;
 use crate::media::rx::{MAX_FLOWS, RxShared};
@@ -44,12 +46,13 @@ pub const MAX_OFF: usize = 64;
 /// What a device can do with its links.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ability {
-    /// A `normal` device whose resend endpoint asks: a switch takes effect
+    /// A device whose resend endpoint asks: a switch takes effect
     /// at the next manager tick.
     Asks,
-    /// A `low_latency` device: it never asks, a switch is refused.
+    /// A `low_latency` device under [`super::asks::LOW_LATENCY_ASK_NS`]: no
+    /// time for a reply, so it does not ask and a switch is refused.
     LowLatency,
-    /// A `normal` device with no endpoint that asks (no resend port, or
+    /// A device that may ask with no endpoint that does (no resend port, or
     /// its port could not be bound): a switch is refused.
     NoEndpoint,
 }
@@ -137,7 +140,7 @@ pub enum Outcome {
     Done,
     /// The link already was so: nothing written.
     Unchanged,
-    /// Refused: a `low_latency` device never asks.
+    /// Refused: [`Ability::LowLatency`].
     LowLatency,
     /// Refused: no resend endpoint asks on this device.
     NoEndpoint,
@@ -194,13 +197,14 @@ pub struct Links {
 }
 
 impl Links {
-    /// A device on `timing`, started at `started_unix_ms`: `low_latency`
-    /// never asks; a `normal` one has no endpoint until
-    /// [`Links::set_endpoint`].
-    pub fn new(timing: TimingProfile, started_unix_ms: u64) -> Links {
-        let ability = match timing {
-            TimingProfile::LowLatency => Ability::LowLatency,
-            TimingProfile::Normal => Ability::NoEndpoint,
+    /// A device started at `started_unix_ms`: one that `may_ask`
+    /// ([`super::asks::may_ask`]) has no endpoint until
+    /// [`Links::set_endpoint`]; the other never asks in this run.
+    pub fn new(may_ask: bool, started_unix_ms: u64) -> Links {
+        let ability = if may_ask {
+            Ability::NoEndpoint
+        } else {
+            Ability::LowLatency
         };
         Links {
             ability: AtomicU8::new(ability.code()),
@@ -212,8 +216,8 @@ impl Links {
     }
 
     /// The resend endpoint runs on `port`, serving when `serves`, asking
-    /// when `asks` (a `normal` device then switches its links at run
-    /// time; a `low_latency` one stays as it is).
+    /// when `asks` (the device then switches its links at run time; one
+    /// that may not ask stays as it is).
     pub fn set_endpoint(&self, port: u16, serves: bool, asks: bool) {
         self.port.store(port, Ordering::Relaxed);
         self.serves.store(serves, Ordering::Relaxed);
@@ -225,6 +229,15 @@ impl Links {
     /// What the device can do with its links.
     pub fn ability(&self) -> Ability {
         Ability::of(self.ability.load(Ordering::Relaxed)).unwrap_or(Ability::NoEndpoint)
+    }
+
+    /// What the device can do with its links now: one whose `manager` stopped
+    /// asking for its latency reads as one without the time (dstack #753).
+    fn ability_now(&self, manager: &Manager) -> Ability {
+        match self.ability() {
+            Ability::Asks if !manager.resend_asking() => Ability::LowLatency,
+            a => a,
+        }
     }
 
     /// Whether the endpoint serves resends.
@@ -353,7 +366,7 @@ pub fn state_of(links: &Links, manager: &Manager, rx: &RxShared) -> ResendState 
     }
     ResendState {
         started_unix_ms: links.started_unix_ms(),
-        ability: links.ability(),
+        ability: links.ability_now(manager),
         serves: links.serves(),
         resend_port: links.port(),
         links: on.iter().map(|n| Name::new(n)).collect(),
@@ -402,15 +415,18 @@ pub fn switch(
     let asker = asker.map_or_else(|| "-".to_string(), |a| a.to_string());
     let source = ask.source.map(|s| s.as_str().to_ascii_lowercase());
     // On and off are read from the links in effect (the manager's, as the
-    // state read): a low_latency device has none.
+    // state read): a device that does not ask has none.
     let in_effect = |m: &Manager| {
         let on = source.as_deref().is_some_and(|s| m.resend_on(s));
         (on, m.resend_links().len())
     };
-    let (was, _) = in_effect(&manager.lock().unwrap_or_else(PoisonError::into_inner));
+    let (was, ability) = {
+        let m = manager.lock().unwrap_or_else(PoisonError::into_inner);
+        (in_effect(&m).0, links.ability_now(&m))
+    };
     let decision = match first {
         Some(outcome) => Decision::Keep(outcome),
-        None => decide(links.ability(), &d.state.resend_off, ask),
+        None => decide(ability, &d.state.resend_off, ask),
     };
     let outcome = match decision {
         Decision::Keep(o) => o,

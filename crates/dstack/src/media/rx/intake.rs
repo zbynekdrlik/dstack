@@ -883,8 +883,8 @@ impl Intake {
         // Holes behind the playout are lost before and after the reads: a
         // packet for a hole the pump already read is late, no reorder.
         // dstack #524: the resends first, the asks after (under the split
-        // the pump's: one taker of the resends' queue; a low-latency device
-        // never asks).
+        // the pump's alone: one taker of the resends' queue, so a flow this
+        // thread still reads from its socket beside a ring is not asked).
         if self.splits() {
             self.expire(now_ns);
             return (left, blocked);

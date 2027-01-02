@@ -1002,10 +1002,7 @@ fn the_records_come_once_the_clock_is_ready_and_each_beat_takes_its_own_second()
         stats: Arc::default(),
         bridge: Arc::default(),
         who: Arc::default(),
-        resend: Arc::new(crate::resend::links::Links::new(
-            crate::device::TimingProfile::Normal,
-            0,
-        )),
+        resend: Arc::new(crate::resend::links::Links::new(true, 0)),
         device: None,
         loss: Arc::default(),
         engine: Arc::default(),
